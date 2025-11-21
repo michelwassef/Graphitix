@@ -2721,7 +2721,7 @@
       text.setAttribute('y', String(y));
       text.setAttribute('font-size', String(scaledFontSize));
       text.setAttribute('text-anchor', 'middle');
-      text.setAttribute('dominant-baseline', 'text-before-edge');
+      text.setAttribute('dominant-baseline', 'middle');
       text.setAttribute('transform', `rotate(-90 ${x} ${y})`);
       text.textContent = label;
       markFontEditable(text, 'columnLabel', `column-label-${index}`);
