@@ -311,6 +311,19 @@
     debug('Debug: color schemes init skipped or unavailable');
   }
 
+  const publicationStylesApi = Shared.publicationStyles && typeof Shared.publicationStyles.init === 'function'
+    ? Shared.publicationStyles.init({
+      session: MainSession,
+      workspaceState,
+      workspaces: WORKSPACES,
+      domControls: MainDomControls,
+      components: MainComponents
+    })
+    : null;
+  if (!publicationStylesApi) {
+    debug('Debug: publication styles init skipped or unavailable');
+  }
+
   const getSessionActionsContext = () => tabsManager.getSessionActionsContext();
 
   async function handleSessionSaveClick(options) {
