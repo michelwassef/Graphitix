@@ -186,10 +186,6 @@ async function runBenchmark(page) {
     window.Shared?.Performance?.clear?.();
   });
 
-  const initialDrawCount = await collectEntryCount(page, 'scatter.draw');
-  await page.locator('#scatterRenderButton').click();
-  await waitForEntryIncrease(page, 'scatter.draw', initialDrawCount);
-
   const renderMeta = await page.evaluate(() => {
     const layer = document.querySelector('#scatterPlot svg [data-layer="points"]');
     const mode = layer?.getAttribute?.('data-render-mode') || null;
@@ -305,12 +301,17 @@ async function main() {
       { first: true }
     );
     await page.setInputFiles('#scatterFile', CSV_PATH);
-    await page.waitForSelector('#scatterRenderButton', { timeout: 180000 });
     await page.waitForFunction(() => {
-      const notice = document.getElementById('scatterAutoDrawNotice');
-      const text = (notice?.textContent || '').toLowerCase();
-      return text.includes('paused') || text.includes('disabled');
+      const entries = Array.isArray(window.Shared?.Performance?._entries)
+        ? window.Shared.Performance._entries
+        : [];
+      const hasDraw = entries.some(entry => String(entry?.label || '') === 'scatter.draw');
+      const hasCollect = entries.some(entry => String(entry?.label || '') === 'scatter.data.collect');
+      return hasDraw && hasCollect;
     }, null, { timeout: 180000 });
+    await page.waitForFunction(() => {
+      return !!document.querySelector('#scatterPlot svg [data-layer="points"]');
+    }, null, { timeout: 120000 });
 
     const output = await runBenchmark(page);
     if (OUTPUT_PATH) {
