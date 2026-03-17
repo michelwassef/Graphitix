@@ -69,7 +69,7 @@
 
   // PART: UTILS
   const NS='http://www.w3.org/2000/svg';
-  const DEFAULT_BOX_COLORS=['#0000ff','#ff0000','#00aa00','#ff8c00','#800080','#00a6d6','#8b4513','#ff1493'];
+  const DEFAULT_BOX_COLORS=['#0072B2','#D55E00','#009E73','#CC79A7','#E69F00','#56B4E9','#F0E442','#000000'];
   const DEFAULT_BOX_GRAYSCALE_COLORS=['#000000','#4d4d4d','#7a7a7a','#a6a6a6','#c9c9c9','#e0e0e0'];
   const DEFAULT_UNIFIED_SYMBOL_FILL = '#000000';
   const DEFAULT_UNIFIED_SYMBOL_BORDER = 'none';
@@ -82,8 +82,6 @@
   const MIN_X_DATASET_SPACING = 0.2;
   const MAX_X_DATASET_SPACING = 1;
   const X_DATASET_SPACING_STEP = 0.05;
-  const STRIP_AUTO_SIZE_REFERENCE_HALF_WIDTH_FACTOR = 2.6;
-  const STRIP_AUTO_SIZE_REFERENCE_HALF_WIDTH_MIN = 6;
   const STRIP_INTER_DATASET_GAP_FACTOR = 0.70;
   const STRIP_INTER_DATASET_MIN_GAP_PX = 4;
   const DEFAULT_MINOR_TICK_SUBDIVISIONS = Number.isFinite(chartStyle.DEFAULT_MINOR_TICK_SUBDIVISIONS)
@@ -126,6 +124,31 @@
   function getBoxDefaultFillColor(tableFormat){
     const palette = getBoxDefaultPalette(tableFormat);
     return palette[0] || '#000000';
+  }
+
+  function resolveThemeAwareDefaultTraceColors(options = {}){
+    const schemeId = typeof options.schemeId === 'string' && options.schemeId.trim()
+      ? options.schemeId.trim().toLowerCase()
+      : getBoxSelectedColorSchemeId();
+    const tableFormat = normalizeBoxTableFormat(options.tableFormat || state.tableFormat);
+    const palette = getBoxDefaultPalette(tableFormat);
+    const colorIndexRaw = Number(options.colorIndex);
+    const colorIndex = Number.isInteger(colorIndexRaw) && colorIndexRaw >= 0 ? colorIndexRaw : 0;
+    const paletteColor = palette[colorIndex % Math.max(1, palette.length)] || getBoxDefaultFillColor(tableFormat);
+    const rawFill = typeof options.fillColor === 'string' ? options.fillColor.trim() : '';
+    const rawBorder = typeof options.borderColor === 'string' ? options.borderColor.trim() : '';
+    if(schemeId !== 'dark'){
+      const fillColor = rawFill || paletteColor;
+      const borderSeed = fillColor || paletteColor;
+      const borderColor = rawBorder || shadeColor(borderSeed, -30);
+      return { fillColor: fillColor || paletteColor, borderColor: borderColor || shadeColor(borderSeed, -30) };
+    }
+    const fillNeedsThemeDefault = !rawFill || isColorTokenBlack(rawFill);
+    const borderNeedsThemeDefault = !rawBorder || isColorTokenBlack(rawBorder);
+    const fillColor = fillNeedsThemeDefault ? paletteColor : rawFill;
+    const borderSeed = fillColor || paletteColor;
+    const borderColor = borderNeedsThemeDefault ? shadeColor(borderSeed, -30) : rawBorder;
+    return { fillColor: fillColor || paletteColor, borderColor: borderColor || shadeColor(borderSeed, -30) };
   }
 
   function getBoxSelectedColorSchemeId(){
@@ -357,8 +380,6 @@
     return computeSwarmOffsets(points, options);
   }
   const BROKEN_AXIS_GAP_SIZE_PX = 20;
-  const BROKEN_AXIS_BREAK_WIDTH = 8;
-  const BROKEN_AXIS_BREAK_HEIGHT = 6;
   const BROKEN_AXIS_DEFAULT_SEGMENT = { start: 0, end: 1 };
   const DEFAULT_AXIS_ADDITIONAL_TICK = Object.freeze({
     value: 0,
@@ -659,6 +680,11 @@
     // prevent the click from bubbling to other handlers
     try{ evt.stopPropagation(); }catch(e){}
     const data = el.__boxPointData;
+    const currentGraphType = String(els?.boxGraphType?.value || '').toLowerCase();
+    if(currentGraphType === 'violin'){
+      openBoxPointAndTraceControls({ pointTarget: el, pointData: data, source: 'point' });
+      return;
+    }
     openBoxPointAndSummaryControls({ pointTarget: el, pointData: data, source: 'point' });
   }
 
@@ -720,6 +746,21 @@
     return fallbackNode || plot.querySelector('line[data-summary-line="1"]') || null;
   }
 
+  function findBoxBodyNodeForTrace(traceIndex, fallbackNode){
+    const doc = global.document;
+    const plot = doc ? doc.getElementById('boxPlot') : null;
+    if(!plot){
+      return fallbackNode || null;
+    }
+    if(traceIndex != null){
+      const scoped = plot.querySelector(`${getBoxBodyShapeSelector()}[data-trace="${traceIndex}"]`);
+      if(scoped){
+        return scoped;
+      }
+    }
+    return fallbackNode || plot.querySelector(getBoxBodyShapeSelector()) || null;
+  }
+
   function openBoxPointAndSummaryControls(options){
     const opts = options || {};
     const sourcePoint = opts.pointTarget || null;
@@ -758,10 +799,240 @@
     }
   }
 
+  function ensureBoxDualToolbarHost(preferredHost){
+    if(preferredHost && preferredHost.nodeType === 1){
+      return preferredHost;
+    }
+    const doc = global.document;
+    if(!doc){ return null; }
+    const anchor = doc.getElementById('boxFontHost');
+    if(!anchor){ return null; }
+    let host = anchor.nextElementSibling && anchor.nextElementSibling.classList && anchor.nextElementSibling.classList.contains('font-toolbar-host')
+      ? anchor.nextElementSibling
+      : null;
+    if(!host){
+      host = doc.createElement('div');
+      host.className = 'font-toolbar-host';
+      host.dataset.fontToolbarScope = 'box';
+      host.style.display = 'none';
+      anchor.insertAdjacentElement('afterend', host);
+    }
+    return host;
+  }
+
+  function getBoxDualToolbarHosts(){
+    const doc = global.document;
+    if(!doc || !doc.querySelectorAll){ return []; }
+    const scopedHosts = Array.from(doc.querySelectorAll('.font-toolbar-host[data-font-toolbar-scope="box"]')).filter(node => node && node.nodeType === 1);
+    if(scopedHosts.length){
+      return scopedHosts;
+    }
+    return Array.from(doc.querySelectorAll('.font-toolbar-host')).filter(node => node && node.nodeType === 1);
+  }
+
+  function findBoxDualToolbarHostByContents(selector, options){
+    const opts = options || {};
+    const hosts = getBoxDualToolbarHosts();
+    const matchSelector = typeof selector === 'string' ? selector : '';
+    if(!matchSelector){ return null; }
+    if(opts.preferVisible){
+      const visibleMatch = hosts.find(host => host && host.classList && host.classList.contains('font-toolbar-host--visible') && host.querySelector && host.querySelector(matchSelector));
+      if(visibleMatch){
+        return visibleMatch;
+      }
+    }
+    return hosts.find(host => host && host.querySelector && host.querySelector(matchSelector)) || null;
+  }
+
+  function detachBoxDualToolbarBlocks(host, selector){
+    if(!host || !host.querySelectorAll){ return []; }
+    const blockSet = new Set();
+    Array.from(host.querySelectorAll(selector)).forEach(node => {
+      if(!node || node.nodeType !== 1){ return; }
+      let block = node;
+      while(block && block.parentNode && block.parentNode !== host){
+        block = block.parentNode;
+      }
+      if(block && block.nodeType === 1 && block.parentNode === host){
+        blockSet.add(block);
+      }
+    });
+    const blocks = Array.from(blockSet);
+    blocks.forEach(block => {
+      if(block.parentNode){
+        block.parentNode.removeChild(block);
+      }
+    });
+    return blocks;
+  }
+
+  function insertBoxDualToolbarBlocksAtStart(host, blocks){
+    if(!host || !host.insertBefore || !Array.isArray(blocks) || !blocks.length){
+      return;
+    }
+    blocks.slice().reverse().forEach(block => {
+      host.insertBefore(block, host.firstChild || null);
+    });
+  }
+
+  function ensureBoxDualToolbarDivider(host){
+    if(!host || !host.insertBefore){ return []; }
+    Array.from(host.querySelectorAll(':scope > .box-dual-toolbar-divider')).forEach(node => {
+      if(node.parentNode === host){
+        node.parentNode.removeChild(node);
+      }
+    });
+    const blocks = Array.from(host.children || []).filter(node => node && node.nodeType === 1 && !node.classList.contains('box-dual-toolbar-divider'));
+    if(blocks.length < 2){
+      return blocks;
+    }
+    const divider = host.ownerDocument.createElement('div');
+    divider.className = 'box-dual-toolbar-divider';
+    divider.setAttribute('aria-hidden', 'true');
+    divider.style.width = '0';
+    divider.style.minWidth = '0';
+    divider.style.margin = '0 10px';
+    divider.style.borderLeft = '1px solid rgba(0,0,0,0.15)';
+    divider.style.alignSelf = 'stretch';
+    divider.style.justifySelf = 'stretch';
+    divider.style.pointerEvents = 'none';
+    host.insertBefore(divider, blocks[1] || null);
+    return Array.from(host.children || []).filter(node => node && node.nodeType === 1);
+  }
+
+  function applyBoxDualToolbarLayout(host, options){
+    const opts = options || {};
+    if(!host){ return; }
+    host.classList.add('font-toolbar-host--box-dual');
+    host.style.display = 'flex';
+    host.style.flexWrap = 'nowrap';
+    host.style.alignItems = 'stretch';
+    host.style.columnGap = '0';
+    host.style.rowGap = '0';
+    host.classList.add('font-toolbar-host--visible');
+    let forms = ensureBoxDualToolbarDivider(host);
+    forms.forEach(node => {
+      if(!node || node.nodeType !== 1){ return; }
+      if(node.classList.contains('box-dual-toolbar-divider')){
+        return;
+      }
+      node.style.margin = '0';
+      node.style.paddingLeft = '';
+      node.style.borderLeft = 'none';
+      node.style.alignSelf = 'flex-start';
+    });
+    try{
+      console.debug('Debug: box dual toolbar layout applied', {
+        reason: opts.reason || 'unknown',
+        childCount: forms.filter(node => !node.classList.contains('box-dual-toolbar-divider')).length,
+        dividerCount: forms.filter(node => node.classList.contains('box-dual-toolbar-divider')).length,
+        hasPointControls: !!host.querySelector('.box-point-controls, [data-point-controls="1"]'),
+        hasShapeControls: !!host.querySelector('.box-shape-controls, [data-shape-controls="1"]'),
+        hasSummaryControls: !!host.querySelector('.box-summary-controls, [data-summary-controls="1"]')
+      });
+    }catch(debugErr){ console.warn('box dual toolbar layout debug log failed', debugErr); }
+  }
+
+  function openBoxPointAndTraceControls(options){
+    const opts = options || {};
+    const sourcePoint = opts.pointTarget || null;
+    const sourceShape = opts.shapeTarget || null;
+    const sourceTrace = resolveBoxTraceIndexFromNode(sourcePoint) || resolveBoxTraceIndexFromNode(sourceShape);
+    const pointTarget = findBoxPointNodeForTrace(sourceTrace, sourcePoint);
+    const shapeTarget = findBoxBodyNodeForTrace(sourceTrace, sourceShape);
+    if(!pointTarget && !shapeTarget){
+      return;
+    }
+
+    const pointState = pointTarget
+      ? showPointFormatControls(pointTarget, opts.pointData || pointTarget.__boxPointData || null, {
+          skipHideAll: false
+        })
+      : null;
+
+    let pointHost = pointState?.host
+      || findBoxDualToolbarHostByContents('.box-point-controls, [data-point-controls="1"]', { preferVisible: true })
+      || null;
+
+    const preservedPointBlocks = pointHost
+      ? detachBoxDualToolbarBlocks(pointHost, '.box-point-controls, [data-point-controls="1"]')
+      : [];
+
+    try{
+      console.debug('Debug: box point toolbar preserved', {
+        traceIndex: sourceTrace == null ? null : String(sourceTrace),
+        preservedCount: preservedPointBlocks.length,
+        pointHostVisible: !!(pointHost && pointHost.classList && pointHost.classList.contains('font-toolbar-host--visible'))
+      });
+    }catch(debugErr){ console.warn('box point toolbar preserve debug log failed', debugErr); }
+
+    const preferredHost = ensureBoxDualToolbarHost(pointHost);
+    const traceState = shapeTarget
+      ? showBoxShapeFormatControls(shapeTarget, {
+          skipHideAll: true,
+          host: preferredHost || undefined,
+          appendToHost: !!preferredHost,
+          keepOpenWithinHost: true,
+          keepHostVisible: true,
+          hostClass: 'font-toolbar-host--box-dual',
+          hostDisplay: 'grid',
+          secondaryMode: 'none'
+        })
+      : null;
+
+    let host = traceState?.host
+      || findBoxDualToolbarHostByContents('.box-shape-controls, [data-shape-controls="1"]', { preferVisible: true })
+      || preferredHost
+      || pointHost
+      || null;
+
+    if(host && preservedPointBlocks.length){
+      insertBoxDualToolbarBlocksAtStart(host, preservedPointBlocks);
+    }
+
+    if(host && !host.querySelector('.box-point-controls, [data-point-controls="1"]') && pointTarget){
+      const retryPointState = showPointFormatControls(pointTarget, opts.pointData || pointTarget.__boxPointData || null, {
+        skipHideAll: true,
+        host,
+        appendToHost: true,
+        keepOpenWithinHost: true,
+        keepHostVisible: true,
+        hostClass: 'font-toolbar-host--box-dual',
+        hostDisplay: 'grid',
+        panelTitle: 'Symbol'
+      });
+      if(retryPointState?.host){
+        host = retryPointState.host;
+      }
+    }
+
+    if(host){
+      applyBoxDualToolbarLayout(host, {
+        reason: opts.source || 'point-trace-controls'
+      });
+      try{
+        console.debug('Debug: box point+trace toolbar opened', {
+          source: opts.source || 'unknown',
+          traceIndex: sourceTrace == null ? null : String(sourceTrace),
+          pointTargetTag: pointTarget ? String(pointTarget.tagName || '').toLowerCase() : null,
+          shapeTargetTag: shapeTarget ? String(shapeTarget.tagName || '').toLowerCase() : null,
+          preservedPointCount: preservedPointBlocks.length,
+          hasPointControls: !!host.querySelector('.box-point-controls, [data-point-controls="1"]'),
+          hasShapeControls: !!host.querySelector('.box-shape-controls, [data-shape-controls="1"]')
+        });
+      }catch(debugErr){ console.warn('box point+trace toolbar debug log failed', debugErr); }
+    }
+  }
+
   function handleBoxShapeClick(evt){
     const el = evt?.currentTarget;
     if(!el){ return; }
     try{ evt.stopPropagation(); }catch(e){}
+    const currentGraphType = String(els?.boxGraphType?.value || '').toLowerCase();
+    if(currentGraphType === 'violin'){
+      openBoxPointAndTraceControls({ shapeTarget: el, source: 'shape' });
+      return;
+    }
     showBoxShapeFormatControls(el);
   }
 
@@ -1164,10 +1435,13 @@
     const anchor = doc.getElementById('boxFontHost');
     if(!anchor){ return; }
 
+    const hostOverride = opts.host && opts.host.nodeType === 1 ? opts.host : null;
+    const appendToHost = opts.appendToHost === true;
+
     // Find or create the real toolbar host that sits after the anchor
-    let toolbarHost = anchor.nextElementSibling && anchor.nextElementSibling.classList && anchor.nextElementSibling.classList.contains('font-toolbar-host')
+    let toolbarHost = hostOverride || (anchor.nextElementSibling && anchor.nextElementSibling.classList && anchor.nextElementSibling.classList.contains('font-toolbar-host')
       ? anchor.nextElementSibling
-      : null;
+      : null);
     if(!toolbarHost){
       toolbarHost = doc.createElement('div');
       toolbarHost.className = 'font-toolbar-host';
@@ -1185,7 +1459,9 @@
     });
 
     // Prepare single-line form so toolbar height doesn't increase
-    toolbarHost.innerHTML = '';
+    if(!appendToHost){
+      toolbarHost.innerHTML = '';
+    }
     const wrap = doc.createElement('div');
     wrap.className = 'workspace-toolbar__form workspace-toolbar__form--single box-point-controls scatter-format-controls';
     wrap.dataset.pointControls = '1';
@@ -1333,6 +1609,15 @@
         target: el,
         anchorId: 'boxFontHost',
         scopeId: 'box',
+        panelTitle: opts.panelTitle || 'Symbol',
+        host: hostOverride || undefined,
+        appendToHost: appendToHost === true,
+        clearHost: appendToHost === true ? false : undefined,
+        skipHideAll: opts.skipHideAll === true,
+        keepOpenWithinHost: opts.keepOpenWithinHost === true,
+        keepHostVisible: opts.keepHostVisible === true,
+        hostClass: opts.hostClass || undefined,
+        hostDisplay: opts.hostDisplay || undefined,
         formClass: 'workspace-toolbar__form workspace-toolbar__form--single scatter-format-controls box-point-controls',
         scope: {
           label: 'Scope',
@@ -2332,10 +2617,13 @@
     });
   }
 
-  function showBoxShapeFormatControls(target){
+  function showBoxShapeFormatControls(target, options){
+    const opts = options || {};
     const doc = global.document;
     if(!doc || !target){ return; }
-    try{ if(typeof Shared.hideAllFormatControls === 'function') Shared.hideAllFormatControls(); }catch(e){}
+    if(opts.skipHideAll !== true){
+      try{ if(typeof Shared.hideAllFormatControls === 'function') Shared.hideAllFormatControls(); }catch(e){}
+    }
     if(Shared.symbolToolbar && typeof Shared.symbolToolbar.show === 'function'){
       const traceAttrValue = target.getAttribute('data-trace');
       let selectedTraceIndex = traceAttrValue != null && traceAttrValue !== '' && traceAttrValue !== 'null'
@@ -2406,6 +2694,14 @@
         anchorId: 'boxFontHost',
         scopeId: 'box',
         panelTitle: 'Trace',
+        host: opts.host || undefined,
+        appendToHost: opts.appendToHost === true,
+        clearHost: opts.appendToHost === true ? false : undefined,
+        skipHideAll: opts.skipHideAll === true,
+        keepOpenWithinHost: opts.keepOpenWithinHost === true,
+        keepHostVisible: opts.keepHostVisible === true,
+        hostClass: opts.hostClass || undefined,
+        hostDisplay: opts.hostDisplay || undefined,
         formClass: 'workspace-toolbar__form workspace-toolbar__form--single scatter-format-controls box-shape-controls',
         scope: {
           label: 'Scope',
@@ -2567,7 +2863,7 @@
           }
         }
       });
-      if(symbolToolbarState?.host){
+      if(symbolToolbarState?.host && (opts.secondaryMode || 'summary') === 'summary'){
         try{
           showSummaryFormatControls(target, {
             skipHideAll: true,
@@ -2580,7 +2876,7 @@
             traceIndex: Number.isFinite(selectedTraceIndex) ? String(selectedTraceIndex) : null
           });
         }catch(summaryErr){
-          console.warn('box shape overlay controls failed', summaryErr);
+          console.warn('box shape secondary controls failed', summaryErr);
         }
       }
       return;
@@ -4795,51 +5091,7 @@
     };
   }
 
-  function computeStripRadiusCapForLargeSamples(sampleSize, baseRadius){
-    const count = Number(sampleSize) || 0;
-    const radius = Number(baseRadius);
-    if(!Number.isFinite(radius) || radius <= 0){
-      return null;
-    }
-    if(!Number.isFinite(count) || count <= 300){
-      return null;
-    }
-    const startLog = Math.log10(300);
-    const endLog = Math.log10(10000);
-    const countLog = Math.log10(Math.max(301, count));
-    const normRaw = (countLog - startLog) / (endLog - startLog);
-    const norm = Math.max(0, Math.min(1, normRaw));
-    const capScaleMax = 0.35;
-    const capScaleMin = 0.14;
-    const capScale = capScaleMax - (capScaleMax - capScaleMin) * norm;
-    return Math.max(0.2, radius * capScale);
-  }
 
-  function estimateSwarmOverlapCount(coordsInput, distance){
-    const coords = (Array.isArray(coordsInput) || ArrayBuffer.isView(coordsInput)) ? coordsInput : null;
-    if(!coords || !coords.length || !Number.isFinite(distance) || distance <= 0){
-      return 0;
-    }
-    const sorted = new Array(coords.length);
-    for(let i = 0; i < coords.length; i++){
-      const value = Number(coords[i]);
-      sorted[i] = Number.isFinite(value) ? value : 0;
-    }
-    sorted.sort((a, b) => a - b);
-    let maxCount = 0;
-    let start = 0;
-    for(let i = 0; i < sorted.length; i++){
-      const coord = sorted[i];
-      while(start < i && coord - sorted[start] > distance){
-        start += 1;
-      }
-      const count = i - start + 1;
-      if(count > maxCount){
-        maxCount = count;
-      }
-    }
-    return maxCount;
-  }
 
   function computeSwarmOffsets(points, options){
     const isArrayLike = value => Array.isArray(value) || ArrayBuffer.isView(value);
@@ -4891,7 +5143,6 @@
     let axisBoundary = Math.max(0, axisSpacing / 2 - basePointRadius);
     const violinScale = 0.45;
     const stripScale = 0.18;
-    const baseScale = stripScale / violinScale;
     let effectiveHalfSpan = axisBoundary > 0
       ? axisSpacing * stripScale * spreadFactor
       : basePointRadius * 2.2 * spreadFactor;
@@ -6320,15 +6571,6 @@
     }
     console.warn('box component makeEditable fallback missing');
     return undefined;
-  };
-  const serializeSvg = (svgEl, options) => {
-    const fn = Shared.serializeCleanSVG || global.serializeCleanSVG;
-    if (typeof fn === 'function') {
-      return fn(svgEl, options);
-    }
-    if (!svgEl) return '';
-    const serializer = new (global.XMLSerializer || XMLSerializer)();
-    return serializer.serializeToString(svgEl);
   };
   const ensureGraphViewport = Shared.graphViewport?.createEnsurer
     ? Shared.graphViewport.createEnsurer('box')
@@ -8038,7 +8280,7 @@
     return { ...metrics, statsA, statsB, diffStats, counts };
   }
   // Local state and element cache
-	  const state = { hot: null, scheduleDraw: function(){}, fileHandle: null, fileName: 'box.graph', titleText: 'Boxplot', yLabelText: 'Value', lastDefaultFill: '#000000', selectedCols: new Set(), statsTest: 'parametric', statsMode: 'all', statsRef: 0, statsPaired: false, statsOneSampleValue: 0, statsPairsText: '', statsCustomPairs: [], statsCorrection: DEFAULT_CORRECTION, statsAlpha: ASSUMPTION_ALPHA, statsAdvancedOpen: false, statsCiLevel: 0.95, statsAlternative: 'two-sided', statsNormalityMethod: 'shapiro-wilk', statsVarianceMethod: 'brown-forsythe', statsDistributionDiagnostic: 'normality-only', statsTrendTest: false, statsSeed: 1337, statsResamplingMode: 'auto', statsMonteCarloIterations: 10000, statsOutlierMode: 'none', statsOutlierAlpha: 0.05, statsOutlierQ: 0.01, statsEffectParametric: EFFECT_SIZE_PARAM_OPTIONS[0].value, statsEffectNonParametric: EFFECT_SIZE_NONPARAM_OPTIONS[0].value, statsPostHoc: POST_HOC_ORDER[0], statsParametricVariant: 'classic', statsNonParametricVariant: 'mannWhitney', statsReportPScientific: false, statsResultsTab: 'overall', colOrder: [], fillColors: [], borderColors: [], drawToken: 0, flipAxes: false, tableFormat: 'single', grouped: { replicatesPerGroup: 3 }, groupedStats: { analysis: 'twoWayAnova', comparisonScope: 'groupsWithinCondition', multiplicityFamily: 'within-scope' }, layout: null, minSvgWidth: 0, individualSummary: INDIVIDUAL_SUMMARY_DEFAULT, barSummary: BAR_SUMMARY_DEFAULT, graphTypeBorderWidths: {}, lastAxisLabels: [], showSignificanceBars: false, pendingAutoShowSignificance: false, significanceLabelMode: 'stars', significanceStyle: { thickness: DEFAULT_SIGNIFICANCE_THICKNESS, color: DEFAULT_SIGNIFICANCE_COLOR, showWhiskers: DEFAULT_SIGNIFICANCE_WHISKERS, whiskerMode: DEFAULT_SIGNIFICANCE_WHISKER_MODE, pScientific: DEFAULT_SIGNIFICANCE_P_SCIENTIFIC, pDecimals: DEFAULT_SIGNIFICANCE_P_DECIMALS }, statsAdvisor: { open: false, answers: {} }, axisSettings: createDefaultAxisSettings(), gridStyle: null, groupLayout: 'interleaved', violin: { autoBandwidth: true, bandwidth: null, sampleCount: DEFAULT_VIOLIN_SAMPLE_COUNT, lastUsedBandwidth: null, lastSampleCount: DEFAULT_VIOLIN_SAMPLE_COUNT }, whiskerRule: DEFAULT_WHISKER_RULE, whiskerCustomMultiplier: DEFAULT_WHISKER_MULTIPLIER, logPlusOne: false, labelPositions: { title: null, xLabel: null, yLabel: null, legend: null }, statsContext: null, statsContextVersion: 0, statsComputationPending: false, statsLastRunVersion: 0, statsContextSignature: null, statsLastSignificanceEnabled: false, suppressNextStatsSvgReapply: false, significanceMaxLevel: null, significanceViewportExtensionPx: 0, significanceBasePlotHeightPx: null, traceShapeStyles: {}, traceShapeGlobalStyle: null, pointGlobalStyle: { size: 5 }, summaryStyles: {}, summaryGlobalStyle: null, applyingPayload: false };
+	  const state = { hot: null, scheduleDraw: function(){}, fileHandle: null, fileName: 'box.graph', titleText: 'Boxplot', yLabelText: 'Value', lastDefaultFill: '#0072B2', selectedCols: new Set(), statsTest: 'parametric', statsMode: 'all', statsRef: 0, statsPaired: false, statsOneSampleValue: 0, statsPairsText: '', statsCustomPairs: [], statsCorrection: DEFAULT_CORRECTION, statsAlpha: ASSUMPTION_ALPHA, statsAdvancedOpen: false, statsCiLevel: 0.95, statsAlternative: 'two-sided', statsNormalityMethod: 'shapiro-wilk', statsVarianceMethod: 'brown-forsythe', statsDistributionDiagnostic: 'normality-only', statsTrendTest: false, statsSeed: 1337, statsResamplingMode: 'auto', statsMonteCarloIterations: 10000, statsOutlierMode: 'none', statsOutlierAlpha: 0.05, statsOutlierQ: 0.01, statsEffectParametric: EFFECT_SIZE_PARAM_OPTIONS[0].value, statsEffectNonParametric: EFFECT_SIZE_NONPARAM_OPTIONS[0].value, statsPostHoc: POST_HOC_ORDER[0], statsParametricVariant: 'classic', statsNonParametricVariant: 'mannWhitney', statsReportPScientific: false, statsResultsTab: 'overall', colOrder: [], fillColors: [], borderColors: [], drawToken: 0, flipAxes: false, tableFormat: 'single', grouped: { replicatesPerGroup: 3 }, groupedStats: { analysis: 'twoWayAnova', comparisonScope: 'groupsWithinCondition', multiplicityFamily: 'within-scope' }, layout: null, minSvgWidth: 0, individualSummary: INDIVIDUAL_SUMMARY_DEFAULT, barSummary: BAR_SUMMARY_DEFAULT, graphTypeBorderWidths: {}, lastAxisLabels: [], showSignificanceBars: false, pendingAutoShowSignificance: false, significanceLabelMode: 'stars', significanceStyle: { thickness: DEFAULT_SIGNIFICANCE_THICKNESS, color: DEFAULT_SIGNIFICANCE_COLOR, showWhiskers: DEFAULT_SIGNIFICANCE_WHISKERS, whiskerMode: DEFAULT_SIGNIFICANCE_WHISKER_MODE, pScientific: DEFAULT_SIGNIFICANCE_P_SCIENTIFIC, pDecimals: DEFAULT_SIGNIFICANCE_P_DECIMALS }, statsAdvisor: { open: false, answers: {} }, axisSettings: createDefaultAxisSettings(), gridStyle: null, groupLayout: 'interleaved', violin: { autoBandwidth: true, bandwidth: null, sampleCount: DEFAULT_VIOLIN_SAMPLE_COUNT, lastUsedBandwidth: null, lastSampleCount: DEFAULT_VIOLIN_SAMPLE_COUNT }, whiskerRule: DEFAULT_WHISKER_RULE, whiskerCustomMultiplier: DEFAULT_WHISKER_MULTIPLIER, logPlusOne: false, labelPositions: { title: null, xLabel: null, yLabel: null, legend: null }, statsContext: null, statsContextVersion: 0, statsComputationPending: false, statsLastRunVersion: 0, statsContextSignature: null, statsLastSignificanceEnabled: false, suppressNextStatsSvgReapply: false, significanceMaxLevel: null, significanceViewportExtensionPx: 0, significanceBasePlotHeightPx: null, traceShapeStyles: {}, traceShapeGlobalStyle: null, pointGlobalStyle: { size: 5 }, summaryStyles: {}, summaryGlobalStyle: null, applyingPayload: false };
   state.dataDirty = true;
   state.cachedDrawInput = null;
   let boxDataViewsManager = null;
@@ -8639,14 +8881,6 @@
     }
   }
 
-  function getXAxisDatasetSpacing(){
-    return getAxisDatasetSpacing('x');
-  }
-
-  function updateXAxisDatasetSpacing(value){
-    updateAxisDatasetSpacing('x', value);
-  }
-
   function syncDatasetSpacingAcrossFlip(previousFlip, nextFlip){
     if(previousFlip === nextFlip){
       return;
@@ -8701,7 +8935,6 @@
   function updateBrokenAxisEnabled(axis, enabled){
     if(axis !== 'y'){ return; }
     const settings = ensureAxisSettings();
-    const previousValue = !!settings.y.brokenAxis.enabled;
     settings.y.brokenAxis.enabled = !!enabled;
     console.debug('Debug: box broken axis enabled updated',{ axis, enabled: settings.y.brokenAxis.enabled });
     if(typeof state.scheduleDraw === 'function'){
@@ -10740,8 +10973,6 @@
   const BOX_GROUPED_GROUP_HEADER_ROW_INDEX = 0;
   const BOX_GROUPED_CONDITION_HEADER_ROW_INDEX = 1;
   const BOX_GROUPED_HEADER_ROW_COUNT = 2;
-  const BOX_GROUPED_GROUP_ROW_LABEL = 'Group';
-  const BOX_GROUPED_CONDITION_ROW_LABEL = 'Condition';
 
   function getBoxGroupedReplicateCount(options = {}){
     const candidate = options.replicates ?? state.grouped?.replicatesPerGroup;
@@ -12876,21 +13107,6 @@
   function isEqualVarianceParametricVariant(value){
     return value === 'classic' || value === 'lognormalClassic';
   }
-  function getParametricPairTestLabel(variant){
-    if(variant === 'ratioT'){
-      return 'Ratio t test';
-    }
-    if(variant === 'lognormalWelch'){
-      return "Lognormal Welch's t test";
-    }
-    if(variant === 'lognormalClassic'){
-      return 'Lognormal t test';
-    }
-    if(variant === 'welch'){
-      return 'Welch t-test';
-    }
-    return 'Unpaired t test';
-  }
   function getParametricOverallTestLabel(variant, paired=false){
     if(paired){
       return 'Repeated-measures ANOVA';
@@ -13176,14 +13392,6 @@
     }
     return { key:'mannWhitney', label:'Mann-Whitney test', run:mannWhitney };
   }
-  function resolveOverallStatsTestLabel(options){
-    const family=options?.family ?? state?.statsTest ?? 'parametric';
-    const paired=!!(options?.paired ?? state?.statsPaired);
-    if(family==='parametric'){
-      return getParametricOverallTestLabel(resolveStatsParametricVariant(options),paired);
-    }
-    return paired ? 'Friedman test' : 'Kruskal-Wallis test';
-  }
   function formatIntervalBound(value,digits){
     if(value===Infinity){
       return '∞';
@@ -13326,19 +13534,6 @@
     }
     const ciHalf=critical*se;
     return { ciLow:diff-ciHalf, ciHigh:diff+ciHalf, ciLevel, alternative };
-  }
-  function resolveTieGroupSizes(values){
-    const sorted=(Array.isArray(values)?values:[]).map(Number).filter(Number.isFinite).sort((a,b)=>a-b);
-    const sizes=[];
-    for(let i=0;i<sorted.length;){
-      let j=i+1;
-      while(j<sorted.length && sorted[j]===sorted[i]){
-        j++;
-      }
-      sizes.push(j-i);
-      i=j;
-    }
-    return sizes;
   }
   function hasDuplicateFiniteValues(values){
     const seen=new Set();
@@ -14070,19 +14265,6 @@
     }
     return report;
   }
-  function bootstrapPercentileInterval(samples,level){
-    if(!Array.isArray(samples) || !samples.length){
-      return { ciLow:NaN, ciHigh:NaN };
-    }
-    const sorted=samples.filter(Number.isFinite).sort((a,b)=>a-b);
-    if(!sorted.length){
-      return { ciLow:NaN, ciHigh:NaN };
-    }
-    const alpha=1-sanitizeStatsCiLevel(level,0.95);
-    const lowIndex=Math.max(0,Math.min(sorted.length-1,Math.floor((alpha/2)*sorted.length)));
-    const highIndex=Math.max(0,Math.min(sorted.length-1,Math.ceil((1-alpha/2)*sorted.length)-1));
-    return { ciLow:sorted[lowIndex], ciHigh:sorted[highIndex] };
-  }
   function resolveTCritical(df,alpha=0.05){
     const jStatLib=global.jStat;
     const inv=jStatLib && jStatLib.studentt && typeof jStatLib.studentt.inv==='function'
@@ -14420,7 +14602,6 @@
     }
     return { W, Wpos, Wneg, z, p, n, effectiveN, median:medianDiff, method:'normal-approximation', exact:false, continuityCorrected:true, tieCorrected:rankInfo.tieTerm>0, tieTerm:rankInfo.tieTerm };
   }
-  function rankArray(arr){ const sorted=arr.map((v,i)=>({v,i})).sort((a,b)=>a.v-b.v); const ranks=new Array(arr.length); let i=0; while(i<sorted.length){ let j=i; while(j<sorted.length && sorted[j].v===sorted[i].v) j++; const avg=(i+j-1)/2+1; for(let k=i;k<j;k++) ranks[sorted[k].i]=avg; i=j; } return ranks; }
   function mannWhitney(a,b,options){
     const jStatLib=global.jStat;
     const cdf=jStatLib && jStatLib.normal && typeof jStatLib.normal.cdf==='function'
@@ -15138,52 +15319,6 @@
     return Number.isFinite(result)?result:0;
   }
 
-  function sampleArrayEvenly(values,limit){
-    if(!Array.isArray(values) || !values.length){
-      return [];
-    }
-    const maxSamples=Math.max(0,Math.floor(limit));
-    if(!maxSamples){
-      return [];
-    }
-    if(values.length<=maxSamples){
-      return values.slice().filter(Number.isFinite);
-    }
-    if(maxSamples===1){
-      const firstFinite=values.find(Number.isFinite);
-      return Number.isFinite(firstFinite)?[Number(firstFinite)]:[];
-    }
-    const sample=[];
-    const step=(values.length-1)/(maxSamples-1);
-    for(let idx=0;idx<maxSamples;idx++){
-      const target=Math.min(values.length-1,Math.round(idx*step));
-      let candidate=Number(values[target]);
-      if(!Number.isFinite(candidate)){
-        let offset=1;
-        while(!Number.isFinite(candidate) && (target-offset>=0 || target+offset<values.length)){
-          if(target-offset>=0){
-            const left=Number(values[target-offset]);
-            if(Number.isFinite(left)){
-              candidate=left;
-              break;
-            }
-          }
-          if(target+offset<values.length){
-            const right=Number(values[target+offset]);
-            if(Number.isFinite(right)){
-              candidate=right;
-              break;
-            }
-          }
-          offset++;
-        }
-      }
-      if(Number.isFinite(candidate)){
-        sample.push(candidate);
-      }
-    }
-    return sample;
-  }
 
   function computeQQPoints(values,options){
     const maxSample=Number.isFinite(options?.maxSampleSize)
@@ -16183,45 +16318,6 @@
   }
 
 
-  function createResidualSparkline(values){
-    const width=104;
-    const height=40;
-    const padding=6;
-    const svg=document.createElementNS(NS,'svg');
-    svg.classList.add('assumption-sparkline','assumption-sparkline--variance');
-    svg.setAttribute('viewBox',`0 0 ${width} ${height}`);
-    svg.setAttribute('width',String(width));
-    svg.setAttribute('height',String(height));
-    svg.setAttribute('preserveAspectRatio','none');
-
-    // Apply the same scaleY(-1) transform as QQ sparklines for visual consistency
-    try{
-      svg.style.setProperty('transform','scaleY(-1)','important');
-      svg.style.setProperty('transform-origin','center','important');
-      svg.style.setProperty('transform-box','fill-box','important');
-    }catch(err){
-      console.debug('Debug: box variance sparkline transform override failed',{ message: err?.message || String(err) });
-    }
-
-    if(!values || !values.length){
-      return svg;
-    }
-    const data=values.map(v=>Number(v.value)).filter(Number.isFinite);
-    if(!data.length){
-      return svg;
-    }
-    const min=Math.min(...data);
-    const max=Math.max(...data);
-    const yScale=v=>height-padding-((v-min)/(max-min || 1))*(height-padding*2);
-    const xScale=idx=>padding+(idx/(data.length-1 || 1))*(width-padding*2);
-    const polyline=document.createElementNS(NS,'polyline');
-    polyline.setAttribute('fill','none');
-    polyline.setAttribute('stroke','#8e44ad');
-    polyline.setAttribute('stroke-width','1.5');
-    polyline.setAttribute('points',data.map((v,idx)=>`${xScale(idx)},${yScale(v)}`).join(' '));
-    svg.appendChild(polyline);
-    return svg;
-  }
 
   function renderAssumptionSection(container,diagnostics){
     if(!container){
@@ -16489,9 +16585,6 @@
   }
   function mountStatsPValueToggle(target){
     return target;
-  }
-  function isStatsPValueLabel(label){
-    return typeof label === 'string' && /^p(?:\s|$|-|\()/i.test(label.trim());
   }
   function enhanceRenderedStatsTablePValueToggles(rendered, tableModel){
     return { rendered, tableModel };
@@ -22938,6 +23031,37 @@ Technical analysis record (advanced)
       }
       return false;
     };
+    const resolveConfiguredPointRadiusForAnnotation = (traceIndex, fallbackRadius) => {
+      let radius = Number.isFinite(Number(fallbackRadius)) && Number(fallbackRadius) > 0
+        ? Number(fallbackRadius)
+        : 0;
+      const pointStyle = getPointStyle(traceIndex);
+      if(Number.isFinite(Number(pointStyle?.size)) && Number(pointStyle.size) > 0){
+        radius = Math.max(radius, Number(pointStyle.size));
+      }
+      return radius;
+    };
+    const resolveAnnotationDisplayedMaxValue = ({ baseValue, summary, outliers, pointMode, violinMaxValue } = {}) => {
+      let maxValue = Number.isFinite(Number(baseValue)) ? Number(baseValue) : -Infinity;
+      if(Number.isFinite(Number(violinMaxValue))){
+        maxValue = Math.max(maxValue, Number(violinMaxValue));
+      }
+      if((pointMode === 'overlay' || pointMode === 'side') && Number.isFinite(Number(summary?.max))){
+        maxValue = Math.max(maxValue, Number(summary.max));
+      }
+      if(pointMode === 'outliers' && Array.isArray(outliers) && outliers.length){
+        for(let idx = 0; idx < outliers.length; idx++){
+          const outlierValue = Number(outliers[idx]);
+          if(Number.isFinite(outlierValue) && outlierValue > maxValue){
+            maxValue = outlierValue;
+          }
+        }
+      }
+      if(!Number.isFinite(maxValue) && Number.isFinite(Number(summary?.max))){
+        maxValue = Number(summary.max);
+      }
+      return Number.isFinite(maxValue) ? maxValue : null;
+    };
     const annotationStrokeWidthBase = Number.isFinite(significanceStyle.thickness) && significanceStyle.thickness > 0
       ? significanceStyle.thickness
       : DEFAULT_SIGNIFICANCE_THICKNESS;
@@ -23056,21 +23180,33 @@ Technical analysis record (advanced)
       const styleOverride = getTraceShapeStyle(index);
       if(colorMode === 'individual'){
         let fillColor = state.fillColors[colorIndex];
-        if(!fillColor){
+        if(!fillColor || (activeColorSchemeId === 'dark' && isColorTokenBlack(fillColor))){
           if(isGroupedMode && trace?.groupName && groupColorAssignments.has(trace.groupName)){
             fillColor = groupColorAssignments.get(trace.groupName).fill;
           }else{
-            const palette = getBoxDefaultPalette(state.tableFormat);
-            fillColor = palette[colorIndex % palette.length];
+            const themeDefaults = resolveThemeAwareDefaultTraceColors({
+              schemeId: activeColorSchemeId,
+              tableFormat: state.tableFormat,
+              colorIndex,
+              fillColor
+            });
+            fillColor = themeDefaults.fillColor;
           }
           state.fillColors[colorIndex] = fillColor;
         }
         let borderColor = state.borderColors[colorIndex];
-        if(!borderColor){
+        if(!borderColor || (activeColorSchemeId === 'dark' && isColorTokenBlack(borderColor))){
           if(isGroupedMode && trace?.groupName && groupColorAssignments.has(trace.groupName)){
             borderColor = groupColorAssignments.get(trace.groupName).border;
           }else{
-            borderColor = shadeColor(fillColor, -30);
+            const themeDefaults = resolveThemeAwareDefaultTraceColors({
+              schemeId: activeColorSchemeId,
+              tableFormat: state.tableFormat,
+              colorIndex,
+              fillColor,
+              borderColor
+            });
+            borderColor = themeDefaults.borderColor;
           }
           state.borderColors[colorIndex] = borderColor;
         }
@@ -23083,16 +23219,23 @@ Technical analysis record (advanced)
         const borderResolved = styleOverride && styleOverride.border ? styleOverride.border : borderColor;
         return { fillColor: fillResolved, borderColor: borderResolved, colorIndex, strokeWidth, opacity };
       }
+      const themeUnifiedDefaults = resolveThemeAwareDefaultTraceColors({
+        schemeId: activeColorSchemeId,
+        tableFormat: state.tableFormat,
+        colorIndex,
+        fillColor: defaultFill,
+        borderColor: defaultBorder
+      });
       const useDarkSymbolDefaults = isIndividualValues && activeColorSchemeId === 'dark';
       const useUnifiedSymbolDefaults = isIndividualValues
         && isBoxGrayscaleScheme(activeColorSchemeId)
         && isColorTokenBlack(defaultFill);
       const fillColor = useDarkSymbolDefaults
         ? '#ffffff'
-        : (useUnifiedSymbolDefaults ? DEFAULT_UNIFIED_SYMBOL_FILL : defaultFill);
+        : (useUnifiedSymbolDefaults ? DEFAULT_UNIFIED_SYMBOL_FILL : themeUnifiedDefaults.fillColor);
       const borderColor = useDarkSymbolDefaults
         ? '#ffffff'
-        : (useUnifiedSymbolDefaults ? DEFAULT_UNIFIED_SYMBOL_BORDER : defaultBorder);
+        : (useUnifiedSymbolDefaults ? DEFAULT_UNIFIED_SYMBOL_BORDER : themeUnifiedDefaults.borderColor);
       if(isGroupedMode && trace?.groupName){
         if(!groupColorAssignments.has(trace.groupName)){
           groupColorAssignments.set(trace.groupName, { fill: fillColor, border: borderColor, colorIndex });
@@ -24617,7 +24760,6 @@ Technical analysis record (advanced)
             return brokenScale.segments.some(seg => value >= seg.start && value <= seg.end);
           })
         : [];
-      const boxWidthForTrace = () => Math.max(6, Math.min(60, perGroupBand * 0.6));
       const localBandWidthForTrace = () => {
         if(separatedSpacing){
           return separatedSpacing.bandWidth;
@@ -25628,6 +25770,7 @@ Technical analysis record (advanced)
       };
       const stackedErrorQueue = [];
       const annotationMaxByTrace = new Array(traces.length).fill(null);
+      let annotationObstaclePaddingPx = annotationDataObstaclePadding;
       const pendingIndividualSummaryBars = [];
       const pendingIndividualSummaryIntervalCaps = [];
       let globalIndividualSummaryHalfSpan = 0;
@@ -25702,7 +25845,6 @@ Technical analysis record (advanced)
         if(debugEnabled){
           console.debug('Debug: box body stroke resolved', { index: i, graphType: graphTypeRaw, orientation: 'vertical', requested: strokeOverrideRaw, borderWidthPx, strokeWidthEffective, bodyStrokeColor });
         }
-        const yMean = y2px(mean);
         const overlayStroke = buildBoxOverlayStrokeHelper({
           traceIndex: i,
           colorIndex: colorInfo.colorIndex,
@@ -25728,7 +25870,18 @@ Technical analysis record (advanced)
         let violinPointMaxHalfHeight = null;
         let violinPointMaxHalfWidth = null;
         if(graphTypeRaw === 'box' || graphTypeRaw === 'notched'){
-          annotationMaxByTrace[i] = wMax;
+          annotationMaxByTrace[i] = resolveAnnotationDisplayedMaxValue({
+            baseValue: wMax,
+            summary,
+            outliers,
+            pointMode
+          });
+          if(pointMode === 'overlay' || pointMode === 'side' || (pointMode === 'outliers' && outliers.length)){
+            const defaultDisplayedRadius = pointMode === 'overlay'
+              ? (Number(displayedPointSharedRadiusProfile?.radius) > 0 ? Number(displayedPointSharedRadiusProfile.radius) : overlayPointRadius)
+              : (Number(displayedPointSharedRadiusProfile?.radius) > 0 ? Number(displayedPointSharedRadiusProfile.radius) : pointRadius);
+            annotationObstaclePaddingPx = Math.max(annotationObstaclePaddingPx, resolveConfiguredPointRadiusForAnnotation(i, defaultDisplayedRadius));
+          }
           if(graphTypeRaw === 'box'){
             const boxAttrs = { x: x0, y: yQ3, width: boxW, height: Math.max(1, yQ1 - yQ3), fill: fillColor, stroke: bodyStrokeColor, 'stroke-width': strokeWidthEffective, 'data-trace': i, 'data-color-index': colorInfo.colorIndex, 'data-box-shape': 'body' };
             if(opacityOverride != null){
@@ -25912,7 +26065,17 @@ Technical analysis record (advanced)
                 maxVisualValue = Math.max(maxVisualValue, summarySpec?.highValue ?? barEndValue);
               }
             }
-            annotationMaxByTrace[i] = maxVisualValue;
+            annotationMaxByTrace[i] = resolveAnnotationDisplayedMaxValue({
+              baseValue: maxVisualValue,
+              summary,
+              pointMode
+            });
+            if(pointMode === 'overlay' || pointMode === 'side'){
+              const defaultDisplayedRadius = pointMode === 'overlay'
+                ? (Number(displayedPointSharedRadiusProfile?.radius) > 0 ? Number(displayedPointSharedRadiusProfile.radius) : overlayPointRadius)
+                : (Number(displayedPointSharedRadiusProfile?.radius) > 0 ? Number(displayedPointSharedRadiusProfile.radius) : pointRadius);
+              annotationObstaclePaddingPx = Math.max(annotationObstaclePaddingPx, resolveConfiguredPointRadiusForAnnotation(i, defaultDisplayedRadius));
+            }
           }
           if(hasSpread){
             const cap = Math.max(6, boxW * 0.4);
@@ -25988,7 +26151,18 @@ Technical analysis record (advanced)
           const violinMaxValue = densityInfo.positions.length
             ? densityInfo.positions[densityInfo.positions.length - 1]
             : summary.max;
-          annotationMaxByTrace[i] = Math.max(wMax, violinMaxValue);
+          annotationMaxByTrace[i] = resolveAnnotationDisplayedMaxValue({
+            baseValue: Math.max(wMax, violinMaxValue),
+            summary,
+            pointMode,
+            violinMaxValue
+          });
+          if(pointMode === 'overlay' || pointMode === 'side' || (pointMode === 'outliers' && outliers.length)){
+            const defaultDisplayedRadius = pointMode === 'overlay'
+              ? overlayPointRadius
+              : (Number(displayedPointSharedRadiusProfile?.radius) > 0 ? Number(displayedPointSharedRadiusProfile.radius) : pointRadius);
+            annotationObstaclePaddingPx = Math.max(annotationObstaclePaddingPx, resolveConfiguredPointRadiusForAnnotation(i, defaultDisplayedRadius));
+          }
           const peak = densityInfo.densities.length ? densityInfo.densities.reduce((max, d) => (d > max ? d : max), 0) : 1;
           const halfWidth = Math.max(3, Math.min(40, localBand * 0.225));
           violinPointBounds = createViolinBoundLookup(densityInfo, halfWidth, peak) || (() => halfWidth);
@@ -26030,7 +26204,8 @@ Technical analysis record (advanced)
             console.debug('Debug: box violin vertical render',{ index: i, points: sampleCount, peak, halfWidth, insetBoxWidth });
           }
         }else if(graphTypeRaw === 'strip'){
-          annotationMaxByTrace[i] = summary.max;
+          annotationMaxByTrace[i] = resolveAnnotationDisplayedMaxValue({ baseValue: summary.max, summary, pointMode: 'overlay' });
+          annotationObstaclePaddingPx = Math.max(annotationObstaclePaddingPx, resolveConfiguredPointRadiusForAnnotation(i, Number(stripAutoSizeRadiusConstrained) > 0 ? Number(stripAutoSizeRadiusConstrained) : pointRadius));
           const useGlobalAutoSize = stripAutoSizeRadiusConstrained != null;
           const overrideRadius = useGlobalAutoSize && !hasExplicitPointSize(i)
             ? stripAutoSizeRadiusConstrained
@@ -26408,6 +26583,7 @@ Technical analysis record (advanced)
         categoryCenter: traceCenter,
         valueToCoord: y2px,
         annotationMaxByTrace,
+        annotationObstaclePaddingPx,
         titleX: marginLocal.left + plotWUsed / 2,
         titleY: titleBand ? Math.max((fs || 12) * 1.25, titleBand * 0.55) : (marginLocal.top / 2),
         annotationMinY,
@@ -26898,12 +27074,67 @@ Technical analysis record (advanced)
         perGroupBand = bandH / Math.max(groupCountLocal, 1);
       }
       const groupOffset = usesGroupedSpacing ? (bandH - perGroupBand * groupCountLocal) / 2 : 0;
-      const boxHeightForTrace = () => Math.max(6, Math.min(60, perGroupBand * 0.6));
       const localBandHeightForTrace = () => {
         if(separatedSpacing){
           return separatedSpacing.bandWidth;
         }
         return usesGroupedSpacing ? perGroupBand : bandH;
+      };
+      const categoryCenter = (trace, traceIndex) => {
+        if(usesGroupedSpacing){
+          const categoryIdx = Number.isFinite(trace?.categoryIndex) ? trace.categoryIndex : traceIndex;
+          const groupIdx = Number.isFinite(trace?.groupIndex) ? trace.groupIndex : 0;
+          const top = plotTopY + categoryIdx * (bandH + datasetGapPxH) + groupOffset;
+          return top + (groupIdx + 0.5) * perGroupBand;
+        }
+        if(separatedSpacing){
+          const categoryIdx = Number.isFinite(trace?.categoryIndex) ? trace.categoryIndex : traceIndex;
+          if(categoryIdx >= 0 && categoryIdx < separatedSpacing.centers.length){
+            return separatedSpacing.centers[categoryIdx];
+          }
+        }
+        const categoryIdx = Number.isFinite(trace?.categoryIndex) ? trace.categoryIndex : traceIndex;
+        return plotTopY + categoryIdx * (bandH + datasetGapPxH) + bandH / 2;
+      };
+      const computeMinTraceCenterPitch = () => {
+        if(!Array.isArray(traces) || traces.length < 2){
+          return null;
+        }
+        const centers = [];
+        for(let i = 0; i < traces.length; i++){
+          const trace = traces[i];
+          let center = null;
+          if(typeof categoryCenter === 'function'){
+            center = Number(categoryCenter(trace, i));
+          }else if(usesGroupedSpacing){
+            const categoryIdx = Number.isFinite(trace?.categoryIndex) ? trace.categoryIndex : i;
+            const groupIdx = Number.isFinite(trace?.groupIndex) ? trace.groupIndex : 0;
+            center = plotTopY + categoryIdx * (bandH + datasetGapPxH) + groupOffset + (groupIdx + 0.5) * perGroupBand;
+          }else if(separatedSpacing && Array.isArray(separatedSpacing.centers)){
+            const categoryIdx = Number.isFinite(trace?.categoryIndex) ? trace.categoryIndex : i;
+            if(categoryIdx >= 0 && categoryIdx < separatedSpacing.centers.length){
+              center = Number(separatedSpacing.centers[categoryIdx]);
+            }
+          }else{
+            const categoryIdx = Number.isFinite(trace?.categoryIndex) ? trace.categoryIndex : i;
+            center = plotTopY + categoryIdx * (bandH + datasetGapPxH) + bandH / 2;
+          }
+          if(Number.isFinite(center)){
+            centers.push(center);
+          }
+        }
+        if(centers.length < 2){
+          return null;
+        }
+        centers.sort((a, b) => a - b);
+        let minPitch = Infinity;
+        for(let i = 1; i < centers.length; i++){
+          const delta = centers[i] - centers[i - 1];
+          if(Number.isFinite(delta) && delta > 0 && delta < minPitch){
+            minPitch = delta;
+          }
+        }
+        return Number.isFinite(minPitch) ? minPitch : null;
       };
       const stripMinCenterPitch = graphTypeRaw === 'strip' ? computeMinTraceCenterPitch() : null;
       const computeStripAutoSizeRadius = async () => {
@@ -26935,13 +27166,13 @@ Technical analysis record (advanced)
             }
             continue;
           }
-          const values = Array.isArray(traces[i]?.x) ? traces[i].x : [];
+          const values = Array.isArray(traces[i]?.y) ? traces[i].y : [];
           if(!values.length){
             continue;
           }
           const pointCoords = new Float64Array(values.length);
           for(let idx = 0; idx < values.length; idx++){
-            pointCoords[idx] = x2px(values[idx]);
+            pointCoords[idx] = valueToX(values[idx]);
           }
           const profile = await computeStripTraceFeasibleRadius({
             values,
@@ -27366,6 +27597,7 @@ Technical analysis record (advanced)
       }
       const stackedErrorQueue = [];
       const annotationMaxByTrace = new Array(traces.length).fill(null);
+      let annotationObstaclePaddingPx = annotationDataObstaclePadding;
       const pendingIndividualSummaryBars = [];
       const pendingIndividualSummaryIntervalCaps = [];
       let globalIndividualSummaryHalfSpan = 0;
@@ -27440,7 +27672,6 @@ Technical analysis record (advanced)
         if(debugEnabled){
           console.debug('Debug: box body stroke resolved', { index: i, graphType: graphTypeRaw, orientation: 'horizontal', requested: strokeOverrideRawH, borderWidthPx, strokeWidthEffective: strokeWidthEffectiveH, bodyStrokeColor: bodyStrokeColorH });
         }
-        const xMean = valueToX(mean);
         const overlayStroke = buildBoxOverlayStrokeHelper({
           traceIndex: i,
           colorIndex: colorInfoH.colorIndex,
@@ -27464,8 +27695,20 @@ Technical analysis record (advanced)
           });
         }
         let violinPointBounds = null;
+        let violinPointMaxHalfHeight = null;
         if(graphTypeRaw === 'box' || graphTypeRaw === 'notched'){
-          annotationMaxByTrace[i] = wMax;
+          annotationMaxByTrace[i] = resolveAnnotationDisplayedMaxValue({
+            baseValue: wMax,
+            summary,
+            outliers,
+            pointMode
+          });
+          if(pointMode === 'overlay' || pointMode === 'side' || (pointMode === 'outliers' && outliers.length)){
+            const defaultDisplayedRadius = pointMode === 'overlay'
+              ? (Number(displayedPointSharedRadiusProfile?.radius) > 0 ? Number(displayedPointSharedRadiusProfile.radius) : overlayPointRadius)
+              : (Number(displayedPointSharedRadiusProfile?.radius) > 0 ? Number(displayedPointSharedRadiusProfile.radius) : pointRadius);
+            annotationObstaclePaddingPx = Math.max(annotationObstaclePaddingPx, resolveConfiguredPointRadiusForAnnotation(i, defaultDisplayedRadius));
+          }
           const left = Math.min(xQ1, xQ3);
           const right = Math.max(xQ1, xQ3);
           if(graphTypeRaw === 'box'){
@@ -27668,7 +27911,17 @@ Technical analysis record (advanced)
                 maxVisualValue = Math.max(maxVisualValue, summarySpec?.highValue ?? barEndValue);
               }
             }
-            annotationMaxByTrace[i] = maxVisualValue;
+            annotationMaxByTrace[i] = resolveAnnotationDisplayedMaxValue({
+              baseValue: maxVisualValue,
+              summary,
+              pointMode
+            });
+            if(pointMode === 'overlay' || pointMode === 'side'){
+              const defaultDisplayedRadius = pointMode === 'overlay'
+                ? (Number(displayedPointSharedRadiusProfile?.radius) > 0 ? Number(displayedPointSharedRadiusProfile.radius) : overlayPointRadius)
+                : (Number(displayedPointSharedRadiusProfile?.radius) > 0 ? Number(displayedPointSharedRadiusProfile.radius) : pointRadius);
+              annotationObstaclePaddingPx = Math.max(annotationObstaclePaddingPx, resolveConfiguredPointRadiusForAnnotation(i, defaultDisplayedRadius));
+            }
           }
           if(hasSpread){
             const cap = Math.max(6, boxH * 0.4);
@@ -27744,7 +27997,18 @@ Technical analysis record (advanced)
           const violinMaxValue = densityInfo.positions.length
             ? densityInfo.positions[densityInfo.positions.length - 1]
             : summary.max;
-          annotationMaxByTrace[i] = Math.max(wMax, violinMaxValue);
+          annotationMaxByTrace[i] = resolveAnnotationDisplayedMaxValue({
+            baseValue: Math.max(wMax, violinMaxValue),
+            summary,
+            pointMode,
+            violinMaxValue
+          });
+          if(pointMode === 'overlay' || pointMode === 'side' || (pointMode === 'outliers' && outliers.length)){
+            const defaultDisplayedRadius = pointMode === 'overlay'
+              ? overlayPointRadius
+              : (Number(displayedPointSharedRadiusProfile?.radius) > 0 ? Number(displayedPointSharedRadiusProfile.radius) : pointRadius);
+            annotationObstaclePaddingPx = Math.max(annotationObstaclePaddingPx, resolveConfiguredPointRadiusForAnnotation(i, defaultDisplayedRadius));
+          }
           const peak = densityInfo.densities.length ? densityInfo.densities.reduce((max, d) => (d > max ? d : max), 0) : 1;
           const halfHeight = Math.max(3, Math.min(40, localBand * 0.225));
           violinPointBounds = createViolinBoundLookup(densityInfo, halfHeight, peak) || (() => halfHeight);
@@ -27767,13 +28031,13 @@ Technical analysis record (advanced)
             pathParts.push(`L ${x} ${yBottom}`);
           }
           pathParts.push('Z');
-          const violinAttrsH = { d: pathParts.join(' '), fill: fillColor, 'fill-opacity': opacityOverride != null ? opacityOverride : 0.7, stroke: borderColor, 'stroke-width': strokeOverride, 'data-trace': i, 'data-color-index': colorInfoH.colorIndex, 'data-box-shape': 'body' };
+          const violinAttrsH = { d: pathParts.join(' '), fill: fillColor, 'fill-opacity': opacityOverride != null ? opacityOverride : 0.7, stroke: borderColor, 'stroke-width': strokeWidthEffectiveH, 'data-trace': i, 'data-color-index': colorInfoH.colorIndex, 'data-box-shape': 'body' };
           if(opacityOverride != null){ violinAttrsH['stroke-opacity'] = opacityOverride; }
           const violinPathH = add('path', violinAttrsH);
           attachBoxShapeHandler(violinPathH);
           const insetBoxHeight = Math.max(3, Math.min(halfHeight * 0.175, boxH * 0.1));
-          const insetStrokeWidth = Math.max(0.6, (strokeOverride || borderWidthPx || 1) * 0.6);
-          const whiskerStrokeWidth = Math.max(0.6, (strokeOverride != null ? strokeOverride : (errorBarWidthPx || insetStrokeWidth)));
+          const insetStrokeWidth = Math.max(0.6, (strokeWidthEffectiveH || borderWidthPx || 1) * 0.6);
+          const whiskerStrokeWidth = Math.max(0.6, (strokeWidthEffectiveH != null ? strokeWidthEffectiveH : (errorBarWidthPx || insetStrokeWidth)));
           const insetY0 = cy - insetBoxHeight / 2;
           const insetY1 = insetY0 + insetBoxHeight;
           const insetLeft = Math.min(xQ1, xQ3);
@@ -27788,11 +28052,22 @@ Technical analysis record (advanced)
             console.debug('Debug: box violin horizontal render',{ index: i, points: sampleCount, peak, halfHeight, insetBoxHeight });
           }
         }else if(graphTypeRaw === 'strip'){
-          annotationMaxByTrace[i] = summary.max;
+          annotationMaxByTrace[i] = resolveAnnotationDisplayedMaxValue({ baseValue: summary.max, summary, pointMode: 'overlay' });
+          annotationObstaclePaddingPx = Math.max(annotationObstaclePaddingPx, resolveConfiguredPointRadiusForAnnotation(i, Number(stripAutoSizeRadiusConstrained) > 0 ? Number(stripAutoSizeRadiusConstrained) : pointRadius));
           const useGlobalAutoSize = stripAutoSizeRadiusConstrained != null;
           const overrideRadius = useGlobalAutoSize && !hasExplicitPointSize(i)
             ? stripAutoSizeRadiusConstrained
             : null;
+          if(debugEnabled){
+            console.debug('Debug: box horizontal strip shared radius applied',{
+              traceIndex: i,
+              useGlobalAutoSize,
+              hasExplicitPointSize: hasExplicitPointSize(i),
+              stripAutoSizeRadiusConstrained,
+              overrideRadius,
+              fallbackPointRadius: pointRadius
+            });
+          }
           const swarmResult = await renderSwarmPointsHorizontal({
             valueList,
             cy,
@@ -28162,6 +28437,7 @@ Technical analysis record (advanced)
         categoryCenter: traceCenter,
         valueToCoord: valueToX,
         annotationMaxByTrace,
+        annotationObstaclePaddingPx,
         titleX: marginLocal.left + plotWLocal / 2,
         titleY: marginLocal.top / 2
       };
@@ -28184,7 +28460,6 @@ Technical analysis record (advanced)
     const viewportHeight = Number.isFinite(orientationResult?.canvasHeight) && orientationResult.canvasHeight > 0
       ? orientationResult.canvasHeight
       : H;
-    const previousViewportExtension = Math.max(0, H - significanceBasePlotHeight);
     const viewportBaseHeight = Number.isFinite(orientationResult?.baseCanvasHeight) && orientationResult.baseCanvasHeight > 0
       ? orientationResult.baseCanvasHeight
       : Math.max(40, significanceBasePlotHeight);
@@ -28343,9 +28618,12 @@ Technical analysis record (advanced)
         entryCount: legendRenderer.entries.length
       });
     }
-    const annotationStyleForStats = Number.isFinite(orientationResult.annotationMinY)
+    const annotationStyleForStatsBase = Number.isFinite(orientationResult.annotationMinY)
       ? { ...annotationStyle, minY: orientationResult.annotationMinY }
       : annotationStyle;
+    const annotationStyleForStats = Number.isFinite(Number(orientationResult.annotationObstaclePaddingPx))
+      ? { ...annotationStyleForStatsBase, dataObstaclePadding: Math.max(annotationDataObstaclePadding, Number(orientationResult.annotationObstaclePaddingPx)) }
+      : annotationStyleForStatsBase;
     const helpers = {
       xCenter: orientationResult.categoryCenter,
       categoryCenter: orientationResult.categoryCenter,
