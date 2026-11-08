@@ -32,6 +32,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Check private Prism files
+        run: node scripts/check-no-private-prism-files.cjs
+
       - name: Run static lane
         run: npm run test:lane -- --lane static --report-file artifacts/test-reports/static.json
 

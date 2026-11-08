@@ -31,3 +31,12 @@ scripts/__pycache__/
 .vscode/
 .claude/
 _site/
+
+# Native Prism files and local workspaces may contain private research data.
+# Keep them local; public fixtures must be synthetic or explicitly sanitized.
+*.[Pp][Rr][Ii][Ss][Mm]
+*.[Pp][Zz][Ff][Xx]
+*.[Pp][Zz][Ff]
+/*.graph
+/trace
+/graphitix-current.zip

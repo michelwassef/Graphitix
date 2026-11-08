@@ -34,6 +34,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Check private Prism files
+        run: node scripts/check-no-private-prism-files.cjs
+
       # Both the Pages build and the release smoke suite launch Playwright.
       # Install Chromium before either step so thumbnail regeneration during
       # pages:check can run on a clean GitHub Actions runner.
