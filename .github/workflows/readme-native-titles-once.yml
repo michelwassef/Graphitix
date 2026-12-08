@@ -1,0 +1,66 @@
+name: Restore native README graph titles
+on:
+  push:
+    branches:
+      - readme-native-titles-20261208
+permissions:
+  contents: write
+  actions: read
+jobs:
+  titles:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Use Chrome
+        run: |
+          if command -v google-chrome >/dev/null; then
+            echo "GRAPHITIX_CHROMIUM_EXECUTABLE=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          else
+            npx playwright install chromium
+          fi
+      - name: Export original graphs with native titles and proportional sizing
+        run: node scripts/generate-readme-titles-once.cjs
+      - name: Save review images and SVGs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: readme-title-review
+          path: |
+            readme-title-review/
+            assets/readme-examples/
+      - name: Verify all 27 titles and publish the README-only change
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "36cc1a9a95a26409af457cf68f1fcda53c475397"
+          git worktree add --detach "$RUNNER_TEMP/graphitix-main" origin/main
+          export TARGET="$RUNNER_TEMP/graphitix-main"
+          python - <<'PY'
+          import pathlib,re,xml.etree.ElementTree as ET,os,shutil
+          dst=pathlib.Path(os.environ["TARGET"])
+          readme=pathlib.Path("README.titled.md").read_text()
+          links=re.findall(r'<img src="([^"]+)"',readme)
+          assert len(links)==27 and len(set(links))==27
+          ns="{http://www.w3.org/2000/svg}"
+          for link in links:
+              f=pathlib.Path(link)
+              svg=ET.parse(f).getroot()
+              assert svg.get("width")=="320" and svg.get("height")=="220",link
+              assert any((t.get("aria-label")=="Move graph title" or t.get("data-font-role")=="graphTitle") and "".join(t.itertext()).strip() and t.get("display")!="none" for t in svg.iter(ns+"text")),link
+              if not (dst/f).exists() or f.name=="surface.svg": shutil.copyfile(f,dst/f)
+          (dst/"README.md").write_text(readme)
+          print("Verified 27 title-bearing native SVGs, all with the same frame")
+          PY
+          cd "$TARGET"
+          git add README.md assets/readme-examples/*.svg
+          git -c user.name="Graphitix gallery" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Restore native README graph titles and standard surface proportions"
+          git push origin HEAD:main
