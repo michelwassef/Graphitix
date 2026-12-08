@@ -17,7 +17,7 @@ concurrency:
 jobs:
   static:
     name: Static and discovery contracts
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -54,7 +54,7 @@ jobs:
 
   jest:
     name: Jest ${{ matrix.lane }} lane
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false

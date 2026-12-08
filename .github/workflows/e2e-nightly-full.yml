@@ -12,7 +12,7 @@ concurrency:
 jobs:
   browser:
     name: Full Chromium suite
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
       - name: Checkout

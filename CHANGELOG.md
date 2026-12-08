@@ -1,3 +1,7 @@
+## 2026-12-08 - Restore reproducible Pages and public CI execution
+
+- Pin GitHub Actions runners to Ubuntu 24.04 LTS after the floating runner label migrated to Ubuntu 26.04, which is incompatible with the locked Playwright and Python oracle versions. Retain the release rendering smoke test, static artifact validation and complete native-fixture privacy/history checks. Remove exact installed application-version strings from two tracked fixture/qualification documents in accordance with the existing publication policy; keep the qualified profile and evidence boundaries unchanged. GitHub CI and Pages deployment still require a successful run.
+
 ## 2026-12-08 - Cross-component statistical result lifecycle
 
 - Analysis-setting changes now clear obsolete results and dependent displays, keep calculation actions aligned with whether results are current, and require confirmation before re-running established analyses. Verified native calculated t-tests still run automatically on import.

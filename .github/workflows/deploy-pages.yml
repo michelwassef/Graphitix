@@ -18,7 +18,7 @@ concurrency:
 jobs:
   build:
     name: Release smoke and build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
 
     steps:
@@ -73,7 +73,7 @@ jobs:
   deploy:
     name: Publish
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
