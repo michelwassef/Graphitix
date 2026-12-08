@@ -1,3 +1,7 @@
+## 2026-12-08 - Owner-bound grid history and real digest fixture
+
+- Route grid undo/redo availability, replay and keyboard fallback through the same explicit owner resolver as history recording; remove the duplicated DOM owner resolver. Add a sibling-active history regression. Activate the synthetic owner in the scroll-growth test. Bridge JSDOM byte ranges into real Node WebCrypto for the Prism document fixture and assert the independent SHA-256 value. The preceding CI run improved DOM to 181/185 suites; these additional changes require fresh CI. No native save authority or hash implementation weakened.
+
 ## 2026-12-08 - Explicit test grid ownership and external witness admission
 
 - Give six DOM grid/paste suites explicit fixture owner IDs before table construction; use the real owner where a workspace exists, and query undo history for that owner. The production ownership checks remain unchanged. Reject supplied invalid external fixture paths even in optional public mode; only an absent variable may be skipped. Direct helper checks and syntax validation passed; DOM and browser CI verification pending.

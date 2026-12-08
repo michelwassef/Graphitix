@@ -358,6 +358,7 @@ describe('Shared.hot AG Grid binding', () => {
     try {
       const Shared = global.window.Shared;
       const container = createOwnedTableContainer();
+      global.window.Main = { session: { getActiveTab: () => ({ id: container.dataset.workspaceTabId }) } };
       container.id = 'testAgHotHorizontalAutoGrow';
       document.body.appendChild(container);
 

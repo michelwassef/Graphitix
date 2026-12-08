@@ -154,6 +154,28 @@ describe('HOT editor matrix ownership and revisions (GTX-049)', () => {
     expect(revision(hot)).toBeGreaterThan(beforeRevision);
   });
 
+  test('table history actions target their own owner even with a different active tab', () => {
+    const first = create('history-owner-a');
+    const second = create('history-owner-b');
+    first.loadData([['id', 'value'], ['a', 1]]);
+    second.loadData([['id', 'value'], ['b', 10]]);
+    first.setDataAtCell(1, 1, 2, 'edit');
+    second.setDataAtCell(1, 1, 20, 'edit');
+    const secondOwner = window.Shared.hot.resolveTableTabId({ hotInstance: second });
+    window.Main = { session: { getActiveTab: () => ({ id: secondOwner }) } };
+
+    expect(first.isUndoAvailable()).toBe(true);
+    expect(first.undo()).toBe(true);
+    expect(first.getDataAtCell(1, 1)).toBe(1);
+    expect(second.getDataAtCell(1, 1)).toBe(20);
+    expect(first.isUndoAvailable()).toBe(false);
+    expect(second.isUndoAvailable()).toBe(true);
+    expect(first.isRedoAvailable()).toBe(true);
+    expect(first.redo()).toBe(true);
+    expect(first.getDataAtCell(1, 1)).toBe(2);
+    expect(second.getDataAtCell(1, 1)).toBe(20);
+  });
+
   test('row/column edits, paste, undo/redo and legacy replacement advance coherent revisions', () => {
     const hot = create('ownership-structural');
     hot.loadData([['id', 'value'], ['row', 3]]);

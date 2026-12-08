@@ -1,5 +1,6 @@
 const { createPrismLockManager } = require('../../test-support/prismLockManager');
-const { Blob: NodeBlob } = require('buffer');
+const { Blob: NodeBlob, Buffer } = require('node:buffer');
+const { webcrypto } = require('node:crypto');
 const fs = require('fs');
 const path = require('path');
 const JSZip = require('jszip');
@@ -17,6 +18,7 @@ describe('Prism source ownership and restoration', () => {
   let originalPicker;
   let originalJSZip;
   let originalLocks;
+  let originalSubtle;
 
   function installAssetStore() {
     const assets = new Map();
@@ -191,6 +193,17 @@ describe('Prism source ownership and restoration', () => {
     originalIndexedDb = Object.getOwnPropertyDescriptor(window, 'indexedDB');
     originalBlob = window.Blob;
     originalLocks = Object.getOwnPropertyDescriptor(window.navigator, 'locks');
+    originalSubtle = Object.getOwnPropertyDescriptor(window.crypto, 'subtle');
+    // JSDOM and Node WebCrypto use different BufferSource realms. Keep the
+    // real SHA-256 implementation and copy exactly the input byte range.
+    Object.defineProperty(window.crypto, 'subtle', { configurable: true, value: {
+      digest(algorithm, data) {
+        const bytes = ArrayBuffer.isView(data)
+          ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+          : new Uint8Array(data);
+        return webcrypto.subtle.digest(algorithm, Buffer.from(bytes));
+      }
+    } });
     Object.defineProperty(window.navigator, 'locks', { configurable: true, value: createPrismLockManager() });
     originalPicker = window.showOpenFilePicker;
     originalJSZip = window.JSZip;
@@ -216,6 +229,8 @@ describe('Prism source ownership and restoration', () => {
 
   afterEach(async () => {
     await api.dispose();
+    if (originalSubtle) Object.defineProperty(window.crypto, 'subtle', originalSubtle);
+    else delete window.crypto.subtle;
     if (originalLocks) Object.defineProperty(window.navigator, 'locks', originalLocks);
     else delete window.navigator.locks;
     window.Blob = originalBlob;
@@ -460,6 +475,7 @@ describe('Prism source ownership and restoration', () => {
     const bytes = new Uint8Array([0, 1, 2, 3, 4, 0]);
     const view = new DataView(bytes.buffer, 1, 4);
     const hash = await window.Shared.prismDocument.sha256(bytes.subarray(1, 5));
+    expect(hash).toBe('9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a');
     await expect(window.Shared.prismDocument.sha256(view)).resolves.toBe(hash);
   });
 

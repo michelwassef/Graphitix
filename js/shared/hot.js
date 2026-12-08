@@ -6304,43 +6304,10 @@
       }
     }
     const undoManager = Shared.undoManager || null;
-    const resolveUndoTabId = ()=>{
-      const fromDataset = (node)=>{
-        let cursor = node || null;
-        while(cursor && cursor !== global.document){
-          const dataset = cursor.dataset || null;
-          const candidate = (dataset?.workspaceTabId || dataset?.tabId || '').toString().trim();
-          if(candidate){
-            return candidate;
-          }
-          if(typeof cursor.getAttribute === 'function'){
-            const attrCandidate = String(
-              cursor.getAttribute('data-workspace-tab-id')
-              || cursor.getAttribute('data-tab-id')
-              || ''
-            ).trim();
-            if(attrCandidate){
-              return attrCandidate;
-            }
-          }
-          cursor = cursor.parentElement || cursor.parentNode || null;
-        }
-        return '';
-      };
-      const fromContainer = fromDataset(container);
-      if(fromContainer){
-        return fromContainer;
-      }
-      const wrapperNode = instance?.__hotWrapper
-        || instance?.wrapper
-        || container?.closest?.('.hot-wrap,.hot-wrapper,[data-hot-wrapper="1"]')
-        || null;
-      const fromWrapper = fromDataset(wrapperNode);
-      if(fromWrapper){
-        return fromWrapper;
-      }
-      return '';
-    };
+    const resolveUndoTabId = ()=>hotNS.resolveTableTabId({
+      hotInstance: instance, container, allowMissingOwner: true
+    }) || '';
+    const resolveUndoTarget = ()=>({ tabId: resolveUndoTabId(), allowGlobal: true });
     const undoScope = (()=>{
       if(container?.closest){
         const panel = container.closest('.panel');
@@ -13151,20 +13118,20 @@
         addHook(name, fn);
       },
       isUndoAvailable(){
-        return !!undoManager.canUndo();
+        return !!undoManager.canUndo(resolveUndoTarget());
       },
       isRedoAvailable(){
-        return !!undoManager.canRedo();
+        return !!undoManager.canRedo(resolveUndoTarget());
       },
       undo(){
         if(instance.__dataViewsReadOnly === true) return false;
         flushPendingStructuralTransactions('instance.undo');
-        return !!undoManager.undo();
+        return !!undoManager.undo(resolveUndoTarget());
       },
       redo(){
         if(instance.__dataViewsReadOnly === true) return false;
         flushPendingStructuralTransactions('instance.redo');
-        return !!undoManager.redo();
+        return !!undoManager.redo(resolveUndoTarget());
       },
       destroy(){
         instance.__destroyed = true;
@@ -18432,10 +18399,7 @@
           return;
         }
         if(normalizedKey === 'z'){
-          const manager = Shared.undoManager || null;
-          const handled = event.shiftKey
-            ? !!(manager && typeof manager.redo === 'function' && manager.redo())
-            : !!(manager && typeof manager.undo === 'function' && manager.undo());
+          const handled = event.shiftKey ? instance.redo() : instance.undo();
           if(handled){
             event.preventDefault?.();
             event.stopPropagation?.();
@@ -18444,8 +18408,7 @@
           return;
         }
         if(normalizedKey === 'y'){
-          const manager = Shared.undoManager || null;
-          const handled = !!(manager && typeof manager.redo === 'function' && manager.redo());
+          const handled = instance.redo();
           if(handled){
             event.preventDefault?.();
             event.stopPropagation?.();
