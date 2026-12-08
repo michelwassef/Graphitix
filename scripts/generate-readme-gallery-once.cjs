@@ -64,6 +64,15 @@ async function capture(browser,url,spec) {
    },mode==='grouped'?33.7:73.43,{timeout:45000});
   }
   await apply();
+  if(type==='pca'&&controls.pcaViewMode==='3d'){
+   // Request the canonical data draw for the same owner instead of reusing
+   // the 2D presentation cache. Do not edit the dataset or appearance.
+   await page.evaluate(async()=>{
+    const comp=window.Components.pca, tabId=window.Main.session.workspaceState.activeTabId;
+    await comp.awaitReadyForSnapshot({tabId,reason:'gallery-pca-view-selected',settleFrames:2});
+    comp.draw({tabId,reason:'gallery-pca-native-3d-analysis',renderImpact:'analysis',viewOnly:false,force:true,forceDraw:true,userInitiated:true});
+   });
+  }
   await page.waitForFunction(({type,key,mode,controls})=>{
    const state=window.Main.session.workspaceState,tab=state.tabs.find(x=>x.id===state.activeTabId);
    if(tab?.type!==type||window.Components?.[type]?.ready!==true)return false;
@@ -91,7 +100,7 @@ async function capture(browser,url,spec) {
    }
    if(type==='line'&&mode==='grouped'&& !['Lower early concentration','Higher early concentration'].every(name=>[...svg.querySelectorAll('text')].some(t=>t.textContent.trim()===name)))return false;
    return true;
-  },{type,key,mode,controls},{timeout:90000});
+  },{type,key,mode,controls},{timeout:25000});
   const result=await page.evaluate(async({type,name,controls})=>{
    const state=window.Main.session.workspaceState,tab=state.tabs.find(x=>x.id===state.activeTabId);
    const comp=window.Components[type];
@@ -153,11 +162,12 @@ async function capture(browser,url,spec) {
 async function main(){
  fs.mkdirSync(out,{recursive:true});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
- const browser=await chromium.launch({headless:true});
+ const browser=await chromium.launch({headless:true,...(process.env.GALLERY_CHROME?{executablePath:process.env.GALLERY_CHROME}:{})});
  const url='http://127.0.0.1:'+server.address().port+'/index.html';
  try{
   const results=[];
-  for(let i=0;i<specs.length;i+=3)results.push(...await Promise.allSettled(specs.slice(i,i+3).map(s=>capture(browser,url,s))));
+  const selected=specs.filter(spec=>['pca-3d','pca-grouped-3d'].includes(spec[0]));
+  results.push(...await Promise.allSettled(selected.map(s=>capture(browser,url,s))));
   const failed=results.filter(r=>r.status==='rejected');if(failed.length)throw Error(failed.map(r=>r.reason.message).join('\n'));
  } finally{await browser.close();await new Promise(resolve=>server.close(resolve));}
 }
