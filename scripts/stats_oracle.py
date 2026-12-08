@@ -4080,6 +4080,9 @@ def survival_cox_ph_rank_score(payload: Dict[str, Any]) -> Dict[str, Any]:
         weighted_xx_sum = (risk_x.T * risk_w) @ risk_x
         event_weighted_x = event_x.T @ event_w
         event_weighted_xx = (event_x.T * event_w) @ event_x
+        # Each event contributes to the numerator once, even at tied times.
+        score_beta += observed
+        score_time += time_score * observed
         for tied_index in range(int(tied_events)):
             fraction = tied_index / float(tied_events)
             denominator = float(np.sum(risk_w) - fraction * event_weight_sum)
@@ -4087,8 +4090,8 @@ def survival_cox_ph_rank_score(payload: Dict[str, Any]) -> Dict[str, Any]:
             adjusted_xx = weighted_xx_sum - fraction * event_weighted_xx
             mean = adjusted_x / denominator
             covariance = (adjusted_xx / denominator) - np.outer(mean, mean)
-            score_beta += observed - mean
-            score_time += time_score * (observed - mean)
+            score_beta -= mean
+            score_time -= time_score * mean
             information_beta += covariance
             information_cross += time_score * covariance
             information_time += (time_score ** 2) * covariance

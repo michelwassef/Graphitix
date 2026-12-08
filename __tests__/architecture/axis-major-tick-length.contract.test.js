@@ -89,11 +89,19 @@ describe('shared major tick length axis contract', () => {
 
   test.each([
     ['scatter', 'js/components/scatter.js', 'applyScatterAxisSettings(payloadAxisSettings, targetSession)'],
-    ['line', 'js/components/line.js', 'applyLineAxisSettings({ ...(c.axis || {}), logBaseX: c.logBaseX ?? c.axis?.logBaseX, logBaseY: c.logBaseY ?? c.axis?.logBaseY }, payloadStateSession'],
-    ['hist', 'js/components/hist.js', 'applyAxisSettings(axisConfig)'],
+    ['line', 'js/components/line.js', 'applyLineAxisSettings(payloadAxisSettings,payloadStateSession,'],
+    ['hist', 'js/components/hist.js', 'applyAxisSettings(nextAxis)'],
     ['venn', 'js/components/venn.js', 'state.analysis.upsetAxis = normalizeUpSetAxisStyle(upset)']
   ])('%s reopen uses its complete canonical axis normalizer', (_name, relativePath, expectedCall) => {
-    expect(read(relativePath)).toContain(expectedCall);
+    const source = read(relativePath);
+    expect(source).toContain(expectedCall);
+    if(_name === 'line'){
+      expect(source).toMatch(/const payloadAxisSettings=\{\s*\.\.\.previousAxis,\.\.\.c\.axis,\s*logBaseX:c\.logBaseX\?\?c\.axis\.logBaseX\?\?previousAxis\.x\?\.logBase,\s*logBaseY:c\.logBaseY\?\?c\.axis\.logBaseY\?\?previousAxis\.y\?\.logBase/);
+    }
+    if(_name === 'hist'){
+      expect(source).toContain('const nextAxis = { ...axisConfig }');
+      expect(source).toContain('applyAxisSettings(nextAxis)');
+    }
   });
 
 });

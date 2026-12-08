@@ -1,3 +1,8 @@
+## 2026-12-08 - CI numerical and architectural contract corrections
+
+- Correct Efron tied-event rank-time score accumulation in Survival and its independent Python oracle: count observed event covariates once, then subtract each fractional risk-set expectation once. Advance Cox fit cache version and refresh matching signed legacy results. The 1,200-record delayed-entry witness agrees with the corrected oracle and an independent finite-difference likelihood calculation. Preserve convergence and identifiability safeguards.
+- Align five stale architectural assertions with signed owner publication, restore-specific report persistence, and canonical axis normalization. Load the shared summary-data dependency in the regression identity harness. Compare independently recomputed Box reference floats to 12 decimal places while retaining exact structure/discrete fields and the scientific assertions. Direct local contract checks passed; full CI remains required.
+
 ## 2026-12-08 - Restore reproducible Pages and public CI execution
 
 - Pin GitHub Actions runners to Ubuntu 24.04 LTS after the floating runner label migrated to Ubuntu 26.04, which is incompatible with the locked Playwright and Python oracle versions. Retain the release rendering smoke test, static artifact validation and complete native-fixture privacy/history checks. Remove exact installed application-version strings from two tracked fixture/qualification documents in accordance with the existing publication policy; keep the qualified profile and evidence boundaries unchanged. GitHub CI and Pages deployment still require a successful run.

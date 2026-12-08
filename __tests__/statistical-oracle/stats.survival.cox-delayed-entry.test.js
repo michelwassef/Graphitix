@@ -74,26 +74,25 @@ describe('Cox delayed-entry reference checks', () => {
       eventCount: 400,
       eventTimeCount: expect.any(Number)
     });
-    if(proportionalHazards.available){
-      const proportionalHazardsReference = runPythonOracle([{
-        id: 'cox-ph-rank-score-1200',
-        operation: 'survival_cox_ph_rank_score',
-        payload: {
-          time,
-          entry,
-          event,
-          covariates,
-          beta: actual.coefficients.map(coefficient => coefficient.beta)
-        }
-      }]).find(result => result.id === 'cox-ph-rank-score-1200')?.result;
-      expect(proportionalHazardsReference?.available).toBe(true);
-      expectClose(proportionalHazards.global.statistic, proportionalHazardsReference.statistic, 'Cox PH global score statistic', { abs: 1e-7, rel: 1e-6 });
-      expectClose(proportionalHazards.global.p, proportionalHazardsReference.p, 'Cox PH global score p-value', { abs: 1e-9, rel: 1e-6 });
-      expectClose(proportionalHazards.terms[0].statistic, proportionalHazardsReference.termStatistics[0], 'Cox PH term score statistic', { abs: 1e-7, rel: 1e-6 });
-      expectClose(proportionalHazards.terms[0].p, proportionalHazardsReference.termPValues[0], 'Cox PH term p-value', { abs: 1e-9, rel: 1e-6 });
-    }else{
-      expect(proportionalHazards.reason).toMatch(/converged|singular|estimable/i);
-    }
+    expect(proportionalHazards.available).toBe(true);
+    // Independently verified against the finite-difference Efron log-likelihood.
+    expectClose(proportionalHazards.global.statistic, 0.00778871945797, 'Tied-event score witness', { abs: 1e-9, rel: 0 });
+    const proportionalHazardsReference = runPythonOracle([{
+      id: 'cox-ph-rank-score-1200',
+      operation: 'survival_cox_ph_rank_score',
+      payload: {
+        time,
+        entry,
+        event,
+        covariates,
+        beta: actual.coefficients.map(coefficient => coefficient.beta)
+      }
+    }]).find(result => result.id === 'cox-ph-rank-score-1200')?.result;
+    expect(proportionalHazardsReference?.available).toBe(true);
+    expectClose(proportionalHazards.global.statistic, proportionalHazardsReference.statistic, 'Cox PH global score statistic', { abs: 1e-7, rel: 1e-6 });
+    expectClose(proportionalHazards.global.p, proportionalHazardsReference.p, 'Cox PH global score p-value', { abs: 1e-9, rel: 1e-6 });
+    expectClose(proportionalHazards.terms[0].statistic, proportionalHazardsReference.termStatistics[0], 'Cox PH term score statistic', { abs: 1e-7, rel: 1e-6 });
+    expectClose(proportionalHazards.terms[0].p, proportionalHazardsReference.termPValues[0], 'Cox PH term p-value', { abs: 1e-9, rel: 1e-6 });
   });
 
   testWithOracle('rank-time interaction score test matches an independent NumPy reference', () => {

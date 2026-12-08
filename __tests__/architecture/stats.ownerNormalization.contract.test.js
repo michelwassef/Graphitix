@@ -116,7 +116,8 @@ describe('cross-component statistics ownership normalization', () => {
       /rememberPieStatsState\('advanced-toggle', \{ syncControls: false, session: ownerSession \}\)/,
       /rememberPieStatsState\('pie-advisor-toggle', \{ syncControls: false, session: advisorSession \}\)/,
       /requestPieStatsContextRefresh\('advisor-apply', \{ session: advisorSession \}\)/,
-      /rememberPieStatsState\('pie-stats-compute-success', \{ syncControls: false, session: statsSession \}\)/,
+      /const rememberOptions = \{\s*syncControls: false, session: statsSession,\s*allowDuringPayload: options\.restoring === true,\s*persist: options\.restoring !== true\s*\}/,
+      /rememberPieStatsState\('pie-stats-compute-success', rememberOptions\)/,
       /exportPieStatsConfig\(ownerSession\)/
     ], 'Pie');
     expectNone(source, [
@@ -149,7 +150,9 @@ describe('cross-component statistics ownership normalization', () => {
       /currentContext\.signature === context\.signature/,
       /Number\(currentContext\.version\) === Number\(context\.version\)/,
       /const storeDeferredStatsModel = model => \{/ ,
-      /updateTabPayload\(ownerTabId, draft =>/,
+      /publicationApi\?\.captureDerivedPublicationOwner\?\.\(computationOwnerTabId\)/,
+      /if\(!ownerSession \|\| !publicationOwner \|\| publicationOwner\.tab\.id !== ownerSession\.tabId\) return false;/,
+      /publicationApi\.publishDerivedTabPayload\(publicationOwner, \{\s*\x27config\.stats\.deferredModel\x27:/,
       /function materializeDeferredBoxStatsModel/,
       /expectedVersion = Number\(results\.deferredContextVersion\) \|\| 0/,
       /contextDrifted = \(expectedSignature && context\.signature !== expectedSignature\)/,
@@ -174,7 +177,9 @@ describe('cross-component statistics ownership normalization', () => {
       /useLivePanel === false[\s\S]{0,180}existing\.panelModel/,
       /lastRegressionSummary: cloneSimple\(context\.lastRegressionSummary\)/,
       /function persistScatterDerivedStatsToOwnerPayload/,
-      /updateTabPayload\(tab, applyPatch/,
+      /publicationApi\?\.captureDerivedPublicationOwner\?\.\(statsSession\.tabId\)/,
+      /if\(!owner \|\| !receipt \|\| receipt\.tab\.id !== owner\.tabId\) return false;/,
+      /global\.Main\.session\.publishDerivedTabPayload\(receipt, \{\s*\x27config\.stats\.resultsModel\x27:/,
       /scatter\.__statsAsyncScope = statsAsyncScope/,
       /scatter stats computation retained for inactive owner|scatter stats worker stored for inactive owner/
     ], 'Scatter');

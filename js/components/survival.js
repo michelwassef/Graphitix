@@ -4457,8 +4457,11 @@
           }
         }
       });
+      // The Efron numerator contains each observed event once; each
+      // fractional risk-set denominator contributes one expected covariate.
       for(let r = 0; r < predictors; r += 1){
         gradient[r] += observedSum[r];
+        if(hasTimeScore){ timeGradient[r] += timeScore * observedSum[r]; }
       }
       for(let tiedIndex = 0; tiedIndex < eventCount; tiedIndex += 1){
         const fraction = tiedIndex / eventCount;
@@ -4467,6 +4470,7 @@
         const expectedX = weightedX.map((value, r) => (value - fraction * eventWeightedX[r]) / adjustedDenom);
         for(let r = 0; r < predictors; r += 1){
           gradient[r] -= expectedX[r];
+          if(hasTimeScore){ timeGradient[r] -= timeScore * expectedX[r]; }
           for(let c = 0; c < predictors; c += 1){
             const expectedXX = (weightedXX[r][c] - fraction * eventWeightedXX[r][c]) / adjustedDenom;
             const variance = expectedXX - expectedX[r] * expectedX[c];
@@ -4475,11 +4479,6 @@
               timeCrossFisher[r][c] += timeScore * variance;
               timeFisher[r][c] += timeScore * timeScore * variance;
             }
-          }
-        }
-        if(hasTimeScore){
-          for(let r = 0; r < predictors; r += 1){
-            timeGradient[r] += timeScore * (observedSum[r] - (eventCount * expectedX[r]));
           }
         }
       }
@@ -4893,7 +4892,7 @@
     };
   }
 
-  const COX_FIT_VERSION = 2;
+  const COX_FIT_VERSION = 3;
 
   function needsCoxFitRefresh(stats){
     return stats?.coxModel?.available === true && stats.coxModel.diagnostics?.fitVersion !== COX_FIT_VERSION;
@@ -5987,7 +5986,8 @@
     // Refresh a legacy fit only for the same signed, already completed
     // analysis. A changed input or method still requires the ordinary policy.
     const calculateStatistics = options.calculateStatistics === true
-      || (needsCoxFitRefresh(savedStats) && signatureMatches(savedStats.analysisSignature, statsAnalysisSignature));
+      || (needsCoxFitRefresh(savedStats)
+        && (signatureMatches(savedStats.analysisSignature, statsAnalysisSignature) || canReuseAfterCorrectionChange));
     const reusedSavedStats = !calculateStatistics
       && (signatureMatches(savedStats?.analysisSignature, statsAnalysisSignature) || canReuseAfterCorrectionChange)
       && applySavedSurvivalStats(summary, savedStats);

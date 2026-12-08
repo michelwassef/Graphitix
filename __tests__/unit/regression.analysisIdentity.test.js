@@ -6,6 +6,7 @@ require('../../js/shared/stats.js');
 require('../../js/shared/regression.js');
 require('../../js/shared/chartStyle.js');
 require('../../js/shared/dataTransforms.js');
+require('../../js/shared/summaryData.js');
 require('../../js/shared/workspaceToolbar.js');
 require('../../js/components/line.js');
 require('../../js/components/scatter.js');

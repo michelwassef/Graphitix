@@ -767,7 +767,16 @@ describe('Box statistics oracle matrix', () => {
       payload: { rows }
     }])).get('crossed-3x3').result;
 
-    expect(expected).toEqual(rowRandomSphericityFixture.reference);
+    // Keep exact structure and discrete fields, but compare the floating
+    // SciPy/statsmodels reference across platforms at numerical precision.
+    const approximateReference = value => {
+      if(Array.isArray(value)) return value.map(approximateReference);
+      if(value && typeof value === 'object'){
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, approximateReference(item)]));
+      }
+      return typeof value === 'number' && !Number.isInteger(value) ? expect.closeTo(value, 12) : value;
+    };
+    expect(expected).toEqual(approximateReference(rowRandomSphericityFixture.reference));
     expect(actual.ok).toBe(true);
     expect(actual.analysisId).toBe('rowRandomMixed');
     expect(actual.repeatedMeasures).toMatchObject({
