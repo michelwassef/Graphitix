@@ -15,44 +15,6 @@ describe('Box assumption helpers', () => {
     hooks = window.Components?.box?.__testHooks;
   });
 
-  function dagostinoReference(values) {
-    const cleaned = values.filter(Number.isFinite);
-    const n = cleaned.length;
-    if (n < 8) {
-      return { statistic: NaN, pValue: NaN, passed: null };
-    }
-    const meanVal = cleaned.reduce((sum, v) => sum + v, 0) / n;
-    const diffs = cleaned.map(v => v - meanVal);
-    const m2 = diffs.reduce((sum, v) => sum + v * v, 0);
-    const m3 = diffs.reduce((sum, v) => sum + v * v * v, 0);
-    const m4 = diffs.reduce((sum, v) => sum + Math.pow(v, 4), 0);
-    const s2 = m2 / (n - 1 || 1);
-    const s = Math.sqrt(s2);
-    if (!Number.isFinite(s) || s === 0) {
-      return { statistic: 0, pValue: 1, passed: true };
-    }
-    const g1 = (n * m3) / ((n - 1) * (n - 2) * Math.pow(s, 3));
-    const g2 = ((n * (n + 1) * m4) / ((n - 1) * (n - 2) * (n - 3) * Math.pow(s, 4))) - (3 * Math.pow(n - 1, 2)) / ((n - 2) * (n - 3));
-    const mu2 = 6 * (n - 2) / ((n + 1) * (n + 3));
-    const gamma2 = 36 * (n - 7) * (n * n + 2 * n - 5) / ((n - 2) * (n + 5) * (n + 7) * (n + 9));
-    const w2 = Math.sqrt(2 * gamma2 + 4) - 1;
-    const alpha = Math.sqrt(2 / (w2 - 1));
-    const delta = 1 / Math.sqrt(Math.log(w2));
-    const z1 = delta * Math.asinh(g1 / (alpha * Math.sqrt(mu2)));
-    const mu1g2 = -6 / (n + 1);
-    const mu2g2 = (24 * n * (n - 2) * (n - 3)) / (Math.pow(n + 1, 2) * (n + 3) * (n + 5));
-    const gamma1g2 = (6 * (n * n - 5 * n + 2) / ((n + 7) * (n + 9))) * Math.sqrt(6 * (n + 3) * (n + 5) / (n * (n - 2) * (n - 3)));
-    const gamma2g2 = 36 * (15 * Math.pow(n, 6) - 36 * Math.pow(n, 5) - 628 * Math.pow(n, 4) + 982 * Math.pow(n, 3) + 5777 * Math.pow(n, 2) - 6402 * n + 900) /
-      (n * (n - 3) * (n - 2) * (n + 7) * (n + 9) * (n + 11) * (n + 13));
-    const A = 6 + (8 / gamma2g2) * (2 / gamma2g2 + gamma1g2 * gamma1g2);
-    const term = (g2 - mu1g2) / Math.sqrt(mu2g2) * Math.sqrt(2 / (A - 4));
-    const base = Math.pow((1 - 2 / A) / (1 + term), 1 / 3);
-    const z2 = Math.sqrt(9 * A / 2) * (1 - 2 / (9 * A) - base);
-    const statistic = z1 * z1 + z2 * z2;
-    const pValue = Math.exp(-statistic / 2);
-    return { statistic, pValue, passed: Number.isFinite(pValue) ? pValue >= 0.05 : null };
-  }
-
   function varianceReference(groups) {
     const cleaned = groups.map(group => (Array.isArray(group) ? group.filter(Number.isFinite) : []));
     const medians = cleaned.map(group => {
@@ -88,14 +50,18 @@ describe('Box assumption helpers', () => {
     return { statistic: F, df1, df2 };
   }
 
-  test('computeDagostino matches reference implementation', () => {
-    expect(hooks).toBeDefined();
-    const values = Array.from({ length: 500 }, (_, idx) => Math.sin(idx) * 2 + (idx % 7));
-    const result = hooks.computeDagostino(values);
-    const reference = dagostinoReference(values);
-    expect(result.statistic).toBeCloseTo(reference.statistic, 8);
-    expect(result.pValue).toBeCloseTo(reference.pValue, 8);
-    expect(result.passed).toBe(reference.passed);
+  test('D?Agostino-Pearson matches an independent SciPy fixture and rejects constants', () => {
+    const values = [1,2,3,4,5,6,7,9,13,16,19,30];
+    for(const offset of [0, 1e8, 1e12]){
+      const input = values.map(value => value + offset);
+      const result = hooks.computeDagostino(input);
+      expect(result.statistic).toBeCloseTo(6.4054424665907215, 11);
+      expect(result.pValue).toBeCloseTo(0.04065143129921636, 12);
+      expect(result.passed).toBe(false);
+    }
+    const constant = hooks.computeDagostino(new Array(20).fill(3));
+    expect(constant.passed).toBeNull();
+    expect(constant.pValue).toBeNaN();
   });
 
   test('computeQQPoints respects sample limits', () => {

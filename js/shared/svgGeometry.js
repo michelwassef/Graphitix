@@ -20,6 +20,7 @@
       node.setAttribute('clip-path', value > 0 ? `url(#${node.getAttribute('data-inner-stroke-clip')})` : 'none');
     }
     node.setAttribute('stroke-width', String(inner ? value * 2 : value));
+    Shared.fillPatterns?.syncBorder(node);
   }
 
   // SVG centers strokes. Clipping a double-width stroke to the original fill

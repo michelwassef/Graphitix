@@ -6,7 +6,10 @@ describe('session.assignTabPayload: signature and cache persistence', () => {
 
   let session;
 
-  registerSessionAssignTabPayloadFixture(value => { session = value; });
+  registerSessionAssignTabPayloadFixture(value => {
+    require('../../js/shared/hot.js');
+    session = value;
+  });
 
   const createTabWithPayload = () => createPayloadTabForSession(session);
 
@@ -22,7 +25,7 @@ describe('session.assignTabPayload: signature and cache persistence', () => {
     expect(serialized.length).toBeLessThan(500);
     // Must contain the compact matrix placeholder, not raw array values.
     const parsed = JSON.parse(serialized);
-    expect(parsed.data.__graphitixMatrixSignature).toMatch(/^\d+x\d+:[0-9a-f]+$/);
+    expect(parsed.data.__graphitixMatrixSignature).toMatch(/^matrix-exact-v1:\d+x\d+:[0-9a-f]{32}$/);
     expect(parsed.data.rows).toBe(600);
   });
 
@@ -35,6 +38,67 @@ describe('session.assignTabPayload: signature and cache persistence', () => {
     expect(p1.data.__graphitixMatrixSignature).not.toBe(p2.data.__graphitixMatrixSignature);
   });
 
+  test('large unstamped tables detect changes in previously unsampled rows and later columns', () => {
+    const sig = session.serializePayloadSignature;
+    const matrix = Array.from({ length: 1024 }, (_, r) =>
+      Array.from({ length: 8 }, (_, c) => r * 8 + c));
+    const initial = sig({ data: matrix });
+    const change = (mutator) => {
+      const cloned = JSON.parse(JSON.stringify(matrix));
+      mutator(cloned);
+      expect(sig({ data: cloned })).not.toBe(initial);
+    };
+    change(rows => { rows[1][7] = 999999; });
+    change(rows => { rows[3][0] = -rows[3][0]; });
+    change(rows => { rows[8][2] += 0.000001; });
+    change(rows => { rows[20].push(1); });
+    expect(sig({ data: JSON.parse(JSON.stringify(matrix)) })).toBe(initial);
+  });
+
+  test('legacy sampled and HOT revision stamps cannot hide edits in unsampled rows or columns', () => {
+    const matrix = Array.from({ length: 1024 }, (_, row) =>
+      Array.from({ length: 8 }, (_, col) => row * 8 + col));
+    // Both kinds of legacy stamps are preserved across some archive routes;
+    // neither is proof that the matrix content stayed unchanged.
+    for (const stamp of ['1024x8:sampled', 'hot-matrix:old-owner:r1:rows1024:cols8']) {
+      const data = matrix.map(row => row.slice());
+      Object.defineProperty(data, '__graphitixMatrixSignature', {
+        value: stamp, configurable: true, writable: true, enumerable: false
+      });
+      const before = session.serializePayloadSignature({ data });
+      expect(JSON.parse(before).data.__graphitixMatrixSignature)
+        .toMatch(/^matrix-exact-v1:1024x8:[0-9a-f]{32}$/);
+      data[1][7] += 1234; // row 1 and column 7 are absent from the legacy sample
+      const after = session.serializePayloadSignature({ data });
+      expect(after).not.toBe(before);
+      // The stale stamp was not changed by the direct data mutation.
+      expect(data.__graphitixMatrixSignature).toBe(stamp);
+      // Equal data with a completely different legacy stamp remain equivalent.
+      const equalData = data.map(row => row.slice());
+      Object.defineProperty(equalData, '__graphitixMatrixSignature', {
+        value: 'stale-different-revision', enumerable: false
+      });
+      expect(session.serializePayloadSignature({ data: equalData })).toBe(after);
+    }
+  });
+
+  test('stale stamps on small matrices and nested DataViews cannot mask owner payload changes', () => {
+    const initial = [['row', 'A'], ['first', 1], ['second', 2]];
+    Object.defineProperty(initial, '__graphitixMatrixSignature', {
+      value: '3x2:sampled', enumerable: false, configurable: true
+    });
+    const payload = { data: initial, dataViews: { views: [{ id: 'view-a', data: initial }] } };
+    const before = session.serializePayloadSignature(payload);
+    initial[1][1] = 41;
+    const after = session.serializePayloadSignature(payload);
+    expect(after).not.toBe(before);
+    const parsed = JSON.parse(after);
+    expect(parsed.data).toEqual(initial.map(row => row.slice()));
+    // The same matrix appears both as raw data and as a DataView. Both must
+    // reflect its exact current contents, including after a direct mutation.
+    expect(parsed.dataViews.views[0].data).toEqual(parsed.data);
+  });
+
   test('serializePayloadSignature passes small arrays through without compaction', () => {
     const sig = session.serializePayloadSignature;
     const matrix = [['A', 'B'], [1, 2], [3, 4]]; // only 3 rows, well under threshold
@@ -43,6 +107,47 @@ describe('session.assignTabPayload: signature and cache persistence', () => {
     // Small matrix should be serialized as-is, not compacted.
     expect(Array.isArray(parsed.data)).toBe(true);
     expect(parsed.data).toEqual(matrix);
+  });
+
+  test.each([3, 500, 501])('matrix identity is invariant under runtime stamps and cloning (%i rows)', rows => {
+    const data = Array.from({ length: rows }, (_, r) => [r, r + 0.125]);
+    const payload = { data, dataViews: { views: [{ id: 'raw', data }] } };
+    const before = session.serializePayloadSignature(payload);
+    Object.defineProperty(data, '__graphitixMatrixSignature', {
+      value: 'hot-matrix:runtime-owner:r1', configurable: true, writable: true
+    });
+    expect(session.serializePayloadSignature(payload)).toBe(before);
+    expect(session.serializePayloadSignature(session.clonePayload(payload))).toBe(before);
+    expect(session.serializePayloadSignature(JSON.parse(JSON.stringify(payload)))).toBe(before);
+    data[rows - 1][1] += 0.000001;
+    expect(session.serializePayloadSignature(payload)).not.toBe(before);
+  });
+
+  test('stamp-only owner capture preserves the exact render cache and revision', () => {
+    const tab = createTabWithPayload();
+    const data = [['A'], [1]];
+    const payload = { type: 'box', data, config: {} };
+    session.assignTabPayload(tab, payload);
+    const signature = tab.payloadSignature;
+    const version = tab.payloadVersion;
+    const cache = { cache: { plot: { count: 1 } }, payloadSignature: signature };
+    tab.renderCache = cache;
+    tab.renderCacheSignature = signature;
+    const archiveCache = { plot: { count: 1 } };
+    tab.archiveRenderCache = archiveCache;
+    tab.archiveRenderCacheSignature = signature;
+    const stamped = session.clonePayload(payload);
+    Object.defineProperty(stamped.data, '__graphitixMatrixSignature', { value: 'runtime-revision' });
+    expect(session.assignTabPayload(tab, stamped)).toBe(false);
+    expect(tab.payloadSignature).toBe(signature);
+    expect(tab.payloadVersion).toBe(version);
+    expect(tab.renderCache).toBe(cache);
+    expect(tab.archiveRenderCache).toBe(archiveCache);
+    expect(tab.userModified).toBe(false);
+    stamped.data[1][0] = 2;
+    expect(session.assignTabPayload(tab, stamped)).toBe(true);
+    expect(tab.renderCache).toBeNull();
+    expect(tab.archiveRenderCache).toBeNull();
   });
 
   test('archive matrix-signature metadata survives a payload clone', () => {
@@ -72,6 +177,30 @@ describe('session.assignTabPayload: signature and cache persistence', () => {
     expect(cloned.data.__graphitixMatrixSignature).toBe(matrix.__graphitixMatrixSignature);
     expect(cloned.dataViews.views[0].data.__graphitixMatrixSignature).toBe(matrix.__graphitixMatrixSignature);
     expect(session.serializePayloadSignature(cloned)).toBe(session.serializePayloadSignature(payload));
+  });
+
+  test('assignTabPayload invalidates an owner render cache after an unsampled edit with a stale stamp', () => {
+    const tab = createTabWithPayload();
+    const data = Array.from({ length: 1024 }, (_, row) =>
+      Array.from({ length: 8 }, (_, col) => row * 8 + col));
+    Object.defineProperty(data, '__graphitixMatrixSignature', {
+      value: '1024x8:sampled', writable: true, configurable: true
+    });
+    session.assignTabPayload(tab, { type: 'box', data, config: {} }, { reason: 'first-owner-capture' });
+    const originalSignature = tab.payloadSignature;
+    tab.renderCache = { cache: { plot: { count: 1024 } }, payloadSignature: originalSignature };
+    tab.renderCacheSignature = originalSignature;
+    tab.archiveRenderCache = {
+      __graphitixRenderCache: { tabId: tab.id, component: tab.type },
+      plot: { count: 1024 }
+    };
+    tab.archiveRenderCacheSignature = originalSignature;
+
+    data[1][7] = 55000; // untouched by the component's ~20-row / 5-column sample
+    session.assignTabPayload(tab, { type: 'box', data, config: {} }, { reason: 'second-owner-capture' });
+    expect(tab.payloadSignature).not.toBe(originalSignature);
+    expect(tab.renderCache).toBeNull();
+    expect(tab.archiveRenderCache).toBeNull();
   });
 
   test('assignTabPayload invalidates render cache when payload provenance changes', () => {

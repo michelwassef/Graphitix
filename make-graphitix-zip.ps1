@@ -27,6 +27,7 @@ try {
             '.\*' `
             '-xr!_site' `
             '-xr!__tests__\fixtures\prism' `
+            '-xr!Prism-compatibility-atlas-20261113' `
             '-xr!node_modules' `
             '-xr!test-results' `
             '-xr!artifacts' `

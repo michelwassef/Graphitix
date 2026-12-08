@@ -108,10 +108,16 @@ test('mixed Heatmap copy exports retain the matrix and enter the clipboard befor
       }
     });
 
-    const copySelect = controls.querySelector('[data-action-key="copy"] select');
-    copySelect.value = 'png';
-    copySelect.dispatchEvent(new Event('change', { bubbles: true }));
-    await Promise.resolve();
+    const copyMenu = controls.querySelector('[data-action-key="copy"]');
+    const copyFormat = format => {
+      copyMenu.querySelector('button.export-select').click();
+      const item = copyMenu.querySelector(`[role="menuitem"][data-format="${format}"]`);
+      if(!item || item.disabled || item.closest('[role="menu"]').hidden){
+        throw new Error(`Copy format unavailable: ${format}`);
+      }
+      item.click();
+    };
+    copyFormat('png');
     const pngOrderAfterDispatch = order.slice();
     const pngItem = copyRecords[0];
     const pngWasDeferred = pngItem?.items?.['image/png'] instanceof Promise;
@@ -137,9 +143,7 @@ test('mixed Heatmap copy exports retain the matrix and enter the clipboard befor
     ).data);
 
     order.length = 0;
-    copySelect.value = 'svg';
-    copySelect.dispatchEvent(new Event('change', { bubbles: true }));
-    await Promise.resolve();
+    copyFormat('svg');
     const svgOrderAfterDispatch = order.slice();
     const svgItem = copyRecords[1];
     const svgWasDeferred = svgItem?.items?.['image/svg+xml'] instanceof Promise;

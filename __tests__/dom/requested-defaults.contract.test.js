@@ -6,8 +6,10 @@ describe('requested data-aware defaults contract', () => {
   test('Scatter keeps automatic theme ownership separate from explicit user choices', () => {
     jest.resetModules();
     const { session, setActiveTab } = initializeWorkspaceHarness({ resetNamespaces: true });
+    require('../../js/shared/theme/themeCatalog.js');
     require('../../js/shared/colorSchemes.js');
     require('../../js/shared/componentLifecycle.js');
+    require('../../js/shared/workspaceToolbar.js');
     require('../../js/components/scatter.js');
 
     const scatter = window.Components.scatter;
@@ -22,7 +24,7 @@ describe('requested data-aware defaults contract', () => {
       ['Sample', 'X', 'Y'],
       ...Array.from({ length: 10 }, (_, index) => [index < 5 ? 'Group 1' : 'Group 2', index + 1, index + 2])
     ];
-    const rareLabels = [
+    const manyGroups = [
       ['Sample', 'X', 'Y'],
       ...Array.from({ length: 42 }, (_, index) => [`Group ${index % 21}`, index + 1, index + 2])
     ];
@@ -38,7 +40,7 @@ describe('requested data-aware defaults contract', () => {
       singlePointFormat: true
     }));
     expect(hooks.resolveDataAwareDefaultPolicy(twoFormats)).toEqual(expect.objectContaining({
-      schemeId: 'scientific',
+      schemeId: 'normal',
       pointFormatCount: 2,
       singlePointFormat: false
     }));
@@ -64,11 +66,21 @@ describe('requested data-aware defaults contract', () => {
       colorScheme: 'normal',
       colorSchemeUserOverride: false
     }));
-    expect(hooks.resolveDataAwareDefaultPolicy(rareLabels)).toEqual(expect.objectContaining({
+    expect(hooks.resolveDataAwareDefaultPolicy(manyGroups)).toEqual(expect.objectContaining({
       schemeId: 'grayscale',
       singlePointFormat: true,
       distribution: expect.objectContaining({ rareLabels: true })
     }));
+
+    for(const label of ['', ' ', null, 'same']){
+      const matrix = unique.map((row, index) => index ? [label, row[1], row[2]] : row);
+      expect(hooks.resolveDataAwareDefaultPolicy(matrix)).toEqual(expect.objectContaining({
+        schemeId: 'grayscale', singlePointFormat: true, pointFormatCount: 1
+      }));
+      expect(scatter.applyTablePayloadData(scatter.createEmptyPayload(), matrix).config).toEqual(expect.objectContaining({
+        colorScheme: 'grayscale', colorSchemeUserOverride: false, labelColors: {}
+      }));
+    }
 
     const tab = {
       id: 'scatter-default-contract',

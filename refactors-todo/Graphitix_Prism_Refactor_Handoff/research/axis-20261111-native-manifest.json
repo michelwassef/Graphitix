@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "evidence": "Native Prism Windows controlled XY Y-axis variations supplied 2026-11-11; original files kept outside repo",
+  "prismVersion": "99.0.0",
+  "formatVersion": "1-2-0",
+  "cases": [
+    {
+      "filename": "axis-A-auto.prism",
+      "sha256": "382d7172ea45d8100e642024cbd4eee075b94b3844eb554a6adddde04a0f0340",
+      "primaryY": {
+        "manual": false,
+        "min": 0,
+        "max": 20,
+        "majorTickInterval": 5,
+        "tickStart": 0
+      }
+    },
+    {
+      "filename": "axis-B-manual.prism",
+      "sha256": "80e84b23f578644e67604e9b435d0ec85fb71ff3ca90cdffb819daf9f9b5ab45",
+      "primaryY": {
+        "manual": true,
+        "min": 0,
+        "max": 10,
+        "majorTickInterval": 2,
+        "tickStart": 0
+      }
+    },
+    {
+      "filename": "axis-C-manual-alt.prism",
+      "sha256": "da47ac8b0842fa9a52db23ee7093413d57156eef4f3680d265fc995f7ad43789",
+      "primaryY": {
+        "manual": true,
+        "min": 1,
+        "max": 21,
+        "majorTickInterval": 5,
+        "tickStart": 5
+      }
+    },
+    {
+      "filename": "axis-D-restored-auto.prism",
+      "sha256": "d2a5fa2f47b6ee002df048ea0a615aa37dae9615365af057b3421478e4a3feef",
+      "primaryY": {
+        "manual": false,
+        "min": 0,
+        "max": 20,
+        "majorTickInterval": 5,
+        "tickStart": 0
+      }
+    }
+  ]
+}

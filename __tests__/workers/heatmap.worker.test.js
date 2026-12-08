@@ -100,6 +100,15 @@ describe('heatmap.worker — hierarchicalCluster', () => {
     expect(msg.result.order).toEqual([0]);
   });
 
+  test.each(['single', 'complete', 'average'])('Pearson %s linkage is invariant to large translation', async linkage => {
+    const vector = [1, 2, 3, 4].map(value => value + 1e12);
+    const msg = await send(ctx, 'offset', 'hierarchicalCluster', {
+      items: [{index: 0, vector}, {index: 1, vector: vector.slice()}], metric: 'pearson', linkage
+    });
+    expect(msg.ok).toBe(true);
+    expect(msg.result.maxDistance).toBeCloseTo(0, 12);
+  });
+
   test('two items produces one merge step', async () => {
     const msg = await send(ctx, '4', 'hierarchicalCluster', {
       items: [
@@ -171,6 +180,25 @@ describe('heatmap.worker — hierarchicalCluster', () => {
     });
     expect(msg.ok).toBe(true);
     expect(msg.result.steps).toHaveLength(2);
+  });
+
+  test('centroid uses observed-coordinate means and global minimum selection',async()=>{
+    const vectors=[[0,0],[0.1,NaN],[0.2,0.3],[10,10]];
+    const items=vectors.map((vector,index)=>({index,vector}));
+    const msg=await send(ctx,'missing-centroid','hierarchicalCluster',{items,metric:'euclidean',linkage:'centroid'});
+    expect(msg.ok).toBe(true);
+    expect(msg.result.algorithm).toBe('exact-centroid');
+    const expected=[0.1,Math.hypot(0.15,0.3)/Math.sqrt(2),Math.hypot(9.9,9.85)/Math.sqrt(2)];
+    msg.result.steps.forEach((step,i)=>expect(step.distance).toBeCloseTo(expected[i],12));
+  });
+
+  test.each([1e-200,1e200])('Euclidean RMS distances are scale-safe at %s',async scale=>{
+    const items=[[1,1],[2,3]].map((v,index)=>({index,vector:v.map(x=>x*scale)}));
+    for(const linkage of ['average','complete','single','centroid']){
+      const msg=await send(ctx,'scaled-euclidean','hierarchicalCluster',{items,metric:'euclidean',linkage});
+      expect(msg.ok).toBe(true);
+      expect(msg.result.tree.distance/scale).toBeCloseTo(Math.sqrt(2.5),12);
+    }
   });
 
   test('centroid linkage works', async () => {
@@ -288,6 +316,46 @@ describe('heatmap.worker — hierarchicalCluster', () => {
     expect(msg.result.data[1].slice(1)).toEqual([-1, 0, 1]);
     expect(msg.result.summary.rowsFiltered).toBe(1);
     expect(msg.result.summary.finiteCount).toBe(3);
+  });
+
+  test('large-offset SD filtering and normalization preserve the actual matrix', async () => {
+    const msg = await send(ctx, 'offset-filter', 'materializeDataTransform', {
+      data: [['Gene', 'A', 'B', 'C'], ['keep', 1e12 + 1, 1e12 + 2, 1e12 + 3], ['constant', 5, 5, 5]],
+      settings: {filters: {sdEnabled: true, sdThreshold: 0.5}, adjust: {normalizeRows: true}}
+    });
+    expect(msg.result.ok).toBe(true);
+    expect(msg.result.data).toEqual([['Gene', 'A', 'B', 'C'], ['keep', -1, 0, 1]]);
+    expect(msg.result.summary.rowsFiltered).toBe(1);
+  });
+
+  test.each([1e-200,1e200])('scale %s preserves clustering and normalization',async scale=>{
+    const vector=[1,2,3,4].map(v=>v*scale);
+    const items=[{index:0,vector},{index:1,vector:vector.slice()}];
+    for(const metric of ['pearson','uncentered']){
+      for(const linkage of ['average','complete','single']){
+        const msg=await send(ctx,'scaled-cluster','hierarchicalCluster',{items,metric,linkage});
+        expect(msg.ok).toBe(true);
+        expect(msg.result.tree.distance).toBeCloseTo(0,12);
+      }
+    }
+    const msg=await send(ctx,'scaled-sd','materializeDataTransform',{
+      data:[['Gene','A','B','C','D'],['keep',...vector],['constant',scale,scale,scale,scale]],
+      settings:{filters:{sdEnabled:true,sdThreshold:scale},adjust:{normalizeRows:true}}
+    });
+    expect(msg.result.ok).toBe(true);
+    expect(msg.result.data).toHaveLength(2);
+    expect(msg.result.data[1][0]).toBe('keep');
+    const expected=[-1.5,-0.5,0.5,1.5].map(x=>x/Math.sqrt(5/3));
+    msg.result.data[1].slice(1).forEach((v,i)=>expect(v).toBeCloseTo(expected[i],12));
+  });
+
+  test('Spearman ranks are recomputed on the intersection of observed coordinates',async()=>{
+    const items=[{index:0,vector:[1,2,3,4,NaN]},{index:1,vector:[1,NaN,2,3,4]}];
+    for(const linkage of ['average','complete','single']){
+      const msg=await send(ctx,'paired-ranks','hierarchicalCluster',{items,metric:'spearman',linkage});
+      expect(msg.ok).toBe(true);
+      expect(msg.result.tree.distance).toBeCloseTo(0,12);
+    }
   });
 
   test('preserves adjustment order when centering and normalizing columns', async () => {

@@ -113,6 +113,8 @@
 
     const getActiveTab = () => workspaceState.tabs.find(tab => tab.id === workspaceState.activeTabId) || null;
     const isDocumentInteractionLocked = () => workspaceState.documentOperation?.active === true;
+    const isPrismImportLocked = () => workspaceState.prismImportOperation?.active === true;
+    const isWorkspaceInteractionLocked = () => isDocumentInteractionLocked() || isPrismImportLocked();
 
     const showWorkspaceForTab = (tab, options = {}) => {
       const result = domControls.showWorkspaceForTab({
@@ -123,7 +125,13 @@
         session,
         workspaceState
       });
-      const finalizeVariant = () => applyPendingVariant(tab, options || {});
+      const finalizeVariant = () => {
+        applyPendingVariant(tab, options || {});
+        if (workspaceState.activeTabId === tab.id) {
+          window.Shared?.workspaceToolbar?.refreshInputData?.(tab);
+          Main.projectDetails?.refresh();
+        }
+      };
       if (result && typeof result.then === 'function') {
         return result.then(payload => {
           finalizeVariant();
@@ -229,14 +237,23 @@
       throw new Error('Main.tabs.createDuplicatePromptHandlers missing');
     }
 
+    const gallery = namespace.createGallery?.({
+      workspaceState, previews, getActiveTab, activateTab,
+      isInteractionLocked: isWorkspaceInteractionLocked
+    });
     const renderHelpers = namespace.createRenderHelpers({
       dom,
       previews,
       workspaceState,
       session,
       getTabById,
-      isInteractionLocked: isDocumentInteractionLocked,
-      activateTab: (tabId, options) => activateTab(tabId, options || {}),
+      isInteractionLocked: isWorkspaceInteractionLocked,
+      activateTab: (tabId, options) => {
+        if (gallery?.isExpanded() && tabId === workspaceState.activeTabId) return gallery.close();
+        return activateTab(tabId, options || {});
+      },
+      isGalleryExpanded: () => gallery?.isExpanded() === true,
+      onTabsRendered: () => gallery?.sync(),
       applyTabDragClasses,
       dragHandlers: {
         handleTabDragStart: (event, tab) => handleTabDragStart(event, tab),
@@ -291,6 +308,9 @@
     (function setupTabContextMenu() {
       if (!dom || !dom.tabsList) return;
       const menu = dom.tabContextMenu || null;
+      const menuCreateLinked = dom.tabContextCreateLinked || null;
+      const menuLinkedTypes = dom.tabContextLinkedTypes || null;
+      const menuUnlink = dom.tabContextUnlink || null;
       const menuReuse = dom.tabContextDuplicateReuse || null;
       const menuEmpty = dom.tabContextDuplicateEmpty || null;
       const menuSaveCurrent = dom.tabContextSaveCurrent || null;
@@ -321,6 +341,8 @@
             delete menu.__contextMenuTrigger;
           }
         }
+        if (menuLinkedTypes) menuLinkedTypes.hidden = true;
+        if (menuCreateLinked) menuCreateLinked.setAttribute('aria-expanded', 'false');
         currentContextTabId = null;
       }
 
@@ -334,6 +356,11 @@
         menu.__contextMenuTrigger = targetBtn;
         targetBtn.setAttribute('aria-expanded', 'true');
         const tab = getTabById(currentContextTabId);
+        if (menuCreateLinked) menuCreateLinked.disabled = !tab || tab.isWelcome || !tab.type;
+        if (menuLinkedTypes) menuLinkedTypes.hidden = true;
+        if (menuUnlink) menuUnlink.hidden = !tab?.datasetId
+          || (!window.Shared?.linkedDatasets?.isSummaryProjection?.(tab.dataBindings?.[0]?.projection)
+            && workspaceState.tabs.filter(item => item.datasetId === tab.datasetId).length < 2);
         if (menuSaveCurrent) {
           const canSaveTab = !!(tab && !tab.isWelcome && tab.type);
           menuSaveCurrent.disabled = !canSaveTab;
@@ -431,6 +458,7 @@
           session.markSessionDirty('duplicate-created-empty', { tabId: newTab.id, sourceId, origin: 'user' });
           return;
         }
+        session.projectLinkedDatasetTab?.(sourceTab);
         const cloneFn = session.fastClonePayload || session.clonePayload;
         const clonedPayload = (typeof cloneFn === 'function' && sourceTab?.payload)
           ? cloneFn.call(session, sourceTab.payload)
@@ -440,6 +468,7 @@
           : null;
         if (clonedPayload) {
           session.assignTabPayload(newTab, clonedPayload, { reason: 'duplicate-context-reuse' });
+          window.Shared?.componentLifecycle?.statsCalculation?.copyForDuplicate(newTab.type, sourceTab.id, newTab.id);
         }
         newTab.layoutState = clonedLayout;
         newTab.layoutSignature = session.serializePayloadSignature
@@ -447,6 +476,92 @@
           : null;
         showWorkspaceForTab(newTab, { reason: 'duplicate-context-reuse', skipBaselineReset: true });
         session.markSessionDirty('duplicate-created-reuse', { tabId: newTab.id, sourceId, origin: 'user' });
+      }
+
+      // Keep shared raw data authoritative; a cross-component link is allowed
+      // only after the input orientation/column roles are validated.
+      function canCreateLinkedTarget(source, requestedType) {
+        if (!source?.type || !workspaces[requestedType]) return false;
+        return window.Shared?.linkedDatasets?.canLinkPayload(source.payload, requestedType) === true;
+      }
+
+      async function createLinkedTab(sourceId, requestedType) {
+        const source = getTabById(sourceId);
+        if (isWorkspaceInteractionLocked() || !source || source.isWelcome || !canCreateLinkedTarget(source, requestedType)) return false;
+        hideTabContextMenu();
+        return publishLinkedOwner(source, async isCurrent => {
+          const destination = await Main.components.loadComponentBundle(requestedType, { reason: 'linked-tab-create' });
+          if (!isCurrent() || getTabById(sourceId) !== source) return null;
+          if (typeof destination?.createEmptyPayload !== 'function') throw new Error('Linked destination defaults unavailable.');
+          session.projectLinkedDatasetTab(source);
+          if (!canCreateLinkedTarget(source, requestedType)) return null;
+          const defaults = domControls.ensureDefaultPayload?.(session, requestedType, workspaces[requestedType])
+            || destination.createEmptyPayload();
+          const payload = window.Shared.linkedDatasets.prepareLinkedTargetPayload(source.payload, session.clonePayload(defaults));
+          return {
+            payload,
+            title: graphTypeLabelByType.get(requestedType) || requestedType,
+            bind: target => session.linkedDatasetStore.makeLink(source, target)
+          };
+        });
+      }
+
+      function unlinkTab(sourceId) {
+        const tab = getTabById(sourceId);
+        const store = session.linkedDatasetStore;
+        if (!tab?.datasetId || !store) return false;
+        hideTabContextMenu();
+        if (tab.id === workspaceState.activeTabId) {
+          persistCompletedOwnerBeforeDeactivation(tab, { reason: 'unlink-tab' });
+        }
+        session.projectLinkedDatasetTab?.(tab);
+        const snapshot = store.snapshot(tab.datasetId);
+        const updated = window.Shared.linkedDatasets.projectPayload(tab.payload, snapshot.data, { binding: tab.dataBindings[0] });
+        session.assignTabPayload(tab, updated, { reason: 'unlink-tab' });
+        const groupId = tab.linkGroupId;
+        store.unlink(tab);
+        window.Shared.undoManager?.discardOwnerTopology(tab.id);
+        // "Independent data copy" explicitly relinquishes native edit authority.
+        // The independent copy is no longer a participant in native saving.
+        // Its import name remains available as provenance.
+        tab.prismBinding = null;
+        const tabIndex = workspaceState.tabs.indexOf(tab);
+        const remaining = workspaceState.tabs.filter(item => item.linkGroupId === groupId);
+        const lastIndex = workspaceState.tabs.indexOf(remaining[remaining.length - 1]);
+        if (remaining.length > 1 && workspaceState.tabs.indexOf(remaining[0]) < tabIndex && tabIndex < lastIndex) {
+          // Detaching a middle tab must not split the remaining linked block.
+          workspaceState.tabs.splice(tabIndex, 1);
+          workspaceState.tabs.splice(lastIndex, 0, tab);
+        }
+        session.pruneLinkedDatasets();
+        renderTabs();
+        session.markSessionDirty('linked-tab-unlinked', { tabId: sourceId, origin: 'user', scope: 'workspace' });
+        return true;
+      }
+
+      function listLinkedTargetTypes() {
+        if (!menuLinkedTypes) return;
+        menuLinkedTypes.innerHTML = '';
+        const supported = window.Shared.linkedDatasets.rawOwnerTypes;
+        for (const info of graphTypes) {
+          if (!supported.includes(info.type) || !workspaces[info.type]) continue;
+          const action = document.createElement('button');
+          action.type = 'button';
+          action.role = 'menuitem';
+          action.className = 'tab-context-menu__item';
+          action.textContent = info.label || info.type;
+          action.dataset.linkedType = info.type;
+          if (!canCreateLinkedTarget(getTabById(currentContextTabId), info.type)) {
+            action.disabled = true;
+            action.title = 'Cross-component data mapping has not been validated for this combination.';
+          }
+          action.addEventListener('click', () => {
+            void createLinkedTab(currentContextTabId, info.type).catch(err => {
+              console.error('Linked tab creation failed', { type: info.type, message: err?.message || String(err) });
+            });
+          });
+          menuLinkedTypes.appendChild(action);
+        }
       }
 
       function saveCurrentTabOnly(sourceId) {
@@ -505,6 +620,15 @@
       });
 
       // menu actions
+      if (menuCreateLinked) menuCreateLinked.addEventListener('click', () => {
+        listLinkedTargetTypes();
+        if (menuLinkedTypes) {
+          menuLinkedTypes.hidden = !menuLinkedTypes.hidden;
+          menuCreateLinked.setAttribute('aria-expanded', String(!menuLinkedTypes.hidden));
+          if (!menuLinkedTypes.hidden) menuLinkedTypes.querySelector('button')?.focus();
+        }
+      });
+      if (menuUnlink) menuUnlink.addEventListener('click', () => unlinkTab(currentContextTabId));
       if (menuReuse) menuReuse.addEventListener('click', () => { performDuplicateFromSource(currentContextTabId, false); });
       if (menuEmpty) menuEmpty.addEventListener('click', () => { performDuplicateFromSource(currentContextTabId, true); });
       if (menuSaveCurrent) menuSaveCurrent.addEventListener('click', () => { saveCurrentTabOnly(currentContextTabId); });
@@ -540,6 +664,7 @@
         type: tab.type || null
       });
       workspaceState.tabs.splice(index, 1);
+      session.pruneLinkedDatasets?.();
       if (workspaceState.lastActiveGraphId === tabId) {
         const fallbackGraph = [...workspaceState.tabs].reverse().find(item => item.type && !item.isWelcome) || null;
         workspaceState.lastActiveGraphId = fallbackGraph ? fallbackGraph.id : null;
@@ -550,7 +675,8 @@
           || workspaceState.tabs[workspaceState.tabs.length - 1]
           || null;
         if (fallback) {
-          activateTab(fallback.id, { skipPersist: true, reason });
+          activateTab(fallback.id, { skipPersist: true, reason,
+            allowDuringPrismImport: reason === 'prism-import-rollback' });
         } else {
           workspaceState.activeTabId = null;
           renderTabs();
@@ -587,7 +713,8 @@
     }
 
     function closeTab(tabId, options = {}) {
-      if (isDocumentInteractionLocked() && options.allowDuringDocumentOperation !== true) {
+      if ((isDocumentInteractionLocked() && options.allowDuringDocumentOperation !== true)
+        || (isPrismImportLocked() && options.allowDuringPrismImport !== true)) {
         console.debug('Debug: closeTab blocked during document operation', { tabId });
         return false;
       }
@@ -639,17 +766,19 @@
       }
       workspaceState.pendingClosePrompt = null;
       hideUnsavedPrompt();
-      performTabRemoval(tab, { wasActive, reason });
+      performTabRemoval(tab, { wasActive, reason, skipDirty: options.skipDirty === true });
     }
 
     function activateTab(tabId, options = {}) {
-      if (isDocumentInteractionLocked() && options.allowDuringDocumentOperation !== true) {
+      if ((isDocumentInteractionLocked() && options.allowDuringDocumentOperation !== true)
+        || (isPrismImportLocked() && options.allowDuringPrismImport !== true)) {
         console.debug('Debug: activateTab blocked during document operation', { tabId });
         return false;
       }
       const current = getActiveTab();
       const requested = workspaceState.tabs.find(tab => tab.id === tabId);
       if (!requested) return false;
+      gallery?.close();
       if (current?.id !== tabId) {
         Main.workspacePresentation?.stage(requested, {
           previousTab: current,
@@ -668,9 +797,11 @@
         });
       }
       if (current && current.id !== tabId) {
+        window.Shared?.componentLifecycle?.statsCalculation?.pause(current);
         deactivateWorkspaceForTab(current, options.reason || 'activate-switch');
       }
       workspaceState.activeTabId = tabId;
+      window.Main?.documentState?.syncTitle?.({ reason: 'tab-activated' });
       renderTabs();
       const target = getActiveTab();
       if (!target) {
@@ -710,14 +841,523 @@
       }
       workspaceState.pendingDuplicateSource = null;
       workspaceState.lastActiveGraphId = target.id;
+      session.projectLinkedDatasetTab?.(target);
       const result = showWorkspaceForTab(target, {
         ...options,
         skipApply: !!options.skipApplyPayload
       });
+      window.Shared?.componentLifecycle?.statsCalculation?.resume(target);
       if (window.Shared?.undoManager?.refreshState) {
         window.Shared.undoManager.refreshState(target.id, options.reason || 'tab-activated');
       }
       return result;
+    }
+
+    // A linked owner is a reversible change to the live workspace topology.
+    // Its data authority belongs to the source dataset; its graph runtime and
+    // history belong exclusively to the target. During undo the target is
+    // retired (deactivated, detached and not enumerable as a live owner).
+    // Only the history entry retains that owner, until redo or disposal.
+    const bindingFields = ['datasetId', 'linkGroupId', 'linkedDatasetRevision', 'savedDatasetRevision',
+      'linkedDatasetProjectionPending', 'dataBindings'];
+    const captureBinding = owner => Object.fromEntries(bindingFields.map(key => [key, owner[key]]));
+    function restoreBinding(owner, binding) {
+      for (const key of bindingFields) owner[key] = binding[key];
+    }
+
+    async function publishLinkedOwner(source, prepare) {
+      const shared = window.Shared;
+      const store = session.linkedDatasetStore;
+      const undo = shared.undoManager;
+      const run = (title, apply) => Main.sessionActions.runTopologyOperation(getSessionActionsContext(), title, apply);
+      const documentTabs = workspaceState.tabs, generation = workspaceState.documentGeneration;
+      const documentCurrent = () => workspaceState.tabs === documentTabs && workspaceState.documentGeneration === generation;
+      const sourceCurrent = () => documentCurrent() && getTabById(source.id) === source;
+      const sourceIdentity = shared.hot.getSourceIdentity(source);
+      const currentSource = () => sourceCurrent() && shared.hot.getSourceIdentity(source) === sourceIdentity;
+      let target = null, promoted = false, originalBinding, linkedBinding, retiredRecord, releaseScope;
+      let retired = false, groupPosition = null;
+      const insert = () => {
+        const members = documentTabs.filter(item => item.linkGroupId === source.linkGroupId);
+        const next = groupPosition === null ? null : members[groupPosition];
+        const end = next ? documentTabs.indexOf(next)
+          : documentTabs.indexOf(members.at(-1) || source) + 1;
+        documentTabs.splice(end, 0, target);
+      };
+      const activate = async (owner, reason) => {
+        const result = await Promise.resolve(activateTab(owner.id, { reason, skipBaselineReset: true,
+          allowDuringDocumentOperation: true }));
+        return result !== false && !owner.activationError && getActiveTab() === owner;
+      };
+      const retire = () => {
+        Main.workspacePreparation?.disposeTab(target);
+        shared.jobs?.cancelForTab?.(target.id, 'linked-owner-retired');
+        groupPosition = documentTabs.filter(item => item.linkGroupId === target.linkGroupId).indexOf(target);
+        const index = documentTabs.indexOf(target);
+        if (index >= 0) documentTabs.splice(index, 1);
+        if (workspaceState.lastActiveGraphId === target.id) workspaceState.lastActiveGraphId = source.id;
+        retired = true;
+        if (promoted) {
+          retiredRecord = store.get(source.datasetId);
+          restoreBinding(source, originalBinding);
+        }
+        session.pruneLinkedDatasets();
+        renderTabs();
+      };
+      const restore = () => {
+        if (promoted) {
+          store.restoreDetachedRecord(retiredRecord);
+          restoreBinding(source, linkedBinding);
+          source.linkedDatasetRevision = retiredRecord.revision;
+        }
+        const record = store.get(target.datasetId);
+        if (target.linkedDatasetRevision !== record.revision) target.linkedDatasetProjectionPending = true;
+        insert();
+        retired = false;
+      };
+      const disposeRetired = () => {
+        if (retired) {
+          retired = false;
+          session.disposeWorkspaceTabResources(target, { reason: 'linked-history-discarded' });
+        }
+        releaseScope?.();
+        releaseScope = null;
+      };
+      const replay = direction => async ({ isCurrent: historyCurrent }) => {
+        if (!historyCurrent() || !currentSource() || isWorkspaceInteractionLocked()) return undo.BLOCKED;
+        const active = getActiveTab();
+        const applied = await run(direction === 'undo' ? 'Removing linked graph' : 'Restoring linked graph', async operationCurrent => {
+          const current = () => historyCurrent() && operationCurrent() && currentSource();
+          if (!current()) return false;
+          if (direction === 'undo') {
+            if (retired || getTabById(target.id) !== target
+              || source.datasetId !== linkedBinding.datasetId || target.datasetId !== linkedBinding.datasetId
+              || source.linkGroupId !== linkedBinding.linkGroupId || target.linkGroupId !== linkedBinding.linkGroupId
+              || (promoted && store.members(target.datasetId).some(owner => owner !== source && owner !== target))) return false;
+            if (getActiveTab() === target && !(await activate(source, 'linked-create-undo'))) return false;
+            if (!current()) {
+              if (operationCurrent() && active === target && getTabById(target.id) === target) await activate(target, 'linked-create-undo-rollback');
+              return false;
+            }
+            retire();
+            return true;
+          }
+          if (!retired || getTabById(target.id) || (promoted ? !!source.datasetId : source.datasetId !== target.datasetId)) return false;
+          restore();
+          try {
+            if (!(await activate(target, 'linked-create-redo')) || !current()) throw new Error('Linked graph restoration interrupted.');
+            return true;
+          } catch (error) {
+            if (operationCurrent() && documentTabs.includes(target)) {
+              if (getActiveTab() === target) await activate(active || source, 'linked-create-redo-rollback');
+              retire();
+            }
+            if (!current()) return false;
+            throw error;
+          }
+        });
+        if (applied !== true) return undo.BLOCKED;
+        session.markSessionDirty('linked-tab-' + direction, { tabId: target.id, sourceId: source.id, origin: 'user', scope: 'workspace' });
+        return true;
+      };
+      const created = await run('Creating linked graph', async operationCurrent => {
+        const current = () => operationCurrent() && currentSource();
+        if (!current()) return false;
+        const active = getActiveTab();
+        if (active && !active.isWelcome) persistCompletedOwnerBeforeDeactivation(active, { reason: 'linked-tab-create' });
+        undo.flushPendingTransactions('linked-tab-create', { tabId: source.id });
+        const plan = await prepare(current);
+        if (!plan || !current()) return false;
+        originalBinding = captureBinding(source);
+        promoted = !source.datasetId;
+        try {
+          target = session.createTab({ type: plan.payload.type, payload: plan.payload, title: plan.title });
+          documentTabs.push(target);
+          plan.bind(target);
+          const record = store.get(source.datasetId);
+          if (!record || target.datasetId !== source.datasetId) throw new Error('Linked source binding was not established.');
+          source.linkedDatasetRevision = target.linkedDatasetRevision = record.revision;
+          source.savedDatasetRevision ??= record.revision;
+          target.savedDatasetRevision = record.revision;
+          linkedBinding = captureBinding(source);
+          documentTabs.splice(documentTabs.indexOf(target), 1);
+          insert();
+          if (!(await activate(target, 'linked-tab-create')) || !current()) throw new Error('Linked graph activation interrupted.');
+          releaseScope = session.retainLinkedHistoryScope(record.id, source);
+          if (!undo.record({ tabId: source.id, sharedScope: record.id, label: 'Create linked graph',
+            async: true, ownerIds: [source.id, target.id], onDiscard: disposeRetired,
+            undo: replay('undo'), redo: replay('redo') })) throw new Error('Linked graph history could not be recorded.');
+          return true;
+        } catch (error) {
+          if (operationCurrent()) {
+            if (target && documentTabs.includes(target)) {
+              if (getActiveTab() === target && active && documentTabs.includes(active)) await activate(active, 'linked-tab-create-rollback');
+              documentTabs.splice(documentTabs.indexOf(target), 1);
+              session.disposeWorkspaceTabResources(target, { reason: 'linked-tab-create-rollback' });
+            }
+            restoreBinding(source, originalBinding);
+            disposeRetired();
+            session.pruneLinkedDatasets();
+            renderTabs();
+          }
+          throw error;
+        }
+      });
+      if (created !== true) return false;
+      session.markSessionDirty('linked-tab-created', { tabId: target.id, sourceId: source.id, origin: 'user', scope: 'workspace' });
+      return true;
+    }
+
+    // Independent and native-linked inputs share owner publication and rollback.
+    async function publishInputOwner(source, payload, title, reason, { ownerOptions = {}, prepareOwner, initializeOwner, importOperation } = {}) {
+      const tabs = workspaceState.tabs;
+      const generation = workspaceState.documentGeneration;
+      const currentDocument = () => workspaceState.tabs === tabs && workspaceState.documentGeneration === generation;
+      const tab = session.createTab({ ...ownerOptions, type: payload.type, payload, title });
+      workspaceState.tabs.push(tab);
+      try {
+        if(prepareOwner) prepareOwner(tab);
+        const result = await Promise.resolve(activateTab(tab.id, { reason, skipBaselineReset: true, allowDuringPrismImport: !!importOperation }));
+        if (!currentDocument() || getActiveTab() !== tab || !tabs.includes(tab)) throw new Error('Input table owner changed during activation.');
+        if (result === false || tab.activationError) throw new Error('Input table activation failed.');
+        if(initializeOwner) await initializeOwner(tab);
+        if (!currentDocument() || getActiveTab() !== tab || !tabs.includes(tab)) throw new Error('Input table owner changed during initialization.');
+      } catch (error) {
+        // The document replacement path already disposes the old owners.
+        // Do not restore an owner from the old generation into its successor.
+        if(currentDocument() && tabs.includes(tab)){
+          const wasActive = getActiveTab() === tab;
+          tabs.splice(tabs.indexOf(tab), 1);
+          session.disposeWorkspaceTabResources(tab, { reason: `${reason}-rollback` });
+          session.pruneLinkedDatasets();
+          if(wasActive && tabs.includes(source)){
+            await Promise.resolve(activateTab(source.id, { reason: `${reason}-rollback`, skipPersist: true, allowDuringPrismImport: !!importOperation }));
+          }else renderTabs();
+        }
+        throw error;
+      }
+      session.markSessionDirty(importOperation ? reason : 'independent-input-created', { tabId: tab.id, origin: 'user', scope: 'workspace' });
+      return tab;
+    }
+
+    // Explicit independent input creation preserves the original owner.
+    async function createIndependentInputTab(sourceId, sourceSchema, settings = {}) {
+      const source = getActiveTab();
+      if (isWorkspaceInteractionLocked() || source?.id !== sourceId || !['box', 'line', 'scatter'].includes(source.type)) return false;
+      const component = window.Components?.[source.type];
+      const defaults = component?.createEmptyPayload?.();
+      if (!defaults) return false;
+      const payload = sourceSchema === undefined ? defaults
+        : window.Shared.summaryData.createIndependentPayload(defaults, sourceSchema, settings);
+      return !!(await publishInputOwner(source, payload,
+        `${source.title} — ${sourceSchema === undefined ? 'raw' : 'summary'}`, 'independent-input-create'));
+    }
+
+    function canCreateComputedRawTab(source) {
+      return !!source?.type && !source.payload?.config?.inputData
+        && window.Shared.linkedDatasets.canLinkPayload(source.payload, source.type);
+    }
+
+    async function createComputedRawTab(sourceId, { sourceViewId, transformSpec, transformOptions, title } = {}) {
+      const source = getActiveTab();
+      if (isWorkspaceInteractionLocked() || source?.id !== sourceId || !canCreateComputedRawTab(source)) return false;
+      const shared = window.Shared;
+      const api = shared.linkedDatasets;
+      const store = session.linkedDatasetStore;
+      return publishLinkedOwner(source, () => {
+        session.projectLinkedDatasetTab(source);
+        if (!canCreateComputedRawTab(source)) return null;
+        const computed = api.buildRawTransformComputation(source.payload, source.dataBindings?.[0],
+          sourceViewId, transformSpec, transformOptions, title);
+        const defaults = window.Components[source.type].createEmptyPayload();
+        const payload = api.prepareLinkedTargetPayload(source.payload, defaults);
+        const exclusions = session.clonePayload(source.payload.dataViews?.views?.find(view => view.id === sourceViewId)?.exclusions
+          ?? source.payload.exclusions);
+        return {
+          payload, title: source.title + ' - ' + computed.title,
+          bind(target) {
+            store.makeLink(source, target);
+            const binding = { ...target.dataBindings[0], computed };
+            const record = store.get(target.datasetId);
+            const primary = api.computePrimaryData(api.projectData(record.cells, binding.projection), computed);
+            target.dataBindings = [binding];
+            session.assignTabPayload(target, {
+              ...payload, data: primary, exclusions,
+              dataViews: { version: shared.dataViews.VERSION, activeViewId: 'raw', sharedExclusions: exclusions,
+                views: [{ id: 'raw', kind: 'raw', title: computed.title, readOnly: true, data: primary,
+                  shareExclusions: true, exclusions, revision: 0 }] },
+              activeDataViewId: 'raw'
+            }, { reason: 'linked-transform-created', origin: 'workspace-dataset' });
+          }
+        };
+      });
+    }
+
+    function canCreateComputedSummaryTab(source){
+      const shared = window.Shared;
+      const config = source?.payload?.config;
+      const binding = source?.dataBindings?.[0];
+      return !!config?.inputData && !config.xColumnFormat
+        && shared.summaryData.supportsXYMeanRegression(source.type, config.inputData)
+        && !binding?.computed && (!source.datasetId || shared.linkedDatasets.isSummaryProjection(binding?.projection));
+    }
+
+    async function createComputedSummaryTab(sourceId){
+      const source = getActiveTab();
+      if (isWorkspaceInteractionLocked() || source?.id !== sourceId || !canCreateComputedSummaryTab(source)) return false;
+      const shared = window.Shared;
+      const api = shared.linkedDatasets;
+      const store = session.linkedDatasetStore;
+      return publishLinkedOwner(source, () => {
+        session.projectLinkedDatasetTab(source);
+        if (!canCreateComputedSummaryTab(source)) return null;
+        const schema = source.payload.config.inputData;
+        const computed = api.summaryXComputation();
+        const existing = source.dataBindings?.[0];
+        const data = existing ? store.get(source.datasetId).cells : source.payload.data;
+        const projection = existing?.projection || api.summaryIdentityProjection(source.payload);
+        const sourceKey = existing?.sourceKey || 'summary:' + source.id;
+        const matrix = api.computePrimaryData(api.projectData(data, projection), computed, schema);
+        const payload = shared.summaryData.createIndependentPayload(window.Components[source.type].createEmptyPayload(), schema,
+          { rows: matrix.length - shared.summaryData.createSourceReader(schema).headerRows, matrix });
+        payload.exclusions = session.clonePayload(source.payload.exclusions);
+        return {
+          payload, title: source.title + ' - log10(X)',
+          bind(target) {
+            if (!source.datasetId) store.importView(source, {sourceKey,data,projection});
+            store.importView(target, {sourceKey,data,projection,computed});
+          }
+        };
+      });
+    }
+
+    function canReplaceInputSource(sourceId){
+      const tab = getActiveTab();
+      if(isWorkspaceInteractionLocked() || tab?.id !== sourceId || !['box','scatter','line'].includes(tab.type)
+        || tab.datasetId || tab.prismBinding || tab.dataBindings?.length || tab.payload?.dataViews?.views?.length > 1) return false;
+      const table = window.Shared.hot.getOwnedTable(tab);
+      return window.Shared.hot.isInputEditorReady(tab) && window.Shared.hot.isEmptyIndependentInput(table);
+    }
+
+    async function changeInputMode(sourceId, sourceSchema, settings = {}, expectedInPlace){
+      const tab = getActiveTab();
+      if(isWorkspaceInteractionLocked() || tab?.id !== sourceId) return false;
+      const shared = window.Shared;
+      const component = window.Components?.[tab.type];
+      const reason = 'input-schema-transition';
+      shared.undoManager.flushPendingTransactions(reason,{tabId:sourceId});
+      if(!shared.hot.isInputEditorReady(tab)) return false;
+      const replace = canReplaceInputSource(sourceId);
+      if(expectedInPlace !== undefined && expectedInPlace !== replace) return false;
+      if(!replace) return createIndependentInputTab(sourceId,sourceSchema,settings);
+      const generation = workspaceState.documentGeneration;
+      const getTable = () => shared.hot.getOwnedTable(tab);
+      const layout = window.Main.components.registry[tab.type];
+      const snapshot = () => ({
+        payload: session.clonePayload(component.getPayload({tabId:tab.id,reason})),
+        tableUi: session.clonePayload(shared.hot.captureHotUiState(getTable())),
+        layout: session.clonePayload(layout.getLayoutState({tabId:tab.id,reason}) || tab.layoutState),
+        identity: shared.hot.getSourceIdentity(tab)
+      });
+      const before = snapshot();
+      const next = {payload: shared.summaryData.createInputTransitionPayload(
+        before.payload,component.createEmptyPayload(),sourceSchema,settings),
+        tableUi:null,layout:before.layout,identity:Symbol('input-source')};
+      const current = () => getActiveTab() === tab && workspaceState.documentGeneration === generation
+        && !isWorkspaceInteractionLocked() && !tab.datasetId && !tab.prismBinding && !tab.dataBindings?.length;
+      const apply = target => {
+        if(!current()) return false;
+        if(getTable() && !shared.hot.retireInputEditor(tab,component)) return false;
+        const payload = session.clonePayload(target.payload);
+        shared.hot.setSourceIdentity(tab,target.identity);
+        session.assignTabPayload(tab,payload,{reason});
+        if(component.loadFromPayload(payload,{tabId:tab.id,reason,skipDraw:true}) === false) throw new Error('Input editor hydration failed.');
+        const table = getTable();
+        if(!table || table.__destroyed || JSON.stringify(table.getSummarySourceSchema?.() || null)
+          !== JSON.stringify(payload.config.inputData || null)) throw new Error('Input editor schema mismatch.');
+        // Component hydration may reinitialize its panel geometry. The source
+        // change does not own graph size or the input/graph split.
+        if(target.layout) layout.applyLayoutState(session.clonePayload(target.layout), {
+          tabId:tab.id,reason,resetStyles:true,resetDataset:true,skipSchedule:true
+        });
+        if(target.tableUi) shared.hot.applyHotUiState(table,target.tableUi,{tabId:tab.id,reason});
+        session.persistUserModifiedTabState(tab,{reason});
+        shared.workspaceToolbar.refreshInputData(tab);
+        component.draw({tabId:tab.id,reason,force:true,renderImpact:'structural'});
+        return true;
+      };
+      // The history engine is synchronous. Schema replacement is one ordinary
+      // owner-local command; on failure restore the exact preceding source.
+      const transition = (target, rollback, replay = false) => {
+        if(!current() || !canReplaceInputSource(tab.id) || shared.hot.getSourceIdentity(tab) !== rollback.identity) return shared.undoManager.BLOCKED;
+        try{
+          if(!apply(target)) return shared.undoManager.BLOCKED;
+          return replay ? true : snapshot();
+        }catch(error){
+          if(!apply(rollback)) throw new Error('Input transition and rollback both failed.',{cause:error});
+          if(!replay) throw error;
+          console.error('Input transition replay failed; previous source restored.',error);
+          return shared.undoManager.BLOCKED;
+        }
+      };
+      const after = transition(next,before);
+      if(after === shared.undoManager.BLOCKED) return false;
+      shared.undoManager.record({tabId:tab.id,label:'Change input table',
+        undo:()=>transition(before,after,true),redo:()=>transition(after,before,true)});
+      return true;
+    }
+
+    // A format edit is an owner transaction, not creation of a new tab.
+    // Change the role projection, then hydrate the normal component state
+    // contract; source-scoped cell history remains attached to its owner.
+    function changeSummaryFormat(sourceId, format, policy) {
+      return transactSummarySource(sourceId, 'summary-format-edit', 'Change summary input format',
+        (before, defaults) => window.Shared.summaryData.createFormatEditPayload(before,format,policy,defaults));
+    }
+
+    function loadSummaryExample(sourceId){
+      if(session.canLoadExampleForTab(sourceId) === false) return false;
+      return transactSummarySource(sourceId, 'summary-example-load', 'Load summary example', (before, defaults) => {
+        const shared = window.Shared;
+        const example = shared.exampleDatasets.getSummary(before.type,before.config.inputData);
+        if(!example) return null;
+        const reader = shared.summaryData.createSourceReader(example.schema);
+        // A fresh example must not inherit unrelated exclusions, fits or
+        // indexed styles. Preserve the graph family and summary display metric.
+        const next = shared.summaryData.createIndependentPayload(defaults,example.schema,{
+          matrix:example.matrix,rows:reader.categorical?1:example.matrix.length-reader.headerRows,
+          ...(before.type==='box'?{graphType:before.config.graphType}:{})
+        });
+        next.config.summaryDisplay = shared.summaryData.normalizeDisplaySettings(before.config.summaryDisplay,reader.schema.format);
+        next.config.notes = {text:shared.notes.fromPlainText(example.notes),open:false};
+        return next;
+      }, {replaceDimensions:true});
+    }
+
+    function transactSummarySource(sourceId, reason, label, build, {replaceDimensions=false}={}){
+      const tab = getActiveTab();
+      if(isWorkspaceInteractionLocked() || tab?.id !== sourceId || tab.datasetId
+        || (tab.prismBinding && tab.prismBinding.retentionOnly !== true)
+        || !tab.payload?.config?.inputData) return false;
+      const component = window.Components?.[tab.type];
+      const shared = window.Shared;
+      const generation = workspaceState.documentGeneration;
+      const getTable = () => shared.hot.__tabTablePools[tab.type]?.byTab?.[tab.id]?.instance;
+      const hot = getTable();
+      if(!hot?.getSummarySourceSchema?.()) return false;
+      shared.undoManager?.flushPendingTransactions?.(reason,{tabId:tab.id});
+      const live = component.getPayload({tabId:tab.id,reason});
+      const before = session.clonePayload(live);
+      const after = build(before,component.createEmptyPayload());
+      if(!after) return false;
+      const apply = payload => {
+        if(getActiveTab() !== tab || workspaceState.documentGeneration !== generation || isWorkspaceInteractionLocked()) return shared.undoManager.BLOCKED;
+        const table = getTable();
+        if(!table?.getSummarySourceSchema?.()) return shared.undoManager.BLOCKED;
+        const next = session.clonePayload(payload);
+        shared.hot.withPayloadSyncSuppressed(table, () => {
+          if(!table.replaceSummarySourceProjection(next.config.inputData,next.data,{replaceDimensions})) throw new Error('Could not project the summary source.');
+          session.assignTabPayload(tab,next,{reason});
+          if(component.loadFromPayload(next,{tabId:tab.id,reason}) === false) throw new Error('Could not apply the summary source.');
+        });
+        const projected = table.getSummarySourcePayload();
+        if(JSON.stringify(projected.schema) !== JSON.stringify(next.config.inputData)) throw new Error('Summary source projection changed unexpectedly.');
+        session.persistUserModifiedTabState(tab,{reason});
+        shared.workspaceToolbar.refreshInputData(tab);
+        component.draw({tabId:tab.id,reason,force:true,renderImpact:'structural'});
+        return true;
+      };
+      try{ if(apply(after) !== true) return false; }
+      catch(error){ apply(before); throw error; }
+      shared.undoManager.record({tabId:tab.id,label,undo:()=>apply(before),redo:()=>apply(after)});
+      return true;
+    }
+
+    // Typed source admission participates in the ordinary locked Prism batch.
+    // Retain original native provenance independently of writeback authority.
+    async function publishNativeSummaryOwner(plan, type, title, importOperation, nativeSource) {
+      const source = getActiveTab();
+      const canPublish = () => !isDocumentInteractionLocked() && importOperation?.active && !importOperation.aborted
+        && workspaceState.prismImportOperation === importOperation && importOperation.tabs === workspaceState.tabs
+        && importOperation.documentGeneration === (Number(workspaceState.documentGeneration) || 0);
+      if (!source || !canPublish() || !plan?.components?.includes(type)) return null;
+      const generation = workspaceState.documentGeneration;
+      const component = window.Components?.[type] || await Main.components.loadComponentBundle(type, { reason: 'native-summary-import' });
+      if (!canPublish() || getActiveTab() !== source || workspaceState.documentGeneration !== generation) return null;
+      const defaults = component?.createEmptyPayload?.();
+      if (!defaults || defaults.type !== type) throw new Error('The summary graph component is unavailable.');
+      const reader = window.Shared.summaryData.createSourceReader(plan.schema);
+      const graph = plan.graph;
+      if(graph && graph.component !== type) throw new Error('The selected native summary graph has a different component.');
+      const payload = window.Shared.summaryData.createIndependentPayload(defaults, reader.schema, {
+        rows: reader.categorical ? 1 : plan.matrix.length - reader.headerRows, matrix: plan.matrix,
+        ...(graph && type === 'box' ? { graphType: graph.graphType } : {})
+      });
+      payload.exclusions = session.clonePayload(plan.exclusions);
+      const prismMeta = plan.xCoordinate ? { ...nativeSource?.prismMeta, prismXCoordinate: plan.xCoordinate }
+        : nativeSource?.prismMeta;
+      if(plan.xCoordinate){
+        payload.config.xColumnFormat = window.Shared.columnFormats.fromPrism(plan.xCoordinate);
+        if(!payload.config.xColumnFormat) throw new Error('The summary X coordinate format is not supported.');
+      }
+      if(graph){
+        // Only the source-dependent graph admission and display metric are
+        // initialized here. All graphical properties use the same component
+        // presentation transaction as a raw import, after the typed owner is
+        // admitted. Source linkage is prepared separately; no native writeback authority is granted.
+        const settings = graph.settings || {};
+        if(type === 'box'){
+          if(['interleaved', 'separated'].includes(settings.groupLayout)) payload.config.groupLayout = settings.groupLayout;
+          if(typeof settings.flipAxes === 'boolean') payload.config.flipAxes = settings.flipAxes;
+        }
+        payload.config.summaryDisplay = window.Shared.summaryData.normalizeDisplaySettings({
+          metric: settings.metric || 'entered', confidenceLevel: 0.95
+        }, reader.schema.format);
+      }
+      const linked = window.Shared.linkedDatasets.isSummaryProjection(plan.sourceTable?.projection);
+      if(linked && !nativeSource) throw new Error('Missing native summary source identity.');
+      return publishInputOwner(source, payload, graph?.title || title || 'Prism table', 'native-summary-import', {
+        ownerOptions: {prismImportName:importOperation.fileName}, importOperation,
+        prepareOwner: linked ? tab => {
+          if(!canPublish()) throw new Error('The summary import owner changed.');
+          Main.prismDocuments.bindImportedSourceView(nativeSource.file, tab, nativeSource.tableId, plan.sourceTable);
+        } : null,
+        initializeOwner: async tab => {
+          if(!canPublish() || getActiveTab() !== tab || workspaceState.documentGeneration !== generation) throw new Error('The summary import owner changed.');
+          if(graph?.presentation){
+            const receipt = component.applyPrismPresentation?.(graph.presentation, { tabId: tab.id, summarySource: reader.schema, prismMeta });
+            if(receipt?.ownerTabId !== tab.id || !receipt.payloadPatch || !window.Shared.componentLifecycle.persistOwnedUserState(type, tab.id, {
+              tabId: tab.id, reason: 'native-summary-presentation', origin: 'import', payloadPatch: receipt.payloadPatch
+            })) throw new Error('The native graph presentation could not be committed to the summary owner.');
+          }
+          if((plan.prismAnalyses?.length || graph?.fit) && !component.importIndependentSummaryAnalyses?.(plan, {tabId:tab.id})){
+            throw new Error('The native analysis definitions could not be committed to the summary owner.');
+          }
+          component.draw?.({tabId:tab.id,reason:'native-summary-import',force:true,renderImpact:'layout'});
+          if (plan.nativeBinding) {
+            const inspected = nativeSource.inspectedResult || {};
+            const result = await Main.prismDocuments.bindImportedTab(nativeSource.file, {
+              prismTables: inspected.prismTables,
+              prismProjectNotes: inspected.prismProjectNotes,
+              prismNativeAnalysisDescriptors: inspected.prismNativeAnalysisDescriptors,
+              prismDocumentProfile: inspected.prismDocumentProfile,
+              prismMeta: { ...prismMeta, sourceFormat: plan.nativeBinding.sourceFormat, component: type },
+              prismImportAccepted: true, prismImportOwnerTabId: tab.id,
+              prismTableId: plan.nativeBinding.dataSheetId,
+              prismTableTitle: title, prismGraphId: plan.nativeBinding.graphId,
+              prismSourceBinding: plan.nativeBinding, prismSourceTable: linked ? plan.sourceTable : null,
+              prismOriginalStyle: graph?.presentation || null, prismGraphBinaryBytes: plan.nativeGraphBinaryBytes || null,
+              prismAnalyses: plan.prismAnalyses || []
+            }, {
+              ownerToken: Main.prismDocuments.captureImportOwner({ importOwnerTabId: tab.id }),
+              sourceContext: window.Shared.tableImport.getPrismFileSourceContext(nativeSource.file)
+            });
+            if (!canPublish() || getActiveTab() !== tab || result.status === 'cancelled') {
+              throw new Error('The summary import owner changed during source retention.');
+            }
+          }
+        }
+      });
     }
 
     function getSessionActionsContext(getExtra = {}) {
@@ -740,7 +1380,8 @@
 
 
     function handleGraphSelection(type, options = {}) {
-      if (isDocumentInteractionLocked() && options.allowDuringDocumentOperation !== true) {
+      if ((isDocumentInteractionLocked() && options.allowDuringDocumentOperation !== true)
+        || (isPrismImportLocked() && options.allowDuringPrismImport !== true)) {
         console.debug('Debug: graph selection blocked during document operation', { type });
         return false;
       }
@@ -957,18 +1598,18 @@
         reason: options.reason || (options.loadExample ? 'welcome-load-example' : 'welcome-new'),
         forceBlankWorkspace: true,
         skipDuplicatePrompt: true,
-        disableDuplicatePrompt: true
+        disableDuplicatePrompt: true,
+        allowDuringPrismImport: options.allowDuringPrismImport === true
       });
       const targetTabId = workspaceState.activeTabId;
-      if (result && typeof result.then === 'function') {
-        await result;
-      }
+      if (await result === false) return null;
       if (options.loadExample) {
         await invokeWelcomeLoadExample(type, {
           tabId: targetTabId,
           reason: options.reason || 'welcome-load-example'
         });
       }
+      return targetTabId;
     }
 
     function preloadWelcomeGraphType(type, meta = {}) {
@@ -1014,11 +1655,13 @@
       element.addEventListener('focusin', requestPreload);
     }
 
-    function handleAddTabClick() {
-      if (isDocumentInteractionLocked()) {
+    function handleAddTabClick(options = {}) {
+      if ((isDocumentInteractionLocked() && options.allowDuringDocumentOperation !== true)
+        || (isPrismImportLocked() && options.allowDuringPrismImport !== true)) {
         console.debug('Debug: add tab blocked during document operation');
         return false;
       }
+      gallery?.close();
       const current = getActiveTab();
       if (current && !current.isWelcome) {
         persistCompletedOwnerBeforeDeactivation(current, {
@@ -1739,6 +2382,17 @@
     }
 
     Object.assign(namespace, {
+      isGraphInteractionAvailable: target => gallery?.isGraphInteractionAvailable(target) !== false,
+      createIndependentInputTab,
+      canCreateComputedSummaryTab,
+      createComputedSummaryTab,
+      canCreateComputedRawTab,
+      createComputedRawTab,
+      canReplaceInputSource,
+      changeInputMode,
+      changeSummaryFormat,
+      loadSummaryExample,
+      publishNativeSummaryOwner,
       renderTabs,
       beginRenameTab,
       commitTabRename,
@@ -1761,6 +2415,7 @@
     });
 
     return {
+      isGraphInteractionAvailable: namespace.isGraphInteractionAvailable,
       renderTabs,
       beginRenameTab,
       commitTabRename,

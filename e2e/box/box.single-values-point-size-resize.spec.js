@@ -160,6 +160,45 @@ async function openPointSizeEditor(page, trace) {
 }
 
 test.describe('Box single-values point sizing', () => {
+  test('smaller graph defaults start with smaller automatic points', async ({ page, browserName }, testInfo) => {
+    test.skip(browserName !== 'chromium', '[skip-policy issue=ROADMAP-FIREFOX-PARITY owner=test-infrastructure expires=2026-12-31 gate=firefox-parity-enabled] Graph resize and SVG size projection are validated on Chromium.');
+    test.setTimeout(120_000);
+    await installLocalCdnOverrides(page);
+    let defaultSize = 360;
+    await page.route('**/js/shared/chartStyle.js*', async route => {
+      const response = await route.fetch();
+      const source = (await response.text())
+        .replace(/const DEFAULT_WIDTH = \d+;/, `const DEFAULT_WIDTH = ${defaultSize};`)
+        .replace(/const DEFAULT_HEIGHT = \d+;/, `const DEFAULT_HEIGHT = ${defaultSize};`);
+      await route.fulfill({ response, body: source });
+    });
+    const snapshots = [];
+    for(const size of [360, 300]){
+      defaultSize = size;
+      await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+      await openComponentFromWelcome(page,
+        { type: 'box', pageId: 'boxPage', exampleButtonId: 'boxLoadExample' },
+        { first: true, loadExample: true });
+      await page.locator('#boxGraphType').selectOption('strip');
+      await waitForBoxDrawIdle(page, `default-${size}`);
+      const snapshot = await page.evaluate(readBoxPointSnapshot);
+      const frame = await page.evaluate(() => {
+        const box = document.querySelector('#boxGraphPanel .svgbox');
+        return box.__sharedResizableBoxApi.getState();
+      });
+      expect(frame.defaultWidth).toBe(size);
+      expect(frame.defaultHeight).toBe(size);
+      snapshots.push({ size, ...snapshot });
+      await testInfo.attach(`box-default-${size}.png`, {
+        body: await page.locator('#boxGraphPanel').screenshot(), contentType: 'image/png'
+      });
+    }
+    await testInfo.attach('box-default-point-sizes.json', {
+      body: Buffer.from(JSON.stringify(snapshots)), contentType: 'application/json'
+    });
+    expect(snapshots[1].radius).toBeLessThan(snapshots[0].radius * 0.9);
+  });
+
   test('keeps auto size truthful through resize/flip and applies the shown value exactly as manual size', async ({ page, browserName }, testInfo) => {
     test.skip(browserName !== 'chromium', '[skip-policy issue=ROADMAP-FIREFOX-PARITY owner=test-infrastructure expires=2026-12-31 gate=firefox-parity-enabled] Graph resize and SVG size projection are validated on Chromium.');
     test.setTimeout(180_000);

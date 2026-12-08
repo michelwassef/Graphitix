@@ -1,6 +1,7 @@
 (function(global){
   'use strict';
   const Shared = global.Shared = global.Shared || {};
+  if(!Shared.delimitedText && typeof require === 'function') Shared.delimitedText = require('./delimitedText.js');
   const statsTable = Shared.statsTable = Shared.statsTable || {};
   const doc = global.document;
 
@@ -245,22 +246,9 @@
       .replace(/'/g, '&#39;');
   };
 
-  const escapeDelimited = (value, delimiter) => {
-    const text = String(value ?? '');
-    if (text.includes('"') || text.includes('\n') || text.includes('\r') || text.includes(delimiter)) {
-      return `"${text.replace(/"/g, '""')}"`;
-    }
-    return text;
-  };
-
-  const buildDelimitedText = (model, delimiter) => {
-    const header = model.columns.map(col => escapeDelimited(col.label, delimiter)).join(delimiter);
-    const body = model.rows.map(row => row.map(cell => escapeDelimited(cell, delimiter)).join(delimiter)).join('\r\n');
-    if (body) {
-      return `${header}\r\n${body}`;
-    }
-    return header;
-  };
+  const buildDelimitedText = (model, delimiter) => Shared.delimitedText.serialize(
+    [model.columns.map(col => col.label), ...model.rows], { delimiter }
+  );
 
   const buildJsonText = model => JSON.stringify({
     schemaVersion:1,
@@ -799,6 +787,39 @@
     return merged;
   };
 
+  // A symbol without a legend is not a report. Any table that prints an
+  // inference token gains a generated footnote naming the token, the decision
+  // rule and the level, so the table remains readable when exported or printed.
+  const appendInferenceLegend = (footnotes, cellMetaRows) => {
+    const seen = new Set();
+    (Array.isArray(cellMetaRows) ? cellMetaRows : []).forEach(row => {
+      (Array.isArray(row) ? row : []).forEach(meta => {
+        const spec = meta && meta.inference;
+        if(!spec) return;
+        const levelText = Shared.statsInference?.formatLevel?.(spec.level) ?? String(spec.level);
+        const methodMeta = Shared.stats?.getCorrectionMeta?.(spec.method);
+        const methodLabel = spec.method && spec.method !== 'none'
+          ? (methodMeta?.shortLabel || spec.method)
+          : '';
+        const criterion = spec.criterion === 'fdr'
+          ? `target FDR = ${levelText}`
+          : (spec.errorControl === 'fwer' ? `family-wise α = ${levelText}` : `α = ${levelText}`);
+        const positive = spec.decisionLabel || (spec.criterion === 'fdr' ? 'Discovery' : 'Significant');
+        const negative = spec.negativeDecisionLabel || (spec.criterion === 'fdr' ? 'No discovery' : 'Not significant');
+        const key = `${spec.criterion}|${spec.level}|${spec.method}|${positive}|${negative}`;
+        if(seen.has(key)) return;
+        seen.add(key);
+        const prefix = methodLabel ? `${methodLabel}-adjusted ` : '';
+        const positiveToken = spec.criterion === 'fdr' ? 'Discovery' : '*';
+        const negativeToken = spec.criterion === 'fdr' ? 'No discovery' : 'NS';
+        const note = `${prefix ? `${prefix}p-values: ` : ''}${positiveToken} = ${positive} when p ≤ ${criterion}; ${negativeToken} = ${negative} otherwise.`;
+        if(!footnotes.some(existing => String(existing).includes(note))){
+          footnotes.push(note);
+        }
+      });
+    });
+  };
+
   const buildModel = config => {
     const pValueScientific = resolvePValueScientific(config || {});
     const columns = normalizeColumns(config.columns);
@@ -807,6 +828,7 @@
     const options = mergeOptions(config.options);
     const normalizedFootnotes = normalizeFootnotes(config.footnotes, pValueScientific);
     const footnotes = normalizedFootnotes.footnotes;
+    appendInferenceLegend(footnotes, normalized.cellMetaRows);
     const caption = config.caption != null ? String(config.caption) : '';
     const model = { columns, rows, caption, footnotes, options, pValueScientific };
     if(normalized.cellMetaRows.some(row => Array.isArray(row) && row.some(Boolean))){
@@ -1634,4 +1656,26 @@
   };
 
   logDebug('module ready', { hasExporter: !!Shared.exporter });
+  // Consume the completed numerical result. Reporting never fits a model.
+  statsTable.renderXYComparison = (target,result,{tabId,component}={}) => {
+    if(!result) return null;
+    const token=(value,method='none')=>({type:'pValue',value,
+      __statsInference:Shared.statsInference.createDecisionSpec({tabId,method,
+        valueKind:method==='none'?'raw-p':'adjusted-p'})});
+    const columns=result.pairs
+      ?[{key:'pair',label:'Contrast'},{key:'difference',label:'Slope difference'},{key:'se',label:'SE'},
+        {key:'t',label:'t'},{key:'df',label:'df'},{key:'adjustedP',label:'Holm-adjusted p'}]
+      :result.ok?[{key:'test',label:'Hypothesis'},{key:'f',label:'F'},{key:'df1',label:'df 1'},
+        {key:'df2',label:'df 2'},{key:'p',label:'p-value'}]:[{key:'reason',label:'Not estimable'}];
+    const rows=result.pairs?result.pairs.map(pair=>({pair:pair.labelA+' - '+pair.labelB,
+      difference:pair.difference,se:pair.se,t:pair.t,
+      df:result.df,adjustedP:token(pair.adjustedP,'holm')}))
+      :result.ok?[{test:result.intent==='common'?'Common vs separate curves':'Equal slopes',
+        f:result.overall.fStatistic,df1:result.overall.df1,df2:result.overall.df2,
+        p:token(result.overall.pValue)}]:[{reason:result.reason}];
+    return statsTable.render({target,caption:'Between-dataset comparisons',section:'comparisons',columns,rows,
+      footnotes:result.ok?[result.assumption,...(result.pairs?['All planned slope contrasts share the full model residual variance; Holm controls family-wise error.']:[])]:[],
+      options:{fileName:component+'-xy-comparisons',contextLabel:component+'-xy-comparisons'},append:true});
+  };
+
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -25,16 +25,17 @@ test('stacked Pie unlocked horizontal resize publishes one stable viewport per w
 
   await page.evaluate(() => {
     const panel = document.querySelector('#piePage:not([hidden]) #pieGraphPanel');
-    const sessionTarget = window.Components?.pie?.__internalStateBridge?.targets
-      ?.find(target => target.key === 'projectedPieSession');
-    let stateRef = sessionTarget?.get?.()?.state || null;
+    const ownerId = window.Main.session.workspaceState.activeTabId;
+    const getOwnerState = () => window.Components.pie.__testHooks.getSession(ownerId)?.state;
+    let stateRef = getOwnerState();
+    if (!stateRef) throw new Error('Missing Pie owner state');
     window.__pieResizeOwnerStateReplacements = 0;
     window.__pieResizeTransientStatePublications = 0;
     window.__pieResizeOwnerStateSampling = true;
     window.__pieResizeGeometrySamples = [];
     const sampleOwnerState = () => {
       if (!window.__pieResizeOwnerStateSampling) return;
-      const nextState = sessionTarget?.get?.()?.state || null;
+      const nextState = getOwnerState();
       if (stateRef && nextState && nextState !== stateRef) {
         window.__pieResizeOwnerStateReplacements += 1;
       }

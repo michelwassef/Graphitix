@@ -5,6 +5,15 @@
 
   let selectMeasureEl = null;
 
+  function createCustomizableSelect(doc){
+    const select = doc.createElement('select');
+    const trigger = doc.createElement('button');
+    trigger.type = 'button';
+    trigger.appendChild(doc.createElement('selectedcontent'));
+    select.appendChild(trigger);
+    return select;
+  }
+
   function ensureSelectMeasure(doc){
     if(!doc || !doc.body){ return null; }
     if(selectMeasureEl && selectMeasureEl.ownerDocument === doc){
@@ -174,6 +183,7 @@
     return () => {};
   }
 
+  formControls.createCustomizableSelect = createCustomizableSelect;
   formControls.ensureSelectMeasure = ensureSelectMeasure;
   formControls.computeSelectWidth = computeSelectWidth;
   formControls.autoSizeSelect = autoSizeSelect;

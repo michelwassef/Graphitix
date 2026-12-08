@@ -17,12 +17,25 @@ describe('Named Box methods independent reference comparisons',()=>{
       for(const field of ['ciLow','ciHigh']) expectClose(pair[field],expected.pairs[index][field],'SciPy Dunnett '+field,{abs:0.012,rel:0});
     });
   });
-  testWithOracle('T3 matches independent SciPy chi-square integration, using continuous Welch df',()=>{
-    const groups=[[1,2,3],[2,5,10,12],[0,1,2,3,4,5]];
-    const expected=indexOracleResults(runPythonOracle([{id:'t3',operation:'box_named_comparisons',payload:{groups,ciLevel:0.9,method:'t3'}}])).get('t3').result;
-    const actual=model.computeDunnettT3Comparisons(groups,[],{ciLevel:0.9});
-    actual.pairs.forEach((pair,index)=>{
-      for(const field of ['diff','se','df','t','p','pAdj','ciLow','ciHigh']) expectClose(pair[field],expected.pairs[index][field],'T3 '+field,{abs:2e-7,rel:2e-7});
+  testWithOracle('T3 all-pairs and non-first-control families match independent SciPy integration with rounded calibration df',()=>{
+    const cases=[
+      {groups:[[1,2,3],[2,5,10,12],[0,1,2,3,4,5]],ciLevel:0.9},
+      {groups:[[0,1,2,3,4,5],[3,4,5],[1,1.1,1.2,1.3,1.4,1.5,1.6],[2,4,6,8,10]],ciLevel:0.95,referenceIndex:1}
+    ];
+    const expected=indexOracleResults(runPythonOracle(cases.map((payload,index)=>({
+      id:String(index),operation:'box_named_comparisons',payload:{...payload,method:'t3'}
+    }))));
+    cases.forEach((payload,index)=>{
+      const actual=model.computeDunnettT3Comparisons(payload.groups,[],payload);
+      const reference=expected.get(String(index)).result.pairs;
+      expect(actual.ok).toBe(true);
+      expect(actual.pairs).toHaveLength(reference.length);
+      actual.pairs.forEach((pair,i)=>{
+        expect([pair.i,pair.j]).toEqual([reference[i].i,reference[i].j]);
+        for(const field of ['diff','se','df','calibrationDf','t','p','pAdj','ciLow','ciHigh'])
+          expectClose(pair[field],reference[i][field],'T3 '+field,{abs:2e-7,rel:2e-7});
+        expect(pair.pAdj<1-payload.ciLevel).toBe(pair.ciLow>0 || pair.ciHigh<0);
+      });
     });
   });
   testWithOracle('ROUT adaptive fit agrees with an independent SciPy solution of the published score equations',()=>{

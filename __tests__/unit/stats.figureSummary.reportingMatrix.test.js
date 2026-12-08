@@ -82,7 +82,8 @@ describe('statistical figure-summary reporting matrix', () => {
     expect(text).toMatch(/unadjusted across curves/i);
     expect(text).toMatch(/single-curve p-values use exact Mann–Whitney; asymptotic Mann–Whitney/i);
     expect((text.match(/Mann–Whitney/gi) || []).length).toBe(2);
-    expectProjected(summary, 'roc', ['U = 356', 'p = 0.009', 'p = 0.041']);
+    ['U = 356', 'p = 0.009', 'p = 0.041'].forEach(fragment => expect(text).toContain(fragment));
+    expectProjected(summary, 'roc', ['Assay A', 'Assay C', '3 curves evaluated', '3 curve-specific cutoffs evaluated', 'complete statistical report']);
   });
 
   test('precision–recall without a curve-comparison p value is an analysis summary, not inferential', () => {
@@ -235,7 +236,7 @@ describe('statistical figure-summary reporting matrix', () => {
     expect(text).toContain('Control vs Drug B');
     expect(text).toMatch(/Holm/i);
     expect(text).toMatch(/expected count/i);
-    expectProjected(summary, 'pie', ['χ²(2) = 8.41', 'N = 162', 'p = 0.0149', 'raw p = 0.024']);
+    expectProjected(summary, 'pie', ['χ²(2) = 8.41', 'N = 162', 'p = 0.015', 'raw p = 0.024']);
   });
 
   test('Pie goodness-of-fit reports the omnibus statistic, effect size, and no irrelevant pairwise multiplicity language', () => {
@@ -278,7 +279,8 @@ describe('statistical figure-summary reporting matrix', () => {
     expect(text).toMatch(/2 requested hazard-ratio contrasts.*unadjusted/i);
     expect(text).toMatch(/HR: Drug A vs Control/i);
     expect(text).toMatch(/HR: Drug B vs Control/i);
-    expectProjected(summary, 'survival', ['χ²(2) = 8.7', 'p = 0.0129', 'n = 30', 'events = 18', 'HR = 0.610']);
+    ['n = 30', 'events = 18', 'HR = 0.61'].forEach(fragment => expect(text).toContain(fragment));
+    expectProjected(summary, 'survival', ['χ²(2) = 8.7', 'p = 0.013', '2 hazard-ratio contrasts estimated', '3 comparisons evaluated', 'complete statistical report']);
   });
 
   test('Survival with one group and no inferential model is explicitly descriptive', () => {
@@ -290,7 +292,7 @@ describe('statistical figure-summary reporting matrix', () => {
     expect(summary.title).toBe('Analysis summary');
   });
 
-  test('Heatmap reports all small correlation families, selects transparently from large families, and avoids inference for uncentered correlation', () => {
+  test('Heatmap reports all small correlation families, summarizes large families without selection, and avoids inference for uncentered correlation', () => {
     const hooks = loadComponent('heatmap');
     const smallPairs = [
       {left:'A',right:'B',raw:0.8,n:10,rawPValue:0.006,adjustedPValue:0.018,pMethod:'two-sided Student t approximation'},
@@ -306,12 +308,12 @@ describe('statistical figure-summary reporting matrix', () => {
 
     const largePairs = Array.from({length:10},(_,i)=>({ left:`G${i}`, right:`G${i+1}`, raw:0.9-(i*0.02), n:30, rawPValue:0.001*(i+1), adjustedPValue:0.002*(i+1), pMethod:'two-sided Student t approximation' }));
     const large = hooks.buildFigureSummary({ type:'correlation',method:'pearson',itemCount:6,pairCount:10,showSignificance:true,significanceCorrection:'bh',inferenceLevel:0.05,pairResults:largePairs,decimals:3 });
-    expect(summaryText(large)).toMatch(/10 of 10 at the configured FDR threshold/i);
+    expect(summaryText(large)).toMatch(/10 of 10 computable pairs met the configured FDR threshold/i);
     expect(summaryText(large)).not.toMatch(/showing 5|complete tested family remains/i);
 
     const uncentered = hooks.buildFigureSummary({ type:'correlation',method:'uncentered',itemCount:3,pairCount:3,showSignificance:true,significanceCorrection:'bh',inferenceLevel:0.05,pairResults:[],strongest:{labels:['A','B'],raw:0.9,count:10},decimals:3 });
     expect(uncentered.kind).toBe('analysis');
-    expect(summaryText(uncentered)).toMatch(/p-values are not computed for uncentered correlation/i);
+    expect(summaryText(uncentered)).toMatch(/uncentered correlation does not compute p-values/i);
   });
 
   test('Venn reports the entire displayed overlap family and treats a one-test family as prespecified', () => {
@@ -366,15 +368,35 @@ describe('statistical figure-summary reporting matrix', () => {
       }
     });
     const text = summaryText(summary);
-    expect(text).toMatch(/association intervals: 95%/i);
-    expect(text).toMatch(/regression coefficient intervals: 90%/i);
-    expect(rowsIn(summary, 'analysis').map(row => row.label)).toContain('Inference');
+    expect(text).toMatch(/Association inference: 90% CI/i);
+    expect(text).toMatch(/Regression inference: 90% coefficient\/prediction intervals/i);
+    expect(rowsIn(summary, 'analysis').map(row => row.label)).toEqual(expect.arrayContaining(['Association inference', 'Regression inference']));
     expect(text).toMatch(/Pearson/i);
     expect(text).toMatch(/Slope\s*=\s*0\.8/i);
     expect(text).toMatch(/t\(13\)/i);
     expect(text).toMatch(/association p-values use Student t approximation/i);
     expect(text).not.toMatch(/Student t approximation; two-sided/i);
-    expectProjected(summary, 'scatter', ['n = 15', 'p = 0.002', 't(13) = 4', 'p = 0.0015']);
+    expectProjected(summary, 'scatter', ['n = 15', 'p = 0.002', 't(13) = 4']);
+  });
+
+  test('Scatter association decisions use the explicit source-owner alpha, not either confidence interval', () => {
+    const hooks=loadComponent('scatter');
+    const inference=window.Shared.statsInference;
+    const getAlpha=jest.spyOn(inference,'getAlpha').mockImplementation(({tabId})=>tabId==='owner-A'?0.01:0.2);
+    const decision=jest.spyOn(inference,'createDecisionSpec').mockImplementation(options=>({
+      ...options,level:options.level ?? inference.getAlpha(options)
+    }));
+    const context={tabId:'owner-A',points:[{x:1,y:2},{x:2,y:4},{x:3,y:7},{x:4,y:3}]};
+    const stats={associationMethod:'pearson',associationSelection:'pearson',r:0.7,p:0.04,pointCount:4,
+      pMethod:'Student t',correlationCI:{low:0.1,high:0.9}};
+    const settings={regressionModeValue:'none',associationMethod:'pearson',fitSpec:{confidenceLevel:95,associationConfidenceLevel:90}};
+    const detail=hooks.buildScatterStatsDetailReport(context,stats,settings);
+    const summary=hooks.buildScatterFigureSummary(context,stats,settings,{detail});
+    const report=hooks.buildScatterReportingText(context,stats,settings);
+    expect(summaryText(summary)).toMatch(/Association inference: 90% CI; .* = 0.01/);
+    expect(report.methodsText).toMatch(/90% confidence interval.*association decisions use .* = 0.01/);
+    expect(decision.mock.calls.every(([options])=>options.tabId==='owner-A' && (options.level===undefined || options.level===0.01))).toBe(true);
+    expect(getAlpha).toHaveBeenCalledWith({tabId:'owner-A'});
   });
 
   test('Scatter model-fit-only summary stays descriptive when no coefficient or association inference is available', () => {
@@ -512,12 +534,14 @@ describe('statistical figure-summary reporting matrix', () => {
     }
     model.pairs.forEach(pair => {
       expect(pair.statName).toBe('q');
-      const row = allRows(projected).find(item => item.label === `${pair.labelA} vs ${pair.labelB}`);
+      const row = allRows(summary).find(item => item.label === `${pair.labelA} vs ${pair.labelB}`);
       expect(row).toBeTruthy();
-      const reported = /statistic = q = ([\d.]+)/.exec(row.value);
+      const reported = /statistic = q = ([\d.]+)/.exec(rowText(row));
       expect(reported).toBeTruthy();
       expect(Number(reported[1])).toBeCloseTo(pair.stat, 2);
     });
+    expect(summaryText(projected)).toMatch(/3 comparisons evaluated; individual results in the complete statistical report/i);
+    expect(allRows(projected).length).toBeLessThanOrEqual(5);
     expect(summaryText(projected)).not.toContain('unavailable');
   });
 

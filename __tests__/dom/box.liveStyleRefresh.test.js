@@ -43,7 +43,7 @@ describe('Box live style refresh', () => {
     expect(document.getElementById('boxSvg')).toBe(svg);
     expect(svg.querySelector('[data-box-shape="body"]').getAttribute('fill')).toBe('#d55e00');
     expect(svg.querySelector('[data-box-shape="body"]').getAttribute('stroke')).toBe('#7f3600');
-    expect(svg.querySelector('[data-export-layer="box-points"] circle').getAttribute('fill')).toBe('#FFFFFF');
+    expect(svg.querySelector('[data-export-layer="box-points"] circle').getAttribute('fill')).toBe('#000000');
     expect(svg.querySelector('[data-export-layer="box-points"] circle').getAttribute('stroke')).toBe('#7f3600');
     expect(svg.querySelector('[data-summary-line="1"]').getAttribute('stroke')).toBe('#123456');
     expect(svg.querySelector('[data-legend-swatch="1"]').getAttribute('fill')).toBe('#d55e00');
@@ -88,6 +88,8 @@ describe('Box live style refresh', () => {
     const inset = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
     inset.setAttribute('data-box-shape', 'body');
     inset.setAttribute('data-box-violin-summary', '1');
+    inset.setAttribute('data-summary-line', '1');
+    inset.setAttribute('data-box-overlay-kind', 'violin-inset');
     inset.setAttribute('data-trace', '4');
     inset.setAttribute('data-color-index', '1');
     inset.setAttribute('fill', '#fff');
@@ -104,6 +106,15 @@ describe('Box live style refresh', () => {
     expect(applied).toBe(true);
     expect(inset.getAttribute('fill')).toBe('#fff');
     expect(inset.getAttribute('stroke')).toBe('#a83d3f');
+    hooks.tryApplyBoxPaletteLive({
+      plot: document.getElementById('boxPlot'), graphType: 'violin',
+      colorScheme: 'soft', colors: ['#4e79a7', '#e15759'],
+      borderColors: ['#375a80', '#a83d3f'],
+      summaryStyles: { 4: { color: '#123456' } }
+    });
+    expect(inset.getAttribute('fill')).toBe('#fff');
+    expect(inset.getAttribute('stroke')).toBe('#123456');
+    expect(document.querySelector('#boxSvg rect[data-box-shape="body"]:not([data-summary-line])').getAttribute('stroke')).toBe('#a83d3f');
   });
 
   test('trace border overrides do not become symbol border defaults', () => {

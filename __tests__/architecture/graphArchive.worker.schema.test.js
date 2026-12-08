@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { webcrypto } = require('crypto');
 
 describe('graphArchive worker schema', () => {
   class JSZipMock {
@@ -34,6 +35,7 @@ describe('graphArchive worker schema', () => {
     let context;
     const self = {
       JSZip: JSZipMock,
+      crypto: webcrypto,
       importScripts: jest.fn(scriptPath => {
         if (/^https?:\/\//i.test(String(scriptPath || ''))) {
           return;
@@ -73,7 +75,7 @@ describe('graphArchive worker schema', () => {
         payload
       }
     });
-    expect(messages[0]?.ok).toBe(true);
+    expect(messages[0]).toEqual(expect.objectContaining({ ok: true }));
     return { ...JSZipMock.__lastFiles };
   }
 
@@ -83,6 +85,13 @@ describe('graphArchive worker schema', () => {
     JSZipMock.__lastOptions = {};
     JSZipMock.__lastInstance = null;
     window.Shared = {};
+    window.Shared.prismDocument = {
+      sha256: async bytes => {
+        const value = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || 0);
+        const digest = await webcrypto.subtle.digest('SHA-256', value);
+        return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+      }
+    };
     window.JSZip = JSZipMock;
     require('../../js/shared/graphArchive.js');
     await window.Shared.graphArchive.buildArchiveBlob({
@@ -144,6 +153,12 @@ describe('graphArchive worker schema', () => {
     });
   });
 
+  test('worker loads Prism capability declarations before document helpers', () => {
+    const { self } = loadWorker();
+    expect(self.Shared.prismCapabilities?.contract?.profile?.id).toBeTruthy();
+    expect(self.Shared.prismDocument).toBeTruthy();
+  });
+
   test('worker and main-thread builders both source raw.csv from the Raw DataView', async () => {
     const payload = {
       tabs: [{
@@ -189,8 +204,59 @@ describe('graphArchive worker schema', () => {
     expect(JSON.parse(workerFiles[workerPayloadPath]).data).toEqual([['RAW'], [10]]);
   });
 
+  test('worker and main-thread builders preserve only linked Prism sources and bindings', async () => {
+    const bytes = new TextEncoder().encode('opaque Prism source bytes');
+    const digest = await webcrypto.subtle.digest('SHA-256', bytes);
+    const baselineHash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+    const sourceDocuments = ['source-a', 'source-b'].map(sourceId => ({
+      sourceId,
+      schemaVersion: 1,
+      sourceFormat: 'prism',
+      originalName: `${sourceId}.prism`,
+      baselineAssetId: sourceId,
+      baselineByteLength: bytes.byteLength,
+      baselineHash
+    }));
+    const payload = {
+      tabs: [{
+        title: 'Linked graph',
+        type: 'box',
+        payload: { type: 'box', data: [['A'], [1]], config: {} },
+        prismBinding: { schemaVersion: 1, sourceId: 'source-a', dataSheetId: 'sheet-1', tableId: 'table-1', datasetIds: ['y-1'] }
+      }],
+      sourceDocuments,
+      sourceAssets: sourceDocuments.map(document => ({ sourceId: document.sourceId, bytes })),
+      activeIndex: 0,
+      scope: 'tab',
+      fileName: 'linked.graph',
+      payloadMode: 'full',
+      compression: 'STORE'
+    };
 
-  test('worker and main-thread lite payloads retain only non-replayable derived matrices', async () => {
+    const mainFiles = await buildMainFiles(payload);
+    const workerFiles = await buildWorkerFiles(payload);
+    const mainManifest = JSON.parse(mainFiles['manifest.json']);
+    const workerManifest = JSON.parse(workerFiles['manifest.json']);
+    const sourcePath = 'sources/source-a/baseline.prism';
+
+    expect(mainManifest.sourceDocuments).toHaveLength(1);
+    expect(workerManifest.sourceDocuments).toHaveLength(1);
+    expect(mainManifest.sourceDocuments[0].sourceId).toBe('source-a');
+    expect(workerManifest.sourceDocuments[0].sourceId).toBe('source-a');
+    expect(mainManifest.tabs[0].prismBinding).toEqual(payload.tabs[0].prismBinding);
+    expect(workerManifest.tabs[0].prismBinding).toEqual(payload.tabs[0].prismBinding);
+    expect(new Uint8Array(mainFiles[sourcePath])).toEqual(bytes);
+    expect(new Uint8Array(workerFiles[sourcePath])).toEqual(bytes);
+    expect(mainFiles['sources/source-b/baseline.prism']).toBeUndefined();
+    expect(workerFiles['sources/source-b/baseline.prism']).toBeUndefined();
+    expect(JSON.parse(mainFiles[mainManifest.tabs[0].files.tab]).prismBinding)
+      .toEqual(payload.tabs[0].prismBinding);
+    expect(JSON.parse(workerFiles[workerManifest.tabs[0].files.tab]).prismBinding)
+      .toEqual(payload.tabs[0].prismBinding);
+  });
+
+
+  test('worker and main-thread lite payloads retain derived matrices without verified replay proof', async () => {
     const payload = {
       tabs: [{
         title: 'Lite DataViews',
@@ -246,7 +312,7 @@ describe('graphArchive worker schema', () => {
 
     expect(mainPayload.dataViews).toEqual(workerPayload.dataViews);
     expect(Object.prototype.hasOwnProperty.call(mainPayload.dataViews.views[0], 'data')).toBe(false);
-    expect(Object.prototype.hasOwnProperty.call(mainPayload.dataViews.views[1], 'data')).toBe(false);
+    expect(mainPayload.dataViews.views[1].data).toEqual([['REPLAYABLE']]);
     expect(mainPayload.dataViews.views[2].data).toEqual([['MATERIALIZED']]);
     expect(mainConfig.dataViews.views.every(view => !Object.prototype.hasOwnProperty.call(view, 'data'))).toBe(true);
     expect(workerConfig.dataViews.views.every(view => !Object.prototype.hasOwnProperty.call(view, 'data'))).toBe(true);
@@ -257,6 +323,7 @@ describe('graphArchive worker schema', () => {
       tabs: [{
         title: 'Box/One',
         type: 'box',
+        prismImportName: 'Imported source.prism',
         payload: {
           type: 'box',
           data: [['Group A', 'Group B'], [1, 2]],
@@ -300,15 +367,17 @@ describe('graphArchive worker schema', () => {
 
     expect(workerManifest).toEqual(mainManifest);
     expect(Object.keys(workerFiles).sort()).toEqual(Object.keys(mainFiles).sort());
-    [
-      'tabs/Box_One/payload.json',
-      'tabs/Box_One/graph-config.json',
-      'tabs/Box_One/layout.json',
-      'tabs/Box_One/preview.json',
-      'tabs/Box_One/render-cache.json',
-      'tabs/Box_One/ui-state.json'
-    ].forEach(filePath => {
-      expect(workerFiles[filePath]).toEqual(mainFiles[filePath]);
+    const entry = mainManifest.tabs[0];
+    expect(entry.prismImportName).toBe('Imported source.prism');
+    expect(JSON.parse(workerFiles[entry.files.tab]).prismImportName).toBe(entry.prismImportName);
+    Object.values(entry.files).filter(Boolean).forEach(filePath => {
+      expect(mainFiles[filePath]).toBeDefined();
+      expect(workerFiles[filePath]).toBeDefined();
+      if(filePath === entry.files.tab){
+        expect(JSON.parse(workerFiles[filePath])).toEqual(JSON.parse(mainFiles[filePath]));
+      }else{
+        expect(workerFiles[filePath]).toEqual(mainFiles[filePath]);
+      }
     });
     expect(workerFiles['README.txt']).toContain('ui-state.json');
     expect(mainFiles['README.txt']).toContain('ui-state.json');

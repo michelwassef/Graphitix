@@ -135,8 +135,8 @@ async function snapshotPanelLayout(page) {
       arrangementValue: root?.querySelector?.('#histPanelArrangement')?.value || '',
       sharedYChecked: !!root?.querySelector?.('#histSharedYScale')?.checked,
       legendDisabled: !!root?.querySelector?.('#histShowLegend')?.disabled,
-      frameWidth: Number(root?.querySelector?.('#histGraphPanel .svgbox')?.getBoundingClientRect?.().width || 0),
-      frameHeight: Number(root?.querySelector?.('#histGraphPanel .svgbox')?.getBoundingClientRect?.().height || 0),
+      frameWidth: Number(root?.querySelector?.('#histGraphPanel .svgbox')?.getBoundingClientRect?.().width || 0) / (root?.querySelector?.('#histGraphPanel .svgbox')?.__sharedResizableBoxApi?.getZoomLevel() || 1),
+      frameHeight: Number(root?.querySelector?.('#histGraphPanel .svgbox')?.getBoundingClientRect?.().height || 0) / (root?.querySelector?.('#histGraphPanel .svgbox')?.__sharedResizableBoxApi?.getZoomLevel() || 1),
       aspectLocked: root?.querySelector?.('#histGraphPanel .svgbox')?.dataset?.resizerAspectLocked === 'true'
     };
   });
@@ -259,6 +259,10 @@ test('Histogram renders log-normal-only diagnostics', async ({ page }) => {
   await diagnostics.selectOption('lognormal-fit');
   await page.waitForFunction(() => window.Main?.tabs?.getActiveTab?.()?.payload?.config?.stats?.diagnosticsMode === 'lognormal-fit');
   const results = page.locator('#histPage:not([hidden]) #histStatsResults');
+  const calculate = page.locator('#histPage:not([hidden]) #histComputeStats');
+  await expect(calculate).toBeEnabled();
+  await expect(results).not.toContainText('Log-normal fit diagnostics');
+  await calculate.click();
   await expect(results).toContainText('Log-normal fit diagnostics');
   await expect(results).toContainText('Log-normal KS D');
   await expect(results).toContainText('Log-normal AD A²');
@@ -317,21 +321,46 @@ test('A stale Histogram runtime snapshot cannot overwrite the canonical panel la
     }) || null;
   });
   expect(staleRuntime?.seriesLayout?.arrangement).toBe('grid');
+  expect(staleRuntime.__internalState).toBeUndefined();
+  // Legacy snapshots also serialized the active module mirror. It is not
+  // an authority once the owner-aware runtime record has been applied.
+  staleRuntime.__internalState = {
+    tabId: staleRuntime.tabId,
+    targets: { state: { seriesLayout: staleRuntime.seriesLayout } }
+  };
 
   await page.locator('#histPage:not([hidden]) #histPanelArrangement').selectOption('vertical');
   await waitForPanelGrid(page, 4, 1);
-  await page.evaluate(async runtime => {
+  const replay = await page.evaluate(async runtime => {
     const tab = window.Main?.tabs?.getActiveTab?.();
-    window.Components?.hist?.applyRuntimeState?.(runtime, {
-      tab,
-      tabId: tab?.id,
+    const hist = window.Components.hist;
+    const meta = { tab, tabId: tab.id };
+    const wrongOwner = { ...runtime, __runtimeOwner: { componentKey: 'hist', tabId: 'other-hist-owner' } };
+    const rejected = hist.applyRuntimeState(wrongOwner, meta);
+    const missingOwnerCapture = hist.captureRuntimeState();
+    const staleAccepted = hist.applyRuntimeState(runtime, {
+      ...meta,
       reason: 'e2e-hist-stale-runtime-replay'
     });
+    const current = hist.captureRuntimeState(meta);
+    const accepted = hist.applyRuntimeState({
+      ...current,
+      __internalState: runtime.__internalState
+    }, { ...meta, reason: 'e2e-hist-legacy-mirror-replay' });
     await window.Components?.hist?.draw?.({
       tabId: tab?.id,
       reason: 'e2e-hist-stale-runtime-redraw'
     });
+    const retained = window.Shared.workspaceTabs.getRuntimeSnapshot(tab, 'hist');
+    return { rejected, staleAccepted, accepted, missingOwnerCapture, retainedLayout: retained?.seriesLayout,
+      retainedLegacyMirror: !!retained?.__internalState };
   }, staleRuntime);
+  expect(replay.rejected).toBe(false);
+  expect(replay.staleAccepted).toBe(false);
+  expect(replay.accepted).toBe(true);
+  expect(replay.missingOwnerCapture).toBeNull();
+  expect(replay.retainedLayout?.arrangement).toBe('vertical');
+  expect(replay.retainedLegacyMirror).toBe(false);
   await waitForPanelGrid(page, 4, 1);
 
   const restored = await snapshotPanelLayout(page);
@@ -590,8 +619,8 @@ test('Histogram separate panels preserve Lock ratio through resize and archive r
       throw new Error('Histogram resizer API is unavailable');
     }
     api.applySize({
-      width: Math.round(rect.width + 141),
-      height: Math.round(rect.height + 83),
+      width: Math.round(rect.width / api.getZoomLevel() + 141),
+      height: Math.round(rect.height / api.getZoomLevel() + 83),
       axis: 'both',
       authorityMode: 'authoritative',
       forceExact: true,
@@ -599,12 +628,14 @@ test('Histogram separate panels preserve Lock ratio through resize and archive r
       reason: 'e2e-hist-panel-lock-resize'
     });
   });
-  await page.waitForFunction(() => {
+  await page.waitForFunction(({width,height}) => {
     const box = document.querySelector('#histPage:not([hidden]) #histGraphPanel .svgbox');
+    const zoom = box?.__sharedResizableBoxApi?.getZoomLevel();
+    const rect = box?.getBoundingClientRect();
     return box?.dataset?.resizerAspectLocked === 'true'
-      && Number(box.getBoundingClientRect().width) > 0
-      && Number(box.getBoundingClientRect().height) > 0;
-  }, null, { timeout: 30_000 });
+      && zoom > 0 && Math.abs(rect.width / zoom - width) > 1
+      && Math.abs(rect.height / zoom - height) > 1;
+  }, {width:initial.frameWidth,height:initial.frameHeight}, { timeout: 30_000 });
   await waitForPanelGrid(page, 2, 2, 'histogram');
 
   const resized = await snapshotPanelLayout(page);

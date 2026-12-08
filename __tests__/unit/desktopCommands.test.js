@@ -33,7 +33,6 @@ describe('Main.desktopCommands', () => {
     expect(result).toEqual({ status: 'saved' });
     expect(save).toHaveBeenCalledWith({
       reason: 'desktop-menu-save-as',
-      scope: 'workspace',
       forcePicker: true
     });
   });

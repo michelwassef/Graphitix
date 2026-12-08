@@ -20,7 +20,7 @@ describe('Shared Box statistics model ownership', () => {
     const options = model.listPostHocOptions();
     expect(options.map(option => option.value)).toEqual([
       'auto', 'standard', 'anovaPooled', 'tukey', 'gamesHowell', 'tamhaneT2',
-      'dunn', 'nemenyi', 'dunnettTest', 'dunnettT3Test', 'dunnett', 'dunnettT3'
+      'dunn', 'friedmanDunn', 'nemenyi', 'pairedDunnett', 'pairedMaxT', 'dunnettTest', 'dunnettT3Reference', 'dunnettT3Test', 'dunnett', 'dunnettT3'
     ]);
     expect(model.getPostHocSummary('tamhaneT2', { groupCount: 3, test: 'parametric', variant: 'welch' })).toMatch(/Tamhane/i);
     expect(model.getPostHocSummary('nemenyi', { groupCount: 3, test: 'nonparametric', paired: true })).toMatch(/Nemenyi/i);

@@ -486,26 +486,6 @@
   // detailed report formatter has a separate, source-preserving contract.
   const COMPACT_P_VALUE_DISPLAY_FLOOR = 0.001;
 
-  function toNumericPValue(value){
-    if(typeof Shared.pValueFormatter?.toNumericValue === 'function'){
-      return Shared.pValueFormatter.toNumericValue(value);
-    }
-    if(value === null || value === undefined || typeof value === 'boolean' || typeof value === 'symbol'){
-      return NaN;
-    }
-    if(typeof value !== 'number' && typeof value !== 'string' && !(value instanceof Number)){
-      return NaN;
-    }
-    if(typeof value === 'string' && value.trim() === ''){
-      return NaN;
-    }
-    try{
-      const numeric = Number(value);
-      return Number.isFinite(numeric) ? numeric : NaN;
-    }catch(_err){
-      return NaN;
-    }
-  }
 
   function formatCompactNumber(value, decimals = 2){
     const numeric = Number(value);
@@ -517,8 +497,14 @@
       const significantPlaces = 3 - 1 - Math.floor(Math.log10(absolute));
       places = Math.max(places, significantPlaces);
     }
-    const rounded = Number(numeric.toFixed(Math.min(8, places)));
+    // Do not clip a requested three-significant-figure precision at eight
+    // decimal places: doing so can distort a small effect by tens of percent.
+    if(places > 8) return Number(numeric.toPrecision(3)).toString();
+    const rounded = Number(numeric.toFixed(places));
     if(!Number.isFinite(rounded)) return String(numeric);
+    // Never turn a nonzero estimate into an apparent exact zero just because
+    // the figure uses a short decimal field.
+    if(rounded === 0) return Number(numeric.toPrecision(3)).toString();
     return String(rounded);
   }
 
@@ -527,7 +513,8 @@
     if(!Number.isFinite(numeric)) return String(value == null ? '' : value);
     if(numeric === 0) return '0';
     const places = Number.isInteger(decimals) && decimals >= 0 ? decimals : 2;
-    return String(Number(numeric.toFixed(Math.min(8, places))));
+    const rounded = Number(numeric.toFixed(Math.min(8, places)));
+    return rounded === 0 ? Number(numeric.toPrecision(3)).toString() : String(rounded);
   }
 
   function resolveIntervalPlaces(values, preferredPlaces = 2){
@@ -546,17 +533,51 @@
       // remain distinguishable. The estimate may equal the lower limit.
       const low = numericValues[numericValues.length - 2];
       const high = numericValues[numericValues.length - 1];
-      while(places < 6 && low.toFixed(places) === high.toFixed(places)){
-        places += 1;
+      if(high > low){
+        // A decimal step larger than half the CI width can materially distort
+        // the published interval even when its rounded limits differ.
+        places = Math.max(places, Math.ceil(-Math.log10((high - low) / 2)));
       }
     }
     return Math.min(6, places);
   }
 
-  function formatCompactAlignedNumber(value, decimals = 2){
+  function resolveIntervalPresentation(values, preferredPlaces){
+    const numeric = (Array.isArray(values) ? values : []).map(Number);
+    const places = resolveIntervalPlaces(values, preferredPlaces);
+    const finite = numeric.every(Number.isFinite);
+    if(!finite) return { places };
+    const low = numeric[numeric.length - 2];
+    const high = numeric[numeric.length - 1];
+    const width = high - low;
+    const requiredPlaces = width > 0 ? Math.ceil(-Math.log10(width / 2)) : places;
+    const lostNonzero = numeric.some(value => value !== 0 && Number(value.toFixed(places)) === 0);
+    const collapsedLimits = Number.isFinite(low) && Number.isFinite(high)
+      && low !== high && low.toFixed(places) === high.toFixed(places);
+    if(!lostNonzero && !collapsedLimits && requiredPlaces <= 6) return { places };
+    // When fixed decimals cannot resolve the interval faithfully, print all
+    // three values with a common significant precision. The width, not just
+    // whether rounded endpoints happen to differ, determines how many digits
+    // are needed. The data still remain unchanged in the detailed report.
+    let digits = 3;
+    while(digits < 17){
+      const formatted = numeric.map(value => Number(value.toPrecision(digits)));
+      if(!collapsedLimits || formatted[formatted.length-2] !== formatted[formatted.length-1]){
+        if(!(width > 0) || numeric.every((value, index) => Math.abs(formatted[index] - value) <= width / 4)) break;
+      }
+      digits += 1;
+    }
+    return { significantDigits:digits };
+  }
+
+  function formatCompactAlignedNumber(value, presentation = { places:2 }){
     const numeric = Number(value);
     if(!Number.isFinite(numeric)) return String(value == null ? '' : value);
-    const places = Number.isInteger(decimals) && decimals >= 0 ? decimals : 2;
+    if(Number.isInteger(presentation?.significantDigits)){
+      return Number(numeric.toPrecision(presentation.significantDigits)).toString();
+    }
+    const places = Number.isInteger(presentation?.places) && presentation.places >= 0
+      ? presentation.places : 2;
     const rounded = numeric.toFixed(Math.min(8, places));
     return /^-0(?:\.0+)?$/.test(rounded) ? rounded.slice(1) : rounded;
   }
@@ -568,36 +589,13 @@
   }
 
   function formatCompactPValue(value, operator){
-    const numeric = toNumericPValue(value);
-    const normalizedOperator = ['<', '>', '<=', '>=', '≤', '≥', '='].includes(operator)
-      ? operator
-      : '=';
-    if(!Number.isFinite(numeric)){
-      return { operator:'=', value:'unavailable (not estimable)', invalid:true };
-    }
-    if(numeric < 0 || numeric > 1){
-      return { operator:'=', value:'unavailable (invalid probability)', invalid:true };
-    }
-    const canUseLowerTailFloor = normalizedOperator === '='
-      || normalizedOperator === '<'
-      || normalizedOperator === '<=';
-    if(numeric < COMPACT_P_VALUE_DISPLAY_FLOOR && canUseLowerTailFloor){
-      // The figure summary is intentionally compact. The detailed report
-      // retains the source value; the figure uses the documented SAMPL-style
-      // display floor and never presents a tail probability as p = 0.
-      return {
-        operator: normalizedOperator === '=' ? '<' : normalizedOperator,
-        value:'0.001',
-        invalid:false,
-        displayFloor:true
-      };
-    }
-    const exponent = Math.floor(Math.log10(Math.abs(numeric)));
-    const places = Math.max(0, 5 - 1 - exponent);
-    const rounded = places > 10
-      ? Number(numeric.toPrecision(5))
-      : Number(numeric.toFixed(places));
-    return { operator:normalizedOperator, value:String(rounded), invalid:false };
+    // Probability presentation is owned by the shared formatter, not by the
+    // summary renderer. This projection has a display floor; the full report
+    // and machine-readable results retain the original numeric probability.
+    return Shared.pValueFormatter.formatCompact(value, {
+      operator,
+      displayFloor:COMPACT_P_VALUE_DISPLAY_FLOOR
+    });
   }
 
   function isQTestStatistic(symbol, precedingText = ''){
@@ -629,7 +627,12 @@
 
   function formatCompactNumericRanges(text){
     const pattern = new RegExp(`(${SUMMARY_NUMBER_PATTERN})\\s+(to|–)\\s+(${SUMMARY_NUMBER_PATTERN})`, 'g');
-    return String(text == null ? '' : text).replace(pattern, (_match, low, separator, high) => `${formatCompactNumber(low, 2)} ${separator} ${formatCompactNumber(high, 2)}`);
+    return String(text == null ? '' : text).replace(pattern, (match, low, separator, high, offset, source) => {
+      // CI ranges have their own shared-precision policy. Re-rounding their
+      // endpoints as a generic range can collapse a valid, narrow interval.
+      if(/\b(?:CI|confidence interval)\s*$/i.test(source.slice(0, offset))) return match;
+      return `${formatCompactNumber(low, 2)} ${separator} ${formatCompactNumber(high, 2)}`;
+    });
   }
 
   function formatCompactMetricValue(metric, value){
@@ -637,7 +640,7 @@
     if(/^(?:n[+−-]?|df|degrees? of freedom|comparisons?|datasets?|groups?|events?|censored|pairs?|observed overlap|horizon|iterations?|epochs?|neighbors?)$/.test(key)){
       return formatCompactCount(value);
     }
-    if(/^(?:r|rho|ρ|r²|r2|adjusted r²|adjusted r2|auc|delta auc|δauc|average precision|delta ap|δap|ap|tau|τ|cramer's v|cohen's w|η²|ηp²|ω²|concordance|corr|correlation)$/.test(key)){
+    if(/^(?:r|rho|ρ|r²|r2|adjusted r²|adjusted r2|auc|delta auc|δauc|average precision|delta ap|δap|ap|tau|τ|cramer's v|cohen's w|cohen's d|hedges' g|glass's delta|glass delta|rank-biserial|cliff's delta|η²|ηp²|ω²|ε²|kendall's w|concordance|corr|correlation|effect)$/.test(key)){
       return formatCompactNumber(value, 3);
     }
     if(/^ks d$/.test(key)){
@@ -650,14 +653,14 @@
     const bracketPattern = new RegExp(`(\\b(?:\\d+(?:\\.\\d+)?%\\s*)?(?:CI|confidence interval)\\b[^\\[]*\\[)([^\\]]+)(\\])`, 'gi');
     let result = String(text == null ? '' : text).replace(bracketPattern, (_match, prefix, body, suffix) => {
       const values = body.match(new RegExp(SUMMARY_NUMBER_PATTERN, 'g')) || [];
-      const places = resolveIntervalPlaces(values, values.length && values.every(raw => Math.abs(Number(raw)) < 1) ? 3 : 2);
-      const formattedBody = body.replace(new RegExp(SUMMARY_NUMBER_PATTERN, 'g'), raw => formatCompactAlignedNumber(raw, places));
+      const presentation = resolveIntervalPresentation(values, values.length && values.every(raw => Math.abs(Number(raw)) < 1) ? 3 : 2);
+      const formattedBody = body.replace(new RegExp(SUMMARY_NUMBER_PATTERN, 'g'), raw => formatCompactAlignedNumber(raw, presentation));
       return `${prefix}${formattedBody}${suffix}`;
     });
     const rangePattern = new RegExp(`(\\b(?:\\d+(?:\\.\\d+)?%\\s*)?(?:CI|confidence interval)\\b\\s*)(${SUMMARY_NUMBER_PATTERN})\\s+(to|–)\\s+(${SUMMARY_NUMBER_PATTERN})`, 'gi');
     result = result.replace(rangePattern, (_match, prefix, low, separator, high) => {
-      const places = resolveIntervalPlaces([low, high], Math.abs(Number(low)) < 1 && Math.abs(Number(high)) < 1 ? 3 : 2);
-      return `${prefix}${formatCompactAlignedNumber(low, places)} ${separator} ${formatCompactAlignedNumber(high, places)}`;
+      const presentation = resolveIntervalPresentation([low, high], Math.abs(Number(low)) < 1 && Math.abs(Number(high)) < 1 ? 3 : 2);
+      return `${prefix}${formatCompactAlignedNumber(low, presentation)} ${separator} ${formatCompactAlignedNumber(high, presentation)}`;
     });
     return result;
   }
@@ -665,25 +668,40 @@
   function coordinatedMetricPlaces(metric, values){
     const key = String(metric || '').trim().toLowerCase().replace(/[’']/g, "'").replace(/é/g, 'e').replace(/\s+/g, ' ');
     const bounded = /^(?:adjusted\s+)?r(?:²|2)?$|^(?:rho|ρ|tau|τ|auc|delta auc|average precision|delta ap|ap|cramer's v|cohen's w|eta(?:p)?²?|omega²?|hr|or|rr|hazard ratio|odds ratio|risk ratio)$/.test(key);
-    return resolveIntervalPlaces(values, bounded || values.every(value => Math.abs(Number(value)) < 1) ? 3 : 2);
+    return resolveIntervalPresentation(values, bounded || values.every(value => Math.abs(Number(value)) < 1) ? 3 : 2);
   }
 
-  // Estimates and their confidence limits are one reporting unit. Give the
-  // whole unit one decimal precision so parallel series do not display
-  // visually different CI precision merely because trailing zeroes were
-  // removed from one endpoint.
-  function formatCompactCoordinatedIntervals(text){
+  // An estimate and its confidence limits form one atomic reporting unit.
+  // Format them from the *original* numeric strings before formatting any
+  // independent metrics/ranges: otherwise an estimate can appear outside its
+  // own CI (e.g. slope 1.234567 -> 1.23 versus CI [1.23456, 1.23457]).
+  // Apply ordinary compact formatting only to the intervening text; no
+  // placeholders, mutable metadata or second formatting pass are required.
+  function formatCompactCoordinatedIntervals(text, formatOther = value => value){
     const number = SUMMARY_NUMBER_PATTERN;
-    const bracketPattern = new RegExp(`(^|[^A-Za-z0-9_])(${COMPACT_COORDINATED_METRIC_SOURCE})(\\s*=\\s*)(${number})(\\s*;\\s*)((?:\\d+(?:\\.\\d+)?%\\s*)?(?:CI|confidence interval)\\s*\\[)(${number})(\\s*,\\s*)(${number})(\\])`, 'gi');
-    let result = String(text == null ? '' : text).replace(bracketPattern, (_match, prefix, metric, assignment, estimate, separator, ciPrefix, low, comma, high, close) => {
-      const places = coordinatedMetricPlaces(metric, [estimate, low, high]);
-      return `${prefix}${metric}${assignment}${formatCompactAlignedNumber(estimate, places)}${separator}${ciPrefix}${formatCompactAlignedNumber(low, places)}${comma}${formatCompactAlignedNumber(high, places)}${close}`;
-    });
-    const rangePattern = new RegExp(`(^|[^A-Za-z0-9_])(${COMPACT_COORDINATED_METRIC_SOURCE})(\\s*=\\s*)(${number})(\\s*;\\s*)((?:\\d+(?:\\.\\d+)?%\\s*)?(?:CI|confidence interval)\\s*)(${number})(\\s+(?:to|–)\\s+)(${number})`, 'gi');
-    return result.replace(rangePattern, (_match, prefix, metric, assignment, estimate, separator, ciPrefix, low, rangeSeparator, high) => {
-      const places = coordinatedMetricPlaces(metric, [estimate, low, high]);
-      return `${prefix}${metric}${assignment}${formatCompactAlignedNumber(estimate, places)}${separator}${ciPrefix}${formatCompactAlignedNumber(low, places)}${rangeSeparator}${formatCompactAlignedNumber(high, places)}`;
-    });
+    const pattern = new RegExp(
+      `(^|[^A-Za-z0-9_])(${COMPACT_COORDINATED_METRIC_SOURCE})(\\s*=\\s*)(${number})(\\s*;\\s*)((?:\\d+(?:\\.\\d+)?%\\s*)?(?:CI|confidence interval)\\s*)(?:\\[(${number})(\\s*,\\s*)(${number})(\\])|(${number})(\\s+(?:to|–)\\s+)(${number}))`,
+      'gi'
+    );
+    const source = String(text == null ? '' : text);
+    let result = '';
+    let last = 0;
+    for(const match of source.matchAll(pattern)){
+      const [whole, prefix, metric, assignment, estimate, separator, ciLabel,
+        bracketLow, comma, bracketHigh, close, rangeLow, rangeSeparator, rangeHigh] = match;
+      const bracket = bracketLow !== undefined;
+      const low = bracket ? bracketLow : rangeLow;
+      const high = bracket ? bracketHigh : rangeHigh;
+      const presentation = coordinatedMetricPlaces(metric, [estimate, low, high]);
+      const fmt = value => formatCompactAlignedNumber(value, presentation);
+      result += formatOther(source.slice(last, match.index));
+      result += `${prefix}${metric}${assignment}${fmt(estimate)}${separator}${ciLabel}`
+        + (bracket
+          ? `[${fmt(low)}${comma}${fmt(high)}${close}`
+          : `${fmt(low)}${rangeSeparator}${fmt(high)}`);
+      last = match.index + whole.length;
+    }
+    return result + formatOther(source.slice(last));
   }
 
   function formatCompactTestStatistic(text){
@@ -728,7 +746,7 @@
     if(/(?:^|\b)(?:n|sample size|observations?|groups?|events?|censored|pairs?|comparisons?|datasets?|observed overlap|horizon|iterations?|epochs?|neighbors?)(?:\b|$)/.test(key)){
       return formatCompactCount(match[1]);
     }
-    if(/(?:rank[- ]?biserial|correlation|association|\brho\b|(?:^|[\s(])r(?:²|2)(?=$|[\s)])|\br\b|auc|average precision|cramer[’']s\s+v|concordance|harrell)/.test(key)){
+    if(/(?:rank[- ]?biserial|correlation|association|\brho\b|(?:^|[\s(])r(?:²|2)(?=$|[\s)])|\br\b|auc|average precision|cramer[’']s\s+v|concordance|harrell|effect|cohen|hedges|cliff|η²|ηp²|ω²|ε²|kendall[’']?s\s*w)/.test(key)){
       return formatCompactMetricValue('r', match[1]);
     }
     if(/(?:^|\b)(?:df|degrees? of freedom)(?:\b|$)/.test(key)){
@@ -753,17 +771,17 @@
       || role === 'explanatory'
       || section === 'analysis'
       || /^(?:analysis|inference|statistical settings|design|multiplicity)$/.test(label);
-    if(metadata){
-      result = formatCompactMetricAssignments(result);
-      result = formatCompactNumericRanges(result);
-      return formatCompactCoordinatedIntervals(result);
-    }
-    result = formatCompactConfidenceInterval(result);
-    result = formatCompactTestStatistic(result);
-    result = formatCompactMetricAssignments(result);
-    result = formatCompactNumericRanges(result);
-    result = formatCompactCoordinatedIntervals(result);
-    return formatCompactStandaloneMetric(result, row.label);
+    const formatOther = text => {
+      let formatted = text;
+      if(!metadata){
+        formatted = formatCompactConfidenceInterval(formatted);
+        formatted = formatCompactTestStatistic(formatted);
+      }
+      formatted = formatCompactMetricAssignments(formatted);
+      formatted = formatCompactNumericRanges(formatted);
+      return metadata ? formatted : formatCompactStandaloneMetric(formatted, row.label);
+    };
+    return formatCompactCoordinatedIntervals(result, formatOther);
   }
 
   function textFromParts(value){
@@ -804,6 +822,8 @@
       index: Number.isFinite(Number(row.index)) ? Number(row.index) : index,
       keepTogether: row.keepTogether !== false,
       figureRole,
+      figureFamilyCount:Number.isSafeInteger(row.figureFamilyCount) && row.figureFamilyCount > 0
+        ? row.figureFamilyCount : null,
       figurePriority: Number.isFinite(Number(row.figurePriority)) ? Number(row.figurePriority) : 0,
       figureInclude: row.figureInclude !== false
     };
@@ -851,16 +871,21 @@
     const byKey = new Map(model.sections.map(section => [String(section.key || '').toLowerCase(), section.rows || []]));
     const selected = [];
     const seen = new Set();
+    // Track source-row coverage, not compact label/text matches: summaries may
+    // merge several comparisons into one displayed row, or contain duplicate
+    // numerical values for different contrasts.
+    const representedComparisons = new Set();
+    const representedByRow = new Map();
     const normalizeCompactValue = value => String(value == null ? '' : value).trim();
     const add = (row, options = {}) => {
-      if(!row || (options.required !== true && selected.length >= COMPACT_MAX_ROWS)) return false;
+      if(!row || selected.length >= COMPACT_MAX_ROWS) return false;
       const label = String(row.label || '').trim();
       const value = normalizeCompactValue(row.value);
       if((!label && !value) || row.figureInclude === false || isExplanatorySummaryRow(row)) return false;
       const key = `${label}|${value}`;
       if(seen.has(key)) return false;
       seen.add(key);
-      selected.push({
+      const projected = {
         ...row,
         label,
         value,
@@ -868,15 +893,21 @@
         index:selected.length,
         keepTogether:true,
         figureRole:String(row.figureRole || '').trim().toLowerCase(),
+        figureFamilyCount:row.figureFamilyCount || null,
         figurePriority:Number(row.figurePriority) || 0,
         figureInclude:true,
-      });
+      };
+      selected.push(projected);
+      const sources = (options.sources || []).filter(Boolean);
+      representedByRow.set(projected, sources);
+      sources.forEach(source => representedComparisons.add(source));
       return true;
     };
     const addValue = (label, value, options = {}) => add({
       label,
       value:normalizeCompactValue(value),
       figureRole:options.figureRole || '',
+      figureFamilyCount:options.figureFamilyCount || null,
       figurePriority:options.figurePriority || 0,
       figureInclude:options.figureInclude !== false,
     }, options);
@@ -896,32 +927,46 @@
     const analysis = first(analysisRows, row => /^analysis$|^matrix$|^geometry$/i.test(String(row.label || '')))
       || first(analysisRows, row => !isExplanatorySummaryRow(row));
     if(analysis){
-      addValue('Analysis', analysis.value, {
+      addValue(type === 'surface' && /^geometry$/i.test(analysis.label) ? 'Geometry' : 'Analysis', analysis.value, {
         figureRole:analysis.figureRole || 'analysis',
         figurePriority:analysis.figurePriority || 80
       });
     }
 
-    const inference = first(analysisRows, row => /^(statistical settings|inference|decision threshold|multiplicity|design)$/i.test(String(row.label || '')));
+    const inference = first(analysisRows, row => /^multiplicity$/i.test(String(row.label || '')))
+      || first(analysisRows, row => /^(statistical settings|inference|decision threshold|design)$/i.test(String(row.label || '')));
 
     if(type === 'scatter'){
       if(inference){ addValue('Inference', inference.value, { figureRole:inference.figureRole || 'inference', figurePriority:inference.figurePriority || 70 }); }
       const associations = resultRows.filter(row => row.figureRole === 'association'
         || (!row.figureRole && /association/i.test(String(row.label || ''))));
       const regressions = resultRows.filter(row => row.figureRole === 'model'
-        || row.figureRole === 'effect'
         || (!row.figureRole && /regression|model/i.test(String(row.label || '')) && !/diagnostic/i.test(String(row.label || ''))));
+      const coefficients = resultRows.filter(row => row.figureRole === 'effect');
+      const overallTests = comparisonRows.filter(row => row.figureRole === 'test');
+      const comparisonFamilies = comparisonRows.filter(row => row.figureRole === 'comparison-family');
+      const pairwise = comparisonRows.filter(row => row.figureRole === 'comparison');
+      // Allocate the figure's mandatory statistical disclosures *before*
+      // ancillary estimates/diagnostics. No code path may bypass the five-row
+      // limit to add an already-computed comparison family afterwards.
+      const reserved = (overallTests.length ? 1 : 0) + (comparisonFamilies.length || pairwise.length ? 1 : 0);
+      const remainingDetailSlots = () => Math.max(0, COMPACT_MAX_ROWS - selected.length - reserved);
       if(associations.length <= 1 && regressions.length <= 1){
-        const diagnostic = first(diagnosticRows, row => !/interpretation|scope/i.test(String(row.label || '')));
-        if(diagnostic && selected.length < COMPACT_MAX_ROWS){ addValue('Diagnostics', diagnostic.value); }
         const keyParts = [];
         if(associations[0]) keyParts.push(`Association: ${associations[0].value}`);
         if(regressions[0]) keyParts.push(`Regression: ${regressions[0].value}`);
-        if(keyParts.length) addValue('Key result', keyParts.join(' · '));
-        const intercept = first(resultRows, row => /intercept/i.test(String(row.label || '')));
-        if(intercept && selected.length < COMPACT_MAX_ROWS){
-          addValue(intercept.label || 'Intercept', intercept.value, { figureRole:intercept.figureRole || 'effect', figurePriority:intercept.figurePriority || 65 });
+        if(keyParts.length && remainingDetailSlots()) addValue('Key result', keyParts.join(' · '));
+        if(coefficients.length && remainingDetailSlots()){
+          if(coefficients.length <= Math.min(2, remainingDetailSlots())){
+            coefficients.forEach(row => addValue(row.label, row.value, { figureRole:'effect', sources:[row] }));
+          }else{
+            addValue('Other coefficients', `${coefficients.length} additional model coefficients estimated; individual results in the complete statistical report.`, {
+              figureRole:'effect-family'
+            });
+          }
         }
+        const diagnostic = first(diagnosticRows, row => !/interpretation|scope/i.test(String(row.label || '')));
+        if(diagnostic && remainingDetailSlots()) addValue('Diagnostics', diagnostic.value);
       }else{
         const labels = new Map();
         associations.forEach(row => {
@@ -934,14 +979,40 @@
           entry.regression = row;
           labels.set(label, entry);
         });
-        for(const [label, entry] of labels){
-          const parts=[];
-          if(entry.association) parts.push(entry.association.value);
-          if(entry.regression) parts.push(entry.regression.value);
-          addValue(label, parts.join(' · '), { required:true });
+        if(labels.size > 2 || labels.size > remainingDetailSlots()){
+          if(remainingDetailSlots()) addValue('Dataset fits', `${labels.size} datasets fitted separately; per-dataset results in the complete statistical report.`, {
+            figureRole:'model-family'
+          });
+        }else{
+          for(const [label, entry] of labels){
+            const parts=[];
+            if(entry.association) parts.push(entry.association.value);
+            if(entry.regression) parts.push(entry.regression.value);
+            addValue(label, parts.join(' · '));
+          }
         }
-        const overall = first(comparisonRows, row => /equal slopes|common curve|overall/i.test(String(row.label || '')) && /p\s*=|p-value/i.test(text(row)));
-        if(overall && selected.length < COMPACT_MAX_ROWS){ addValue('Comparison', `${overall.label}: ${overall.value}`); }
+      }
+      if(overallTests.length){
+        addValue('Overall tests', overallTests.length <= 2
+          ? overallTests.map(row => `${row.label}: ${row.value}`).join(' · ')
+          : `${overallTests.length} overall model tests evaluated; individual results in the complete statistical report.`, {
+          figureRole:'test', sources:overallTests
+        });
+      }
+      if(comparisonFamilies.length){
+        if(comparisonFamilies.length === 1){
+          const row = comparisonFamilies[0];
+          addValue(row.label, row.value, {
+            figureRole:'comparison-family', figureFamilyCount:row.figureFamilyCount, sources:[row]
+          });
+        }else{
+          const total = comparisonFamilies.reduce((count,row) => count + (Number(row.figureFamilyCount) || 0), 0);
+          addValue('Comparison families', `${total} comparisons across ${comparisonFamilies.length} separately reported families; details in the complete statistical report.`, {
+            figureRole:'comparison-family', figureFamilyCount:total, sources:comparisonFamilies
+          });
+        }
+      }else if(pairwise.length && pairwise.length <= Math.min(3, COMPACT_MAX_ROWS - selected.length)){
+        pairwise.forEach(row => addValue(row.label, row.value, { figureRole:'comparison', sources:[row] }));
       }
     }else if(type === 'line'){
       if(inference){ addValue('Inference', inference.value, { figureRole:inference.figureRole || 'inference', figurePriority:inference.figurePriority || 70 }); }
@@ -959,25 +1030,45 @@
         const label=String(row.label || '').replace(/\s*·\s*(model|regression)\s*$/i,'').trim() || 'Series';
         const entry=series.get(label)||{association:null,model:null}; entry.model=row; series.set(label,entry);
       });
+      const forecasts = (byKey.get('forecast') || []).filter(row => !isExplanatorySummaryRow(row));
+      const coefficients = (byKey.get('coefficients') || []).filter(row => !isExplanatorySummaryRow(row));
       if(series.size){
-        for(const [label,entry] of series){
-          const parts=[]; if(entry.association) parts.push(entry.association.value); if(entry.model) parts.push(entry.model.value);
-          addValue(series.size === 1 ? 'Key result' : label, parts.join(' · '), { required:true });
+        const individualBudget = COMPACT_MAX_ROWS - selected.length
+          - (forecasts.length ? 1 : 0) - (coefficients.length ? 1 : 0);
+        if(series.size <= Math.min(3, individualBudget)){
+          for(const [label, entry] of series){
+            const parts=[];
+            if(entry.association) parts.push(entry.association.value);
+            if(entry.model) parts.push(entry.model.value);
+            addValue(series.size === 1 ? 'Key result' : label, parts.join(' · '));
+          }
+        }else{
+          addValue('Series results', `${series.size} series analyzed separately; individual association/model results in the complete statistical report.`, {
+            figureRole:'model-family'
+          });
         }
       }
-      const forecasts = (byKey.get('forecast') || []).filter(row => !isExplanatorySummaryRow(row));
+      if(coefficients.length){
+        const available = COMPACT_MAX_ROWS - selected.length - (forecasts.length ? 1 : 0);
+        if(coefficients.length <= Math.min(2, available)){
+          coefficients.forEach(row => addValue(row.label, row.value, { figureRole:'effect', sources:[row] }));
+        }else if(available > 0){
+          addValue('Coefficients', `${coefficients.length} model coefficient results reported; individual estimates and tests in the complete statistical report.`, {
+            figureRole:'effect-family', sources:coefficients
+          });
+        }
+      }
       if(forecasts.length && selected.length < COMPACT_MAX_ROWS){
-        const forecastValue = forecasts.slice(0, 2).map(row => {
-          const label = String(row.label || '').trim();
-          return label && !/^forecast(?:\s*·|$)/i.test(label)
-            ? `${label}: ${row.value}`
-            : row.value;
-        }).join(' · ');
-        addValue('Forecast', forecastValue, { figureRole:'diagnostic' });
+        if(forecasts.length > 1){
+          addValue('Forecasts', `${forecasts.length} series forecasts evaluated; per-series forecasts in the complete statistical report.`, { figureRole:'diagnostic' });
+        }else{
+          const row = forecasts[0];
+          addValue('Forecast', row.value, { figureRole:'diagnostic', sources:[row] });
+        }
       }
     }else if(type === 'box'){
       const sampleSizes = first(analysisRows, row => /^sample sizes?$/i.test(String(row.label || '')));
-      if(sampleSizes) addValue('Sample sizes', sampleSizes.value, { required:true, figureRole:'context', figurePriority:75 });
+      if(sampleSizes) addValue('Sample sizes', sampleSizes.value, { figureRole:'context', figurePriority:75 });
       const design = first(analysisRows, row => /^design$/i.test(String(row.label || '')));
       const multiplicity = first(analysisRows, row => /^multiplicity$/i.test(String(row.label || '')));
       const inferenceParts=[];
@@ -985,95 +1076,218 @@
       if(multiplicity && !/no multiplicity adjustment required/i.test(multiplicity.value || '')) inferenceParts.push(multiplicity.value);
       if(inferenceParts.length) addValue('Inference', inferenceParts.join(' · '));
       const candidates = resultRows.concat(testRows, comparisonRows);
-      candidates.forEach((row,index) => {
-        addValue(index === 0 ? 'Key result' : String(row.label || `Result ${index + 1}`), row.value, {
-          required:true,
-          figureRole:row.figureRole || 'effect',
-          figurePriority:row.figurePriority || 65
-        });
-      });
+      const rawComparisons = candidates.filter(row => row.figureRole === 'comparison'
+        || (!row.figureRole && row.section === 'comparisons'));
+      const comparisonFamilies = candidates.filter(row => row.figureRole === 'comparison-family');
+      const primaryResults = candidates.filter(row => !rawComparisons.includes(row) && !comparisonFamilies.includes(row));
+      // Reserve one row for the *entire* comparison family before projecting
+      // primary effects. Otherwise the first factorial effects can crowd out
+      // the interaction, or individual contrasts can overflow the figure.
+      const comparisonReserve = rawComparisons.length || comparisonFamilies.length ? 1 : 0;
+      const primaryBudget = Math.max(0, COMPACT_MAX_ROWS - selected.length - comparisonReserve);
+      if(primaryResults.length <= primaryBudget){
+        primaryResults.forEach((row,index) => addValue(index === 0 ? 'Key result' : row.label, row.value, {
+          figureRole:row.figureRole || 'effect', sources:[row]
+        }));
+      }else if(primaryBudget > 0){
+        if(primaryResults.length <= 3){
+          // A compact factorial result can include its full small set of
+          // distinct effects within one wrapped row; never select a subset.
+          addValue('Primary results', primaryResults.map(row => `${row.label}: ${row.value}`).join(' · '), {
+            figureRole:'test-family', sources:primaryResults
+          });
+        }else{
+          addValue('Primary results', `${primaryResults.length} primary test/effect results reported; individual statistics in the complete statistical report.`, {
+            figureRole:'test-family'
+          });
+        }
+      }
+      if(comparisonFamilies.length){
+        if(comparisonFamilies.length === 1){
+          const row = comparisonFamilies[0];
+          addValue(row.label, row.value, {
+            figureRole:'comparison-family', figureFamilyCount:row.figureFamilyCount, sources:[row]
+          });
+        }else{
+          const count = comparisonFamilies.reduce((total,row) => total + (Number(row.figureFamilyCount) || 0), 0);
+          addValue('Comparison tables', `${count} comparisons across ${comparisonFamilies.length} distinct tables reported; details in the complete statistical report.`, {
+            figureRole:'comparison-family', figureFamilyCount:count, sources:comparisonFamilies
+          });
+        }
+      }else if(rawComparisons.length && rawComparisons.length <= Math.min(3, COMPACT_MAX_ROWS - selected.length)){
+        rawComparisons.forEach(row => addValue(row.label, row.value, {
+          figureRole:'comparison', sources:[row]
+        }));
+      }
     }else if(type === 'roc'){
       const classification = first(analysisRows, row => /^classification$/i.test(String(row.label || '')));
       if(classification && selected[0]?.label === 'Analysis'){
         selected[0].value = `${selected[0].value} · ${classification.value}`;
       }
-      if(inference && resultRows.length < 4){ addValue('Inference', inference.value, { figureRole:inference.figureRole || 'inference', figurePriority:inference.figurePriority || 70 }); }
+      if(inference){ addValue('Inference', inference.value, { figureRole:inference.figureRole || 'inference', figurePriority:inference.figurePriority || 70 }); }
       const curves = resultRows.filter(row => row.figureRole === 'effect'
         || (!row.figureRole && !/cutoff|curve comparison/i.test(String(row.label || ''))));
       const thresholds = resultRows.filter(row => row.figureRole === 'threshold');
+      // A prespecified paired comparison is an inference result, not one of
+      // the repeated curve descriptors. Reserve its slot before considering
+      // the curve/threshold families.
       const comparison = first(resultRows, row => row.figureRole === 'comparison'
         || (!row.figureRole && /curve comparison/i.test(String(row.label || ''))))
         || first(comparisonRows, row => /auc|average precision|curve/i.test(text(row)));
-      curves.forEach(row => addValue(row.label || 'Curve', row.value, { required:true }));
-      thresholds.forEach(row => addValue(row.label || 'Threshold', row.value, { required:true, figureRole:'threshold' }));
-      if(comparison && selected.length < COMPACT_MAX_ROWS) addValue('Comparison', `${comparison.label}: ${comparison.value}`, { figureRole:'comparison' });
+      if(comparison){
+        addValue('Comparison', `${comparison.label}: ${comparison.value}`, { figureRole:'comparison', sources:[comparison] });
+      }
+      const curveSlots = COMPACT_MAX_ROWS - selected.length - (thresholds.length ? 1 : 0);
+      if(curves.length <= Math.min(2, curveSlots)){
+        curves.forEach(row => addValue(row.label || 'Curve', row.value, { sources:[row] }));
+      }else if(curves.length){
+        addValue('Curve results', `${curves.length} curves evaluated; individual performance estimates in the complete statistical report.`, {
+          figureRole:'effect-family'
+        });
+      }
+      if(thresholds.length){
+        if(thresholds.length === 1 && selected.length < COMPACT_MAX_ROWS){
+          addValue(thresholds[0].label || 'Threshold', thresholds[0].value, { figureRole:'threshold', sources:thresholds });
+        }else{
+          addValue('Cutoff estimates', `${thresholds.length} curve-specific cutoffs evaluated; individual values in the complete statistical report.`, { figureRole:'threshold-family' });
+        }
+      }
     }else if(type === 'hist'){
       const between = first(diagnosticRows, row => /\bvs\b|two-sample|kolmogorov/i.test(text(row)));
       const diagnosticSpec = first(analysisRows, row => /distribution diagnostics|between-series test/i.test(String(row.label || '')));
       if(diagnosticSpec) addValue('Diagnostics', diagnosticSpec.value, { figureRole:diagnosticSpec.figureRole || 'diagnostic', figurePriority:diagnosticSpec.figurePriority || 45 });
-      if(between) addValue('Key result', `${between.label}: ${between.value}`);
+      if(between) addValue('Key result', `${between.label}: ${between.value}`, { sources:[between] });
       const fits = diagnosticRows.filter(row => /normal fit|goodness|anderson/i.test(text(row)) && !/\bvs\b|two-sample/i.test(text(row)));
       if(fits.length && selected.length < COMPACT_MAX_ROWS){
-        addValue('Goodness of fit', fits.slice(0,2).map(row => `${row.label}: ${row.value}`).join(' · '));
+        addValue('Goodness of fit', fits.length <= 2
+          ? fits.map(row => `${row.label}: ${row.value}`).join(' · ')
+          : `${fits.length} series tested for distributional fit; all per-series diagnostics in the complete statistical report.`, {
+          sources:fits
+        });
       }
       if(!between){
         const modelFit = first(diagnosticRows, row => /model comparison|aicc/i.test(text(row)));
-        if(modelFit && selected.length < COMPACT_MAX_ROWS) addValue('Model fit', modelFit.value);
+        if(modelFit && selected.length < COMPACT_MAX_ROWS) addValue('Model fit', modelFit.value, { sources:[modelFit] });
       }
     }else if(type === 'pie'){
       if(inference) addValue('Inference', inference.value, { figureRole:inference.figureRole || 'inference', figurePriority:inference.figurePriority || 70 });
-      const overall = first(resultRows, row => /overall/i.test(String(row.label || ''))) || resultRows[0];
-      if(overall) addValue('Key result', `${overall.label}: ${overall.value}`);
-      const pairwise = resultRows.filter(row => row !== overall);
+      const overall = first(resultRows, row => row.figureRole === 'test'
+        || /overall/i.test(String(row.label || ''))) || resultRows[0];
+      if(overall) addValue('Key result', `${overall.label}: ${overall.value}`, { sources:[overall] });
+      const pairwise = resultRows.filter(row => row !== overall && row.figureRole === 'comparison');
       if(pairwise.length && selected.length < COMPACT_MAX_ROWS){
-        addValue('Comparisons', pairwise.map(row => `${row.label}: ${row.value}`).join(' · '), { required:true });
+        // A complete small family can share one row. For a larger family the
+        // common comparison-coverage policy below emits one neutral disclosure.
+        if(pairwise.length <= 2){
+          addValue('Comparisons', pairwise.map(row => `${row.label}: ${row.value}`).join(' · '), {
+            sources:pairwise
+          });
+        }
       }
       const diag = first(diagnosticRows);
       if(diag && selected.length < COMPACT_MAX_ROWS) addValue('Diagnostics', diag.value);
     }else if(type === 'survival'){
-      const mult = first(analysisRows, row => /multiplicity|primary comparison/i.test(String(row.label || '')));
-      if(mult) addValue('Inference', mult.value, { figureRole:mult.figureRole || 'inference', figurePriority:mult.figurePriority || 70 });
-      const logrank = first(testRows, row => /^log-rank$/i.test(String(row.label || '')) || /overall log-rank/i.test(text(row)));
-      if(logrank) addValue(logrank.label || 'Log-rank', logrank.value, { figureRole:'test' });
-      (byKey.get('groups') || []).forEach(row => {
-        addValue(row.label || 'Group', row.value, { required:true, figureRole:'group' });
-      });
-      const hr = first(estimateRows, row => /^hr:|hazard ratio/i.test(text(row)));
-      if(hr) addValue(hr.label || 'Effect estimate', hr.value, { required:true, figureRole:'effect' });
-      const fit = first(diagnosticRows, row => /harrell|concordance|goodness|fit/i.test(text(row)));
-      if(fit && selected.length < COMPACT_MAX_ROWS) addValue('Model fit', `${fit.label}: ${fit.value}`);
+      const primary = first(analysisRows, row => /^primary comparison$/i.test(String(row.label || '')));
+      const multiplicity = first(analysisRows, row => /^multiplicity$/i.test(String(row.label || '')));
+      if(primary || multiplicity){
+        addValue('Inference', [primary?.value, multiplicity?.value].filter(Boolean).join(' · '), { figureRole:'inference' });
+      }
+      const overallTests = testRows.filter(row => row.figureRole !== 'comparison');
+      const coxOverall = first(estimateRows, row => /^cox overall model$/i.test(String(row.label || '')));
+      if(coxOverall) overallTests.push(coxOverall);
+      if(overallTests.length === 1){
+        addValue(overallTests[0].label || 'Overall test', overallTests[0].value, {
+          figureRole:'test', sources:overallTests
+        });
+      }else if(overallTests.length > 1){
+        // All requested omnibus tests describe distinct hypotheses. Retain
+        // their named results together, not only whichever happens to be
+        // listed first (e.g. log-rank while omitting trend or Cox LR tests).
+        addValue('Overall tests', overallTests.map(row => `${row.label}: ${row.value}`).join(' · '), {
+          figureRole:'test-family', sources:overallTests
+        });
+      }
+      const groups = (byKey.get('groups') || []).filter(row => !isExplanatorySummaryRow(row));
+      const comparisons = testRows.filter(row => row.figureRole === 'comparison');
+      const hazardEstimates = estimateRows.filter(row => /^HR:|hazard ratio/i.test(summaryRowText(row)));
+      // The family-wide contrast disclosure is added below. Keep a slot free
+      // even when the group and hazard-ratio sets are both extensive.
+      const comparisonReserve = comparisons.length ? 1 : 0;
+      const hazardReserve = hazardEstimates.length ? 1 : 0;
+      const groupBudget = COMPACT_MAX_ROWS - selected.length - comparisonReserve - hazardReserve;
+      if(groups.length > 0 && groupBudget > 0){
+        if(groups.length <= 2 && groups.length <= groupBudget){
+          groups.forEach(row => addValue(row.label || 'Group', row.value, { figureRole:'group', sources:[row] }));
+        }else{
+          addValue('Groups', `${groups.length} survival groups evaluated; per-group sample counts and medians in the complete statistical report.`, { figureRole:'group-family' });
+        }
+      }
+      if(hazardEstimates.length && selected.length < COMPACT_MAX_ROWS - (comparisons.length ? 1 : 0)){
+        if(hazardEstimates.length === 1){
+          addValue(hazardEstimates[0].label || 'Hazard ratio', hazardEstimates[0].value, { figureRole:'effect', sources:hazardEstimates });
+        }else{
+          addValue('Hazard ratios', `${hazardEstimates.length} hazard-ratio contrasts estimated; individual estimates in the complete statistical report.`, {
+            figureRole:'effect-family'
+          });
+        }
+      }
+      if(comparisons.length && comparisons.length <= Math.min(3, COMPACT_MAX_ROWS - selected.length)){
+        comparisons.forEach(row => addValue(row.label, row.value, { figureRole:'comparison', sources:[row] }));
+      }
+      if(!overallTests.length){
+        const fit = first(diagnosticRows, row => /harrell|concordance|goodness|fit/i.test(text(row)));
+        if(fit && selected.length < COMPACT_MAX_ROWS - (comparisons.length ? 1 : 0)){
+          addValue('Model fit', `${fit.label}: ${fit.value}`, { sources:[fit] });
+        }
+      }
     }else if(type === 'heatmap'){
       if(inference) addValue('Inference', inference.value, { figureRole:inference.figureRole || 'inference', figurePriority:inference.figurePriority || 70 });
       const results = resultRows;
       if(results.length){
-        const rowsToShow = results.length <= 6
-          ? results
-          : results.slice(0, Math.min(3, COMPACT_MAX_ROWS - selected.length));
-        rowsToShow.forEach((row,index) => addValue(index === 0 ? 'Key result' : row.label, row.value, { required:results.length <= 6, figureRole:row.figureRole || 'effect' }));
+        // Pairwise contrasts may arrive in a separate source section. Reserve
+        // their family disclosure before allocating slots to matrix effects.
+        const hasSeparateComparisons = comparisonRows.some(row => row.figureRole === 'comparison');
+        const available = COMPACT_MAX_ROWS - selected.length - (hasSeparateComparisons ? 1 : 0);
+        if(results.length <= available){
+          results.forEach((row,index) => addValue(row.figureRole === 'comparison'
+            || row.figureRole === 'comparison-family' ? row.label : (index === 0 ? 'Key result' : row.label), row.value, {
+            figureRole:row.figureRole || 'effect',
+            figureFamilyCount:row.figureFamilyCount,
+            sources:[row]
+          }));
+        }else{
+          // Preserve a complete family-level finding, not the first few
+          // pairwise coefficients in source order.
+          addValue('Matrix results', `${results.length} results evaluated; individual results in the complete statistical report.`, {
+            figureRole:'effect-family'
+          });
+        }
       }else{
         const range = first(analysisRows, row => /value range|clustering|filtering/i.test(String(row.label || '')));
         if(range) addValue('Key result', `${range.label}: ${range.value}`);
       }
     }else if(type === 'venn'){
       if(inference) addValue('Inference', inference.value, { figureRole:inference.figureRole || 'inference', figurePriority:inference.figurePriority || 70 });
-      resultRows.forEach((row,index) => {
-        addValue(index === 0 ? 'Key result' : row.label, row.value, { required:true });
+      resultRows.forEach(row => {
+        // Explicit comparison-role metadata lets the shared policy retain
+        // all small overlap families or replace a larger one as a whole.
+        addValue(row.label, row.value, { figureRole:row.figureRole, sources:[row] });
       });
     }else if(type === 'pca'){
       const top = first(resultRows, row => /top two|cumulative|component selection/i.test(String(row.label || '')));
-      if(top) addValue('Key result', `${top.label}: ${top.value}`);
-      ranked(resultRows.filter(row => row !== top)).slice(0, Math.max(0, COMPACT_MAX_ROWS-selected.length)).forEach(row => addValue(row.label, row.value));
+      if(top) addValue('Key result', `${top.label}: ${top.value}`, { sources:[top] });
+      ranked(resultRows.filter(row => row !== top)).slice(0, Math.max(0, COMPACT_MAX_ROWS-selected.length)).forEach(row => addValue(row.label, row.value, { sources:[row] }));
     }else if(type === 'surface'){
       const geometry = first(analysisRows, row => /geometry/i.test(String(row.label || '')));
       const mesh = first(analysisRows, row => /rendered mesh/i.test(String(row.label || '')));
       const range = first(analysisRows, row => /z range/i.test(String(row.label || '')));
       const excluded = first(analysisRows, row => /excluded rows/i.test(String(row.label || '')));
       const resourceLimit = first(analysisRows, row => /resource limit/i.test(String(row.label || '')));
-      if(geometry) addValue('Geometry', geometry.value, { required:true });
-      if(mesh) addValue('Rendered mesh', mesh.value, { required:true });
-      if(range) addValue('Z range', range.value, { required:true });
-      if(excluded) addValue('Excluded rows', excluded.value, { required:true });
-      if(resourceLimit) addValue('Resource limit', resourceLimit.value, { required:true });
+      if(geometry && geometry !== analysis) addValue('Geometry', geometry.value);
+      if(mesh) addValue('Rendered mesh', mesh.value);
+      if(range) addValue('Z range', range.value);
+      if(excluded) addValue('Excluded rows', excluded.value);
+      if(resourceLimit) addValue('Resource limit', resourceLimit.value);
     }else{
       if(inference) addValue('Inference', inference.value, { figureRole:inference.figureRole || 'inference', figurePriority:inference.figurePriority || 70 });
       const candidates=[];
@@ -1082,18 +1296,59 @@
         (section.rows || []).forEach(row => candidates.push(row));
       });
       ranked(candidates).slice(0, Math.max(0, COMPACT_MAX_ROWS-selected.length)).forEach((row,index) => {
-        addValue(index === 0 ? 'Key result' : row.label, row.value);
+        addValue(index === 0 ? 'Key result' : row.label, row.value, { sources:[row] });
       });
     }
 
-    if(selected.length < 2){
+    if(selected.length < 2 && !model.sections.some(section =>
+      (section.rows || []).some(row => row.figureRole === 'comparison' || row.figureRole === 'comparison-family')
+    )){
       const fallback=[];
       model.sections.forEach(section => {
         if(String(section.key || '').toLowerCase() === 'analysis') return;
         (section.rows || []).forEach(row => fallback.push(row));
       });
       const row=ranked(fallback).find(item => !seen.has(`${String(item.label||'').trim()}|${normalizeCompactValue(item.value)}`));
-      if(row) addValue('Key result', `${row.label ? `${row.label}: ` : ''}${row.value}`);
+      if(row) addValue('Key result', `${row.label ? `${row.label}: ` : ''}${row.value}`, { sources:[row] });
+    }
+
+    // A comparison family is the unit of inference. Showing a few arbitrary
+    // members of a larger family, even with an omission footnote, suggests
+    // those particular contrasts deserve greater attention. Keep every
+    // comparison when the family fits the compact table; otherwise display
+    // its size and point to the complete report, without choosing winners or
+    // deriving significance from rounded display strings.
+    const comparisonSources = model.sections.flatMap(section => section.rows || []).filter(row =>
+      row && row.figureInclude !== false && !isExplanatorySummaryRow(row)
+        && (row.figureRole ? row.figureRole === 'comparison' : row.section === 'comparisons')
+    );
+    if(comparisonSources.length){
+      const family = new Set(comparisonSources);
+      const shown = comparisonSources.filter(source => representedComparisons.has(source)).length;
+      const isPreaggregated = selected.some(row => row.figureRole === 'comparison-family'
+        && row.figureFamilyCount >= comparisonSources.length);
+      const allFit = shown === comparisonSources.length
+        && comparisonSources.length <= 3
+        && selected.length <= COMPACT_MAX_ROWS;
+      if(!allFit && !isPreaggregated){
+        // Retain omnibus, method and effect rows; suppress *all* individual
+        // comparisons, not just those beyond the row budget. Their source
+        // identities (not labels or p-values) define membership.
+        const retained = selected.filter(row =>
+          !(representedByRow.get(row) || []).some(source => family.has(source))
+        );
+        retained.push({
+          label:'Comparisons',
+          value:`${comparisonSources.length} comparison${comparisonSources.length === 1 ? '' : 's'} evaluated; individual results in the complete statistical report.`,
+          section:'summary',
+          index:retained.length,
+          keepTogether:true,
+          figureRole:'context',
+          figurePriority:0,
+          figureInclude:true
+        });
+        selected.splice(0, selected.length, ...retained);
+      }
     }
 
     const title = model.kind === 'analysis' ? 'Analysis summary' : 'Statistical summary';

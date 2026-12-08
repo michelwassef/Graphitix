@@ -316,7 +316,7 @@ async function seedRecoverySnapshot(page) {
           fileScope: 'workspace'
         },
         blob
-      }, 'active-recovery');
+      }, window.Main?.documentState?.getRecoveryStorageKeys().snapshot || 'active-recovery');
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => reject(tx.error);
     });

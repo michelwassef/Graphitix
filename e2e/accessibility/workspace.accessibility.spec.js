@@ -468,14 +468,14 @@ test('native select picker keeps theme styling and keyboard selection', async ({
   if (closedStyle.supportsBaseSelect) {
     expect(closedStyle.appearance).toBe('base-select');
     expect(closedStyle.backgroundImage).toBe('none');
-    expect(closedStyle.heatmapBackgroundImage).toBe('none');
+    expect(closedStyle.heatmapBackgroundImage).toContain('url(');
     expect(closedStyle.optionColors).toEqual(closedStyle.expectedOptionColors);
     expect(closedStyle.picker).toMatchObject({
       borderTopWidth: '1px',
       borderTopStyle: 'solid',
       borderRadius: '5px',
       backgroundColor: 'rgb(255, 255, 255)',
-      color: 'rgb(15, 27, 42)'
+      color: closedStyle.expectedOptionColors.color
     });
     expect(closedStyle.picker.boxShadow).not.toBe('none');
   }

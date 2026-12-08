@@ -51,6 +51,7 @@ describe('color scheme custom-color choice', () => {
       }
     };
     require('../../js/shared/undo.js');
+    require('../../js/shared/theme/themeCatalog.js');
     require('../../js/shared/colorSchemes.js');
     window.Shared.colorSchemes.init();
   });
@@ -200,6 +201,26 @@ describe('color scheme custom-color choice', () => {
     greenStyleKeys.forEach(key => {
       expect(tab.payload.config.pointStyles[key].fill).toBe('#009e73');
     });
+  });
+
+  test('only the current choice popup can confirm a palette command', () => {
+    const { choice } = selectColorBlindScheme();
+    const before = clone(tab.payload);
+    const stale = choice.cloneNode(true);
+    document.body.appendChild(stale);
+    stale.querySelector('[data-color-scheme-choice-action="replace"]').click();
+    expect(tab.payload).toEqual(before);
+    expect(choice.hidden).toBe(false);
+    stale.remove();
+    choice.querySelector('[data-color-scheme-choice-action="replace"]').click();
+    expect(tab.payload.config.colorScheme).toBe('colorblind');
+  });
+
+  test('a palette option cannot apply a command when its menu is closed', () => {
+    const before = clone(tab.payload);
+    document.querySelector('[data-scheme-id="aaas"]').click();
+    expect(tab.payload).toEqual(before);
+    expect(document.querySelector('[data-color-scheme-choice="1"]').hidden).toBe(true);
   });
 
   test('cancel leaves colors and selected palette unchanged', () => {

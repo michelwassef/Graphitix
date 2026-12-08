@@ -1059,6 +1059,18 @@
     return (match ? match[1] : raw).trim() || '__default__';
   }
 
+  // Snapshot entry points must validate the original caller's owner claims
+  // before normalizing hook metadata or touching stored state.
+  function resolveSnapshotOwner(tabLike, componentKey, meta, action){
+    const resolved = resolveExplicitTab(tabLike, meta, action);
+    if(!resolved.tabId){ return resolved; }
+    const key = normalizeRuntimeComponentKey(componentKey || resolved.tab?.type || meta.type);
+    const resolveOwner = Shared.componentLifecycle?.resolveComponentRuntimeOwner;
+    if(typeof resolveOwner !== 'function'){ return resolved; }
+    const owner = resolveOwner(key, meta, hasExplicitTabLike(tabLike) ? tabLike : resolved.tab || resolved.tabId);
+    return owner ? { tab: owner.tab || resolved.tab, tabId: owner.tabId } : { tab: null, tabId: '' };
+  }
+
   function ensureLifecycleRuntime(tabLike, componentKey, meta = {}){
     const key = normalizeRuntimeComponentKey(componentKey);
     const resolved = resolveExplicitTab(tabLike, { ...(meta || {}), componentKey: key }, meta.reason || 'ensure-lifecycle-runtime');
@@ -1098,11 +1110,19 @@
 
   namespace.setLifecycleRuntimeSnapshot = function setLifecycleRuntimeSnapshot(tabLike, componentKey, snapshot, meta = {}){
     const key = normalizeRuntimeComponentKey(componentKey);
+    const resolved = resolveSnapshotOwner(tabLike, key, meta, meta.reason || 'set-lifecycle-runtime-snapshot');
+    if(!resolved.tabId){ return null; }
+    const lifecycleApi = global.Shared?.componentLifecycle;
+    const admission = lifecycleApi?.prepareComponentRuntimeRestore?.(key, snapshot, {
+      ...meta, tab: resolved.tab, tabId: resolved.tabId
+    });
+    if(lifecycleApi?.prepareComponentRuntimeRestore && !admission){ return null; }
     const lifecycle = ensureLifecycleRuntime(tabLike, key, meta);
     if(!lifecycle){
       return null;
     }
-    const sanitizeRuntimeSnapshot = global.Shared?.componentLifecycle?.sanitizeRuntimeSnapshot;
+    snapshot = admission ? admission.snapshot : snapshot;
+    const sanitizeRuntimeSnapshot = lifecycleApi?.sanitizeRuntimeSnapshot;
     lifecycle.snapshot = snapshot && typeof snapshot === 'object'
       ? (typeof sanitizeRuntimeSnapshot === 'function'
           ? (sanitizeRuntimeSnapshot(snapshot, {
@@ -1130,7 +1150,10 @@
   };
 
   namespace.getLifecycleRuntimeSnapshot = function getLifecycleRuntimeSnapshot(tabLike, componentKey, meta = {}){
-    return getLifecycleRuntime(tabLike, componentKey, { ...(meta || {}), reason: meta.reason || 'get-lifecycle-runtime-snapshot' })?.snapshot || null;
+    const owner = resolveSnapshotOwner(tabLike, componentKey, meta, meta.reason || 'get-lifecycle-runtime-snapshot');
+    return owner.tabId
+      ? getLifecycleRuntime(owner.tab || owner.tabId, componentKey, { ...meta, tabId: owner.tabId })?.snapshot || null
+      : null;
   };
 
   namespace.clearLifecycleRuntimeSnapshot = function clearLifecycleRuntimeSnapshot(tabLike, componentKey, meta = {}){
@@ -1175,9 +1198,13 @@
     }
     if(record && typeof record === 'object'){
       const owner = record.__runtimeOwner && typeof record.__runtimeOwner === 'object' ? record.__runtimeOwner : null;
+      const matchesOwner = global.Shared?.componentLifecycle?.runtimeSnapshotMatchesOwner;
       const ownerComponent = normalizeRuntimeComponentKey(owner?.componentKey || record.componentKey || key);
       const ownerTabId = normalizeTabId(owner?.tabId || record.tabId || resolved.tabId);
-      if((ownerComponent && ownerComponent !== key) || (ownerTabId && ownerTabId !== resolved.tabId)){
+      const matches = matchesOwner
+        ? matchesOwner(record, key, resolved.tabId)
+        : ownerComponent === key && ownerTabId === resolved.tabId;
+      if(!matches){
         return reportOwnedRuntimeViolation('Debug: workspaceTabs owned runtime write rejected owner mismatch', {
           componentKey: key,
           tabId: resolved.tabId,
@@ -1333,7 +1360,7 @@
 
   namespace.getRuntimeSnapshot = function getRuntimeSnapshot(tabLike, componentKey, meta = {}){
     const key = String(componentKey || '').trim() || '__default__';
-    const resolved = resolveExplicitTab(tabLike, { ...(meta || {}), componentKey: key }, meta.reason || 'get-runtime-snapshot');
+    const resolved = resolveSnapshotOwner(tabLike, key, meta, meta.reason || 'get-runtime-snapshot');
     if(!resolved.tabId){
       return null;
     }
@@ -1353,7 +1380,7 @@
 
   namespace.setRuntimeSnapshot = function setRuntimeSnapshot(tabLike, componentKey, snapshot, meta = {}){
     const key = String(componentKey || '').trim() || '__default__';
-    const resolved = resolveExplicitTab(tabLike, { ...(meta || {}), componentKey: key }, meta.reason || 'set-runtime-snapshot');
+    const resolved = resolveSnapshotOwner(tabLike, key, meta, meta.reason || 'set-runtime-snapshot');
     if(!resolved.tabId){
       return null;
     }
@@ -1362,6 +1389,7 @@
       tabId: resolved.tabId,
       reason: meta.reason || 'set-runtime-snapshot'
     });
+    if(snapshot != null && !stored){ return null; }
     const sharedState = ensureRecordShape(resolved.tab || findWorkspaceTabById(resolved.tabId));
     if(sharedState?.runtime && Object.prototype.hasOwnProperty.call(sharedState.runtime, key)){
       delete sharedState.runtime[key];
@@ -1379,7 +1407,7 @@
 
   namespace.clearRuntimeSnapshot = function clearRuntimeSnapshot(tabLike, componentKey, meta = {}){
     const key = String(componentKey || '').trim() || '__default__';
-    const resolved = resolveExplicitTab(tabLike, { ...(meta || {}), componentKey: key }, meta.reason || 'clear-runtime-snapshot');
+    const resolved = resolveSnapshotOwner(tabLike, key, meta, meta.reason || 'clear-runtime-snapshot');
     if(!resolved.tabId){
       return false;
     }
@@ -1405,7 +1433,7 @@
   };
 
   namespace.captureRuntimeState = function captureRuntimeState(tabLike, type, config, meta = {}){
-    const resolved = resolveExplicitTab(tabLike, meta, meta.reason || 'capture-runtime-state');
+    const resolved = resolveSnapshotOwner(tabLike, type, meta, meta.reason || 'capture-runtime-state');
     const tab = resolved.tab;
     const resolvedType = String(type || tab?.type || meta.type || '').trim();
     const resolvedConfig = resolveWorkspaceConfig(resolvedType, config);
@@ -1432,7 +1460,7 @@
   };
 
   namespace.applyRuntimeState = function applyRuntimeState(tabLike, type, config, meta = {}){
-    const resolved = resolveExplicitTab(tabLike, meta, meta.reason || 'apply-runtime-state');
+    const resolved = resolveSnapshotOwner(tabLike, type, meta, meta.reason || 'apply-runtime-state');
     const tab = resolved.tab;
     const resolvedType = String(type || tab?.type || meta.type || '').trim();
     const resolvedConfig = resolveWorkspaceConfig(resolvedType, config);
@@ -1448,14 +1476,14 @@
       reason: meta.reason || 'apply-runtime-state'
     };
     const snapshot = namespace.getRuntimeSnapshot(tab, snapshotKey, hookMeta) || null;
-    invokeWorkspaceHook(resolvedConfig, 'applyRuntimeState', [snapshot, hookMeta], hookMeta);
+    const result = invokeWorkspaceHook(resolvedConfig, 'applyRuntimeState', [snapshot, hookMeta], hookMeta);
     debugLog('Debug: workspaceTabs runtime snapshot applied', {
       tabId: resolved.tabId,
       type: resolvedType,
       hasSnapshot: !!snapshot,
       reason: hookMeta.reason
     });
-    return true;
+    return result;
   };
 
   namespace.captureSharedPayloadState = function captureSharedPayloadState(tabLike, type, payload, config, meta = {}){
@@ -1608,7 +1636,7 @@
         });
       }
     }
-    namespace.applyRuntimeState(tab, resolvedType, resolvedConfig, {
+    const runtimeApplied = namespace.applyRuntimeState(tab, resolvedType, resolvedConfig, {
       ...meta,
       tabId: tab.id,
       type: resolvedType || null,
@@ -1619,10 +1647,11 @@
       tabId: tab.id,
       type: resolvedType || null,
       reason: activationReason,
-      runtimeStateApplied: true,
+      runtimeStateApplied: runtimeApplied === true,
       sessionGeneration: sessionRecord?.generation || 0,
       sessionRecord: sessionRecord || null
     }], meta);
+    Shared.statsInference?.activateOwner?.(activeRoot, tab.id);
     debugLog('Debug: workspaceTabs activated workspace', {
       tabId: tab.id,
       type: resolvedType || null,

@@ -439,3 +439,45 @@ test('pca grouped headers stay normalized while horizontal capacity grows', asyn
   expect(snapshot.labels).toEqual(expectedLabels);
   expect(snapshot.payloadAfter).toBe(snapshot.payloadBefore);
 });
+
+test('Scatter grouped X example retains the four source series headers across archive reopen', async ({ page }) => {
+  test.setTimeout(120_000);
+  const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
+  const { buildWorkspaceArchive, openWorkspaceArchiveBuffer } = require('../helpers/archiveDriver');
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await page.setViewportSize({ width: 1800, height: 1000 });
+  await openComponentFromWelcome(page, { type: 'scatter', pageId: 'scatterPage' }, { first: true });
+  const ready = () => waitForComponentOwnerReady(page, 'scatter', { requireMountedRoot: true, requireIdle: true });
+  await selectReplicateMode(page, 'scatter', 'grouped');
+  await page.locator('#scatterReplicates').fill('3');
+  await page.locator('#scatterReplicates').press('Tab');
+  await page.locator('#scatterGroupedXReplicates').check();
+  await clickExampleButton(page, 'scatter');
+  await ready();
+  const inspect = () => page.evaluate(() => {
+    const owner = Main.session.getActiveTab();
+    const hot = Shared.hot.__tabTablePools.scatter.byTab[owner.id].instance;
+    const payload = Components.scatter.getPayload();
+    const columns = [4, 7, 10, 13];
+    return {
+      grid: columns.map(col => hot.getDataAtCell(0, col)),
+      payload: columns.map(col => payload.data[0][col]),
+      canonical: columns.map(col => owner.payload.data[0][col]),
+      labels: payload.config.groupLabels,
+      xReplicates: payload.config.xReplicates
+    };
+  });
+  const expected = ['Alpelisib', 'Dasatinib', 'Etoposide', 'Vorinostat'];
+  const snapshot = await inspect();
+
+  expect(snapshot.xReplicates).toBe(true);
+  expect(snapshot.labels).toEqual(expected);
+  expect(snapshot.grid).toEqual(expected);
+  expect(snapshot.payload).toEqual(expected);
+  expect(snapshot.canonical).toEqual(expected);
+  const archive = await buildWorkspaceArchive(page, { scope: 'workspace', useWorker: false });
+  await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'scatter' });
+  await ready();
+  expect(await inspect()).toEqual(snapshot);
+});

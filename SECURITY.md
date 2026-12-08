@@ -8,7 +8,7 @@ Security updates are provided for the latest `main` branch and the most recent t
 
 Please do not open public GitHub issues for security-sensitive reports.
 
-1. Email the maintainer at the address listed in repository metadata.
+1. Email the maintainer at michel.wassef@gmail.com with the subject "Graphitix security report". Do not include sensitive data in a public issue.
 2. Include: affected version/commit, reproduction steps, impact, and suggested mitigation if available.
 3. Expect an initial response within 7 days.
 

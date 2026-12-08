@@ -113,13 +113,33 @@ test('scatter import shows its owner-scoped progress wheel before parsing', asyn
   await waitForScatterTable(page);
 
   await page.locator('#scatterFile').setInputFiles(MEDIUM_SCATTER_CSV);
-  const overlay = page.locator('#scatterGraphPanel .venn-loading-overlay');
-  await expect(overlay).toBeVisible({ timeout: 1000 });
-  await expect(overlay.locator('.venn-loading-overlay__spinner')).toBeVisible();
+  await expect(page.locator('#welcomeDataImportPrompt')).toBeVisible();
+  await expect(page.locator('#scatterGraphPanel .venn-loading-overlay')).toBeHidden();
+  // Hold the actual parser read, not the preceding options preview.
+  await page.evaluate(() => {
+    const original = FileReader.prototype.readAsText;
+    FileReader.prototype.readAsText = function(...args) {
+      const table = window.Components.scatter.__ensureHotForActiveTab();
+      const overlay = table.rootElement.querySelector('.venn-loading-overlay');
+      if(overlay && !overlay.hidden && overlay.textContent.includes('Importing table data')) {
+        FileReader.prototype.readAsText = original;
+        window.__releaseImportRead = () => original.apply(this, args);
+        return;
+      }
+      return original.apply(this, args);
+    };
+  });
+  await page.locator('#welcomeDataImportOpen').click();
+  await page.waitForFunction(() => typeof window.__releaseImportRead === 'function');
+  const overlay = page.locator('#scatterTablePanel .venn-loading-overlay');
+  await expect(overlay).toBeVisible();
   await expect(overlay).toContainText('Importing table data...');
-
-  await page.locator('#welcomeDataImportCancel').click();
-  await expect(page.locator('#welcomeDataImportPrompt')).toBeHidden();
+  await expect(overlay.locator('[data-overlay-action]:visible')).toHaveCount(0);
+  await expect(page.locator('#scatterGraphPanel .venn-loading-overlay')).toBeHidden();
+  await page.evaluate(() => window.__releaseImportRead());
+  await expect(overlay).toBeHidden({ timeout: 30_000 });
+  await waitForComponentOwnerReady(page, 'scatter', { requireIdle: true, timeout: 30_000 });
+  await expect.poll(() => page.evaluate(() => window.Components.scatter.__ensureHotForActiveTab().getData().length)).toBeGreaterThan(100);
 });
 
 test('scatter stopped heavy draw can be drawn again', async ({ page }) => {

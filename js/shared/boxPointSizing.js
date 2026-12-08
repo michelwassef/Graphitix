@@ -119,6 +119,10 @@
     return NaN;
   }
 
+  // Automatic radii are calibrated at this physical frame size. Changing the
+  // default size of a new graph must not redefine that calibration.
+  const BOX_POINT_REFERENCE_FRAME_SIZE = 360;
+
   function buildBoxPointFrameScaleInfo(scaleInfo, frameSize = {}){
     const baseInfo = scaleInfo && typeof scaleInfo === 'object' ? scaleInfo : {};
     const width = resolveBoxPointFrameDimension(frameSize, ['width', 'widthPx', 'w']);
@@ -127,45 +131,8 @@
       return baseInfo;
     }
 
-    const existing = resolveBoxPointResizeScaleInfo(baseInfo);
-    const explicitBaseWidth = resolveNumericFromKeys(baseInfo, [
-      'defaultWidth',
-      'defaultWidthPx',
-      'baseWidth',
-      'baseWidthPx',
-      'graphDefaultWidth',
-      'graphDefaultWidthPx',
-      'resizerDefaultWidth',
-      'resizerBaseWidth'
-    ]);
-    const explicitBaseHeight = resolveNumericFromKeys(baseInfo, [
-      'defaultHeight',
-      'defaultHeightPx',
-      'baseHeight',
-      'baseHeightPx',
-      'graphDefaultHeight',
-      'graphDefaultHeightPx',
-      'resizerDefaultHeight',
-      'resizerBaseHeight'
-    ]);
-
-    const baseWidthFromScale = existing && Number.isFinite(existing.widthScale) && existing.widthScale > 0
-      ? width / existing.widthScale
-      : NaN;
-    const baseWidth = Number.isFinite(explicitBaseWidth) && explicitBaseWidth > 0
-      ? explicitBaseWidth
-      : baseWidthFromScale;
-    const baseHeight = Number.isFinite(explicitBaseHeight) && explicitBaseHeight > 0
-      ? explicitBaseHeight
-      : (Number.isFinite(baseWidth) && baseWidth > 0
-        ? baseWidth
-        : (existing && Number.isFinite(existing.heightScale) && existing.heightScale > 0 ? height / existing.heightScale : NaN));
-
-    const widthScale = Number.isFinite(baseWidth) && baseWidth > 0 ? width / baseWidth : NaN;
-    const heightScale = Number.isFinite(baseHeight) && baseHeight > 0 ? height / baseHeight : NaN;
-    if(!Number.isFinite(widthScale) || widthScale <= 0 || !Number.isFinite(heightScale) || heightScale <= 0){
-      return baseInfo;
-    }
+    const widthScale = width / BOX_POINT_REFERENCE_FRAME_SIZE;
+    const heightScale = height / BOX_POINT_REFERENCE_FRAME_SIZE;
 
     return {
       ...baseInfo,

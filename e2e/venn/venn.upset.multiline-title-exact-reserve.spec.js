@@ -45,8 +45,15 @@ async function captureUpSetTitleGeometry(page){
       })
       .filter(Boolean);
     const graphTitle = title('graphTitle');
+    const titleRect = graphTitle?.getBoundingClientRect?.();
     const xTitle = title('xTitle');
     const yTitle = title('yTitle');
+    const frame = svg.closest('.svgbox');
+    const frameRect = frame?.getBoundingClientRect?.();
+    const frameStyle = frame ? getComputedStyle(frame) : null;
+    const svgRect = svg.getBoundingClientRect();
+    const rootMatrix = svg.getScreenCTM?.();
+    const zoom = Number(frame?.dataset?.resizerZoomLevel || 1);
     const viewBox = String(svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
     const excludedSummaryNodes = Array.from(svg.querySelectorAll('g[data-stats-figure-summary="1"]'))
       .map(node => ({ node, parent: node.parentNode, nextSibling: node.nextSibling }))
@@ -74,12 +81,28 @@ async function captureUpSetTitleGeometry(page){
         maxY: contentBounds.y + contentBounds.height
       },
       reserveRight: Number(svg.dataset.graphContentReserveRight),
+      reserveLeft: Number(svg.dataset.graphContentReserveLeft),
       reserveBottom: Number(svg.dataset.graphContentReserveBottom),
       envelopeMaxY: Number(svg.dataset.graphContentEnvelopeMaxY),
       carriedSummaryReserve: svg.dataset.statsFigureSummaryCarried === '1'
         ? Math.max(0, Number(svg.dataset.statsFigureSummaryCarryReserveBottom) || 0)
         : 0,
       graphTitleText: graphTitle?.dataset?.titleBlockText || graphTitle?.textContent || '',
+      graphTitleAnchorX: Number(graphTitle?.getAttribute('x')),
+      graphTitleFontPx: graphTitle ? Number.parseFloat(getComputedStyle(graphTitle).fontSize) : 0,
+      titleRect: titleRect ? { left: titleRect.left, right: titleRect.right, top: titleRect.top, bottom: titleRect.bottom, height: titleRect.height } : null,
+      svgRect: { left: svgRect.left, right: svgRect.right, top: svgRect.top, bottom: svgRect.bottom },
+      frameRect: frameRect ? { left: frameRect.left, right: frameRect.right, top: frameRect.top, bottom: frameRect.bottom } : null,
+      renderedScaleX: Number(rootMatrix?.a) || 0,
+      renderedScaleY: Number(rootMatrix?.d) || 0,
+      frameFlowWidth: frameRect
+        ? (frameRect.width + (Number.parseFloat(frameStyle?.marginLeft || '0') || 0)
+          + (Number.parseFloat(frameStyle?.marginRight || '0') || 0)) / zoom
+        : 0,
+      frameExtraLeft: Number.parseFloat(frame?.style?.getPropertyValue('--graph-content-extra-left') || '0') || 0,
+      frameExtraRight: Number.parseFloat(frame?.style?.getPropertyValue('--graph-content-extra-right') || '0') || 0,
+      frameExtraTop: Number.parseFloat(frame?.style?.getPropertyValue('--graph-content-extra-top') || '0') || 0,
+      frameExtraBottom: Number.parseFloat(frame?.style?.getPropertyValue('--graph-content-extra-bottom') || '0') || 0,
       graphLineHeight: baseline(graphTitle),
       graphLines: lines(graphTitle).map(node => Number(node.getAttribute('y'))),
       xTitleText: xTitle?.dataset?.titleBlockText || xTitle?.textContent || '',
@@ -122,6 +145,19 @@ async function addLines(page, selector, addedLines){
   return `${initial}${addedLines.map(text => `\n${text}`).join('')}`;
 }
 
+async function replaceGraphTitle(page, selector, value){
+  const target = page.locator(selector).first();
+  await expect(target).toBeVisible();
+  await target.dblclick();
+  const editor = page.locator('.inline-edit-input').last();
+  await expect(editor).toBeVisible();
+  await editor.fill(value);
+  await page.mouse.click(3, 3);
+  await expect(editor).toBeHidden();
+  await expect.poll(() => target.evaluate(node => node.dataset.titleBlockText || node.textContent || '')).toBe(value);
+  await waitForComponentOwnerReady(page, 'venn', { requireMountedRoot: true, requireIdle: true, timeout: 30_000 });
+}
+
 test('UpSet graph and axis multiline titles add exact reserve and shift the plot as needed', async ({ page }) => {
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
@@ -134,8 +170,46 @@ test('UpSet graph and axis multiline titles add exact reserve and shift the plot
   await expect(svg.locator('[data-upset-trace-kind]').first()).toBeAttached();
   await expect(svg.locator('text[data-font-role="xTitle"]')).toBeAttached();
   await expect(svg.locator('text[data-font-role="yTitle"]')).toBeAttached();
-  const before = await captureUpSetTitleGeometry(page);
+  let before = await captureUpSetTitleGeometry(page);
   expect(before.traceBounds).not.toBeNull();
+
+  const longTitle = `Centered ${'wide UpSet title '.repeat(24)}`;
+  await replaceGraphTitle(page, '#stage text[data-font-role="graphTitle"]', longTitle);
+  const afterLongTitle = await captureUpSetTitleGeometry(page);
+  expect(afterLongTitle.graphTitleText).toBe(longTitle);
+  expect(afterLongTitle.reserveLeft).toBeGreaterThan(before.reserveLeft);
+  expect(afterLongTitle.reserveRight).toBeGreaterThan(before.reserveRight);
+  expect(afterLongTitle.viewBox[0]).toBeCloseTo(-afterLongTitle.reserveLeft, 2);
+  expect(afterLongTitle.viewBox[2]).toBeCloseTo(
+    afterLongTitle.baseWidth + afterLongTitle.reserveLeft + afterLongTitle.reserveRight,
+    2
+  );
+  expect(afterLongTitle.graphTitleAnchorX).toBeCloseTo(before.graphTitleAnchorX, 0);
+  expect(afterLongTitle.graphTitleFontPx).toBeCloseTo(before.graphTitleFontPx, 2);
+  expect(afterLongTitle.titleRect.height).toBeCloseTo(before.titleRect.height, 0);
+  expect(afterLongTitle.renderedScaleX).toBeCloseTo(before.renderedScaleX, 2);
+  expect(afterLongTitle.renderedScaleY).toBeCloseTo(before.renderedScaleY, 2);
+  const visibleFrame = {
+    left: afterLongTitle.frameRect.left - afterLongTitle.frameExtraLeft,
+    right: afterLongTitle.frameRect.right + afterLongTitle.frameExtraRight,
+    top: afterLongTitle.frameRect.top - afterLongTitle.frameExtraTop,
+    bottom: afterLongTitle.frameRect.bottom + afterLongTitle.frameExtraBottom
+  };
+  for(const outer of [afterLongTitle.svgRect, visibleFrame]){
+    expect(afterLongTitle.titleRect.left).toBeGreaterThanOrEqual(outer.left - 1);
+    expect(afterLongTitle.titleRect.right).toBeLessThanOrEqual(outer.right + 1);
+    expect(afterLongTitle.titleRect.top).toBeGreaterThanOrEqual(outer.top - 1);
+    expect(afterLongTitle.titleRect.bottom).toBeLessThanOrEqual(outer.bottom + 1);
+  }
+  expect(afterLongTitle.frameFlowWidth).toBeGreaterThan(before.frameFlowWidth);
+  expect(afterLongTitle.frameExtraLeft).toBeGreaterThan(before.frameExtraLeft);
+  expect(afterLongTitle.frameExtraRight).toBeGreaterThan(before.frameExtraRight);
+  expect(afterLongTitle.traceBounds.left).toBeCloseTo(before.traceBounds.left, 2);
+  expect(afterLongTitle.traceBounds.right).toBeCloseTo(before.traceBounds.right, 2);
+  expect(afterLongTitle.traceBounds.top).toBeCloseTo(before.traceBounds.top, 2);
+  expect(afterLongTitle.traceBounds.bottom).toBeCloseTo(before.traceBounds.bottom, 2);
+  await replaceGraphTitle(page, '#stage text[data-font-role="graphTitle"]', before.graphTitleText);
+  before = await captureUpSetTitleGeometry(page);
 
   await addLines(page, '#stage text[data-font-role="graphTitle"]', ['Added graph title line 1', 'Added graph title line 2']);
   const afterGraph = await captureUpSetTitleGeometry(page);
@@ -209,12 +283,38 @@ test('Venn graph title lines shift circles and extend the SVG only by measured o
   await expect(svg.locator('[data-venn-trace-id]').first()).toBeAttached();
   const capture = () => svg.evaluate(node => {
     const title = node.querySelector('text[data-font-role="graphTitle"]');
+    const frame = node.closest('.svgbox');
+    const frameRect = frame?.getBoundingClientRect?.();
+    const frameStyle = frame ? getComputedStyle(frame) : null;
+    const svgRect = node.getBoundingClientRect();
+    const titleRect = title?.getBoundingClientRect?.();
+    const rootMatrix = node.getScreenCTM?.();
+    const zoom = Number(frame?.dataset?.resizerZoomLevel || 1);
     const lines = Array.from(title?.querySelectorAll('tspan[data-title-line="1"]') || []);
     const viewBox = String(node.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
     const contentBounds = node.getBBox();
     return {
+      viewBox,
+      baseWidth: Number(node.dataset.graphContentBaseWidth || viewBox[2]),
       height: viewBox[3],
       baseHeight: Number(node.dataset.graphContentBaseHeight || viewBox[3]),
+      reserveLeft: Number(node.dataset.graphContentReserveLeft || 0),
+      reserveRight: Number(node.dataset.graphContentReserveRight || 0),
+      graphTitleAnchorX: Number(title?.getAttribute('x')),
+      graphTitleFontPx: title ? Number.parseFloat(getComputedStyle(title).fontSize) : 0,
+      titleRect: titleRect ? { left: titleRect.left, right: titleRect.right, top: titleRect.top, bottom: titleRect.bottom, height: titleRect.height } : null,
+      svgRect: { left: svgRect.left, right: svgRect.right, top: svgRect.top, bottom: svgRect.bottom },
+      frameRect: frameRect ? { left: frameRect.left, right: frameRect.right, top: frameRect.top, bottom: frameRect.bottom } : null,
+      renderedScaleX: Number(rootMatrix?.a) || 0,
+      renderedScaleY: Number(rootMatrix?.d) || 0,
+      frameFlowWidth: frameRect
+        ? (frameRect.width + (Number.parseFloat(frameStyle?.marginLeft || '0') || 0)
+          + (Number.parseFloat(frameStyle?.marginRight || '0') || 0)) / zoom
+        : 0,
+      frameExtraLeft: Number.parseFloat(frame?.style?.getPropertyValue('--graph-content-extra-left') || '0') || 0,
+      frameExtraRight: Number.parseFloat(frame?.style?.getPropertyValue('--graph-content-extra-right') || '0') || 0,
+      frameExtraTop: Number.parseFloat(frame?.style?.getPropertyValue('--graph-content-extra-top') || '0') || 0,
+      frameExtraBottom: Number.parseFloat(frame?.style?.getPropertyValue('--graph-content-extra-bottom') || '0') || 0,
       contentMaxY: contentBounds.y + contentBounds.height,
       reserveBottom: Number(node.dataset.graphContentReserveBottom || 0),
       carriedSummaryReserve: node.dataset.statsFigureSummaryCarried === '1'
@@ -233,7 +333,46 @@ test('Venn graph title lines shift circles and extend the SVG only by measured o
       }))
     };
   });
-  const before = await capture();
+  let before = await capture();
+  const initialTitle = await svg.locator('text[data-font-role="graphTitle"]').evaluate(node => node.dataset.titleBlockText || node.textContent || '');
+  const initialAnchorX = await svg.locator('text[data-font-role="graphTitle"]').getAttribute('x');
+  const longTitle = `Centered ${'wide Venn title '.repeat(24)}`;
+  await replaceGraphTitle(page, '#stage text[data-font-role="graphTitle"]', longTitle);
+  const afterLongTitle = await capture();
+  expect(afterLongTitle.reserveLeft).toBeGreaterThan(before.reserveLeft);
+  expect(afterLongTitle.reserveRight).toBeGreaterThan(before.reserveRight);
+  expect(afterLongTitle.frameFlowWidth).toBeGreaterThan(before.frameFlowWidth);
+  expect(afterLongTitle.frameExtraLeft).toBeGreaterThan(before.frameExtraLeft);
+  expect(afterLongTitle.frameExtraRight).toBeGreaterThan(before.frameExtraRight);
+  expect(afterLongTitle.viewBox[0]).toBeCloseTo(-afterLongTitle.reserveLeft, 2);
+  expect(afterLongTitle.viewBox[2]).toBeCloseTo(
+    afterLongTitle.baseWidth + afterLongTitle.reserveLeft + afterLongTitle.reserveRight,
+    2
+  );
+  expect(afterLongTitle.graphTitleFontPx).toBeCloseTo(before.graphTitleFontPx, 2);
+  expect(afterLongTitle.titleRect.height).toBeCloseTo(before.titleRect.height, 0);
+  expect(afterLongTitle.renderedScaleX).toBeCloseTo(before.renderedScaleX, 2);
+  expect(afterLongTitle.renderedScaleY).toBeCloseTo(before.renderedScaleY, 2);
+  const visibleFrame = {
+    left: afterLongTitle.frameRect.left - afterLongTitle.frameExtraLeft,
+    right: afterLongTitle.frameRect.right + afterLongTitle.frameExtraRight,
+    top: afterLongTitle.frameRect.top - afterLongTitle.frameExtraTop,
+    bottom: afterLongTitle.frameRect.bottom + afterLongTitle.frameExtraBottom
+  };
+  for(const outer of [afterLongTitle.svgRect, visibleFrame]){
+    expect(afterLongTitle.titleRect.left).toBeGreaterThanOrEqual(outer.left - 1);
+    expect(afterLongTitle.titleRect.right).toBeLessThanOrEqual(outer.right + 1);
+    expect(afterLongTitle.titleRect.top).toBeGreaterThanOrEqual(outer.top - 1);
+    expect(afterLongTitle.titleRect.bottom).toBeLessThanOrEqual(outer.bottom + 1);
+  }
+  expect(Number(await svg.locator('text[data-font-role="graphTitle"]').getAttribute('x')))
+    .toBeCloseTo(Number(initialAnchorX), 0);
+  await expect.poll(() => svg.locator('text[data-font-role="graphTitle"]').evaluate(
+    node => node.dataset.titleBlockText || node.textContent || ''
+  )).toBe(longTitle);
+  expect(afterLongTitle.circles).toEqual(before.circles);
+  await replaceGraphTitle(page, '#stage text[data-font-role="graphTitle"]', initialTitle);
+  before = await capture();
   await addLines(page, '#stage text[data-font-role="graphTitle"]', ['Added Venn title line 1', 'Added Venn title line 2']);
   const after = await capture();
   const reserve = 2 * after.lineHeight;

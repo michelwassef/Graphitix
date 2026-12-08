@@ -9,32 +9,7 @@ const {
 const oracleAvailability = detectPythonOracleAvailability();
 const testWithOracle = oracleAvailability.available ? test : test.skip;
 
-function isFiniteNumber(value) {
-  return typeof value === 'number' && Number.isFinite(value);
-}
-
-function expectClose(actual, expected, label, tolerance = {}) {
-  const abs = isFiniteNumber(tolerance.abs) ? tolerance.abs : 1e-8;
-  const rel = isFiniteNumber(tolerance.rel) ? tolerance.rel : 1e-6;
-  if (expected == null) {
-    if (!(actual == null || !Number.isFinite(actual))) {
-      throw new Error(`${label}: expected no finite value, received ${actual}`);
-    }
-    return;
-  }
-  if (typeof expected === 'number' && !Number.isFinite(expected)) {
-    expect(typeof actual === 'number' && !Number.isFinite(actual)).toBe(true);
-    return;
-  }
-  if (!isFiniteNumber(actual) || !isFiniteNumber(expected)) {
-    throw new Error(`${label}: expected finite values, received actual=${actual}, expected=${expected}`);
-  }
-  const diff = Math.abs(actual - expected);
-  const limit = Math.max(abs, rel * Math.max(1, Math.abs(expected)));
-  if (diff > limit) {
-    throw new Error(`${label} mismatch: actual=${actual}, expected=${expected}, diff=${diff}, limit=${limit}`);
-  }
-}
+const { isFiniteNumber, expectClose } = require('./oracleComparison');
 
 function expectFinite(value, label) {
   if (!isFiniteNumber(value)) {

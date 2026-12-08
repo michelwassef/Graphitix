@@ -95,7 +95,7 @@ async function captureLineGeometry(page){
 async function captureBoxGeometry(page){
   return page.locator('#boxPage:not([hidden]) #boxSvg').evaluate(svg => {
     const transformLine = line => {
-      const matrix = line.getCTM();
+      const matrix = svg.getScreenCTM().inverse().multiply(line.getScreenCTM());
       const point = (x, y) => {
         const value = svg.createSVGPoint();
         value.x = Number(x);
@@ -122,7 +122,7 @@ async function captureBoxGeometry(page){
       const lineNodes = Array.from(element.querySelectorAll('tspan[data-title-line="1"]'));
       const corners = (lineNodes.length ? lineNodes : [element]).flatMap(line => {
         const box = line.getBBox();
-        const matrix = line.getCTM();
+        const matrix = svg.getScreenCTM().inverse().multiply(line.getScreenCTM());
         return [
           [box.x, box.y], [box.x + box.width, box.y],
           [box.x, box.y + box.height], [box.x + box.width, box.y + box.height]
@@ -179,7 +179,11 @@ async function captureBoxGeometry(page){
 async function editTitleWithEnter(page, selector, extraLines, whileEditing = null){
   const title = page.locator(selector).first();
   await expect(title).toBeAttached();
-  const titleFontSize = await title.evaluate(node => Number.parseFloat(getComputedStyle(node).fontSize));
+  const titleFontSize = await title.evaluate(node => {
+    const matrix = node.getScreenCTM();
+    const scale = Math.sqrt(Math.hypot(matrix.a, matrix.b) * Math.hypot(matrix.c, matrix.d));
+    return Number.parseFloat(getComputedStyle(node).fontSize) * scale;
+  });
   const initial = await title.evaluate(node => node.dataset.titleBlockText || node.textContent || '');
   await title.dblclick();
   const editor = page.locator('.inline-edit-input').last();

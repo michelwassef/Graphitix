@@ -11,6 +11,33 @@ describe('DataPipeline', () => {
     expect(typeof window.Shared.DataPipeline.create).toBe('function');
   });
 
+  it('projects duration cells in graph units and displays elapsed time without wrapping', () => {
+    const formats = window.Shared.columnFormats;
+    const format = formats.normalizeDurationFormat({ type: 'duration', unit: 'minutes', inputUnit: 'hours' });
+    expect(formats.project('27:30:00', format)).toBe(1650);
+    expect(formats.project(27.5, format)).toBe(1650);
+    expect(formats.project('−0:00:00.5', format)).toBe(-0.5 / 60);
+    expect(formats.project('0:60', format)).toBeNull();
+    expect(formats.project('', format)).toBeNull();
+    expect(formats.display(27.5, format)).toBe('27:30:00');
+    expect(formats.formatTick(1650, format)).toBe('27:30');
+  });
+
+  it('keeps bounds and shaded references at the same elapsed times after a unit change', () => {
+    const formats = window.Shared.columnFormats;
+    const hours = formats.fromPrism({ kind: 'elapsed-time', viewStorage: 'numeric-hours' });
+    const minutes = { ...hours, unit: 'minutes' };
+    const axis = {
+      manualMin: '6', manualMax: '36', tickInterval: 3, tickStart: 9,
+      additionalTicks: [{ value: 18, shadeEnd: 30 }]
+    };
+    expect(formats.rebaseDurationAxis(hours, minutes, axis)).toMatchObject({
+      manualMin: 360, manualMax: 2160, tickInterval: 180, tickStart: 540,
+      additionalTicks: [{ value: 1080, shadeEnd: 1800 }]
+    });
+    expect(axis.manualMin).toBe('6');
+  });
+
   it('should be lazy until a terminal operation is called', () => {
     let calls = 0;
     const pipeline = window.Shared.DataPipeline.create([1, 2, 3])

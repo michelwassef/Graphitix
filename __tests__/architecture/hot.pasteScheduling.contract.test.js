@@ -7,14 +7,16 @@ const source = fs.readFileSync(
   path.join(__dirname, '../../js/shared/hot.js'),
   'utf8'
 );
-
 describe('Shared.hot heavy paste scheduling contract', () => {
   test('native AG Grid paste commits one table mutation and schedules one redraw', () => {
     expect(source).toContain('let pasteTransaction = null;');
     expect(source).toContain('onPasteStart(event)');
     expect(source).toContain('const changes = completePasteTransaction(event);');
-    expect(source).toContain("syncActiveTabPayloadDataChanges(transaction.payloadChanges, 'table-paste'");
-    expect(source).toContain("triggerSchedule('afterPaste', { source: 'paste', changes });");
+    expect(source).toContain("syncActiveTabPayloadDataChanges(physicalChanges.map(change=>({");
+    expect(source).toContain('recordCompactPasteHistory(transaction.compactPatch, `table:${debugLabel}:paste`);');
+    expect(source).toContain('pushUndoStep(`table:${debugLabel}:paste`, physicalChanges);');
+    expect(source).toContain("scheduleAfterTablePaint('afterPaste', { source: 'paste', changes });");
+    expect(source).toContain('redraw: options.render !== false');
     expect(source).toContain('if(isPasteMutation){');
     expect(source).not.toContain("triggerSchedule('afterChange', { source: event.source || 'edit', changes: visualChanges });");
   });
@@ -26,8 +28,7 @@ describe('Shared.hot heavy paste scheduling contract', () => {
     expect(source).toContain("payload.heavy = true;");
   });
 
-  test('clipboard outlines use the visible perimeter and contiguous header groups', () => {
-    expect(source).toContain("{ visiblePerimeter: true }");
+  test('clipboard ranges use contiguous header groups', () => {
     expect(source).toContain('const groupContiguousVisualIndexes = indexes =>');
     expect(source).toContain('buildSelectionRangesFromRows = rows => groupContiguousVisualIndexes(rows)');
     expect(source).toContain('buildSelectionRangesFromColumns = (columns, rowStart, rowEnd)=>groupContiguousVisualIndexes(columns)');
@@ -35,5 +36,11 @@ describe('Shared.hot heavy paste scheduling contract', () => {
     expect(source).toContain('to: { row: group.end, col: Math.max(0, colCount - 1) }');
     expect(source).toContain('from: { row: rowStart, col: group.start }');
     expect(source).toContain('to: { row: rowEnd, col: group.end }');
+  });
+
+  test('paste tracing is explicitly opt-in', () => {
+    expect(source).toContain('hotNS.setPasteTraceEnabled');
+    expect(source).toContain('if(!instance || !isPasteTraceEnabled())');
+    expect(source).toContain('hotNS.isPasteTraceEnabled = isPasteTraceEnabled');
   });
 });

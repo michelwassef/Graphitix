@@ -7,13 +7,63 @@ describe('ROC explicit classification setup', () => {
     window.Components = global.Components;
     // ROC draw-queue normalization is intentionally owned by the shared lifecycle
     // contract. Load that owner instead of reintroducing a component-local fallback.
+    require('../../js/shared/numericMoments.js');
     require('../../js/shared/componentLifecycle.js');
+    require('../../js/shared/cartesianAxisPresentation.js');
     require('../../js/components/roc.js');
   });
 
   function hooks(){
     return window.Components.roc.__testHooks;
   }
+
+  test('empirical ROC variance includes joint ties without changing DeLong', () => {
+    const pairs = hooks().buildCanonicalAnalysisPairs([0, 0, 1, 1], [0, 1, 1, 2],
+      { positiveClass: 1, scoreDirection: 'higher' });
+    const empirical = hooks().computeSingleAucInference(pairs, 0.05, 'normal-null',
+      { aucVarianceMethod: 'hanley-mcneil-empirical', aucCiMethod: 'normal' });
+    const delong = hooks().computeSingleAucInference(pairs, 0.05, 'normal-null',
+      { aucVarianceMethod: 'delong', aucCiMethod: 'normal' });
+    expect(empirical.auc).toBeCloseTo(7 / 8, 14);
+    expect(empirical.se ** 2).toBeCloseTo(31 / 768, 14);
+    expect(delong.se ** 2).toBeCloseTo(1 / 32, 14);
+  });
+
+  test('Wilson/Brown uses one-sided rare-tail limits and preserves the ordinary setting', () => {
+    window.jStat = require('../../libs/jstat.min.js');
+    const pairs = hooks().buildCanonicalAnalysisPairs(
+      [...Array(55).fill(1), ...Array(45).fill(0)],
+      [...Array(3).fill(1), ...Array(52).fill(0), ...Array(45).fill(0)],
+      { positiveClass: 1, scoreDirection: 'higher' });
+    const rows = hooks().buildThresholdMetricsTable(pairs, 0.05, 'wilson-brown');
+    const cutoff = rows.find(row => row.tp === 3 && row.fp === 0);
+    expect(cutoff.rateCiMethod).toBe('wilson-brown');
+    expect(cutoff.sensitivityCi.low).toBeCloseTo(0.014867117221162789, 12);
+    expect(hooks().createDurableState({ intervalSettings: { rateCiMethod: 'wilson-brown' } })
+      .intervalSettings.rateCiMethod).toBe('wilson-brown');
+  });
+
+  test('Wilson/Brown retains Wilson at endpoints and handles small denominators', () => {
+    window.jStat = require('../../libs/jstat.min.js');
+    const pairs = hooks().buildCanonicalAnalysisPairs([1, 0, 1, 0], [3, 2, 1, 0],
+      { positiveClass: 1, scoreDirection: 'higher' });
+    const wilson = hooks().buildThresholdMetricsTable(pairs, 0.05, 'wilson');
+    const hybrid = hooks().buildThresholdMetricsTable(pairs, 0.05, 'wilson-brown');
+    for (const [index, row] of hybrid.entries()) {
+      for (const [field, successes, total] of [
+        ['sensitivityCi', row.tp, row.tp + row.fn], ['specificityCi', row.tn, row.tn + row.fp],
+        ['ppvCi', row.tp, row.tp + row.fp], ['npvCi', row.tn, row.tn + row.fn]
+      ]) {
+        if (successes === 0 || successes === total) expect(row[field]).toEqual(wilson[index][field]);
+      }
+    }
+    const mixed = hybrid.find(row => row.tp === 1 && row.fp === 1);
+    // Poisson quantile for one success is -ln(1-alpha); both tails are reflected.
+    expect(mixed.sensitivityCi.low).toBeCloseTo(-Math.log1p(-0.05) / 2, 12);
+    expect(mixed.sensitivityCi.high).toBeCloseTo(1 + Math.log1p(-0.05) / 2, 12);
+    const narrow = hooks().buildThresholdMetricsTable(pairs, 0.99, 'wilson-brown');
+    expect(narrow.find(row => row.tp === 1 && row.fp === 1).sensitivityCi).toBeNull();
+  });
 
   test('normalizes positive class 0 with lower-positive scores once', () => {
     const pairs = hooks().buildCanonicalAnalysisPairs(

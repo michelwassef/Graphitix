@@ -11,6 +11,9 @@
   const JOURNAL_META_KEY = 'meta';
   const RECOVERY_KEY = 'active-recovery';
   const CANONICAL_JOURNAL_LOCAL_KEY = 'graphitix.canonical-journal.v1';
+  const RECOVERY_SCOPE_KEY = 'graphitix.recovery.scope';
+  const RECOVERY_SCOPE_PREFIX = 'recovery:';
+  const LEGACY_SCOPE = 'legacy';
   // Recovery uses a trailing debounce so heavy mutations, redraws, and statistics work can
   // settle before checkpoint capture touches the main thread. Archive serialization and
   // compression are already delegated to graphArchive.worker.js; live session capture must
@@ -45,6 +48,13 @@
   let canonicalJournalPendingRequest = null;
   let canonicalJournalWriteActive = false;
   let canonicalJournalTabOrder = null;
+  let recoveryDocumentIdentity = null;
+  let recoveryScope = null;
+  let preferredRecoveryScope = null;
+  let recoveryScopeLease = null;
+  let recoveryScopeExclusive = false;
+  let canonicalJournalDocumentId = null;
+  let previewChangesUnsubscribe = null;
   let lastRecoveryPerformance = null;
   let autosaveInFlightRevision = 0;
   let lastAutosaveNoTargetRevision = 0;
@@ -105,6 +115,111 @@
       pendingSince: recoveryPendingSince
     });
     return true;
+  }
+
+  // The canonical commit is already complete. Rich snapshots independently
+  // await the existing save-grade readiness contract in sessionActions.
+  function persistCommittedRecoveryState(detail = {}) {
+    if (!state?.workspaceState?.sessionUserDirty || state.restoringRecovery) return;
+    persistCanonicalJournalNow(detail);
+    scheduleCanonicalJournal(detail, { skipSessionFlush: true });
+    scheduleRecoverySnapshot(detail.reason || 'canonical-commit');
+  }
+
+  function createRecoveryId() {
+    return Array.from(window.crypto.getRandomValues(new Uint8Array(16)),
+      byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  function getRecoveryDocumentId() {
+    const generation = state.workspaceState.documentGeneration;
+    if (!recoveryDocumentIdentity || recoveryDocumentIdentity.generation !== generation) {
+      recoveryDocumentIdentity = { generation, id: createRecoveryId() };
+    }
+    return recoveryDocumentIdentity.id;
+  }
+
+  function validRecoveryScope(scope) {
+    return scope === LEGACY_SCOPE || /^[a-f0-9]{32}$/.test(scope || '');
+  }
+
+  function recoveryStorageKeys(scope = recoveryScope) {
+    const prefix = scope && scope !== LEGACY_SCOPE ? RECOVERY_SCOPE_PREFIX + scope + ':' : '';
+    return {
+      prefix,
+      snapshot: prefix + RECOVERY_KEY,
+      journalMeta: prefix + JOURNAL_META_KEY,
+      local: prefix ? CANONICAL_JOURNAL_LOCAL_KEY + ':' + scope : CANONICAL_JOURNAL_LOCAL_KEY
+    };
+  }
+
+  function scopeFromKey(key, suffix) {
+    if (key === suffix) return LEGACY_SCOPE;
+    if (typeof key !== 'string' || !key.startsWith(RECOVERY_SCOPE_PREFIX) || !key.endsWith(':' + suffix)) return null;
+    const scope = key.slice(RECOVERY_SCOPE_PREFIX.length, -(suffix.length + 1));
+    return validRecoveryScope(scope) && scope !== LEGACY_SCOPE ? scope : null;
+  }
+
+  function journalKeyRange(scope) {
+    const { prefix } = recoveryStorageKeys(scope);
+    return prefix && window.IDBKeyRange ? window.IDBKeyRange.bound(prefix, prefix + '\uffff') : undefined;
+  }
+
+  function ownsJournalKey(key, scope) {
+    const { prefix } = recoveryStorageKeys(scope);
+    if (typeof key !== 'string') return false;
+    return prefix ? key.startsWith(prefix) : !key.startsWith(RECOVERY_SCOPE_PREFIX);
+  }
+
+  function rememberRecoveryScope(scope) {
+    if (isDesktop()) return;
+    try {
+      if (window.sessionStorage.getItem(RECOVERY_SCOPE_KEY) !== scope) window.sessionStorage.setItem(RECOVERY_SCOPE_KEY, scope);
+    }
+    catch (err) { debug('recovery.scopePreferenceUnavailable', { message: err?.message || String(err) }); }
+  }
+
+  // Browser-managed lifetime ownership, including abrupt renderer death.
+  function claimRecoveryScope(scope) {
+    const locks = window.navigator?.locks;
+    if (!locks?.request) return Promise.resolve(null);
+    return new Promise((resolve, reject) => {
+      let release;
+      const held = new Promise(done => { release = done; });
+      locks.request(RECOVERY_SCOPE_PREFIX + scope, { mode: 'exclusive', ifAvailable: true }, lock => {
+        if (!lock) { resolve(null); return; }
+        resolve({ scope, release });
+        return held;
+      }).catch(reject);
+    });
+  }
+
+  function initializeRecoveryScope() {
+    if (isDesktop()) { recoveryScope = LEGACY_SCOPE; return; }
+    try {
+      const preferred = window.sessionStorage.getItem(RECOVERY_SCOPE_KEY);
+      if (validRecoveryScope(preferred)) preferredRecoveryScope = preferred;
+    } catch (err) { debug('recovery.scopePreferenceUnavailable', { message: err?.message || String(err) }); }
+    recoveryScope = createRecoveryId();
+    // Fresh random namespaces can be written synchronously; request the
+    // exclusive lifetime claim before publishing any recovery records.
+    const scope = recoveryScope;
+    recoveryScopeLease = claimRecoveryScope(scope).then(lease => {
+      if (recoveryScope === scope) recoveryScopeExclusive = !!lease;
+      return lease;
+    }).catch(err => {
+      debug('recovery.scopeClaimFailed', { message: err?.message || String(err) });
+      return null;
+    });
+  }
+
+  function switchRecoveryScope(scope, lease) {
+    const previous = recoveryScopeLease;
+    recoveryScope = scope;
+    recoveryScopeLease = Promise.resolve(lease);
+    recoveryScopeExclusive = true;
+    rememberRecoveryScope(scope);
+    previous?.then(owner => owner?.release());
   }
 
   function debug(message, payload) {
@@ -169,7 +284,7 @@
     }
     return new Promise((resolve, reject) => {
       const tx = db.transaction(WEB_DB_STORE, 'readwrite');
-      tx.objectStore(WEB_DB_STORE).put(record, RECOVERY_KEY);
+      tx.objectStore(WEB_DB_STORE).put(record, recoveryStorageKeys().snapshot);
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => reject(tx.error || new Error('IndexedDB snapshot write failed.'));
     });
@@ -181,30 +296,30 @@
     return result;
   }
 
-  async function getWebSnapshot() {
+  async function getWebSnapshot(scope = recoveryScope) {
     const db = await openWebDb();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(WEB_DB_STORE, 'readonly');
-      const request = tx.objectStore(WEB_DB_STORE).get(RECOVERY_KEY);
+      const request = tx.objectStore(WEB_DB_STORE).get(recoveryStorageKeys(scope).snapshot);
       request.onsuccess = () => resolve(request.result || null);
       request.onerror = () => reject(request.error || new Error('IndexedDB snapshot read failed.'));
     });
   }
 
-  async function clearWebSnapshot(canClear = null) {
+  async function clearWebSnapshot(canClear = null, scope = recoveryScope) {
     const db = await openWebDb();
     if(typeof canClear === 'function' && !canClear()){
       return false;
     }
     return new Promise((resolve, reject) => {
       const tx = db.transaction(WEB_DB_STORE, 'readwrite');
-      tx.objectStore(WEB_DB_STORE).delete(RECOVERY_KEY);
+      tx.objectStore(WEB_DB_STORE).delete(recoveryStorageKeys(scope).snapshot);
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => reject(tx.error || new Error('IndexedDB snapshot clear failed.'));
     });
   }
 
-  async function putCanonicalJournal(meta, tabs, canWrite = null) {
+  async function putCanonicalJournal(meta, tabs, datasets, canWrite = null) {
     const db = await openWebDb();
     if(typeof canWrite === 'function' && !canWrite()){
       return false;
@@ -212,43 +327,121 @@
     return new Promise((resolve, reject) => {
       const tx = db.transaction(WEB_JOURNAL_STORE, 'readwrite');
       const store = tx.objectStore(WEB_JOURNAL_STORE);
-      store.put(meta, JOURNAL_META_KEY);
-      (Array.isArray(tabs) ? tabs : []).forEach(tab => {
-        if (tab?.id) {
-          store.put(tab, `tab:${tab.id}`);
-        }
-      });
+      const scope = recoveryScope;
+      const { prefix, journalMeta } = recoveryStorageKeys(scope);
+      const retainedKeys = new Set([journalMeta,
+        ...meta.tabOrder.map(id => prefix + 'tab:' + id),
+        ...datasets.map(dataset => prefix + 'dataset:' + dataset.id)]);
+      const keys = store.getAllKeys(journalKeyRange(scope));
+      keys.onsuccess = () => {
+        keys.result.forEach(key => { if (ownsJournalKey(key, scope) && !retainedKeys.has(key)) store.delete(key); });
+      };
+      store.put(meta, journalMeta);
+      for (const tab of tabs) if (tab?.id) store.put(tab, prefix + 'tab:' + tab.id);
+      for (const dataset of datasets) store.put(dataset, prefix + 'dataset:' + dataset.id);
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => reject(tx.error || new Error('IndexedDB journal write failed.'));
     });
   }
 
-  async function getCanonicalJournal() {
-    const db = await openWebDb();
+  function readStoreEntries(db, storeName, range) {
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(WEB_JOURNAL_STORE, 'readonly');
-      const request = tx.objectStore(WEB_JOURNAL_STORE).getAll();
-      request.onsuccess = () => {
-        const records = Array.isArray(request.result) ? request.result : [];
-        const meta = records.find(record => record?.kind === 'canonical-journal') || null;
-        const tabs = records.filter(record => record?.kind === 'canonical-tab');
-        resolve(meta ? { meta, tabs } : null);
-      };
-      request.onerror = () => reject(request.error || new Error('IndexedDB journal read failed.'));
+      const tx = db.transaction(storeName, 'readonly');
+      const store = tx.objectStore(storeName);
+      const read = request => new Promise((done, fail) => {
+        request.onsuccess = () => done(request.result);
+        request.onerror = () => fail(request.error || new Error('Recovery storage read failed.'));
+      });
+      Promise.all([read(store.getAllKeys(range)), read(store.getAll(range))])
+        .then(([keys, values]) => resolve(keys.map((key, index) => [key, values[index]])), reject);
+      tx.onerror = tx.onabort = () => reject(tx.error || new Error('Recovery storage read failed.'));
     });
   }
 
-  async function clearCanonicalJournal(canClear = null) {
-    const db = await openWebDb();
-    if(typeof canClear === 'function' && !canClear()){
-      return false;
+  function journalFromEntries(entries, scope) {
+    const { prefix, journalMeta } = recoveryStorageKeys(scope);
+    const records = entries.filter(([key]) => ownsJournalKey(key, scope));
+    const meta = records.find(([key]) => key === journalMeta)?.[1] || null;
+    if (!meta && records.length) throw new Error('Recovery journal metadata is missing.');
+    if (!meta) return null;
+    if (meta.kind !== 'canonical-journal') throw new Error('Invalid recovery journal metadata.');
+    const tabs = [];
+    const datasets = [];
+    for (const [key, record] of records) {
+      if (key === journalMeta) continue;
+      if (record?.kind === 'canonical-tab' && key === prefix + 'tab:' + record.id) tabs.push(record);
+      else if (record?.kind === 'canonical-dataset' && key === prefix + 'dataset:' + record.id) datasets.push(record);
+      else throw new Error('Invalid recovery journal record identity.');
     }
+    return { meta, tabs, datasets };
+  }
+
+  async function getCanonicalJournalMeta(scope) {
+    const db = await openWebDb();
+    return new Promise((resolve, reject) => {
+      const request = db.transaction(WEB_JOURNAL_STORE, 'readonly').objectStore(WEB_JOURNAL_STORE)
+        .get(recoveryStorageKeys(scope).journalMeta);
+      request.onsuccess = () => resolve(request.result || null);
+      request.onerror = () => reject(request.error || new Error('Recovery metadata read failed.'));
+    });
+  }
+
+  async function getCanonicalJournal(scope = recoveryScope) {
+    const db = await openWebDb();
+    return journalFromEntries(await readStoreEntries(db, WEB_JOURNAL_STORE, journalKeyRange(scope)), scope);
+  }
+
+  async function clearCanonicalJournal(canClear = null, scope = recoveryScope) {
+    const db = await openWebDb();
+    if (typeof canClear === 'function' && !canClear()) return false;
     return new Promise((resolve, reject) => {
       const tx = db.transaction(WEB_JOURNAL_STORE, 'readwrite');
-      tx.objectStore(WEB_JOURNAL_STORE).clear();
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => reject(tx.error || new Error('IndexedDB journal clear failed.'));
+      const store = tx.objectStore(WEB_JOURNAL_STORE);
+      const keys = store.getAllKeys(journalKeyRange(scope));
+      keys.onsuccess = () => {
+        if (typeof canClear === 'function' && !canClear()) return;
+        for (const key of keys.result) if (ownsJournalKey(key, scope)) store.delete(key);
+      };
+      tx.oncomplete = () => resolve(typeof canClear !== 'function' || canClear());
+      tx.onerror = tx.onabort = () => reject(tx.error || new Error('IndexedDB journal clear failed.'));
     });
+  }
+
+  async function listRecoveryScopes() {
+    const scopes = new Set();
+    if (window.indexedDB) {
+      try {
+        const db = await openWebDb();
+        for (const [store, suffix] of [[WEB_DB_STORE, RECOVERY_KEY], [WEB_JOURNAL_STORE, JOURNAL_META_KEY]]) {
+          const keys = await new Promise((resolve, reject) => {
+            const request = db.transaction(store, 'readonly').objectStore(store).getAllKeys();
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+          });
+          for (const key of keys) {
+            const scope = scopeFromKey(key, suffix);
+            if (scope) scopes.add(scope);
+          }
+        }
+      } catch (err) { debug('recovery.scopeDiscoveryFailed', { message: err?.message || String(err) }); }
+    }
+    try { for (const scope of localRecoveryScopes()) scopes.add(scope); }
+    catch (err) { debug('recovery.scopeDiscoveryFailed', { message: err?.message || String(err) }); }
+    return [...scopes];
+  }
+
+  function localRecoveryScopes() {
+    const scopes = [];
+    const storage = window.localStorage;
+    for (let index = 0; index < storage.length; index++) {
+      const key = storage.key(index);
+      if (key === CANONICAL_JOURNAL_LOCAL_KEY) scopes.push(LEGACY_SCOPE);
+      else if (key?.startsWith(CANONICAL_JOURNAL_LOCAL_KEY + ':')) {
+        const scope = key.slice(CANONICAL_JOURNAL_LOCAL_KEY.length + 1);
+        if (validRecoveryScope(scope) && scope !== LEGACY_SCOPE) scopes.push(scope);
+      }
+    }
+    return scopes;
   }
 
   function base64ToBlob(dataBase64) {
@@ -269,33 +462,32 @@
     if (value === null || value === undefined) {
       return value;
     }
-    try {
-      if (typeof state?.session?.fastClonePayload === 'function') {
-        return state.session.fastClonePayload(value);
-      }
-      if (typeof state?.session?.clonePayload === 'function') {
-        return state.session.clonePayload(value);
-      }
-      if (typeof window.structuredClone === 'function') {
-        return window.structuredClone(value);
-      }
-      return JSON.parse(JSON.stringify(value));
-    } catch (err) {
-      debug('journal.cloneFailed', { message: err?.message || String(err) });
-      return null;
+    if (typeof state?.session?.fastClonePayload === 'function') {
+      return state.session.fastClonePayload(value);
     }
+    if (typeof state?.session?.clonePayload === 'function') {
+      return state.session.clonePayload(value);
+    }
+    if (typeof window.structuredClone === 'function') {
+      return window.structuredClone(value);
+    }
+    return JSON.parse(JSON.stringify(value));
   }
 
-  function readLocalCanonicalJournal() {
+  function readLocalCanonicalJournal(strict = false, scope = recoveryScope) {
     try {
-      const raw = window.localStorage.getItem(CANONICAL_JOURNAL_LOCAL_KEY);
+      const raw = window.localStorage.getItem(recoveryStorageKeys(scope).local);
       if (!raw) {
         return null;
       }
       const parsed = JSON.parse(raw);
+      if (strict && (!parsed?.meta || !Array.isArray(parsed.tabs))) {
+        throw new Error('The local recovery journal is invalid.');
+      }
       return parsed?.meta && Array.isArray(parsed?.tabs) ? parsed : null;
     } catch (err) {
       debug('journal.localReadFailed', { message: err?.message || String(err) });
+      if (strict) throw err;
       return null;
     }
   }
@@ -305,17 +497,27 @@
       return false;
     }
     try {
-      window.localStorage.setItem(CANONICAL_JOURNAL_LOCAL_KEY, JSON.stringify(journal));
+      window.localStorage.setItem(recoveryStorageKeys().local, JSON.stringify(journal));
       return true;
     } catch (err) {
-      // IndexedDB remains the large-state path. A quota/security failure here
-      // must not block normal persistence or rendering.
+      // Thumbnails are optional; they must never consume the quota needed for
+      // canonical data. The asynchronous IndexedDB journal retains the images.
+      if (err?.name === 'QuotaExceededError' && journal.tabs.some(tab => tab.previewMarkup)) {
+        const tabs = journal.tabs.map(({ previewMarkup, previewSignature, previewMeta, ...tab }) => tab);
+        try {
+          window.localStorage.setItem(recoveryStorageKeys().local, JSON.stringify({ ...journal, tabs }));
+          return true;
+        } catch (fallbackError) {
+          debug('journal.localWriteSkipped', { message: fallbackError?.message || String(fallbackError) });
+          return false;
+        }
+      }
       debug('journal.localWriteSkipped', { message: err?.message || String(err) });
       return false;
     }
   }
 
-  function clearLocalCanonicalJournal() {
+  function clearLocalCanonicalJournal(scope = recoveryScope) {
     let storage;
     try {
       storage = window.localStorage;
@@ -325,8 +527,9 @@
     }
     if (!storage) return true;
     try {
-      storage.removeItem(CANONICAL_JOURNAL_LOCAL_KEY);
-      return storage.getItem(CANONICAL_JOURNAL_LOCAL_KEY) === null;
+      const key = recoveryStorageKeys(scope).local;
+      storage.removeItem(key);
+      return storage.getItem(key) === null;
     } catch (err) {
       debug('journal.localClearFailed', { message: err?.message || String(err) });
       return false;
@@ -347,12 +550,12 @@
     if (!Number.isFinite(revision) || revision < 0 || !state) return;
     if (recoveryClearRetryTimer && recoveryClearRetryTarget?.revision === revision) return;
     cancelRecoveryClearRetry();
-    recoveryClearRetryTarget = { revision, reason, options: { ...options } };
+    recoveryClearRetryTarget = { revision, scope: recoveryScope, reason, options: { ...options } };
     recoveryClearRetryTimer = window.setTimeout(() => {
       const target = recoveryClearRetryTarget;
       recoveryClearRetryTimer = null;
       recoveryClearRetryTarget = null;
-      if (!target || getSessionRevision() !== target.revision
+      if (!target || target.scope !== recoveryScope || getSessionRevision() !== target.revision
         || (state?.workspaceState?.sessionUserDirty && target.options.allowDirty !== true)) {
         return;
       }
@@ -367,6 +570,11 @@
       || detail.ownerTabId
       || ''
     ).trim();
+  }
+
+  function hasCurrentJournalProjection(tab, datasetRevision) {
+    return !tab.datasetId || (tab.linkedDatasetProjectionPending !== true
+      && tab.linkedDatasetRevision === datasetRevision);
   }
 
   function buildCanonicalJournalState(detail = {}, forceAll = false) {
@@ -388,10 +596,25 @@
     const graphTabIds = graphTabs.map(tab => String(tab.id || '')).filter(Boolean);
     const activeIndex = graphTabIds.indexOf(String(workspaceState.activeTabId || ''));
     const revision = getSessionRevision();
+    const datasetIds = new Set(graphTabs.map(tab => tab.datasetId).filter(Boolean));
+    const datasets = Array.from(datasetIds, id => {
+      const dataset = state.session.linkedDatasetStore.get(id);
+      if (!dataset) throw new Error('Recovery references a missing linked dataset.');
+      return { kind: 'canonical-dataset', id, revision: dataset.revision,
+        rows: { ids: dataset.rowIds, nextId: dataset.nextRowId },
+        columns: { ids: dataset.columnIds, nextId: dataset.nextColumnId },
+        ...(dataset.schema ? { schema: dataset.schema } : {}),
+        // Store records and their scalar matrices are immutable. IndexedDB
+        // structured-clones the record at put; the local mirror serializes now.
+        data: dataset.cells };
+    });
+    const datasetRevisions = new Map(datasets.map(dataset => [dataset.id, dataset.revision]));
     return {
       meta: {
         kind: 'canonical-journal',
-        version: 1,
+        version: 2,
+        recoveryDocumentId: getRecoveryDocumentId(),
+        recoveryExclusive: recoveryScopeExclusive,
         dirty: true,
         hasData: true,
         revision,
@@ -407,22 +630,36 @@
         activeTabId: workspaceState.activeTabId || null,
         activeIndex: activeIndex >= 0 ? activeIndex : 0,
         tabCount: graphTabs.length,
+        projectDetails: cloneCanonicalValue(workspaceState.projectDetails || []),
         tabOrder: graphTabIds,
+        datasets: datasets.map(({ id, revision: datasetRevision }) => ({ id, revision: datasetRevision })),
         tabMeta: graphTabs.map(tab => ({
           id: tab.id,
           title: tab.title || 'Workspace',
           type: tab.type || tab?.payload?.type || null
-        }))
+        })),
+        sourceDocuments: Array.isArray(workspaceState.sourceDocuments)
+          ? cloneCanonicalValue(workspaceState.sourceDocuments.filter(source =>
+            graphTabs.some(tab => tab.prismBinding?.sourceId === source.sourceId)))
+          : []
       },
+      datasets,
       tabs: tabsToWrite.map(tab => ({
         kind: 'canonical-tab',
         id: tab.id,
         title: tab.title || 'Workspace',
         type: tab.type || tab?.payload?.type || null,
         runtimeTabId: tab.id,
-        payload: cloneCanonicalValue(tab.payload || null),
+        ...cloneCanonicalValue(typeof state.session.captureRecoveryTabState === 'function'
+          ? state.session.captureRecoveryTabState(tab) : { payload: tab.payload || null }),
         layout: cloneCanonicalValue(tab.layoutState || null),
-        uiState: cloneCanonicalValue(tab.uiState || null)
+        ...(hasCurrentJournalProjection(tab, datasetRevisions.get(tab.datasetId))
+          ? Main.previews?.captureCurrentPreview?.(tab) : null),
+        uiState: cloneCanonicalValue(tab.uiState || null),
+        prismImportName: tab.prismImportName || '',
+        prismBinding: tab.prismBinding && typeof tab.prismBinding === 'object'
+          ? cloneCanonicalValue(tab.prismBinding)
+          : null
       }))
     };
   }
@@ -431,14 +668,21 @@
     if (!state?.workspaceState?.sessionUserDirty || state.restoringRecovery) {
       return;
     }
+    rememberRecoveryScope(recoveryScope);
     const sequence = ++canonicalJournalSequence;
     const requestTabId = resolveJournalTabId(detail);
+    const affectedTabIds = detail.affectedTabIds || detail.details?.affectedTabIds;
     const requestedTabIds = Array.isArray(options.tabIds)
       ? options.tabIds.map(value => String(value || '').trim()).filter(Boolean)
-      : [requestTabId].filter(Boolean);
+      : [requestTabId, ...(Array.isArray(affectedTabIds) ? affectedTabIds : [])]
+        .map(value => String(value || '').trim()).filter(Boolean);
     const requestWritesAllTabs = options.writeAll === true
       || (!Array.isArray(options.tabIds) && !requestTabId);
-    const previousRequest = canonicalJournalPendingRequest;
+    const documentGeneration = state.workspaceState.documentGeneration;
+    const scope = recoveryScope;
+    const previousRequest = canonicalJournalPendingRequest?.scope === scope
+      && canonicalJournalPendingRequest?.documentGeneration === documentGeneration
+      ? canonicalJournalPendingRequest : null;
     const pendingTabIds = new Set([
       ...(previousRequest?.tabIds || []),
       ...requestedTabIds
@@ -446,8 +690,11 @@
     canonicalJournalPendingRequest = {
       detail,
       sequence,
+      documentGeneration,
+      scope,
       tabIds: [...pendingTabIds],
-      writeAll: requestWritesAllTabs || previousRequest?.writeAll === true
+      writeAll: requestWritesAllTabs || previousRequest?.writeAll === true,
+      skipSessionFlush: options.skipSessionFlush === true && (!previousRequest || previousRequest.skipSessionFlush === true)
     };
     if (canonicalJournalWriteActive) {
       return;
@@ -462,44 +709,59 @@
           if (!request) {
             break;
           }
-          // User handlers may mark a tab dirty before their final canonical payload
-          // write. Capture after the current mutation stack has completed.
-          await Promise.resolve();
-          if (!options.skipSessionFlush && typeof state?.session?.flushCanonicalUserMutationState === 'function') {
-            await state.session.flushCanonicalUserMutationState();
-          }
-          const currentTabOrder = (state?.workspaceState?.tabs || [])
-            .filter(tab => tab && !tab.isWelcome && tab.type)
-            .map(tab => String(tab.id || ''))
-            .filter(Boolean);
-          const forceAll = !canonicalJournalTabOrder
-            || JSON.stringify(canonicalJournalTabOrder) !== JSON.stringify(currentTabOrder);
-          const journal = buildCanonicalJournalState(request, forceAll);
-          if (!journal || !state?.workspaceState?.sessionUserDirty || state.restoringRecovery) {
-            break;
-          }
-          debug('journal.beforeWrite', {
-            sequence: request.sequence,
-            currentSequence: canonicalJournalSequence,
-            revision: journal.meta.revision,
-            changedTabIds: request.writeAll || forceAll ? null : request.tabIds.slice(),
-            tabs: journal.tabs.map(tab => ({
-              id: tab.id,
-              type: tab.type,
-              graphType: tab.payload?.config?.graphType || tab.payload?.config?.plotMode || null,
-              whiskerRule: tab.payload?.config?.whisker?.rule || null
-            }))
-          });
           try {
+            // User handlers may mark a tab dirty before their final canonical payload
+            // write. Capture after the current mutation stack has completed.
+            await Promise.resolve();
+            if (!request.skipSessionFlush && typeof state?.session?.flushCanonicalUserMutationState === 'function') {
+              await state.session.flushCanonicalUserMutationState();
+            }
+            if (recoveryScope !== request.scope || state?.workspaceState?.documentGeneration !== request.documentGeneration) continue;
+            const currentTabOrder = (state?.workspaceState?.tabs || [])
+              .filter(tab => tab && !tab.isWelcome && tab.type)
+              .map(tab => String(tab.id || ''))
+              .filter(Boolean);
+            const forceAll = canonicalJournalDocumentId !== getRecoveryDocumentId()
+              || !canonicalJournalTabOrder
+              || JSON.stringify(canonicalJournalTabOrder) !== JSON.stringify(currentTabOrder);
+            const journal = buildCanonicalJournalState(request, forceAll);
+            if (!journal || !state?.workspaceState?.sessionUserDirty || state.restoringRecovery) {
+              break;
+            }
+            debug('journal.beforeWrite', {
+              sequence: request.sequence,
+              currentSequence: canonicalJournalSequence,
+              revision: journal.meta.revision,
+              changedTabIds: request.writeAll || forceAll ? null : request.tabIds.slice(),
+              tabs: journal.tabs.map(tab => ({
+                id: tab.id,
+                type: tab.type,
+                graphType: tab.payload?.config?.graphType || tab.payload?.config?.plotMode || null,
+                whiskerRule: tab.payload?.config?.whisker?.rule || null
+              }))
+            });
             const journalRevision = Number(journal.meta.revision) || 0;
             const canWrite = () => request.sequence === canonicalJournalSequence
+              && recoveryScope === request.scope
+              && state?.workspaceState?.documentGeneration === request.documentGeneration
               && getSessionRevision() === journalRevision
               && !!state?.workspaceState?.sessionUserDirty
               && !state?.restoringRecovery;
-            const written = await enqueueDocumentStorageOperation(() =>
-              putCanonicalJournal(journal.meta, journal.tabs, canWrite)
-            );
+            const releaseAssets = window.Main?.prismDocuments?.retainSourceAssets?.(journal.meta.sourceDocuments);
+            let written;
+            try {
+              written = await enqueueDocumentStorageOperation(() =>
+                putCanonicalJournal(journal.meta, journal.tabs, journal.datasets, canWrite)
+              );
+            } finally { releaseAssets?.(); }
             if(!written){
+              // Reject the obsolete snapshot, not its uncommitted owner coverage.
+              const pending = canonicalJournalPendingRequest;
+              if (pending?.scope === request.scope && pending.documentGeneration === request.documentGeneration) {
+                pending.tabIds = [...new Set([...request.tabIds, ...pending.tabIds])];
+                pending.writeAll = pending.writeAll || request.writeAll || forceAll;
+                pending.skipSessionFlush = pending.skipSessionFlush && request.skipSessionFlush;
+              }
               debug('journal.writeSkippedStale', {
                 sequence: request.sequence,
                 currentSequence: canonicalJournalSequence,
@@ -509,12 +771,17 @@
               continue;
             }
             canonicalJournalTabOrder = journal.meta.tabOrder.slice();
+            canonicalJournalDocumentId = journal.meta.recoveryDocumentId;
             debug('journal.written', {
               revision: journal.meta.revision,
               tabCount: journal.meta.tabCount,
               changedTabIds: request.writeAll || forceAll ? null : request.tabIds.slice()
             });
           } catch (err) {
+            // A failed partial transaction did not commit its owner coverage.
+            // Re-establish the complete baseline on the next journal request.
+            canonicalJournalTabOrder = null;
+            canonicalJournalDocumentId = null;
             debug('journal.writeFailed', { message: err?.message || String(err) });
           }
         } while (canonicalJournalPendingRequest);
@@ -528,7 +795,8 @@
               canonicalJournalPendingRequest = null;
               scheduleCanonicalJournal(pending.detail, {
                 tabIds: pending.tabIds,
-                writeAll: pending.writeAll
+                writeAll: pending.writeAll,
+                skipSessionFlush: pending.skipSessionFlush
               });
             }
           });
@@ -540,10 +808,15 @@
     if (!state?.workspaceState?.sessionUserDirty || state.restoringRecovery) {
       return false;
     }
-    const journal = buildCanonicalJournalState(detail, true);
-    if (!journal) {
+    let journal;
+    try {
+      journal = buildCanonicalJournalState(detail, true);
+    } catch (err) {
+      debug('journal.captureFailed', { message: err?.message || String(err) });
       return false;
     }
+    if (!journal) return false;
+    rememberRecoveryScope(recoveryScope);
     const written = writeLocalCanonicalJournal(journal);
     if (written) {
       debug('journal.localWritten', {
@@ -555,7 +828,7 @@
     return written;
   }
 
-  async function buildRecoveryRecordFromJournal(journal) {
+  async function buildRecoveryRecordFromJournal(journal, earlierCheckpoint = null) {
     const graphArchive = window.Shared?.graphArchive || null;
     if (!journal?.meta || !Array.isArray(journal.meta.tabOrder)
       || !Array.isArray(journal.tabs) || !graphArchive
@@ -563,23 +836,108 @@
       return null;
     }
     const tabsById = new Map(journal.tabs.map(tab => [String(tab?.id || ''), tab]));
-    const tabs = journal.meta.tabOrder.map(id => tabsById.get(String(id))).filter(Boolean).map(tab => ({
+    const tabOrder = journal.meta.tabOrder.map(id => String(id || ''));
+    if (tabsById.size !== journal.tabs.length
+      || new Set(tabOrder).size !== tabOrder.length
+      || tabOrder.length !== tabsById.size
+      || tabOrder.some(id => {
+        const tab = tabsById.get(id);
+        return !id || !tab?.payload || !(tab.type || tab.payload.type)
+          || (tab.runtimeTabId != null && String(tab.runtimeTabId) !== id);
+      })) {
+      throw new Error('Recovery tab directory is incomplete or duplicated.');
+    }
+    const datasets = new Map();
+    for (const descriptor of journal.meta.datasets || []) {
+      const record = journal.datasets?.find(dataset => dataset.id === descriptor.id);
+      if (!record || record.revision !== descriptor.revision || datasets.has(record.id)
+        || !Array.isArray(record.data) || !record.data.every(Array.isArray)) {
+        throw new Error('Recovery dataset snapshot is missing or inconsistent.');
+      }
+      datasets.set(record.id, { ...record, rows: window.Shared.linkedDatasets.normalizeSourceRows(record.data, record.rows),
+        columns: window.Shared.linkedDatasets.normalizeSourceColumns(record.data, record.columns),
+        schema: window.Shared.linkedDatasets.normalizeSourceSchema(record.schema, record.data) });
+    }
+    const bindingSnapshots = new Map();
+    const restoreProjection = tab => {
+      if (bindingSnapshots.has(tab)) return bindingSnapshots.get(tab);
+      const dataset = datasets.get(tab.datasetId);
+      const projected = dataset && tab.dataBindings?.[0]
+        ? window.Shared.linkedDatasets.projectBinding(tab.payload, tab.dataBindings[0], {
+          cells: dataset.data, rowIds: dataset.rows.ids, columnIds: dataset.columns.ids, schema: dataset.schema
+        })
+        : { payload: tab.payload, binding: tab.dataBindings?.[0] };
+      const snapshot = { payload: projected.payload,
+        bindings: (tab.dataBindings || []).map((binding, index) => index === 0 ? projected.binding : binding) };
+      bindingSnapshots.set(tab, snapshot);
+      return snapshot;
+    };
+    const restorePayload = tab => {
+      if (!tab.datasetId) return tab.payload || null;
+      const dataset = datasets.get(tab.datasetId);
+      if (!dataset) throw new Error('Recovery tab references a missing dataset.');
+      const projected = restoreProjection(tab);
+      return window.Shared.linkedDatasets.projectPayload(projected.payload, dataset.data, {
+        stale: tab.linkedDatasetProjectionPending === true || tab.linkedDatasetRevision !== dataset.revision, binding: projected.bindings[0]
+      });
+    };
+    const tabs = tabOrder.map(id => tabsById.get(id)).map(tab => ({
       title: tab.title || 'Workspace',
       type: tab.type || tab.payload?.type || null,
       runtimeTabId: tab.runtimeTabId || tab.id || null,
-      payload: tab.payload || null,
+      datasetId: tab.datasetId || null,
+      linkGroupId: tab.linkGroupId || null,
+      dataBindings: restoreProjection(tab).bindings,
+      linkedSourceData: tab.datasetId ? datasets.get(tab.datasetId).data : null,
+      linkedSourceRows: tab.datasetId ? datasets.get(tab.datasetId).rows : null,
+      linkedSourceColumns: tab.datasetId ? datasets.get(tab.datasetId).columns : null,
+      linkedSourceSchema: tab.datasetId ? datasets.get(tab.datasetId).schema : null,
+      payload: restorePayload(tab),
       layout: tab.layout || null,
-      previewMarkup: null,
-      previewSignature: null,
-      previewMeta: null,
+      // The journal record and its preview were captured together. A linked
+      // source may have advanced since that owner record was last written.
+      ...(hasCurrentJournalProjection(tab, datasets.get(tab.datasetId)?.revision) ? {
+        previewMarkup: tab.previewMarkup || null,
+        previewSignature: tab.previewSignature || null,
+        previewMeta: tab.previewMeta || null
+      } : null),
       archiveRenderCache: null,
       archiveRenderCacheSignature: null,
       archiveRenderCacheLayoutSignature: null,
-      uiState: tab.uiState || null
-    })).filter(tab => tab.type && tab.payload);
+      uiState: tab.uiState || null,
+      prismImportName: typeof tab.prismImportName === 'string' ? tab.prismImportName : '',
+      prismBinding: tab.prismBinding && typeof tab.prismBinding === 'object'
+        ? tab.prismBinding
+        : null
+    }));
+    if (earlierCheckpoint?.meta?.recoveryDocumentId
+      && earlierCheckpoint.meta.recoveryDocumentId === journal.meta.recoveryDocumentId) {
+      const cachedOwners = new Map((earlierCheckpoint.parsed?.session?.tabs || [])
+        .map(tab => [tab.archiveRuntimeTabId, tab]));
+      for (const tab of tabs) {
+        const previous = cachedOwners.get(tab.runtimeTabId);
+        if (!previous?.archiveRenderCache || previous.type !== tab.type) continue;
+        const candidate = {
+          ...tab,
+          archiveRenderCache: previous.archiveRenderCache,
+          archiveRenderCacheSignature: previous.archiveRenderCacheSignature,
+          archiveRenderCacheLayoutSignature: previous.archiveRenderCacheLayoutSignature
+        };
+        // Use the ordinary archive admission contract; never re-sign old data.
+        if (state.session.isCurrentArchiveRenderCache?.(candidate)) {
+          tab.archiveRenderCache = candidate.archiveRenderCache;
+          tab.archiveRenderCacheSignature = candidate.archiveRenderCacheSignature;
+          tab.archiveRenderCacheLayoutSignature = candidate.archiveRenderCacheLayoutSignature;
+        }
+      }
+    }
     if (!tabs.length) {
       return null;
     }
+    const sourceArchive = await window.Main?.prismDocuments?.captureArchiveState?.(
+      tabs,
+      journal.meta.sourceDocuments
+    ) || { documents: [], assets: [] };
     const activeIndex = Math.min(
       Math.max(0, Number(journal.meta.activeIndex) || 0),
       tabs.length - 1
@@ -589,6 +947,9 @@
       activeIndex,
       fileName: journal.meta.fileName || 'recovered.graph',
       scope: 'workspace',
+      sourceDocuments: sourceArchive.documents,
+      sourceAssets: sourceArchive.assets,
+      projectDetails: journal.meta.projectDetails || [],
       compression: 'STORE',
       payloadMode: 'full',
       useWorker: false
@@ -630,7 +991,7 @@
     }));
   }
 
-  async function recoveryRecordHasRecoverableData(record) {
+  function recoveryRecordHasRecoverableData(record) {
     if (!record?.blob) {
       return false;
     }
@@ -640,19 +1001,8 @@
     if (record.meta && Object.prototype.hasOwnProperty.call(record.meta, 'hasData')) {
       return !!record.meta.hasData;
     }
-    try {
-      const graphArchive = window.Shared?.graphArchive || null;
-      if (!graphArchive || typeof graphArchive.parseFile !== 'function') {
-        return true;
-      }
-      const parsed = await graphArchive.parseFile(record.blob, {
-        fileName: record?.meta?.fileName || record.blob?.name || 'recovered.graph'
-      });
-      return parsedSessionHasRecoverableData(parsed);
-    } catch (err) {
-      debug('recovery.inspectFailed', { message: err?.message || String(err) });
-      return true;
-    }
+    // Candidate admission has already parsed the archive when the parser is available.
+    return record.parsed ? parsedSessionHasRecoverableData(record.parsed) : true;
   }
 
   function syncTitle(meta = {}) {
@@ -660,7 +1010,12 @@
       return;
     }
     const workspaceState = state.workspaceState || {};
-    const fileName = getDisplayName();
+    const activeTab = workspaceState.tabs?.find(tab => tab.id === workspaceState.activeTabId);
+    const sourceId = activeTab?.prismBinding?.sourceId;
+    const importedName = (sourceId && workspaceState.sourceDocuments?.find(source => source.sourceId === sourceId)?.originalName)
+      || activeTab?.prismImportName;
+    const fileName = !workspaceState.sessionFileName && importedName
+      ? `Imported: ${importedName}` : getDisplayName();
     const dirty = !!workspaceState.sessionUserDirty;
     const display = `${fileName}${dirty ? ' *' : ''}`;
     const titleDisplay = savedTitleMessage || display;
@@ -727,6 +1082,8 @@
         app: 'Graphitix',
         kind: 'recovery',
         version: 1,
+        recoveryDocumentId: getRecoveryDocumentId(),
+        recoveryExclusive: recoveryScopeExclusive,
         savedAt: new Date().toISOString(),
         updatedAt: Date.now(),
         reason,
@@ -764,6 +1121,9 @@
       debug('recovery.write.skippedCurrent', { reason, revision });
       return { status: 'skipped', reason: 'current', revision };
     }
+    const documentGeneration = state.workspaceState.documentGeneration;
+    const scope = recoveryScope;
+    rememberRecoveryScope(scope);
     const inFlightToken = revision > 0 ? revision : -1;
     if (recoveryInFlightRevision === inFlightToken) {
       debug('recovery.write.skippedInFlight', { reason, revision });
@@ -791,7 +1151,7 @@
         debug('recovery.write.staleRevision', { reason, revision, currentRevision });
         return { status: 'skipped', reason: 'stale-revision', revision, currentRevision };
       }
-      if (sequence !== recoveryWriteSequence) {
+      if (sequence !== recoveryWriteSequence || recoveryScope !== scope || state?.workspaceState?.documentGeneration !== documentGeneration) {
         debug('recovery.write.superseded', { reason, sequence, latest: recoveryWriteSequence });
         return { status: 'skipped', reason: 'superseded' };
       }
@@ -804,6 +1164,8 @@
       }
       const storageStartedAt = now();
       const canWrite = () => sequence === recoveryWriteSequence
+        && recoveryScope === scope
+        && state?.workspaceState?.documentGeneration === documentGeneration
         && getSessionRevision() === revision;
       const via = await enqueueDocumentStorageOperation(async () => {
         if (!canWrite()) {
@@ -823,7 +1185,7 @@
         return written ? 'web' : null;
       });
       phaseMetrics.storage = now() - storageStartedAt;
-      if (!via || sequence !== recoveryWriteSequence || getSessionRevision() !== revision) {
+      if (!via || !canWrite()) {
         return { status: 'skipped', reason: 'stale-storage-completion', revision };
       }
       lastRecoverySavedRevision = revision;
@@ -925,11 +1287,52 @@
     debug('recovery.schedule', { reason, revision: recoveryTimerRevision, delay });
   }
 
+  async function clearRecoveryScopeRecords(scope, isCurrentClearTarget, sources = null) {
+    const includes = source => !sources || sources.has(source);
+    if (!isCurrentClearTarget()) return { stale: true, failures: [] };
+    const failures = [];
+
+    if (includes('local') && !clearLocalCanonicalJournal(scope)) {
+      failures.push({ store: 'local-journal', message: 'Local recovery journal remains present.' });
+    }
+
+    if (!isCurrentClearTarget()) return { stale: true, failures };
+    if (includes('snapshot') && isDesktop() && typeof window.desktop.clearRecoverySnapshot === 'function') {
+      try {
+        await window.desktop.clearRecoverySnapshot();
+      } catch (err) {
+        failures.push({ store: 'desktop-snapshot', message: err?.message || String(err) });
+      }
+    } else if (includes('snapshot') && window.indexedDB) {
+      try {
+        const snapshotCleared = await clearWebSnapshot(isCurrentClearTarget, scope);
+        if (!snapshotCleared && !isCurrentClearTarget()) return { stale: true, failures };
+        if (!snapshotCleared) failures.push({ store: 'web-snapshot', message: 'Snapshot clear was not committed.' });
+      } catch (err) {
+        failures.push({ store: 'web-snapshot', message: err?.message || String(err) });
+      }
+    }
+
+    if (!isCurrentClearTarget()) return { stale: true, failures };
+    if (includes('indexeddb') && window.indexedDB) {
+      try {
+        const journalCleared = await clearCanonicalJournal(isCurrentClearTarget, scope);
+        if (!journalCleared && !isCurrentClearTarget()) return { stale: true, failures };
+        if (!journalCleared) failures.push({ store: 'indexeddb-journal', message: 'Journal clear was not committed.' });
+      } catch (err) {
+        failures.push({ store: 'indexeddb-journal', message: err?.message || String(err) });
+      }
+    }
+    return { stale: false, failures };
+  }
+
   async function clearRecoverySnapshot(reason = 'clear', expectedRevision = null, options = {}) {
     const allowDirty = options.allowDirty === true;
-    const isCurrentClearTarget = () => expectedRevision === null || expectedRevision === undefined
-      || (getSessionRevision() === Number(expectedRevision)
-        && (allowDirty || !state?.workspaceState?.sessionUserDirty));
+    const scope = recoveryScope;
+    const isCurrentClearTarget = () => recoveryScope === scope
+      && (expectedRevision === null || expectedRevision === undefined
+        || (getSessionRevision() === Number(expectedRevision)
+          && (allowDirty || !state?.workspaceState?.sessionUserDirty)));
     const currentRevision = getSessionRevision();
     if (!isCurrentClearTarget()) {
       debug('recovery.clear.skippedStale', {
@@ -949,44 +1352,10 @@
     canonicalJournalSequence += 1;
     canonicalJournalPendingRequest = null;
     canonicalJournalTabOrder = null;
+    canonicalJournalDocumentId = null;
     try {
-      const outcome = await enqueueDocumentStorageOperation(async () => {
-        if (!isCurrentClearTarget()) return { stale: true, failures: [] };
-        const failures = [];
-
-        if (!clearLocalCanonicalJournal()) {
-          failures.push({ store: 'local-journal', message: 'Local recovery journal remains present.' });
-        }
-
-        if (!isCurrentClearTarget()) return { stale: true, failures };
-        if (isDesktop() && typeof window.desktop.clearRecoverySnapshot === 'function') {
-          try {
-            await window.desktop.clearRecoverySnapshot();
-          } catch (err) {
-            failures.push({ store: 'desktop-snapshot', message: err?.message || String(err) });
-          }
-        } else if (window.indexedDB) {
-          try {
-            const snapshotCleared = await clearWebSnapshot(isCurrentClearTarget);
-            if (!snapshotCleared && !isCurrentClearTarget()) return { stale: true, failures };
-            if (!snapshotCleared) failures.push({ store: 'web-snapshot', message: 'Snapshot clear was not committed.' });
-          } catch (err) {
-            failures.push({ store: 'web-snapshot', message: err?.message || String(err) });
-          }
-        }
-
-        if (!isCurrentClearTarget()) return { stale: true, failures };
-        if (window.indexedDB) {
-          try {
-            const journalCleared = await clearCanonicalJournal(isCurrentClearTarget);
-            if (!journalCleared && !isCurrentClearTarget()) return { stale: true, failures };
-            if (!journalCleared) failures.push({ store: 'indexeddb-journal', message: 'Journal clear was not committed.' });
-          } catch (err) {
-            failures.push({ store: 'indexeddb-journal', message: err?.message || String(err) });
-          }
-        }
-        return { stale: false, failures };
-      });
+      const outcome = await enqueueDocumentStorageOperation(() =>
+        clearRecoveryScopeRecords(scope, isCurrentClearTarget));
 
       if (outcome?.stale || !isCurrentClearTarget()) {
         debug('recovery.clear.skippedStale', {
@@ -1009,6 +1378,7 @@
         lastRecoverySavedRevision = Math.max(lastRecoverySavedRevision, Number(expectedRevision));
       }
       debug('recovery.clear', { reason });
+      window.Main?.prismDocuments?.scheduleAssetCollection?.();
       return true;
     } catch (err) {
       debug('recovery.clearFailed', { reason, message: err?.message || String(err) });
@@ -1038,7 +1408,7 @@
     }
   }
 
-  async function readStoredRecoverySnapshot() {
+  async function readStoredRecoverySnapshot(scope = recoveryScope) {
     try {
       if (isDesktop() && typeof window.desktop.readRecoverySnapshot === 'function') {
         const result = await window.desktop.readRecoverySnapshot();
@@ -1050,7 +1420,7 @@
           blob: base64ToBlob(result.dataBase64)
         };
       }
-      const record = await getWebSnapshot();
+      const record = await getWebSnapshot(scope);
       if (!record?.blob) {
         return null;
       }
@@ -1061,35 +1431,96 @@
     }
   }
 
-  async function readRecoverySnapshot() {
-    const stored = await readStoredRecoverySnapshot();
-    if (!window.indexedDB) {
-      const localJournal = readLocalCanonicalJournal();
-      if (!localJournal) {
-        return stored;
+  function recoveryUpdatedAt(meta) {
+    return Number(meta?.updatedAt) || Date.parse(meta?.savedAt) || 0;
+  }
+
+  function orderRecoveryCandidates(candidates, scope) {
+    const byRevision = (left, right) => (Number(right.meta.revision) || 0) - (Number(left.meta.revision) || 0);
+    const identities = new Set(candidates.map(candidate => candidate.meta.recoveryDocumentId).filter(Boolean));
+    const splitLegacy = !isDesktop() && scope === LEGACY_SCOPE && identities.size > 1;
+    if (!splitLegacy) return [candidates.sort(byRevision)];
+    // Old versions could leave different documents in the former global
+    // slot. Their revisions are incomparable; keep their backends separate.
+    const groups = new Map();
+    for (const candidate of candidates) {
+      const id = candidate.meta.recoveryDocumentId || null;
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id).push(candidate);
+    }
+    const groupTime = group => Math.max(...group.map(candidate => recoveryUpdatedAt(candidate.meta)));
+    return [...groups.values()].sort((a, b) => groupTime(b) - groupTime(a))
+      .map(group => group.sort(byRevision));
+  }
+
+  async function readRecoverySnapshot(scope = recoveryScope) {
+    const stored = await readStoredRecoverySnapshot(scope);
+    const read = async () => {
+      let durable = null;
+      if (window.indexedDB) {
+        try { durable = await getCanonicalJournal(scope); }
+        catch (err) { debug('journal.readFailed', { message: err?.message || String(err) }); }
       }
-      const localRecord = await buildRecoveryRecordFromJournal(localJournal);
-      const storedRevision = Number(stored?.meta?.revision) || 0;
-      const localRevision = Number(localRecord?.meta?.revision) || 0;
-      return localRevision > storedRevision ? localRecord : (stored || localRecord);
-    }
-    let journalRecord = null;
-    try {
-      journalRecord = await buildRecoveryRecordFromJournal(await getCanonicalJournal());
-    } catch (err) {
-      debug('journal.readFailed', { message: err?.message || String(err) });
-    }
-    if (!journalRecord) {
-      journalRecord = null;
-    }
-    const storedRevision = Number(stored?.meta?.revision) || 0;
-    const localRecord = await buildRecoveryRecordFromJournal(readLocalCanonicalJournal());
-    const journalCandidates = [journalRecord, localRecord]
-      .filter(Boolean)
-      .sort((left, right) => (Number(right?.meta?.revision) || 0) - (Number(left?.meta?.revision) || 0));
-    const newestJournal = journalCandidates[0] || null;
-    const journalRevision = Number(newestJournal?.meta?.revision) || 0;
-    return journalRevision > storedRevision ? newestJournal : (stored || newestJournal);
+      return { local: readLocalCanonicalJournal(false, scope), durable };
+    };
+    const build = async journals => {
+      const candidates = [
+        { source: 'snapshot', meta: stored?.meta, record: stored },
+        { source: 'indexeddb', meta: journals.durable?.meta, journal: journals.durable },
+        { source: 'local', meta: journals.local?.meta, journal: journals.local }
+      ].filter(candidate => candidate.meta);
+      const groups = orderRecoveryCandidates(candidates, scope);
+      const admit = (record, group) => {
+        if (!isDesktop() && scope === LEGACY_SCOPE) {
+          record.legacySources = new Set(group.map(candidate => candidate.source));
+        }
+        return record;
+      };
+      const parse = async record => {
+        if (!record?.blob) return null;
+        const parser = window.Shared?.graphArchive?.parseFile;
+        if (typeof parser === 'function') {
+          record.parsed = await parser(record.blob, {
+            fileName: record.meta.fileName || 'recovered.graph'
+          });
+          if (!Array.isArray(record.parsed?.session?.tabs) || !record.parsed.session.tabs.length) {
+            throw new Error('Recovery archive has no valid tab directory.');
+          }
+        }
+        return record;
+      };
+      let parsedCheckpoint;
+      const readCheckpoint = async () => {
+        if (parsedCheckpoint === undefined) {
+          try { parsedCheckpoint = await parse(stored); }
+          catch (err) {
+            debug('recovery.candidateRejected', { source: 'snapshot', message: err?.message || String(err) });
+            parsedCheckpoint = null;
+          }
+        }
+        return parsedCheckpoint;
+      };
+      for (const group of groups) for (const candidate of group) {
+        try {
+          if (candidate.source === 'snapshot') {
+            const record = await readCheckpoint();
+            if (record) return admit(record, group);
+            continue;
+          }
+          // Rich artifacts are eligible only within the same persistent lineage.
+          const earlier = stored?.meta?.recoveryDocumentId
+            && stored.meta.recoveryDocumentId === candidate.meta.recoveryDocumentId
+            ? await readCheckpoint() : null;
+          const record = await parse(await buildRecoveryRecordFromJournal(candidate.journal, earlier));
+          if (record) return admit(record, group);
+        } catch (err) {
+          debug('recovery.candidateRejected', { source: candidate.source, message: err?.message || String(err) });
+        }
+      }
+      return null;
+    };
+    const retain = window.Main?.prismDocuments?.withRecoverySourceReferences;
+    return typeof retain === 'function' ? retain(read, build) : build(await read());
   }
 
   function captureRecoveryRestoreTarget() {
@@ -1120,75 +1551,206 @@
       && workspaceState.nextId === target.nextId;
   }
 
-  async function maybeRestoreRecovery() {
+  async function* browserRecoverySelections(restoreTarget) {
+    const ranked = [];
+    const exclusiveOwnershipAvailable = !!(await recoveryScopeLease);
+    let held = new Set();
+    try {
+      const locks = await window.navigator?.locks?.query?.();
+      held = new Set((locks?.held || []).map(lock => lock.name));
+    } catch (err) { debug('recovery.scopeQueryFailed', { message: err?.message || String(err) }); }
+    // A reloading window has exactly one recovery lineage. Only a genuinely
+    // new window may discover an abandoned workspace from another namespace.
+    const scopes = preferredRecoveryScope ? [preferredRecoveryScope] : await listRecoveryScopes();
+    for (const scope of scopes) {
+      if (scope === recoveryScope || held.has(RECOVERY_SCOPE_PREFIX + scope)) continue;
+      const local = readLocalCanonicalJournal(false, scope);
+      const snapshot = await readStoredRecoverySnapshot(scope);
+      let durableMeta = null;
+      try { durableMeta = await getCanonicalJournalMeta(scope); }
+      catch (err) { debug('journal.readFailed', { message: err?.message || String(err) }); }
+      const metadata = [local?.meta, snapshot?.meta, durableMeta].filter(Boolean);
+      if (!metadata.length) continue;
+      const updatedAt = Math.max(...metadata.map(recoveryUpdatedAt), 0);
+      const claimable = scope === LEGACY_SCOPE || metadata.some(meta => meta.recoveryExclusive === true);
+      ranked.push({ scope, updatedAt, claimable });
+    }
+    ranked.sort((a, b) => b.updatedAt - a.updatedAt);
+    for (const { scope, claimable } of ranked) {
+      if (!isRecoveryRestoreTargetCurrent(restoreTarget)) return;
+      // Without Web Locks we can offer a non-destructive copy, but cannot
+      // safely adopt or delete a namespace which may still have a live writer.
+      const copyOnly = !exclusiveOwnershipAvailable || !claimable;
+      let lease = null;
+      if (!copyOnly) {
+        try { lease = await claimRecoveryScope(scope); }
+        catch (err) { debug('recovery.scopeClaimFailed', { message: err?.message || String(err) }); }
+        if (!lease) continue;
+      }
+      try {
+        const record = await readRecoverySnapshot(scope);
+        if (!record?.meta?.dirty || !record.blob || !isRecoveryRestoreTargetCurrent(restoreTarget)) continue;
+        yield { record, scope, lease, copyOnly };
+      } catch (err) {
+        debug('recovery.scopeRejected', { scope, message: err?.message || String(err) });
+      } finally {
+        // The adopted scope transfers its lease to the active renderer.
+        // Skipped, discarded, migrated or failed selections release theirs.
+        if (recoveryScope !== scope) lease?.release();
+      }
+    }
+  }
+
+  async function* recoverySelections(restoreTarget) {
+    if (isDesktop()) yield { record: await readRecoverySnapshot(), scope: recoveryScope };
+    else yield* browserRecoverySelections(restoreTarget);
+  }
+
+  async function discardRecoverySelection(selection, target, reason) {
+    if (selection.copyOnly) return;
+    if (isDesktop()) {
+      await clearRecoverySnapshot(reason, target.revision);
+      return;
+    }
+    // A foreign namespace can only be cleared while its startup claim is held.
+    if (!selection.lease || selection.lease.scope !== selection.scope) return;
+    const outcome = await enqueueDocumentStorageOperation(() =>
+      clearRecoveryScopeRecords(selection.scope, () => isRecoveryRestoreTargetCurrent(target), selection.record.legacySources));
+    if (outcome.failures.length) debug('recovery.scopeClearFailed', { scope: selection.scope, failures: outcome.failures });
+    window.Main?.prismDocuments?.scheduleAssetCollection?.();
+  }
+
+  async function persistRestoredRecoveryCopy(record) {
+    const target = captureRecoveryRestoreTarget();
+    const scope = recoveryScope;
+    const canWrite = () => recoveryScope === scope && isRecoveryRestoreTargetCurrent(target)
+      && !!state?.workspaceState?.sessionUserDirty;
+    rememberRecoveryScope(scope);
+    const copy = {
+      blob: record.blob,
+      meta: {
+        ...record.meta, recoveryDocumentId: getRecoveryDocumentId(), recoveryExclusive: recoveryScopeExclusive,
+        revision: target.revision, updatedAt: Date.now(), savedAt: new Date().toISOString()
+      }
+    };
+    try {
+      const committed = await enqueueDocumentStorageOperation(() => putWebSnapshot(copy, canWrite));
+      if (canWrite()) persistCanonicalJournalNow({ reason: 'recovery-copy' });
+      return committed;
+    } catch (err) {
+      debug('recovery.copyCheckpointFailed', { message: err?.message || String(err) });
+      if (canWrite()) persistCanonicalJournalNow({ reason: 'recovery-copy' });
+      return false;
+    }
+  }
+
+  async function restoreSelectedRecovery() {
     const restoreTarget = captureRecoveryRestoreTarget();
     if (restoreTarget.workspaceState?.documentOperation?.active) {
       return false;
     }
-    const record = await readRecoverySnapshot();
-    if (!record?.blob || !record?.meta?.dirty) {
-      return false;
+    for await (const selection of recoverySelections(restoreTarget)) {
+      const record = selection.record;
+      if (!record?.blob || !record?.meta?.dirty) continue;
+      const hasRecoverableData = recoveryRecordHasRecoverableData(record);
+      if (!isRecoveryRestoreTargetCurrent(restoreTarget)) {
+        debug('recovery.restoreSkippedWorkspaceChanged', {
+          startingRevision: restoreTarget.revision,
+          currentRevision: getSessionRevision()
+        });
+        return false;
+      }
+      if (!hasRecoverableData) {
+        await discardRecoverySelection(selection, restoreTarget, 'no-recoverable-data');
+        continue;
+      }
+      const fileName = record.meta.fileName || 'recovered.graph';
+      const savedAt = record.meta.savedAt ? new Date(record.meta.savedAt).toLocaleString() : 'a previous session';
+      const firstGraph = record.parsed?.session?.tabs?.[0]?.title;
+      const description = firstGraph ? ' (' + firstGraph + ')' : '';
+      const message = 'Graphitix found recovered changes for ' + fileName + description + ' from ' + savedAt + '.';
+      const action = selection.copyOnly
+        ? ' Exclusive recovery ownership is unavailable for this record. Restore a separate copy? The original recovery record will be kept.'
+        : ' Restore them now? Cancel discards only this recovery copy.';
+      const shouldRestore = typeof window.confirm !== 'function' || window.confirm(message + action);
+      if (!shouldRestore) {
+        await discardRecoverySelection(selection, restoreTarget, 'user-discarded-recovery');
+        return false;
+      }
+      record.blob.name = fileName;
+      state.restoringRecovery = true;
+      try {
+        const restoreMeta = { reason: 'recovery-restore', fileName: record.meta.fileName || '' };
+        if (record.parsed) {
+          await state.sessionActions.applyArchiveBlob(state.getSessionActionsContext(), record.blob, restoreMeta, record.parsed);
+        } else {
+          await state.sessionActions.applyArchiveBlob(state.getSessionActionsContext(), record.blob, restoreMeta);
+        }
+        // A recovered document continues the durable revision lineage. Do not
+        // restart at the new renderer's revision 0 and lose to an older checkpoint.
+        state.session.adoptRecoveredRevision?.(record.meta.revision);
+        if (!selection.copyOnly && typeof record.meta.recoveryDocumentId === 'string' && record.meta.recoveryDocumentId) {
+          recoveryDocumentIdentity = {
+            generation: state.workspaceState.documentGeneration,
+            id: record.meta.recoveryDocumentId
+          };
+        }
+        state.workspaceState.sessionFileHandle = null;
+        state.workspaceState.sessionFilePath = record.meta.filePath || '';
+        state.workspaceState.sessionFileName = record.meta.fileName || fileName;
+        state.workspaceState.sessionFileScope = record.meta.fileScope || 'workspace';
+        state.workspaceState.sessionFileTargetKind = record.meta.fileTargetKind === 'existing'
+          || (!record.meta.fileTargetKind && (record.meta.fileName || record.meta.filePath))
+          ? 'existing'
+          : 'new';
+        const recoveredGraphTabs = Array.isArray(state.workspaceState.tabs)
+          ? state.workspaceState.tabs.filter(tab => tab && !tab.isWelcome && tab.type)
+          : [];
+        state.workspaceState.sessionFileTabId = state.workspaceState.sessionFileScope === 'tab'
+          ? (record.meta.fileTargetTabId || (recoveredGraphTabs.length === 1 ? recoveredGraphTabs[0].id : null))
+          : null;
+        state.session.markSessionDirty('recovery-restored', {
+          fileName: state.workspaceState.sessionFileName,
+          recoveredAt: record.meta.savedAt || null,
+          origin: 'user'
+        });
+        // The recovered archive already is the exact checkpoint for this newly dirty
+        // revision. Rebuilding it immediately would re-read the just-projected DOM,
+        // mutate canonical state, and invalidate the cache that was successfully
+        // restored. The next genuine user revision schedules the next checkpoint.
+        clearRecoveryTimer();
+        recoveryPendingSince = 0;
+        recoveryTimerRevision = 0;
+        lastRecoverySavedRevision = getSessionRevision();
+      } finally {
+        state.restoringRecovery = false;
+      }
+      if (selection.lease && selection.scope !== LEGACY_SCOPE) {
+        switchRecoveryScope(selection.scope, selection.lease);
+      } else if (!isDesktop()) {
+        // Legacy records migrate by committing the already admitted archive,
+        // never by recapturing live component state. Without a lock, recovery
+        // is a copy and the original namespace is intentionally retained.
+        const committed = await persistRestoredRecoveryCopy(record);
+        if (committed && selection.lease && selection.scope === LEGACY_SCOPE) {
+          const outcome = await enqueueDocumentStorageOperation(() =>
+            clearRecoveryScopeRecords(selection.scope, () => true, record.legacySources));
+          if (outcome.failures.length) debug('recovery.legacyMigrationClearFailed', { failures: outcome.failures });
+          window.Main?.prismDocuments?.scheduleAssetCollection?.();
+        }
+      }
+      syncTitle({ reason: 'recovery-restored' });
+      return true;
     }
-    const hasRecoverableData = await recoveryRecordHasRecoverableData(record);
-    if (!isRecoveryRestoreTargetCurrent(restoreTarget)) {
-      debug('recovery.restoreSkippedWorkspaceChanged', {
-        startingRevision: restoreTarget.revision,
-        currentRevision: getSessionRevision()
-      });
-      return false;
-    }
-    if (!hasRecoverableData) {
-      await clearRecoverySnapshot('no-recoverable-data', restoreTarget.revision);
-      return false;
-    }
-    const fileName = record.meta.fileName || 'recovered.graph';
-    const savedAt = record.meta.savedAt ? new Date(record.meta.savedAt).toLocaleString() : 'a previous session';
-    const shouldRestore = typeof window.confirm === 'function'
-      ? window.confirm(`Graphitix found recovered changes for ${fileName} from ${savedAt}. Restore them now?`)
-      : true;
-    if (!shouldRestore) {
-      await clearRecoverySnapshot('user-discarded-recovery', restoreTarget.revision);
-      return false;
-    }
-    record.blob.name = fileName;
-    state.restoringRecovery = true;
-    try {
-      await state.sessionActions.applyArchiveBlob(state.getSessionActionsContext(), record.blob, {
-        reason: 'recovery-restore',
-        fileName: record.meta.fileName || ''
-      });
-      state.workspaceState.sessionFileHandle = null;
-      state.workspaceState.sessionFilePath = record.meta.filePath || '';
-      state.workspaceState.sessionFileName = record.meta.fileName || fileName;
-      state.workspaceState.sessionFileScope = record.meta.fileScope || 'workspace';
-      state.workspaceState.sessionFileTargetKind = record.meta.fileTargetKind === 'existing'
-        || (!record.meta.fileTargetKind && (record.meta.fileName || record.meta.filePath))
-        ? 'existing'
-        : 'new';
-      const recoveredGraphTabs = Array.isArray(state.workspaceState.tabs)
-        ? state.workspaceState.tabs.filter(tab => tab && !tab.isWelcome && tab.type)
-        : [];
-      state.workspaceState.sessionFileTabId = state.workspaceState.sessionFileScope === 'tab'
-        ? (record.meta.fileTargetTabId || (recoveredGraphTabs.length === 1 ? recoveredGraphTabs[0].id : null))
-        : null;
-      state.session.markSessionDirty('recovery-restored', {
-        fileName: state.workspaceState.sessionFileName,
-        recoveredAt: record.meta.savedAt || null,
-        origin: 'user'
-      });
-      // The recovered archive already is the exact checkpoint for this newly dirty
-      // revision. Rebuilding it immediately would re-read the just-projected DOM,
-      // mutate canonical state, and invalidate the cache that was successfully
-      // restored. The next genuine user revision schedules the next checkpoint.
-      clearRecoveryTimer();
-      recoveryPendingSince = 0;
-      recoveryTimerRevision = 0;
-      lastRecoverySavedRevision = getSessionRevision();
-    } finally {
-      state.restoringRecovery = false;
-    }
-    syncTitle({ reason: 'recovery-restored' });
-    return true;
+    return false;
+  }
+
+  async function maybeRestoreRecovery() {
+    const restored = await restoreSelectedRecovery();
+    // Bind even a clean startup to its own window. Otherwise reloading an
+    // empty or saved workspace re-enters global abandoned-record discovery.
+    if (state && recoveryScope) rememberRecoveryScope(recoveryScope);
+    return restored;
   }
 
   async function runAutosave(reason = 'autosave') {
@@ -1287,6 +1849,11 @@
       autosaveEnabled: readAutosavePreference(),
       restoringRecovery: false
     };
+    initializeRecoveryScope();
+    previewChangesUnsubscribe = Main.previews?.subscribePreviewChanges?.((tab, change) => {
+      if (!change?.changed || !state?.workspaceState?.tabs?.includes(tab)) return;
+      scheduleCanonicalJournal({ tabId: tab.id, reason: 'preview-publication' });
+    }) || null;
     bindUi();
     documentStateChangeHandler = event => {
       if (!state) {
@@ -1299,14 +1866,17 @@
       syncTitle({ reason: type });
       if (state.workspaceState?.sessionUserDirty) {
         const changeDetails = event?.detail?.details || {};
-        if (changeDetails.directPayloadMutation === true && changeDetails.origin !== 'lifecycle') {
-          persistCanonicalJournalNow({
+        const directPayloadMutation = changeDetails.directPayloadMutation === true
+          && changeDetails.origin !== 'lifecycle';
+        if (directPayloadMutation) {
+          persistCommittedRecoveryState({
             ...changeDetails,
             reason: event?.detail?.reason || type
           });
+        } else {
+          scheduleCanonicalJournal(event?.detail || {});
+          scheduleRecoverySnapshot(type);
         }
-        scheduleCanonicalJournal(event?.detail || {});
-        scheduleRecoverySnapshot(type);
       } else if ((type === 'saved' || type === 'clean') && !state.restoringRecovery) {
         clearRecoveryTimer();
         recoveryPendingSince = 0;
@@ -1352,12 +1922,54 @@
     return namespace;
   };
 
+  namespace.getPrismRecoveryAssetIds = async function getPrismRecoveryAssetIds() {
+    const db = await openWebDb();
+    const entries = await readStoreEntries(db, WEB_JOURNAL_STORE);
+    const scopes = new Set(entries.map(([key]) => scopeFromKey(key, JOURNAL_META_KEY)).filter(Boolean));
+    // An incomplete namespace cannot authorize asset deletion.
+    for (const [key] of entries) {
+      if (typeof key === 'string' && key.startsWith(RECOVERY_SCOPE_PREFIX)) {
+        const scope = key.split(':')[1];
+        if (!scopes.has(scope)) throw new Error('Recovery journal metadata is missing.');
+      } else if (!scopes.has(LEGACY_SCOPE)) throw new Error('Legacy recovery journal metadata is missing.');
+    }
+    const journals = [...scopes].map(scope => journalFromEntries(entries, scope));
+    for (const scope of localRecoveryScopes()) journals.push(readLocalCanonicalJournal(true, scope));
+    return journals.flatMap(journal => {
+      if (!journal) return [];
+      if (!Array.isArray(journal.meta?.tabOrder)
+        || (journal.meta.sourceDocuments != null && !Array.isArray(journal.meta.sourceDocuments))) {
+        throw new Error('Recovery source references could not be validated.');
+      }
+      const tabIds = new Set(journal.meta.tabOrder);
+      const recordedIds = new Set((journal.tabs || []).map(tab => tab.id));
+      if (tabIds.size !== journal.meta.tabOrder.length || [...tabIds].some(id => !recordedIds.has(id))) {
+        throw new Error('Recovery tab directory is incomplete or duplicated.');
+      }
+      const sourceIds = new Set((journal?.tabs || []).filter(tab => tabIds.has(tab.id))
+        .map(tab => tab.prismBinding?.sourceId).filter(Boolean));
+      for (const id of sourceIds) {
+        if (!journal.meta.sourceDocuments?.some(source => source.sourceId === id)) {
+          throw new Error('A recovery source descriptor is missing.');
+        }
+      }
+      return (Array.isArray(journal?.meta?.sourceDocuments) ? journal.meta.sourceDocuments : [])
+        .filter(source => sourceIds.has(source.sourceId)).flatMap(source => [
+          String(source?.baselineAssetId || source?.sourceId || ''),
+          String(source?.previousBaselineAssetId || ''),
+          String(source?.pendingSave?.candidateAssetId || '')
+        ]);
+    }).filter(Boolean);
+  };
+
+  namespace.getRecoveryStorageKeys = () => recoveryStorageKeys();
   namespace.setAutosaveEnabled = setAutosaveEnabled;
   namespace.writeRecoverySnapshot = writeRecoverySnapshot;
   namespace.getRecoveryPerformance = () => lastRecoveryPerformance ? { ...lastRecoveryPerformance } : null;
   namespace.clearRecoverySnapshot = clearRecoverySnapshot;
   namespace.persistCanonicalJournalNow = persistCanonicalJournalNow;
   namespace.scheduleCanonicalJournal = scheduleCanonicalJournal;
+  namespace.persistCommittedRecoveryState = persistCommittedRecoveryState;
   namespace.maybeRestoreRecovery = maybeRestoreRecovery;
   namespace.runAutosave = runAutosave;
   namespace.syncTitle = syncTitle;
@@ -1370,6 +1982,16 @@
     if (autosaveInterval) window.clearInterval(autosaveInterval);
     if (documentStateChangeHandler) window.removeEventListener('graphitix:document-state-change', documentStateChangeHandler);
     if (rotationGestureHandler) window.removeEventListener('graphitix:plot3d-rotation-gesture', rotationGestureHandler);
+    previewChangesUnsubscribe?.();
+    previewChangesUnsubscribe = null;
+    recoveryDocumentIdentity = null;
+    const lease = recoveryScopeLease;
+    recoveryScopeLease = null;
+    recoveryScopeExclusive = false;
+    recoveryScope = null;
+    preferredRecoveryScope = null;
+    documentStorageQueue.finally(() => lease?.then(owner => owner?.release()));
+    canonicalJournalDocumentId = null;
     recoveryPendingSince = 0;
     canonicalJournalSequence += 1;
     canonicalJournalPendingRequest = null;

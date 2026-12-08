@@ -11,6 +11,9 @@ const active = selector => `#boxPage:not([hidden]) ${selector}`;
 for(const method of [
   {postHoc:'dunnettTest',mode:'reference',outlierMode:'none',label:'Dunnett'},
   {postHoc:'dunnettT3Test',mode:'all',outlierMode:'none',label:'Dunnett T3'},
+  {postHoc:'dunnettT3Reference',mode:'reference',outlierMode:'none',label:'Dunnett T3 (versus control)'},
+  {postHoc:'pairedDunnett',mode:'reference',paired:true,outlierMode:'none',label:'fixed-correlation approximation'},
+  {postHoc:'pairedMaxT',mode:'reference',paired:true,outlierMode:'none',label:'Matched control max-T',seed:2468,monteCarloIterations:10000,resamplingMode:'asymptotic'},
   {postHoc:'standard',mode:'all',outlierMode:'routTest',label:'ROUT'}
 ]){
   test(`${method.label} settings and calculated results survive archive reopen`,async({page},testInfo)=>{
@@ -30,9 +33,19 @@ for(const method of [
     const read=()=>page.evaluate(()=>({report:window.Components.box.__getState().statsLastReport,settings:window.Components.box.getPayload().config.stats,text:document.querySelector('#boxPage:not([hidden]) #statsResults').textContent}));
     const before=await read();
     expect(JSON.stringify(before.report)).toContain(method.label);
+    if(method.postHoc==='dunnettT3Test' || method.postHoc==='dunnettT3Reference'){
+      expect(before.report.methodsText).toContain('nearest-integer Welch degrees of freedom');
+      expect(before.report.analysisSpec.calibrationDegreesOfFreedomByComparison).toHaveLength(method.mode==='all'?3:2);
+    }
+    if(method.postHoc==='pairedMaxT'){
+      expect(before.report.analysisSpec.comparisonCalibration).toMatchObject({method:'paired-gaussian-max-t',iterations:10000,seed:2468,approximate:true});
+      expect(before.report.analysisSpec.inference.comparisons).toMatchObject({method:'paired-max-t',errorControl:'fwer'});
+    }
     if(method.outlierMode==='routTest'){
       expect(before.report.methodsText).toContain('10 → 9');
-      expect(before.text).toContain('26.00');
+      const df=await page.locator(active('#statsResults')).getByRole('row',{name:/^df /})
+        .getByRole('cell').last().textContent();
+      expect(df.split(',').map(Number)).toEqual([2,26]);
     }
     const archive=testInfo.outputPath(`${method.label.replace(/ /g,'-')}.graph`);
     await saveWorkspaceArchive(page,archive,{scope:'workspace',snapshotKind:'document-snapshot',compression:'STORE'});
@@ -92,7 +105,9 @@ test('paired rank-biserial effect preserves corrected decimal ranks after archiv
   await selectControl(page, '#boxStatsTestChoice', 'wilcoxonSignedRank');
   const before = await computeAndRead(page, 'wilcoxonSignedRank');
   expect(before.resultsText).toMatch(/Rank-biserial/);
-  expect(before.resultsText).toContain('Effect (Rank-biserial r)0.200');
+  const effect=await page.locator(active('#statsResults')).getByRole('row',{name:/^Effect .*Rank-biserial/})
+    .getByRole('cell').last().textContent();
+  expect(Number(effect)).toBeCloseTo(0.2,12);
   const filePath = testInfo.outputPath('paired-rank-effect.graph');
   await saveWorkspaceArchive(page, filePath, { scope: 'workspace', snapshotKind: 'document-snapshot', compression: 'STORE' });
   await openWorkspaceArchive(page, filePath, { componentType: 'box' });
@@ -157,6 +172,7 @@ test('paired missing-row calculations retain source subjects after archive reope
     annotations: window.Components.box.__getState().statsLastAnnotationModel,
     report: window.Components.box.__getState().statsLastReport,
     activeTabId: window.Main.session.getActiveTab().id,
+    ownerAnnotations: window.Components.box.__testHooks.getSession(window.Main.session.getActiveTab().id).state.results.annotationModel,
     text: document.querySelector('#boxPage:not([hidden]) #statsResults').textContent
   }));
   const before = await read();
@@ -175,7 +191,8 @@ test('paired missing-row calculations retain source subjects after archive reope
   const recalculated = await read();
   expect(recalculated.annotations.pairs).toEqual(before.annotations.pairs);
   expect(recalculated.annotations.signature).toBe(before.annotations.signature);
-  expect(recalculated.annotations.tabId).toBe(recalculated.activeTabId);
+  expect(recalculated.ownerAnnotations).toEqual(recalculated.annotations);
+  expect(recalculated.annotations).not.toHaveProperty('tabId');
 });
 
 test('repeated-measures and Friedman calculations use complete source subjects', async ({ page }) => {
@@ -420,12 +437,56 @@ async function assertSelection(page, { family, design, groups, choice, expectedI
   expect(result.analysisId).toBe(expectedId);
   expect(result.statsLastRunVersion).toBe(result.statsContextVersion);
   expect(result.testChoice).toBe(choice);
-  expect(`${result.resultsText} ${result.reportText}`).toContain(expectedText);
+  expect(`${result.resultsText} ${result.reportText}`.replace(/[\u2013\u2014]/g,'-'))
+    .toContain(expectedText.replace(/[\u2013\u2014]/g,'-'));
   if(family === 'parametric' && design === 'unpaired' && groups >= 3 && choice === 'welch'){
     expect(result.reportText).toMatch(/Games[-–—]?Howell/i);
   }
   return result;
 }
+
+test('ordinary trend and sphericity controls commit to the Box owner and survive archive reopen', async ({ page }, testInfo) => {
+  test.setTimeout(150_000);
+  await openBox(page);
+  await setConditionCount(page, 3);
+  await selectControl(page, '#boxStatsFamily', 'parametric');
+  await selectControl(page, '#boxStatsDesign', 'unpaired');
+  await selectControl(page, '#boxStatsScope', 'all');
+  const advanced = page.locator(active('#boxStatsAdvancedParameters'));
+  if (!(await advanced.evaluate(node => node.open))) await advanced.locator('summary').click();
+  const trend = page.locator(active('#statsControls')).getByLabel('Linear trend', { exact: true });
+  await expect(trend).toBeEnabled();
+  await trend.check();
+  await expect.poll(() => page.evaluate(() => window.Components.box.getPayload().config.stats.trendTest)).toBe(true);
+  await selectControl(page, '#boxStatsDesign', 'paired');
+  const correction = '[data-box-stats-control="sphericity-correction"]';
+  await selectControl(page, correction, 'greenhouse-geisser');
+  await expect.poll(() => page.evaluate(() => window.Components.box.getPayload().config.stats.sphericityCorrection)).toBe('greenhouse-geisser');
+  const archive = testInfo.outputPath('ordinary-stats-settings.graph');
+  await saveWorkspaceArchive(page, archive, { scope:'workspace', snapshotKind:'document-snapshot', compression:'STORE' });
+  await openWorkspaceArchive(page, archive, { componentType:'box' });
+  await waitForComponentOwnerReady(page, 'box', { requireMountedRoot:true, requireIdle:true });
+  await expect(page.locator(active(correction))).toHaveValue('greenhouse-geisser');
+  await selectControl(page, '#boxStatsDesign', 'unpaired');
+  await expect(trend).toBeChecked();
+});
+
+test('Box pairwise procedure keeps its long selection inside the dropdown', async ({ page }) => {
+  await openBox(page);
+  await selectControl(page, '#boxStatsFamily', 'nonparametric');
+  await selectControl(page, '#boxStatsDesign', 'unpaired');
+  await setConditionCount(page, 3);
+  await selectControl(page, '#boxStatsTestChoice', 'kruskalWallis');
+  const procedure = page.locator(active('#boxStatsPostHoc'));
+  await expect(procedure.locator('option:checked')).toHaveText('Automatic (Independent pairwise rank tests)');
+  await expect.poll(() => procedure.evaluate(select => select.scrollWidth - select.clientWidth)).toBeLessThanOrEqual(0);
+  if (await page.evaluate(() => CSS.supports('appearance', 'base-select'))) {
+    await expect(procedure.locator('selectedcontent')).toHaveText('Automatic (Independent pairwise rank tests)');
+    await procedure.click();
+    await expect(procedure.locator('option:checked')).toBeVisible();
+    await page.keyboard.press('Escape');
+  }
+});
 
 test('every Box test dropdown choice executes its exact analysis without fallback', async ({ page }) => {
   test.setTimeout(240_000);

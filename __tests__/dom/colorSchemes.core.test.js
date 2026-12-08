@@ -3,7 +3,6 @@ function loadModule() {
   delete window.Shared;
   require('../../js/shared/theme/themeCatalog.js');
   require('../../js/shared/colorSchemes.js');
-  window.Shared.themeCatalog.registerAll(window.Shared.colorSchemes.getSchemes());
   return window.Shared.colorSchemes;
 }
 
@@ -57,6 +56,58 @@ describe('colorSchemes — independent appearance and category identity', () => 
     Object.keys(sourceColors).forEach(key => {
       expect(nextColors[key]).toBe(soft[normal.indexOf(sourceColors[key])]);
     });
+  });
+
+  test.each(['line', 'scatter', 'pca', 'roc', 'survival', 'pie'])('%s recovers unique assignments after a palette capacity round trip', type => {
+    const labels = Array.from({ length: 9 }, (_, i) => 'Series ' + (i + 1));
+    const wide = ['line', 'pca', 'roc'].includes(type);
+    const data = wide ? [[type === 'pca' ? 'Variable' : 'X', ...labels], [1, ...labels.map((_, i) => i + 1)]]
+      : [['Group', 'Value', 'Event'], ...labels.map((name, i) => [name, i + 1, 1])];
+    const read = payload => type === 'pie' ? payload.config.colors : payload.config.labelColors;
+    const initial = cs.applyToPayload(type, { type, data, config: {} }, 'normal');
+    const reduced = cs.applyToPayload(type, initial, 'tol-high-contrast');
+    expect(new Set(Object.values(read(reduced))).size).toBe(3);
+    const restored = cs.applyToPayload(type, JSON.parse(JSON.stringify(reduced)), 'normal');
+    expect(read(restored)).toEqual(read(initial));
+    expect(new Set(Object.values(read(restored))).size).toBe(9);
+  });
+
+  test('integer category keys retain assignment through serialization and a short palette', () => {
+    const data = [['Label', 'Value'], ...['10', '2', '1', 'A', '5'].map((key, i) => [key, i + 1])];
+    const original = cs.applyToPayload('pie', { type: 'pie', data, config: {} }, 'normal');
+    const reduced = cs.applyToPayload('pie', original, 'tol-high-contrast');
+    const restored = cs.applyToPayload('pie', JSON.parse(JSON.stringify(reduced)), 'normal');
+    expect(restored.config.colors).toEqual(original.config.colors);
+  });
+
+  test('numeric Scatter labels use the assigned color in their point styles', () => {
+    const data = [['Label', 'X', 'Y'], ['10', 1, 2], ['2', 2, 3], ['1', 3, 4]];
+    const labelStyles = Object.fromEntries(['10', '2', '1'].map(key => [key, { fill: '#123456', size: 5 }]));
+    const result = cs.applyToPayload('scatter', { type: 'scatter', data, config: { labelStyles } }, 'jco');
+    for(const key of ['10', '2', '1']){
+      expect(result.config.labelStyles[key].fill).toBe(result.config.labelColors[key]);
+    }
+  });
+
+  test.each(['heatmap', 'surface'])('%s does not admit a categorical-only palette through the compiler', type => {
+    const original = cs.applyToPayload(type, { type, config: {} }, type === 'surface' ? 'surface-plasma' : 'normal');
+    expect(cs.applyToPayload(type, original, 'jco')).toEqual(original);
+  });
+
+  test('a previously named palette does not put completely unrelated stale labels ahead of new data', () => {
+    const result = cs.applyToPayload('line', { type: 'line', data: [['X', 'A', 'B'], [0, 1, 2]],
+      config: { colorScheme: 'normal', labelColors: { Old: '#1f77b4' } } }, 'tol-bright');
+    expect(result.config.labelColors).toMatchObject({ A: '#4477aa', B: '#ee6677' });
+  });
+
+  test('new UpSet palettes keep membership roles independent of category paint and appearance', () => {
+    const result = cs.applyToPayload('venn', { style: { upset: {} } }, 'jco');
+    expect(result.style.upset).toMatchObject({ dotColor: '#111111', inactiveDotColor: '#b3b3b3' });
+    const dark = cs.applyAppearanceToPayload('venn', result, 'dark');
+    expect(dark.style.upset).toMatchObject({ dotColor: '#eeeeee', inactiveDotColor: '#666666' });
+    expect(cs.applyAppearanceToPayload('venn', dark, 'light')).toEqual(result);
+    result.style.upset.dotColor = '#123456';
+    expect(cs.applyAppearanceToPayload('venn', result, 'dark').style.upset.dotColor).toBe('#123456');
   });
 
   test('appearance preserves custom fills, transparency, and a separately selected density scale', () => {
@@ -601,3 +652,54 @@ function hexToRgb(hex) {
   if (!m) return { r: 0, g: 0, b: 0 };
   return { r: parseInt(m[1], 16), g: parseInt(m[2], 16), b: parseInt(m[3], 16) };
 }
+
+
+// Compatibility oracle captured before moving built-ins into the theme catalog.
+// Hash the entire normalized payload rather than a hand-picked subset of colors.
+describe('historical palette compatibility oracle', () => {
+  const { createHash } = require('node:crypto');
+  const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const inputs = {
+    box: { data: [['A', 'B', 'C'], [1, 2, 3]], config: { colorMode: 'individual', colors: ['#123456', '#234567'] } },
+    scatter: { data: [['Group', 'X', 'Y'], ['A', 1, 2], ['B', 2, 3]], config: { densityPalette: 'magma', labelColors: { A: '#abcdef' } } },
+    pca: { data: [['Variable', 'A', 'B'], ['V1', 1, 2]], config: {} },
+    line: { data: [['X', 'A', 'B'], [1, 2, 3]], config: { seriesStyles: { A: { fill: '#abcdef', opacity: 0.4 } } } },
+    hist: { data: [['A', 'B'], [1, 2]], config: {} },
+    pie: { data: [['Label', 'Value'], ['A', 1], ['B', 2]], config: {} },
+    roc: { data: [['Label', 'A', 'B'], [0, 1, 2]], config: {} },
+    survival: { data: [['Group', 'Time', 'Event'], ['A', 1, 1], ['B', 2, 0]], config: {} },
+    heatmap: { config: { colors: { negative: '#123456', zero: '#abcdef', positive: '#fedcba' }, valueScale: { min: -2, max: 5 } } },
+    surface: { config: { settings: { colorRamp: 'plasma' } } },
+    venn: { style: { colorA: '#123456', upset: { barColor: '#abcdef' } } }
+  };
+
+  test('all built-in definitions, component defaults and payload transformations retain their exact historical values', () => {
+    const cs = loadModule();
+    const schemes = Object.fromEntries(Object.entries(cs.getSchemes()).filter(([, scheme]) => !scheme.group));
+    expect(schemes).toMatchSnapshot('historical scheme definitions');
+    const oracle = {};
+    for (const [type, fixture] of Object.entries(inputs)) {
+      const input = { type, ...fixture };
+      const before = digest(input);
+      const ids = [...Object.keys(schemes).sort(), 'highcontrast', 'missing-scheme', ''];
+      oracle[type] = {
+        default: cs.getDefaultSchemeId(type),
+        defaultPayload: digest(cs.applyDefaultToPayload(type, input)),
+        schemes: Object.fromEntries(ids.map(id => {
+          const applied = cs.applyToPayload(type, input, id);
+          const dark = cs.applyAppearanceToPayload(type, applied, 'dark');
+          return [id, digest({
+            categorical: cs.resolveCategoricalPaletteForType(type, { schemeId: id }),
+            identity: cs.getSchemeIdentity(id),
+            applied,
+            dark,
+            light: cs.applyAppearanceToPayload(type, dark, 'light'),
+            resolved: cs.resolveThemeState(type, applied)
+          })];
+        }))
+      };
+      expect(digest(input)).toBe(before);
+    }
+    expect(oracle).toMatchSnapshot('historical component payload digests');
+  });
+});

@@ -78,7 +78,8 @@
             return '';
           }
           const value = matrix[rowIndex][c];
-          return typeof value === 'undefined' ? '' : value;
+          return typeof value === 'undefined' ? ''
+            : (typeof dataHandle?.readCell === 'function' ? dataHandle.readCell(value) : value);
         },
         valueSetter(params){
           const rowIndex = params?.data?.__rowIndex ?? params?.node?.rowIndex ?? 0;
@@ -90,7 +91,8 @@
             ? dataHandle.ensureMutableRow(rowIndex, c + 1)
             : null;
           if(row){
-            row[c] = params.newValue;
+            row[c] = typeof dataHandle?.adoptCell === 'function'
+              ? dataHandle.adoptCell(params.newValue) : params.newValue;
             if(typeof dataHandle?.markDataChanged === 'function'){
               dataHandle.markDataChanged('agGrid:valueSetter');
             }

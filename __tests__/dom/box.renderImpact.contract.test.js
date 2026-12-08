@@ -32,6 +32,17 @@ describe('Box render-impact contract', () => {
     });
   });
 
+  test('Box axis controls pass the explicit owner to the shared editor', () => {
+    const prismConfig = hooks.buildAxisControlConfigForTest('x', { tabId: 'prism-axis-owner' });
+    const graphConfig = hooks.buildAxisControlConfigForTest('x', { tabId: 'graph-axis-owner' });
+    expect(prismConfig).toMatchObject({ axis: 'x', scopeId: 'box', tabId: 'prism-axis-owner' });
+    expect(graphConfig).toMatchObject({ axis: 'x', scopeId: 'box', tabId: 'graph-axis-owner' });
+    // The shared editor, not the component, resolves the native minimum from
+    // this owner. Its interaction contract covers both Prism and local tabs.
+    expect(prismConfig.thicknessMin).toBeUndefined();
+    expect(graphConfig.thicknessMin).toBeUndefined();
+  });
+
   test('statistics signatures distinguish equal-moment datasets', () => {
     const first = [{ name: 'A', rawY: [0, 1, 2, 3] }];
     const second = [{ name: 'A', rawY: [1.5 - Math.sqrt(1.25), 1.5 - Math.sqrt(1.25), 1.5 + Math.sqrt(1.25), 1.5 + Math.sqrt(1.25)] }];

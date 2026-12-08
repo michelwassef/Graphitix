@@ -1,6 +1,40 @@
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
+const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
+const { buildWorkspaceArchive, openWorkspaceArchiveBuffer } = require('../helpers/archiveDriver');
+
+test('Box keeps each graph type’s summary style through switching and reopen', async ({ page }) => {
+  test.setTimeout(90_000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
+  const tabId = await page.evaluate(() => window.Main.session.getActiveTab().id);
+  await waitForComponentOwnerReady(page, 'box', { tabId, requireMountedRoot: true, requireIdle: true });
+  const type = page.locator('#boxPage:not([hidden]) #boxGraphType');
+  const write = color => page.evaluate(value => window.Components.box.__testHooks.persistBoxSummaryStyle(0, { color: value }), color);
+  const read = () => page.evaluate(() => window.Components.box.getPayload().config.summaryStyles?.[0]?.color);
+  await type.selectOption('strip');
+  await waitForComponentOwnerReady(page, 'box', { tabId, requireMountedRoot: true, requireIdle: true });
+  await expect(type).toHaveValue('strip');
+  await write('#ff0000');
+  await type.selectOption('box');
+  await waitForComponentOwnerReady(page, 'box', { tabId, requireMountedRoot: true, requireIdle: true });
+  await write('#0000ff');
+  await type.selectOption('strip');
+  await waitForComponentOwnerReady(page, 'box', { tabId, requireMountedRoot: true, requireIdle: true });
+  expect(await read()).toBe('#ff0000');
+  await type.selectOption('box');
+  await waitForComponentOwnerReady(page, 'box', { tabId, requireMountedRoot: true, requireIdle: true });
+  expect(await read()).toBe('#0000ff');
+  const archive = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
+  await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'box' });
+  await waitForComponentOwnerReady(page, 'box', { requireMountedRoot: true, requireIdle: true });
+  expect(await read()).toBe('#0000ff');
+  await type.selectOption('strip');
+  await waitForComponentOwnerReady(page, 'box', { requireMountedRoot: true, requireIdle: true });
+  expect(await read()).toBe('#ff0000');
+});
 
 test('Box indexed style controls write to the owning session before capture', async ({ page }) => {
   await installLocalCdnOverrides(page);
@@ -31,7 +65,7 @@ test('Box indexed style controls write to the owning session before capture', as
     state.summaryStyles = { 4: { color: '#abcdef' } };
     hooks.captureSessionState(owner, { tabId: owner.tabId, reason: 'indexed-style-canonical-capture' }, { readActiveGlobals: true });
     const payload = box.getPayload();
-    const foreignRemapAccepted = hooks.remapBoxSingleDatasetStylesForColumnInsert({
+    const foreignRemapAccepted = hooks.remapBoxDatasetStylesForColumnInsert({
       __boxTabId: 'box-indexed-styles-missing-owner',
       countCols: () => 6
     }, 1, 1, 'foreign-owner-contract');
@@ -111,4 +145,83 @@ test('Box indexed styles stay isolated across same-type tab activation', async (
     return ids.map(getStyle);
   }, [tabA, tabB]);
   expect(finalOwners).toEqual(['#aa3333', '#00bb00']);
+});
+
+
+test('Box native distribution styles stay coupled through edits and workspace reopen', async ({ page }) => {
+  test.setTimeout(90_000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
+  await page.locator('#boxLoadExample').click();
+  await waitForComponentOwnerReady(page, 'box', { requireMountedRoot: true, requireIdle: true });
+  await page.evaluate(() => {
+    const box = window.Components.box, tabId = window.Main.session.getActiveTab().id;
+    const payload = box.getPayload();
+    Object.assign(payload.config, { graphType: 'box', distributionBorderMode: 'coupled',
+      shapeStyles: { 0: { fill: '#ffffff', borderColor: '#123456', thickness: 2 } },
+      summaryStyles: { 0: { color: '#123456', thickness: 2 } } });
+    box.loadFromPayload(payload, { tabId, reason: 'native-distribution-hydration' });
+  });
+  await waitForComponentOwnerReady(page, 'box', { requireMountedRoot: true, requireIdle: true });
+  await page.evaluate(() => window.Components.box.__testHooks.persistBoxSummaryStyle(0, { color: '#ff0000', thickness: 3 }));
+  await waitForComponentOwnerReady(page, 'box', { requireMountedRoot: true, requireIdle: true });
+  const styles = () => page.evaluate(() => {
+    const config = window.Components.box.getPayload().config;
+    return { mode: config.distributionBorderMode, shape: config.shapeStyles[0], summary: config.summaryStyles[0] };
+  });
+  expect(await styles()).toMatchObject({ mode: 'coupled', shape: { borderColor: '#ff0000', thickness: 3 }, summary: { color: '#ff0000', thickness: 3 } });
+  const archive = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
+  await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'box' });
+  await waitForComponentOwnerReady(page, 'box', { requireMountedRoot: true, requireIdle: true });
+  expect(await styles()).toMatchObject({ mode: 'coupled', shape: { borderColor: '#ff0000', thickness: 3 }, summary: { color: '#ff0000', thickness: 3 } });
+  await page.evaluate(() => window.Components.box.__testHooks.persistTraceShapeStyle(0, { borderColor: '#0000ff', thickness: 4 }));
+  await waitForComponentOwnerReady(page, 'box', { requireMountedRoot: true, requireIdle: true });
+  expect(await styles()).toMatchObject({ shape: { borderColor: '#0000ff', thickness: 4 }, summary: { color: '#0000ff', thickness: 4 } });
+});
+
+test('Violin summary marks use the ordinary owner style through flip and reopen', async ({ page }) => {
+  test.setTimeout(120_000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
+  await page.locator('#boxLoadExample').click();
+  await expect(page.locator('#boxSvg [data-box-shape="body"]').first()).toBeVisible();
+  await waitForComponentOwnerReady(page, 'box', { requireMountedRoot: true, requireIdle: true });
+  await page.locator('#boxGraphType').selectOption('violin');
+  await page.locator('#boxPointMode').selectOption('none');
+  const settle = () => waitForComponentOwnerReady(page, 'box', { requireMountedRoot: true, requirePublished: true, requireIdle: true });
+  await settle();
+  const read = () => page.evaluate(() => {
+    const body = document.querySelector('#boxSvg [data-box-violin-density="1"][data-trace="0"]');
+    const marks = [...document.querySelectorAll('#boxSvg [data-summary-line="1"][data-trace="0"][data-box-overlay-kind^="violin-"]')];
+    return { body: body && [body.getAttribute('stroke'), body.getAttribute('data-inner-stroke-width')],
+      marks: marks.map(node => ({ kind: node.getAttribute('data-box-overlay-kind'), stroke: node.getAttribute('stroke'),
+        width: Number(node.getAttribute('stroke-width')), fill: node.getAttribute('fill') })) };
+  });
+  await expect(page.locator('#boxSvg [data-box-violin-density="1"][data-trace="0"]')).toBeVisible();
+  const before = await read();
+  expect(before.body).not.toBeNull();
+  expect(before.marks).toHaveLength(3);
+  await page.evaluate(() => window.Components.box.__testHooks.persistBoxSummaryStyle(0, { color: '#b41c77', thickness: 3 }));
+  await settle();
+  const assertStyle = async () => {
+    const result = await read();
+    expect(result.body).toEqual(before.body);
+    expect(result.marks).toHaveLength(3);
+    for(const mark of result.marks){
+      expect(mark.stroke).toBe('#b41c77');
+      expect(mark.width).toBe(3);
+    }
+    expect(result.marks.find(mark => mark.kind === 'violin-inset').fill).toBe('#fff');
+  };
+  await assertStyle();
+  await page.locator('#boxFlipAxes').check();
+  await settle();
+  await assertStyle();
+  const archive = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
+  await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'box' });
+  await settle();
+  await expect(page.locator('#boxFlipAxes')).toBeChecked();
+  await assertStyle();
 });

@@ -3,6 +3,7 @@
 
 describe('Shared.uniprot', () => {
   let uniprot;
+  let originalFetch;
 
   function makeResponse(body, ok = true, status = 200) {
     return {
@@ -14,6 +15,8 @@ describe('Shared.uniprot', () => {
   }
 
   beforeEach(() => {
+    originalFetch = window.fetch;
+    window.fetch = undefined;
     jest.resetModules();
     delete window.Shared;
     require('../../js/shared/uniprot.js');
@@ -21,6 +24,8 @@ describe('Shared.uniprot', () => {
     // Reset the module-level cache between tests
     uniprot.clearCache();
   });
+
+  afterEach(() => { window.fetch = originalFetch; });
 
   test('exposes expected API surface', () => {
     expect(typeof uniprot.fetchFunctionAnnotation).toBe('function');

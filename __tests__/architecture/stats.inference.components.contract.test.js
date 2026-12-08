@@ -56,11 +56,11 @@ describe('Cross-component inference UI contract', () => {
   });
   test('Box exposes only inference controls relevant to the active analysis family', () => {
     const box = read('js/components/box.js');
-    expect(box).toContain('function boxStatsHasOverallInference()');
+    expect(box).toContain('function boxStatsHasOverallInference(options = {})');
     expect(box).toContain("groupedAnalysis === 'twoWayAnova'");
     expect(box).toContain("groupedAnalysis === 'rowRandomMixed'");
     expect(box).toContain("groupedAnalysis === 'threeWayAnova'");
-    expect(box).toContain('function boxStatsHasComparisonInference()');
+    expect(box).toContain('function boxStatsHasComparisonInference(options = {})');
     expect(box).toContain("groupedAnalysis === 'rowTTests' || groupedAnalysis === 'multipleComparisons'");
     expect(box).toContain('includeOverall: () => boxStatsHasOverallInference()');
     expect(box).toContain('includeComparisons: () => boxStatsHasComparisonInference()');
@@ -81,15 +81,16 @@ describe('Cross-component inference UI contract', () => {
   test('Box treats a singleton comparison family as unadjusted without overwriting the configured correction', () => {
     const box = read('js/components/box.js');
     const model = read('js/shared/boxStatsModel.js');
-    expect(box).toContain('if(comparisonCount <= 1)');
-    expect(box).toContain("return 'none';");
+    expect(box).toContain("callBoxStatsModel('resolvePostHocInferenceMethod',state.statsPostHoc,");
+    expect(model).toMatch(/if\(Number\(comparisonCount\) <= 1\)\{\s*return 'none';/);
     expect(model).toContain("const effectiveMethod = rawValues.length > 1 ? (method || DEFAULT_CORRECTION) : 'none';");
     expect(model).toContain('configuredCorrection:payload.statsCorrection || DEFAULT_CORRECTION');
   });
 
   test('Pie reports the effective comparison correction and preserves explicit overall inference metadata', () => {
     const pie = read('js/components/pie.js');
-    expect(pie).toContain("const effectiveCorrection = finitePValues.length > 1 ? sanitizePieStatsCorrection(stats.correction) : 'none';");
+    expect(pie).toContain("const effectiveCorrection = pairResults.length > 1 ? sanitizePieStatsCorrection(stats.correction) : 'none';");
+    expect(pie).toContain('const adjustmentInputs = rawPValues.map(value => isValidPValue(value) ? value : 1);');
     expect(pie).toContain('correction: reportCorrectionMethod');
     expect(pie).toContain('inference: completedInferenceSnapshot');
     expect(pie).toContain('__statsInference: renderedModel.summary.inferenceSpec || overallInferenceSpec');
@@ -97,9 +98,9 @@ describe('Cross-component inference UI contract', () => {
 
   test('Scatter reporting p-values use shared inference while association and regression CI levels remain distinct', () => {
     const scatter = read('js/components/scatter.js');
-    expect(scatter).toContain('const reportPValue = value => scatterInferencePValue(value');
+    expect(scatter).toContain('const reportPValue = (value, level = alpha) => scatterInferencePValue(value');
     expect(scatter).toContain("{ method: 'holm', valueKind: 'adjusted-p' }");
-    expect(scatter).toContain('A 95% confidence interval was reported for the association estimate');
+    expect(scatter).toContain('A ${associationConfidence}% confidence interval was reported for the association estimate');
     expect(scatter).toContain('const fitConfidenceLabel =');
     expect(scatter).toContain('`[Intervals] X-intercept (${fitConfidenceLabel} CI)`');
     expect(scatter).toContain('`[Intervals] 1/Slope (${fitConfidenceLabel} CI)`');
@@ -113,11 +114,12 @@ describe('Cross-component inference UI contract', () => {
   test('manual-result signatures include inferential alpha without coupling it to confidence intervals', () => {
     const scatter = read('js/components/scatter.js');
     const line = read('js/components/line.js');
-    expect(scatter).toContain('String(getScatterStatsAlpha())');
-    expect(scatter).toContain("scatterConfidenceLevel?.value || '95'");
-    expect(line).toContain('const inferenceAlpha = getLineStatsAlpha();');
-    expect(line).toContain("return [method, regressionMode, String(inferenceAlpha), forecastKey, seriesKey].join('::');");
-    expect(line).toContain('Regression confidence/prediction intervals are 95%; do not couple them to inferential α.');
+    expect(scatter).toContain('String(getScatterStatsAlpha(owner))');
+    expect(scatter).toContain('String(analysis.confidenceLevel)');
+    expect(line).toContain('function buildLineStatsSignature(payload, session = null)');
+    expect(line).toContain('getLineStatsAlpha(session), payload.statsOptions?.alpha ?? 0.05,');
+    expect(line).toContain('regressionTools.xyObservationIdentity(');
+    expect(line).toContain('alpha: (100-controls.confidenceLevel)/100');
   });
 
   test('Heatmap uses inference-level terminology and discovery markers for FDR', () => {
@@ -125,7 +127,9 @@ describe('Cross-component inference UI contract', () => {
     const html = read('index.html');
     expect(heatmap).not.toContain('significanceThreshold');
     expect(heatmap).toContain('inferenceLevel');
-    expect(heatmap).toContain("correction==='bh' || correction==='by' ? 'D' : '*'");
+    expect(heatmap).toContain("Shared.statsInference.formatSignificanceToken(pValue, spec, mode)");
+    expect(heatmap).toContain("token === 'Discovery' ? 'D' : token");
+    expect(html).toContain('value="stars"');
     expect(html).toContain('Show inference');
     expect(html).toContain('Decision marker');
   });
@@ -134,8 +138,9 @@ describe('Cross-component inference UI contract', () => {
     const box = read('js/components/box.js');
     const controls = read('js/shared/significanceControls.js');
     expect(box).toContain("DEFAULT_SIGNIFICANCE_LABEL_MODE = 'p'");
-    expect(box).toContain("return value === 'decision' ? 'decision' : DEFAULT_SIGNIFICANCE_LABEL_MODE;");
-    expect(box).not.toContain("significanceLabelMode: 'stars'");
+    expect(box).toContain("return Shared.statsInference.normalizeSignificanceLabelMode(value);");
+    expect(controls).toContain("new Option('Stars (ns to ****)', 'stars')");
+    expect(read('js/shared/statsInference.js')).toContain('function formatSignificanceToken(');
     expect(controls).toContain("new Option('P-value', 'p')");
     expect(read('index.html')).not.toContain('boxSignificanceLabelCtl');
   });

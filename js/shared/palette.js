@@ -26,26 +26,5 @@
     return resolveDefaultScatterColors();
   };
 
-  palette.setDefaultScatterColors = function setDefaultScatterColors(colors){
-    if(!Array.isArray(colors) || !colors.length){
-      return resolveDefaultScatterColors();
-    }
-    const target = Array.isArray(palette.DEFAULT_SCATTER_COLORS)
-      ? palette.DEFAULT_SCATTER_COLORS
-      : [];
-    target.length = 0;
-    colors.forEach(color => {
-      if(typeof color === 'string' && color.trim()){
-        target.push(color.trim());
-      }
-    });
-    if(!target.length){
-      FALLBACK_SCATTER_COLORS.forEach(color => target.push(color));
-    }
-    palette.DEFAULT_SCATTER_COLORS = target;
-    global.DEFAULT_SCATTER_COLORS = target;
-    return target;
-  };
-
   resolveDefaultScatterColors();
 })(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));

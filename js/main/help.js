@@ -9,6 +9,60 @@
   const tabs = Array.from(doc.querySelectorAll('#helpAboutDialog [data-help-section-target]'));
   const panels = Array.from(doc.querySelectorAll('#helpAboutDialog [data-help-section]'));
 
+  const content = dialog?.querySelector('.help-center__content');
+  const guideReader = dialog?.querySelector('.help-guide__reader');
+  const guideSidebar = dialog?.querySelector('.help-guide__sidebar');
+  const guideSearch = doc.getElementById('helpGuideSearch');
+  const guideStatus = doc.getElementById('helpGuideSearchStatus');
+  const guideEmpty = doc.getElementById('helpGuideNoResults');
+  const guideNavigation = doc.getElementById('helpGuideChapters');
+  // Help UI state is local to this dialog and independent of all workspace owners.
+  const chapters = Array.from(dialog?.querySelectorAll('[data-guide-chapter]') || []).map(section => {
+    const button = doc.createElement('button');
+    button.type = 'button';
+    button.className = 'help-guide__chapter-button';
+    button.textContent = section.querySelector('h3').textContent;
+    guideNavigation.appendChild(button);
+    return { section, button, text: section.textContent.toLowerCase() };
+  });
+  let activeChapter = chapters[0];
+
+  function showChapter(chapter){
+    activeChapter = chapter;
+    chapters.forEach(entry => {
+      const selected = entry === chapter;
+      entry.section.hidden = !selected;
+      if(selected){ entry.button.setAttribute('aria-current', 'true'); }
+      else { entry.button.removeAttribute('aria-current'); }
+    });
+    if(content){ content.scrollTop = 0; }
+    if(guideReader){ guideReader.scrollTop = 0; }
+  }
+
+  function searchGuide(){
+    const terms = guideSearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const matches = chapters.filter(chapter => terms.every(term => chapter.text.includes(term)));
+    chapters.forEach(chapter => { chapter.button.hidden = !matches.includes(chapter); });
+    // Reveal matching folded reference entries when searching their contents.
+    // Native details elements own their expansion state; no graph state is read.
+    chapters.forEach(chapter => {
+      chapter.section.querySelectorAll('[data-guide-component]').forEach(entry => {
+        entry.open = terms.length > 0 && terms.every(term => entry.textContent.toLowerCase().includes(term));
+      });
+    });
+    guideStatus.textContent = terms.length ? `${matches.length} matching chapter${matches.length === 1 ? '' : 's'}` : '';
+    guideEmpty.hidden = matches.length > 0;
+    showChapter(matches.includes(activeChapter) ? activeChapter : matches[0]);
+  }
+
+  function resetGuide(){
+    if(!guideSearch){ return; }
+    guideSearch.value = '';
+    if(guideSidebar){ guideSidebar.scrollTop = 0; }
+    activeChapter = chapters[0];
+    searchGuide();
+  }
+
   function setActiveSection(sectionId, options = {}){
     const selectedTab = tabs.find(tab => tab.dataset.helpSectionTarget === sectionId);
     if(!selectedTab){ return false; }
@@ -20,6 +74,7 @@
     panels.forEach(panel => {
       panel.hidden = panel.dataset.helpSection !== sectionId;
     });
+    if(content){ content.scrollTop = 0; }
     if(options.focus){ selectedTab.focus(); }
     return true;
   }
@@ -38,7 +93,9 @@
 
   function openDialog(trigger){
     if(!dialog || !dialog.hidden){ return false; }
-    setActiveSection('getting-started');
+    dialog.querySelectorAll('.help-disclosure[open]').forEach(entry => { entry.open = false; });
+    resetGuide();
+    setActiveSection('user-guide');
     const modal = global.Shared?.modalLifecycle;
     if(typeof modal?.open === 'function'){
       return !!modal.open(dialog, {
@@ -97,7 +154,10 @@
   if(dialog){
     doc.addEventListener('click', handleClick);
     dialog.addEventListener('keydown', handleTabKeydown);
-    setActiveSection('getting-started');
+    chapters.forEach(chapter => chapter.button.addEventListener('click', () => showChapter(chapter)));
+    guideSearch?.addEventListener('input', searchGuide);
+    resetGuide();
+    setActiveSection('user-guide');
   }
 
   global.GraphitixHelp = Object.freeze({

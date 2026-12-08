@@ -1,6 +1,17 @@
 (function(global){
   'use strict';
   const Shared = global.Shared = global.Shared || {};
+  if(!Shared.numericMoments){
+    if(typeof require === 'function') Shared.numericMoments = require('../shared/numericMoments.js');
+    else if(typeof global.importScripts === 'function') global.importScripts('../shared/numericMoments.js');
+  }
+  if(typeof Shared.datasetPresentation?.normalize !== 'function' && typeof require === 'function'){
+    try{
+      require('../shared/datasetPresentation.js');
+    }catch(_err){
+      // Browser builds load datasetPresentation.js before table consumers.
+    }
+  }
   const lineOverlayModel = Shared.lineOverlayModel = Shared.lineOverlayModel || {};
   if(typeof lineOverlayModel.sanitizeLineOverlayStylesMap !== 'function' && typeof require === 'function'){
     try{
@@ -150,6 +161,13 @@
     plot3d.isInteractivePointerTarget = target => plot3d.isLegendPointerTarget(target);
   }
   const regressionTools = Shared.regressionTools = Shared.regressionTools || {};
+  if(typeof regressionTools.computeDerivedLinearStats !== 'function' && typeof require === 'function'){
+    try{
+      require('../shared/regression.js');
+    }catch(_err){
+      // Browser builds load regression.js before the component.
+    }
+  }
   line.__installed = true;
   line.ready = false;
   if(!Shared.tableImport || typeof Shared.tableImport.openFile !== 'function'){
@@ -195,7 +213,9 @@
   }
   const LINE_DEFAULT_SERIES_COUNT = 5;
   const LINE_MIN_REPLICATES = 1;
-  const LINE_MAX_REPLICATES = 10;
+  // Prism grouped XY/Line tables may contain hundreds of replicate columns.
+  // Keep a generous editor limit so imported groups are not silently reshaped.
+  const LINE_MAX_REPLICATES = 1000;
   const DEFAULT_FORECAST_HORIZON = 6;
   const DEFAULT_FORECAST_SEASON = 12;
   const MAX_FORECAST_HORIZON = 120;
@@ -236,15 +256,16 @@
         { value: 'square', label: 'Square' },
         { value: 'triangle', label: 'Triangle' },
         { value: 'diamond', label: 'Diamond' },
-        { value: 'cross', label: 'Cross' }
+        { value: 'cross', label: 'Cross' },
+        { value: 'asterisk', label: 'Asterisk' }
       ];
   const LINE_GROUP_SHAPE_OPTIONS = Object.freeze([
     ...LINE_GROUP_BASE_SHAPE_OPTIONS,
     { value: 'triangle-down', label: 'Triangle down' }
   ]);
-  const LINE_GROUP_SHAPE_DEFAULTS = LINE_GROUP_BASE_SHAPE_OPTIONS.map(opt => opt.value);
+  const LINE_GROUP_SHAPE_DEFAULTS = LINE_GROUP_BASE_SHAPE_OPTIONS.filter(opt => opt.value !== 'asterisk').map(opt => opt.value);
   const LINE_GROUP_SHAPE_VALUES = new Set([
-    ...(Shared.getShapePickerValues ? Shared.getShapePickerValues() : LINE_GROUP_SHAPE_DEFAULTS),
+    ...(Shared.getShapePickerValues ? Shared.getShapePickerValues() : LINE_GROUP_BASE_SHAPE_OPTIONS.map(opt => opt.value)),
     'triangle-down'
   ]);
   const LINE_DISPLAY_MODE_OPTIONS = Object.freeze(['line','area']);
@@ -264,8 +285,6 @@
     headerRows: 1,
     startCol: 0
   });
-  const BROKEN_AXIS_GAP_SIZE_PX = 20;
-  const BROKEN_AXIS_DEFAULT_SEGMENT = { start: 0, end: 1 };
   function createDefaultLineAutoDrawState(){
     return {
       autoDrawEnabled: true,
@@ -600,7 +619,6 @@
   let lineBackgroundColor = '#ffffff';
   let lineLegendControl = null;
   let lineUncertaintyToolbarPanel = null;
-  let lineUncertaintyToolbarModeSelect = null;
   let lineUncertaintyToolbarWidthInput = null;
   let lineUncertaintyToolbarTransparencyField = null;
   let lineUncertaintyToolbarTransparencyInput = null;
@@ -694,44 +712,41 @@
         : 'Tick interval is disabled while the Y axis uses a logarithmic scale.',
       tickPlaceholder: 'Auto',
       onTickIntervalChange: value => updateLineAxisTickInterval(axis, value),
-      getMinorTicksEnabled: () => getLineAxisMinorTicksEnabled(axis),
-      onMinorTicksChange: value => updateLineAxisMinorTicks(axis, value),
+      getMinorTicksEnabled: () => getOwnedMinorTickSettings(axis,owner)?.minorTicks===true,
+      onMinorTicksChange: value => updateOwnedMinorTickSetting(axis,'minorTicks',value,owner),
       isMinorTicksSupported: () => true,
-      getMinorTickSubdivisions: () => getLineAxisMinorTickSubdivisions(axis),
-      onMinorTickSubdivisionsChange: value => updateLineAxisMinorTickSubdivisions(axis, value),
+      getMinorTickSubdivisions: () => clampMinorTickSubdivisions(getOwnedMinorTickSettings(axis,owner)?.minorTickSubdivisions),
+      onMinorTickSubdivisionsChange: value => updateOwnedMinorTickSetting(axis,'minorTickSubdivisions',value,owner),
+      getMinorTickSpacing: () => chartStyle.normalizeMinorTickSpacing(getOwnedMinorTickSettings(axis,owner)?.minorTickSpacing),
+      onMinorTickSpacingChange: value => updateOwnedMinorTickSetting(axis,'minorTickSpacing',value,owner),
       onThicknessChange: value => updateLineAxisStrokeWidth(value),
       onColorChange: value => updateLineAxisColor(value),
       getNotationMode: () => getLineAxisNotation(axis),
       onNotationChange: value => updateLineAxisNotation(axis, value),
       isNotationSupported: () => true,
       isAdditionalTicksSupported: () => true,
-      getAdditionalTicks: () => getLineAxisAdditionalTicks(axis),
-      onAdditionalTickChange: (axisName, index, entry) => updateLineAxisAdditionalTick(axisName, index, entry),
-      onAdditionalTickAdd: axisName => addLineAxisAdditionalTick(axisName),
-      onAdditionalTickRemove: (axisName, index) => removeLineAxisAdditionalTick(axisName, index),
+      ...(axis === 'y' ? {
+        getEquationLines: () => owner?.state?.axisSettings?.equationLines || [],
+        areEquationLinesSupported: () => !logX && !logY
+          && !owner?.state?.axisSettings?.x?.brokenAxis?.enabled
+          && !owner?.state?.axisSettings?.y?.brokenAxis?.enabled,
+        onEquationLinesChange: entries => {
+          if(!owner || getLineSession(owner.tabId, {}, {create:false}) !== owner) return false;
+          const settings = getLineAxisSettingsState(owner);
+          setLineAxisSettingsState(owner, {...settings,equationLines:entries}, {reason:'line-equation-lines'});
+          Shared.componentLifecycle.persistOwnedUserState('line',owner,{
+            reason:'line-equation-lines',payloadPatch:{config:{axis:{equationLines:entries}}}
+          });
+          scheduleLineViewRefresh('line-equation-lines', {tabId:owner.tabId,renderImpact:'paint'});
+        }
+      } : {}),
+      getAdditionalTicks: () => getLineAxisAdditionalTicks(axis,owner),
+      onAdditionalTickChange: (axisName, index, entry) => updateLineAxisAdditionalTick(axisName, index, entry,owner),
+      onAdditionalTickAdd: axisName => addLineAxisAdditionalTick(axisName,owner),
+      onAdditionalTickRemove: (axisName, index) => removeLineAxisAdditionalTick(axisName, index,owner),
       isBrokenAxisSupported: () => true,
-      getBrokenAxisEnabled: () => getBrokenAxisEnabled(axis),
-      onBrokenAxisEnabledChange: enabled => updateBrokenAxisEnabled(axis, enabled),
-      getBrokenAxisSegments: () => getBrokenAxisSegments(axis),
-      onBrokenAxisSegmentChange: (axisName, index, segment) => {
-        const segments = getBrokenAxisSegments(axis);
-        if(index >= 0 && index < segments.length){
-          segments[index] = segment;
-          updateBrokenAxisSegments(axis, segments);
-        }
-      },
-      onBrokenAxisAddSegment: () => {
-        const segments = getBrokenAxisSegments(axis);
-        segments.push({ ...BROKEN_AXIS_DEFAULT_SEGMENT });
-        updateBrokenAxisSegments(axis, segments);
-      },
-      onBrokenAxisRemoveSegment: (axisName, index) => {
-        const segments = getBrokenAxisSegments(axis);
-        if(index >= 0 && index < segments.length){
-          segments.splice(index, 1);
-          updateBrokenAxisSegments(axis, segments);
-        }
-      }
+      getBrokenAxisState: () => chartStyle.normalizeBrokenAxis(getOwnedBrokenAxis(axis,owner)),
+      onBrokenAxisStateChange: next => updateOwnedBrokenAxis(axis,next,owner)
     };
   }
 
@@ -748,9 +763,20 @@
       const rawValue = value != null ? String(value) : '';
       return mode3d && normalizedKey !== 'title' ? (rawValue.trim() || defaultValue) : rawValue;
     };
+    const applyLabelEdit = (value, reason) => {
+      const currentLabels = getLineLabelsState(owner);
+      const axisLabelInference = { ...currentLabels.axisLabelInference };
+      if(normalizedKey !== 'title'){
+        axisLabelInference[normalizedKey] = false;
+      }
+      return patchLineLabelsState(owner, {
+        [normalizedKey]: value,
+        axisLabelInference
+      }, { reason });
+    };
     const patchDraft = value => {
       const nextValue = normalizeValue(value);
-      patchLineLabelsState(owner, { [normalizedKey]: nextValue }, { reason: `line-${mode3d ? '3d' : '2d'}-${normalizedKey}-label-draft` });
+      applyLabelEdit(nextValue, `line-${mode3d ? '3d' : '2d'}-${normalizedKey}-label-draft`);
       if(options.model?.axisLabels && normalizedKey !== 'title'){
         options.model.axisLabels[normalizedKey] = nextValue;
       }
@@ -771,7 +797,7 @@
     };
     const applyValue = value => {
       const nextValue = normalizeValue(value);
-      patchLineLabelsState(owner, { [normalizedKey]: nextValue }, { reason: `line-${mode3d ? '3d' : '2d'}-${normalizedKey}-label-edit` });
+      applyLabelEdit(nextValue, `line-${mode3d ? '3d' : '2d'}-${normalizedKey}-label-edit`);
       if(options.model?.axisLabels && normalizedKey !== 'title'){
         options.model.axisLabels[normalizedKey] = nextValue;
       }
@@ -1441,6 +1467,7 @@
       hasResults: false,
       computationPending: false,
       restorePending: null,
+      recomputeRequested: false,
       regressionSummaries: [],
       panelModel: { resultsModel: null, reportModel: null }
     };
@@ -1546,7 +1573,11 @@
   }
 
   function captureLineStatsPanelModel(fallback = null, options = {}){
-    const lineRefs = resolveLineRefsContext(options.session || null, options);
+    const session = options.session || getLineActiveSessionForState();
+    if(session && !isLineSessionActive(session)){
+      return normalizeLineStatsPanelModel(fallback || getLineStatsState(session)?.panelModel || null);
+    }
+    const lineRefs = resolveLineRefsContext(session, options);
     const statsResults = lineRefs.statsResults || null;
     let captured = null;
     if(statsResults && Shared.statsReporting && typeof Shared.statsReporting.capturePanelModel === 'function'){
@@ -1599,6 +1630,7 @@
     const next = cloneLinePlainObject(value, createDefaultLineStatsState);
     next.computationPending = false;
     next.restorePending = null;
+    next.recomputeRequested = next.recomputeRequested === true;
     next.context = next.context && typeof next.context === 'object' ? next.context : null;
     next.signature = next.signature || null;
     next.version = Number(next.version) || 0;
@@ -1678,6 +1710,7 @@
       x: 'X',
       y: 'Y title',
       z: 'Z',
+      axisLabelInference: { x: true, y: true, z: true },
       colors: {},
       positions: { title: null, xLabel: null, yLabel: null, legend: null, stats: null }
     };
@@ -1689,11 +1722,18 @@
     const positions = input.positions && typeof input.positions === 'object'
       ? (cloneSimple(input.positions) || {})
       : {};
+    const axisLabelInference = input.axisLabelInference && typeof input.axisLabelInference === 'object'
+      ? input.axisLabelInference : {};
     return {
       title: typeof input.title === 'string' ? input.title : defaults.title,
       x: typeof input.x === 'string' ? input.x : defaults.x,
       y: typeof input.y === 'string' ? input.y : defaults.y,
       z: typeof input.z === 'string' ? input.z : defaults.z,
+      axisLabelInference: {
+        x: typeof axisLabelInference.x === 'boolean' ? axisLabelInference.x : defaults.axisLabelInference.x,
+        y: typeof axisLabelInference.y === 'boolean' ? axisLabelInference.y : defaults.axisLabelInference.y,
+        z: typeof axisLabelInference.z === 'boolean' ? axisLabelInference.z : defaults.axisLabelInference.z
+      },
       colors: cloneSimple(input.colors) || {},
       positions: { ...cloneSimple(defaults.positions), ...positions }
     };
@@ -1720,6 +1760,7 @@
   function createDefaultLineStyleState(){
     return {
       series: {},
+      markerPaint: { markerFillAlpha: null, markerOutlineAlpha: null },
       overlays: cloneLineOverlayStyleDefaults(),
       overlayToolbarScope: 'global'
     };
@@ -1730,6 +1771,10 @@
     const input = value && typeof value === 'object' ? value : {};
     return {
       series: cloneSimple(input.series) || {},
+      markerPaint: {
+        markerFillAlpha: symbolGeometry.normalizeAlpha(input.markerPaint?.markerFillAlpha),
+        markerOutlineAlpha: symbolGeometry.normalizeAlpha(input.markerPaint?.markerOutlineAlpha)
+      },
       overlays: sanitizeLineOverlayStylesMap(input.overlays || defaults.overlays),
       overlayToolbarScope: normalizeLineOverlayToolbarScope(input.overlayToolbarScope || defaults.overlayToolbarScope)
     };
@@ -1775,9 +1820,28 @@
     };
   }
 
-  function normalizeLineOwnedLogPlusOneState(value){
-    const input = value && typeof value === 'object' ? value : {};
-    return { x: !!input.x, y: !!input.y };
+
+
+  function getLineLogDisplayPolicy(axis, session = getLineActiveSessionForState()){
+    const key = axis === 'x' ? 'x' : 'y';
+    return chartStyle.normalizeLogDisplayPolicy(session?.state?.logDisplayPolicy?.[key], false, null);
+  }
+
+  function setLineLogDisplayPolicy(axis, policy, session = getLineActiveSessionForState()){
+    const key = axis === 'x' ? 'x' : 'y';
+    const normalized = chartStyle.normalizeLogDisplayPolicy(policy, false, null);
+    if(session?.state){
+      session.state.logDisplayPolicy = { ...(session.state.logDisplayPolicy || {}), [key]: normalized };
+      session.updatedAt = Date.now();
+    }
+    if(key === 'x'){ lineLogPlusOneX = normalized === 'offset'; } else { lineLogPlusOneY = normalized === 'offset'; }
+    const button = key === 'x' ? refs.logDisplayPolicyX : refs.logDisplayPolicyY;
+    if(button){
+      button.value = normalized || 'hide';
+      const row = button.closest('[data-log-display-policy-row]');
+      if(row) row.hidden = !(key === 'x' ? refs.logX : refs.logY)?.checked;
+    }
+    return normalized;
   }
 
   function createLineOwnedRuntimeRecord(tabId){
@@ -1790,11 +1854,20 @@
       hydrated: false,
       displayMode: 'line',
       last2d: createDefaultLineLast2dState(),
-      logPlusOne: { x: false, y: false },
+      logDisplayPolicy: { x: null, y: null },
       labels: createDefaultLineLabelsState(),
       theme: createDefaultLineThemeState(),
       styles: createDefaultLineStyleState(),
       grouped: createDefaultLineGroupedState(),
+      prismDatasetPresentation: null,
+      prismXYPresentation: null,
+      prismXYSourcePresentation: null,
+      prismXYUncertaintyVisible: null,
+      prismDatasetIds: null,
+      xColumnFormat: null,
+      prismAnalysisSource: null,
+      prismAnalysisBridges: [],
+      nativeCurveOverlays: [],
       forecast: createDefaultLineForecastState(),
       axisSettings: typeof createLineAxisSettings === 'function' ? createLineAxisSettings() : null,
       gridStyle: null,
@@ -1813,11 +1886,25 @@
     }
     record.displayMode = sanitizeLineDisplayMode(record.displayMode || 'line');
     record.last2d = normalizeLineOwnedLast2dState(record.last2d);
-    record.logPlusOne = normalizeLineOwnedLogPlusOneState(record.logPlusOne);
+    record.logDisplayPolicy = {
+      x: chartStyle.normalizeLogDisplayPolicy(record.logDisplayPolicy?.x, record.logPlusOne?.x === true, null),
+      y: chartStyle.normalizeLogDisplayPolicy(record.logDisplayPolicy?.y, record.logPlusOne?.y === true, null)
+    };
+    delete record.logPlusOne;
     record.labels = normalizeLineOwnedLabelsState(record.labels);
     record.theme = normalizeLineOwnedThemeState(record.theme);
     record.styles = normalizeLineOwnedStyleState(record.styles);
     record.grouped = normalizeLineOwnedGroupedState(record.grouped);
+    record.prismDatasetPresentation = normalizeLinePrismDatasetPresentation(record.prismDatasetPresentation)
+      || linePrismDatasetPresentationFromLegacy(record.prismXYPresentation, record.prismXYUncertaintyVisible);
+    record.prismDatasetIds = normalizeLinePrismDatasetIds(record.prismDatasetIds)
+      || deriveLinePrismDatasetIds(record.prismDatasetPresentation);
+    record.xColumnFormat = Object.hasOwn(record, 'xColumnFormat')
+      ? Shared.columnFormats?.normalizeDurationFormat(record.xColumnFormat)
+      : Shared.columnFormats?.fromPrism(record.prismXCoordinate);
+    record.prismAnalysisSource = Shared.prismAnalyses?.normalizeIndependentAnalysisSource(record.prismAnalysisSource) || null;
+    record.prismAnalysisBridges = normalizeLinePrismAnalysisBridges(record.prismAnalysisBridges);
+    record.nativeCurveOverlays = normalizeLineNativeCurveOverlays(record.nativeCurveOverlays);
     record.forecast = normalizeLineOwnedForecastState(record.forecast);
     record.axisSettings = record.axisSettings && typeof record.axisSettings === 'object'
       ? cloneSimple(record.axisSettings)
@@ -1895,8 +1982,8 @@
     lineLast2dShowIntervals = !!record.last2d.showIntervals;
     lineLast2dShowPredictionIntervals = !!record.last2d.showPredictionIntervals;
     lineLast2dShowPlotStats = !!record.last2d.showPlotStats;
-    lineLogPlusOneX = !!record.logPlusOne.x;
-    lineLogPlusOneY = !!record.logPlusOne.y;
+    lineLogPlusOneX = record.logDisplayPolicy.x === 'offset';
+    lineLogPlusOneY = record.logDisplayPolicy.y === 'offset';
     lineTitleText = record.labels.title;
     lineXLabelText = record.labels.x;
     lineYLabelText = record.labels.y;
@@ -1980,21 +2067,15 @@
       showPredictionIntervals: lineLast2dShowPredictionIntervals,
       showPlotStats: lineLast2dShowPlotStats
     });
-    record.logPlusOne = normalizeLineOwnedLogPlusOneState({ x: lineLogPlusOneX, y: lineLogPlusOneY });
-    record.labels = normalizeLineOwnedLabelsState({
-      title: lineTitleText,
-      x: lineXLabelText,
-      y: lineYLabelText,
-      z: lineZLabelText,
-      colors: lineLabelColors,
-      positions: lineLabelPositions
-    });
+    record.logDisplayPolicy = { x: getLineLogDisplayPolicy('x'), y: getLineLogDisplayPolicy('y') };
+    record.labels = normalizeLineOwnedLabelsState(getLineLabelsState(record.tabId));
     record.theme = normalizeLineOwnedThemeState({
       colorScheme: lineColorSchemeId,
       textColor: lineTextColor,
       backgroundColor: lineBackgroundColor
     });
     record.styles = normalizeLineOwnedStyleState({
+      ...record.styles,
       series: lineSeriesStyles,
       overlays: lineOverlayStyles,
       overlayToolbarScope: lineOverlayToolbarScope
@@ -2032,7 +2113,9 @@
   }
 
   const DEFAULT_AXIS_COLOR = '#000000';
-  const DEFAULT_GRID_COLOR = '#dddddd';
+  const DEFAULT_GRID_COLOR = Shared.colorSchemes?.resolveThemeState?.('line', {
+    config: { colorScheme: Shared.colorSchemes?.getDefaultSchemeId?.('line') || 'normal' }
+  })?.gridColor || '#d4d4d4';
   const MIN_MINOR_TICK_SUBDIVISIONS = 1;
   const MAX_MINOR_TICK_SUBDIVISIONS = 9;
   const DEFAULT_MINOR_TICK_SUBDIVISIONS = Number.isFinite(chartStyle.DEFAULT_MINOR_TICK_SUBDIVISIONS)
@@ -2128,8 +2211,11 @@
       strokeWidth: 1,
       color: DEFAULT_AXIS_COLOR,
       prismAxisTargetPx: null,
-      x: { tickInterval: null, tickStart: null, autoRangeHint: null, majorTickLength: null, labelAngle: null, minorTicks: false, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS, notation: 'auto', additionalTicks: [], brokenAxis: { enabled: false, segments: [] } },
-      y: { tickInterval: null, tickStart: null, autoRangeHint: null, majorTickLength: null, minorTicks: false, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS, notation: 'auto', additionalTicks: [], brokenAxis: { enabled: false, segments: [] } }
+      cartesianFrameLayout: null,
+      gridAxes: null,
+      equationLines: [],
+      x: { logBase: 10, tickInterval: null, tickStart: null, autoRangeHint: null, majorTickLength: null, labelAngle: null, minorTicks: false, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS, minorTickSpacing: 'auto', notation: 'auto', additionalTicks: [], brokenAxis: { enabled: false, segments: [] } },
+      y: { logBase: 10, tickInterval: null, tickStart: null, autoRangeHint: null, majorTickLength: null, minorTicks: false, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS, minorTickSpacing: 'auto', notation: 'auto', additionalTicks: [], brokenAxis: { enabled: false, segments: [] } }
     };
   }
 
@@ -2152,6 +2238,11 @@
       ? cloneLineRuntimeValue(value, previous)
       : previous;
     ensureLineAxisSettings(null, { skipSession: true });
+    lineAxisSettings.gridAxes = Shared.prismSemanticProjection?.normalizeXYGridAxes?.(lineAxisSettings.gridAxes) || null;
+    lineAxisSettings.cartesianFrameLayout = Shared.cartesianLayout?.resolveEditableFrameLayout?.(
+      lineAxisSettings.cartesianFrameLayout || lineAxisSettings.prismFrameGeometry
+    ) || null;
+    delete lineAxisSettings.prismFrameGeometry;
     const normalized = cloneLineRuntimeValue(lineAxisSettings, createLineAxisSettings());
     lineAxisSettings = previous;
     return normalized;
@@ -2282,6 +2373,7 @@
       settings.y = { tickInterval: null, tickStart: null, majorTickLength: null, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS, notation: 'auto', additionalTicks: [], brokenAxis: { enabled: false, segments: [] } };
     }
     ['x', 'y'].forEach(axis => {
+      settings[axis].logBase = chartStyle.normalizeLogBase(settings[axis].logBase);
       settings[axis].autoRangeHint = chartStyle.axisTicks?.normalizeAutoRangeHint?.(settings[axis].autoRangeHint) || null;
     });
     if(typeof settings.x.minorTicks !== 'boolean'){
@@ -2293,6 +2385,7 @@
     settings.x.labelAngle = chartStyle.normalizeOptionalXAxisLabelAngle(settings.x.labelAngle);
     settings.x.minorTickSubdivisions = clampMinorTickSubdivisions(settings.x.minorTickSubdivisions);
     settings.y.minorTickSubdivisions = clampMinorTickSubdivisions(settings.y.minorTickSubdivisions);
+    for(const axis of ['x','y']) settings[axis].minorTickSpacing=chartStyle.normalizeMinorTickSpacing(settings[axis].minorTickSpacing);
     if(!settings.x.brokenAxis || typeof settings.x.brokenAxis !== 'object'){
       settings.x.brokenAxis = { enabled: false, segments: [] };
     }
@@ -2460,119 +2553,66 @@
     scheduleLineViewRefresh('line-axis-x-label-angle', { tabId: owner?.tabId || null, userInitiated: true, renderImpact: 'layout' });
   }
 
-  function getLineAxisMinorTicksEnabled(axis, session = null){
-    if(axis !== 'x' && axis !== 'y'){ return false; }
-    const settings = ensureLineAxisSettings(session);
-    return !!settings[axis]?.minorTicks;
+  function getOwnedMinorTickSettings(axis,owner){
+    return owner?.state?.axisSettings?.[axis]||null;
   }
 
-  function updateLineAxisMinorTicks(axis, enabled){
-    if(axis !== 'x' && axis !== 'y'){ return; }
-    const settings = ensureLineAxisSettings();
-    const nextValue = !!enabled;
-    if(settings[axis].minorTicks === nextValue){
-      return;
-    }
-    settings[axis].minorTicks = nextValue;
-    setLineAxisSettingsState(getLineProjectionSession({ reason: 'line-projection-mutation' }), settings, { reason: 'line-axis-minor-ticks' });
-    console.debug('Debug: line minor ticks updated',{ axis, enabled: nextValue });
-    if(canScheduleActiveLineDraw()){
-      scheduleActiveLineDraw({ reason: 'line-axis-minor-ticks', renderImpact: 'layout' });
-    }
-  }
-
-  function getLineAxisMinorTickSubdivisions(axis, session = null){
-    if(axis !== 'x' && axis !== 'y'){ return DEFAULT_MINOR_TICK_SUBDIVISIONS; }
-    const settings = ensureLineAxisSettings(session);
-    return clampMinorTickSubdivisions(settings[axis]?.minorTickSubdivisions);
-  }
-
-  function updateLineAxisMinorTickSubdivisions(axis, value){
-    if(axis !== 'x' && axis !== 'y'){ return; }
-    const settings = ensureLineAxisSettings();
-    const nextValue = clampMinorTickSubdivisions(value);
-    if(settings[axis].minorTickSubdivisions === nextValue){
-      return;
-    }
-    settings[axis].minorTickSubdivisions = nextValue;
-    setLineAxisSettingsState(getLineProjectionSession({ reason: 'line-projection-mutation' }), settings, { reason: 'line-axis-minor-subdivisions' });
-    console.debug('Debug: line minor tick subdivisions updated',{ axis, subdivisions: nextValue });
-    if(canScheduleActiveLineDraw()){
-      scheduleActiveLineDraw({ reason: 'line-axis-minor-subdivisions', renderImpact: 'layout' });
-    }
-  }
-
-  function getLineAxisAdditionalTicks(axis, session = null){
-    if(axis !== 'x' && axis !== 'y'){
-      return [];
-    }
-    const settings = ensureLineAxisSettings(session);
-    if(axisExtras && typeof axisExtras.getEntries === 'function'){
-      return axisExtras.getEntries(settings, axis, { defaults: DEFAULT_AXIS_ADDITIONAL_TICK });
-    }
-    return sanitizeLineAxisAdditionalTicks(settings[axis]?.additionalTicks);
-  }
-
-  function updateLineAxisAdditionalTicks(axis, entries){
-    if(axis !== 'x' && axis !== 'y'){
-      return;
-    }
-    const settings = ensureLineAxisSettings();
-    if(axisExtras && typeof axisExtras.setEntries === 'function'){
-      axisExtras.setEntries(settings, axis, entries, { defaults: DEFAULT_AXIS_ADDITIONAL_TICK });
-    }else{
-      settings[axis].additionalTicks = sanitizeLineAxisAdditionalTicks(entries);
-    }
-    setLineAxisSettingsState(getLineProjectionSession({ reason: 'line-projection-mutation' }), settings, { reason: 'line-axis-additional-ticks' });
-    lineDebug('Debug: line axis additional ticks updated', {
-      axis,
-      count: settings[axis].additionalTicks.length
+  function updateOwnedMinorTickSetting(axis,field,value,owner){
+    const previous=getOwnedMinorTickSettings(axis,owner);
+    if(!previous||getLineSession(owner.tabId,{},{create:false})!==owner) return false;
+    const next=field==='minorTicks'?value===true:field==='minorTickSubdivisions'
+      ?clampMinorTickSubdivisions(value):chartStyle.normalizeMinorTickSpacing(value);
+    if(Object.is(previous[field]??null,next)) return false;
+    const reason='line-axis-minor-ticks';
+    const settings=owner.state.axisSettings;
+    const nextSettings={...settings,[axis]:{...previous,[field]:next}};
+    setLineAxisSettingsState(owner,nextSettings,{reason});
+    Shared.componentLifecycle.persistOwnedUserState('line',owner,{
+      reason,payloadPatch:{config:{axis:{[field+'X']:nextSettings.x[field],[field+'Y']:nextSettings.y[field]}}}
     });
-    if(canScheduleActiveLineDraw()){
-      scheduleActiveLineDraw({ reason: 'line-axis-additional-ticks', renderImpact: 'layout' });
-    }
+    scheduleLineViewRefresh(reason,{tabId:owner.tabId,renderImpact:'layout'});
+    return true;
   }
 
-  function updateLineAxisAdditionalTick(axis, index, entry){
-    if(axis !== 'x' && axis !== 'y'){
-      return;
-    }
-    const settings = ensureLineAxisSettings();
-    if(axisExtras && typeof axisExtras.updateEntry === 'function'){
-      const currentEntries = axisExtras.getEntries(settings, axis, { defaults: DEFAULT_AXIS_ADDITIONAL_TICK });
-      const currentEntry = Array.isArray(currentEntries) && index >= 0 && index < currentEntries.length
-        ? currentEntries[index]
-        : null;
-      const mergedEntry = (currentEntry && typeof currentEntry === 'object')
-        ? { ...currentEntry, ...(entry && typeof entry === 'object' ? entry : {}) }
-        : entry;
-      const updated = axisExtras.updateEntry(settings, axis, index, mergedEntry, { defaults: DEFAULT_AXIS_ADDITIONAL_TICK });
-      if(!updated){
-        return;
-      }
-      updateLineAxisAdditionalTicks(axis, settings[axis].additionalTicks);
-      return;
-    }
-    const entries = sanitizeLineAxisAdditionalTicks(settings[axis].additionalTicks);
-    if(!Number.isInteger(index) || index < 0 || index >= entries.length){
-      return;
-    }
-    const sanitized = sanitizeLineAxisAdditionalTickEntry(entry);
-    if(!sanitized){
-      return;
-    }
-    entries[index] = sanitized;
-    updateLineAxisAdditionalTicks(axis, entries);
+  function getLineAxisAdditionalTicks(axis, session = getLineActiveSessionForState()){
+    if(axis !== 'x' && axis !== 'y') return [];
+    return sanitizeLineAxisAdditionalTicks(session?.state?.axisSettings?.[axis]?.additionalTicks);
+  }
+
+  function updateLineAxisAdditionalTicks(axis, entries, owner){
+    if((axis !== 'x' && axis !== 'y') || !owner?.state?.axisSettings?.[axis]
+      || getLineSession(owner.tabId, {}, {create:false}) !== owner) return false;
+    const next = sanitizeLineAxisAdditionalTicks(entries);
+    if(JSON.stringify(getLineAxisAdditionalTicks(axis,owner)) === JSON.stringify(next)) return false;
+    const reason = 'line-axis-additional-ticks';
+    const settings = owner.state.axisSettings;
+    setLineAxisSettingsState(owner, {...settings,[axis]:{...settings[axis],additionalTicks:next}}, {reason});
+    const additionalTicks = {x:getLineAxisAdditionalTicks('x',owner),y:getLineAxisAdditionalTicks('y',owner)};
+    Shared.componentLifecycle.persistOwnedUserState('line',owner,{
+      reason,payloadPatch:{config:{axis:{additionalTicks}}}
+    });
+    scheduleLineViewRefresh(reason, {tabId:owner.tabId,renderImpact:'layout'});
+    return true;
+  }
+
+  function updateLineAxisAdditionalTick(axis, index, entry, owner){
+    const entries = getLineAxisAdditionalTicks(axis,owner);
+    if(!Number.isInteger(index) || index < 0 || index >= entries.length) return false;
+    const next = axisExtras.sanitizeEntry({...entries[index],...entry}, {defaults:DEFAULT_AXIS_ADDITIONAL_TICK});
+    if(!next) return false;
+    entries[index] = next;
+    return updateLineAxisAdditionalTicks(axis,entries,owner);
   }
 
   function buildLineAdditionalLineControlConfig(axis, index, ownerSession = null){
+    if(!ownerSession) return null;
     return additionalLineControls?.createAxisLineConfig?.({
       scopeId: 'line',
       tabId: ownerSession?.tabId || null,
       axis,
       index,
-      getEntry: (axisName, entryIndex) => getLineAxisAdditionalTicks(axisName)?.[entryIndex],
-      updateEntry: (axisName, entryIndex, entry) => updateLineAxisAdditionalTick(axisName, entryIndex, entry)
+      getEntry: (axisName, entryIndex) => getLineAxisAdditionalTicks(axisName,ownerSession)?.[entryIndex],
+      updateEntry: (axisName, entryIndex, entry) => updateLineAxisAdditionalTick(axisName, entryIndex, entry,ownerSession)
     }) || null;
   }
 
@@ -2585,53 +2625,16 @@
     return typeof lineElement.__additionalLineControlHandler === 'function';
   }
 
-  function addLineAxisAdditionalTick(axis){
-    if(axis !== 'x' && axis !== 'y'){
-      return;
-    }
-    const settings = ensureLineAxisSettings();
-    if(axisExtras && typeof axisExtras.addEntry === 'function'){
-      const added = axisExtras.addEntry(settings, axis, { defaults: DEFAULT_AXIS_ADDITIONAL_TICK, increment: 1 });
-      if(!added){
-        return;
-      }
-      updateLineAxisAdditionalTicks(axis, settings[axis].additionalTicks);
-      return;
-    }
-    const entries = sanitizeLineAxisAdditionalTicks(settings[axis].additionalTicks);
-    const last = entries.length ? entries[entries.length - 1] : null;
-    entries.push({
-      value: Number.isFinite(last?.value) ? Number(last.value) + 1 : DEFAULT_AXIS_ADDITIONAL_TICK.value,
-      showTick: DEFAULT_AXIS_ADDITIONAL_TICK.showTick,
-      showLine: DEFAULT_AXIS_ADDITIONAL_TICK.showLine,
-      label: DEFAULT_AXIS_ADDITIONAL_TICK.label,
-      lineColor: DEFAULT_AXIS_ADDITIONAL_TICK.lineColor,
-      lineWidth: DEFAULT_AXIS_ADDITIONAL_TICK.lineWidth,
-      linePattern: DEFAULT_AXIS_ADDITIONAL_TICK.linePattern,
-      lineTransparency: DEFAULT_AXIS_ADDITIONAL_TICK.lineTransparency
-    });
-    updateLineAxisAdditionalTicks(axis, entries);
+  function addLineAxisAdditionalTick(axis,owner){
+    const settings = {[axis]:{additionalTicks:getLineAxisAdditionalTicks(axis,owner)}};
+    if(!axisExtras.addEntry(settings,axis,{defaults:DEFAULT_AXIS_ADDITIONAL_TICK,increment:1})) return false;
+    return updateLineAxisAdditionalTicks(axis,settings[axis].additionalTicks,owner);
   }
 
-  function removeLineAxisAdditionalTick(axis, index){
-    if(axis !== 'x' && axis !== 'y'){
-      return;
-    }
-    const settings = ensureLineAxisSettings();
-    if(axisExtras && typeof axisExtras.removeEntry === 'function'){
-      const removed = axisExtras.removeEntry(settings, axis, index, { defaults: DEFAULT_AXIS_ADDITIONAL_TICK });
-      if(!removed){
-        return;
-      }
-      updateLineAxisAdditionalTicks(axis, settings[axis].additionalTicks);
-      return;
-    }
-    const entries = sanitizeLineAxisAdditionalTicks(settings[axis].additionalTicks);
-    if(!Number.isInteger(index) || index < 0 || index >= entries.length){
-      return;
-    }
-    entries.splice(index, 1);
-    updateLineAxisAdditionalTicks(axis, entries);
+  function removeLineAxisAdditionalTick(axis,index,owner){
+    const settings = {[axis]:{additionalTicks:getLineAxisAdditionalTicks(axis,owner)}};
+    if(!axisExtras.removeEntry(settings,axis,index,{defaults:DEFAULT_AXIS_ADDITIONAL_TICK})) return false;
+    return updateLineAxisAdditionalTicks(axis,settings[axis].additionalTicks,owner);
   }
 
   function getLineAxisStrokeWidth(session = null){
@@ -2720,49 +2723,33 @@
     });
   }
 
-  function getBrokenAxisEnabled(axis){
-    if(axis !== 'x' && axis !== 'y'){ return false; }
-    const settings = ensureLineAxisSettings();
-    return !!settings[axis]?.brokenAxis?.enabled;
+  function getOwnedBrokenAxis(axis,owner=getLineActiveSessionForState()){
+    return owner?.state?.axisSettings?.[axis]?.brokenAxis || null;
   }
 
-  function updateBrokenAxisEnabled(axis, enabled){
-    if(axis !== 'x' && axis !== 'y'){ return; }
-    const settings = ensureLineAxisSettings();
-    const previousValue = !!settings[axis].brokenAxis.enabled;
-    settings[axis].brokenAxis.enabled = !!enabled;
-    console.debug('Debug: line broken axis enabled updated',{ axis, enabled: settings[axis].brokenAxis.enabled });
-    if(canScheduleActiveLineDraw()){
-      scheduleActiveLineDraw({ reason: 'line-broken-axis-toggle', renderImpact: 'layout' });
-    }
-    return previousValue;
+  function getBrokenAxisEnabled(axis,owner){
+    return getOwnedBrokenAxis(axis,owner)?.enabled===true;
   }
 
-  function getBrokenAxisSegments(axis){
-    if(axis !== 'x' && axis !== 'y'){ return []; }
-    const settings = ensureLineAxisSettings();
-    return settings[axis]?.brokenAxis?.segments || [];
+  function getBrokenAxisSegments(axis,owner){
+    return chartStyle.normalizeBrokenAxisSegments(getOwnedBrokenAxis(axis,owner)?.segments);
   }
 
-  function updateBrokenAxisSegments(axis, segments){
-    if(axis !== 'x' && axis !== 'y'){ return; }
-    const settings = ensureLineAxisSettings();
-    if(!Array.isArray(segments)){
-      settings[axis].brokenAxis.segments = [];
-      return;
-    }
-    settings[axis].brokenAxis.segments = segments.filter(seg => {
-      return seg &&
-             typeof seg === 'object' &&
-             Number.isFinite(seg.start) &&
-             Number.isFinite(seg.end) &&
-             seg.start < seg.end;
-    }).map(seg => ({ start: Number(seg.start), end: Number(seg.end) }));
-    console.debug('Debug: line broken axis segments updated',{ axis, segments: settings[axis].brokenAxis.segments });
-    if(canScheduleActiveLineDraw()){
-      scheduleActiveLineDraw({ reason: 'line-broken-axis-segments', renderImpact: 'layout' });
-    }
+  function updateOwnedBrokenAxis(axis,patch,owner){
+    const previous=getOwnedBrokenAxis(axis,owner);
+    if(!previous || getLineSession(owner.tabId,{}, {create:false})!==owner) return false;
+    const next=chartStyle.normalizeBrokenAxis(patch);
+    if(JSON.stringify(previous)===JSON.stringify(next)) return false;
+    const reason='line-broken-axis';
+    const settings=owner.state.axisSettings;
+    setLineAxisSettingsState(owner,{...settings,[axis]:{...settings[axis],brokenAxis:next}},{reason});
+    Shared.componentLifecycle.persistOwnedUserState('line',owner,{
+      reason,payloadPatch:{config:{axis:{brokenAxis:{x:getOwnedBrokenAxis('x',owner),y:getOwnedBrokenAxis('y',owner)}}}}
+    });
+    scheduleLineViewRefresh(reason,{tabId:owner.tabId,renderImpact:'layout'});
+    return true;
   }
+
 
   function getLineLockRatioCheckbox(){
     const activeTabId = String(getLineProjectionTabId() || '').trim();
@@ -3144,31 +3131,14 @@
     if(!Array.isArray(points) || points.length < 2){
       return null;
     }
-    let count = 0;
-    let sumX = 0;
-    let sumY = 0;
-    let sumXX = 0;
-    let sumYY = 0;
-    for(let i = 0; i < points.length; i += 1){
-      const point = points[i];
-      const x = Number(point?.x);
-      const y = Number(point?.y);
-      if(!Number.isFinite(x) || !Number.isFinite(y)){
-        continue;
-      }
-      count += 1;
-      sumX += x;
-      sumY += y;
-      sumXX += x * x;
-      sumYY += y * y;
+    const moments = Shared.numericMoments.createPair();
+    for(const point of points){
+      Shared.numericMoments.addPair(moments, Number(point?.x), Number(point?.y));
     }
-    if(count < 2){
-      return null;
-    }
-    const meanX = sumX / count;
-    const meanY = sumY / count;
-    const varX = Math.max(0, (sumXX / count) - (meanX * meanX));
-    const varY = Math.max(0, (sumYY / count) - (meanY * meanY));
+    const count = moments.count;
+    if(count < 2) return null;
+    const varX = moments.M2X / count;
+    const varY = moments.M2Y / count;
     const info = {
       count,
       weights: { x: varX, y: varY },
@@ -3226,7 +3196,8 @@
     if(!statsResults || typeof statsResults.querySelector !== 'function'){
       return false;
     }
-    return !!statsResults.querySelector('.stats-table-card, table, .stats-report-panel, .stats-assumption-container');
+    return statsResults.getAttribute?.('data-stats-stale') !== 'true'
+      && !!statsResults.querySelector('.stats-table-card, table, .stats-report-panel, .stats-assumption-container');
   }
 
   function lineStatsResultsAvailable(session = null, options = {}){
@@ -3245,28 +3216,60 @@
   }
 
   function updateLineStatsButtonState(config = {}, options = {}){
-    const lineRefs = resolveLineRefsContext(options.session || null, options);
-    if(!lineRefs.statsButton){
-      return;
-    }
-    if(Object.prototype.hasOwnProperty.call(config,'disabled')){
-      lineRefs.statsButton.disabled = !!config.disabled;
-    }
-    if(typeof config.label === 'string' && config.label){
-      lineRefs.statsButton.textContent = config.label;
-    }
-  }
-
-  function formatLineSignatureNumber(value){
-    if(Number.isFinite(value)){
-      return Number(value).toPrecision(6);
-    }
-    return 'na';
+    const session = options.session || getLineActiveSessionForState();
+    const lineRefs = resolveLineRefsContext(session, options);
+    Shared.statsReporting.projectCalculationAction(lineRefs.statsButton, {
+      ...config,
+      component: 'line', owner: session,
+      phase: config.phase || (lineHasComputedStats(session) ? 'current' : undefined)
+    });
   }
 
   function isLineDiagnosticsEnabled(){
     // Line regression reports always include residual diagnostics; this is not a user-facing toggle.
     return true;
+  }
+
+  function resolveLineSeriesConnection(options, target, physical, record = undefined){
+    const source = record === undefined
+      ? Shared.datasetPresentation.resolve(getLinePrismDatasetPresentation(options), {
+          plotObjectId: target.plotObjectId, sourceId: target.sourceId, index: target.index
+        }) : record;
+    const key = target.styleKey || (physical ? Shared.datasetPresentation.groupKey(target.index)
+      : (target.plotObjectId != null ? Shared.datasetPresentation.keyFor(target) : target.name));
+    return options.seriesStyles?.[key]?.connectLines
+      ?? (!physical || options.linePresentationIdentity !== 1 ? options.seriesStyles?.[target.name]?.connectLines : undefined)
+      ?? (source?.connectLines !== false);
+  }
+
+  function resolveLineSeriesPresentationIdentity(index, options){
+    const physical = Shared.datasetPresentation.usesLineGroupSlots(options);
+    const records = getLinePrismDatasetPresentation(options);
+    const sourceId = normalizeLinePrismDatasetIds(options?.prismDatasetIds)?.[index] || null;
+    const record = Shared.datasetPresentation.resolve(records, { sourceId, index });
+    return {physical,sourceId,record};
+  }
+
+  function createLineSeriesPresentation(labels, options){
+    return labels.map((name, index) => {
+      const {physical,sourceId,record} = resolveLineSeriesPresentationIdentity(index,options);
+      return {
+        name,
+        baseName: name,
+        points: [],
+        sourceIndex: index,
+        ...(physical ? { styleKey: Shared.datasetPresentation.groupKey(index) } : {}),
+        dataSetId: sourceId,
+        plotObjectId: record?.plotObjectId ?? null,
+        uncertaintyDisplay: accumulatorSeriesUncertaintyDisplay(options, index),
+        individualValues: resolveLineIndividualValuesDisplay(options.uncertaintyDisplay, record?.xyPresentation),
+        individualConnection: resolveLineIndividualConnection(options.uncertaintyDisplay,
+          record?.xyPresentation, record?.individualConnection),
+        connectLines: resolveLineSeriesConnection(options, {name,index,sourceId,plotObjectId:record?.plotObjectId},physical,record),
+        symbolsVisible: record?.symbolsVisible !== false && record?.pointsVisible !== false,
+        visible: record?.visible !== false
+      };
+    });
   }
 
   function createLine2dSeriesAccumulator(matrix, options = {}){
@@ -3293,17 +3296,19 @@
       : resolveLine2dSeriesLabelsFromHeader(header, totalSeries, { replicates });
     return {
       data,
+      rowIds: options.rowIds,
+      columnIds: options.columnIds,
       header,
       xIndex,
+      implicitX: !data.some((row, index) => {
+        if(index === 0) return false;
+        const value = row?.[xIndex];
+        return value != null && String(value).trim() !== '';
+      }),
       replicates,
       totalSeries,
       labels,
-      series: labels.map((name, index) => ({
-        name,
-        baseName: name,
-        points: [],
-        sourceIndex: index
-      })),
+      series: createLineSeriesPresentation(labels, options),
       xMinRaw: Infinity,
       xMaxRaw: -Infinity,
       yMinRaw: Infinity,
@@ -3311,7 +3316,8 @@
       logX: options.logX === true,
       logY: options.logY === true,
       logPlusOneX: options.logPlusOneX === true,
-      logPlusOneY: options.logPlusOneY === true
+      logPlusOneY: options.logPlusOneY === true,
+      summaryModes: accumulatorSeriesSummaryModes(options, totalSeries)
     };
   }
 
@@ -3320,10 +3326,17 @@
       return false;
     }
     const row = Array.isArray(accumulator.data[rowIndex]) ? accumulator.data[rowIndex] : [];
-    const xValue = Shared.dataTransforms.toFiniteNumber(row[accumulator.xIndex]);
+    const xValue = accumulator.implicitX ? rowIndex
+      : Shared.dataTransforms.toFiniteNumber(row[accumulator.xIndex]);
     const hasX = Number.isFinite(xValue);
     for(let seriesIndex = 0; seriesIndex < accumulator.series.length; seriesIndex += 1){
       const replicateValues = [];
+      const replicateIndices = [];
+      const sourceColumns = [];
+      const individualValues = accumulator.series[seriesIndex].individualValues;
+      // Physical slots are only needed when displaying individual values.
+      // Avoid duplicating the replicate matrix for ordinary summary graphs.
+      const replicateSlots = individualValues ? new Array(accumulator.replicates).fill(null) : null;
       for(let replicateIndex = 0; replicateIndex < accumulator.replicates; replicateIndex += 1){
         const columnIndex = 1 + (seriesIndex * accumulator.replicates) + replicateIndex;
         if(columnIndex >= row.length){
@@ -3331,7 +3344,10 @@
         }
         const yValue = Shared.dataTransforms.toFiniteNumber(row[columnIndex]);
         if(Number.isFinite(yValue)){
+          if(replicateSlots) replicateSlots[replicateIndex] = yValue;
           replicateValues.push(yValue);
+          replicateIndices.push(replicateIndex);
+          sourceColumns.push(accumulator.columnIds?.[columnIndex] ?? columnIndex);
         }
       }
       if(!hasX || !replicateValues.length){
@@ -3339,30 +3355,25 @@
         continue;
       }
       const replicateCount = replicateValues.length;
-      const mean = replicateValues.reduce((sum, value) => sum + value, 0) / replicateCount;
-      let variance = 0;
-      if(replicateCount > 1){
-        variance = replicateValues.reduce((sum, value) => {
-          const diff = value - mean;
-          return sum + (diff * diff);
-        }, 0) / (replicateCount - 1);
-      }
-      const stdev = replicateCount > 1 ? Math.sqrt(variance) : 0;
-      const minValue = Math.min(...replicateValues);
-      const maxValue = Math.max(...replicateValues);
-      const hasSpread = replicateCount > 1;
-      const lower = hasSpread ? mean - stdev : null;
-      const upper = hasSpread ? mean + stdev : null;
-      const yMinCandidate = hasSpread ? lower : minValue;
-      const yMaxCandidate = hasSpread ? upper : maxValue;
+      const presentation = accumulator.summaryModes[seriesIndex] || 'mean-sd';
+      const metric = ['mean','individual'].includes(presentation) ? 'none' : presentation.slice(5);
+      const {center:mean,stdev,min:minValue,max:maxValue,lower,upper} =
+        Shared.summaryData.resolveRawUncertainty(replicateValues,metric);
+      const yMinCandidate = individualValues ? minValue : (Number.isFinite(lower) ? lower : mean);
+      const yMaxCandidate = individualValues ? maxValue : (Number.isFinite(upper) ? upper : mean);
       accumulator.series[seriesIndex].points.push({
         x: xValue,
         y: mean,
-        replicates: replicateValues.slice(),
+        sourceRow: accumulator.rowIds?.[rowIndex] ?? rowIndex,
+        sourceColumns,
+        replicates: replicateValues,
+        ...(replicateCount < accumulator.replicates ? { replicateIndices } : {}),
+        ...(replicateSlots ? { replicateSlots } : {}),
         replicateCount,
-        stdev: hasSpread ? stdev : 0,
+        stdev: replicateCount > 1 ? stdev : 0,
         lower,
-        upper
+        upper,
+        summary: presentation
       });
       if(xValue < accumulator.xMinRaw){ accumulator.xMinRaw = xValue; }
       if(xValue > accumulator.xMaxRaw){ accumulator.xMaxRaw = xValue; }
@@ -3379,42 +3390,39 @@
     const { header, xIndex, replicates, totalSeries, labels, series } = accumulator;
     let { xMinRaw, xMaxRaw, yMinRaw, yMaxRaw } = accumulator;
     let seriesWithData = series.filter(entry => entry.points.some(Boolean));
-    const base = { header, xIndex, replicates, totalSeries, labels, series, seriesWithData };
+    const base = { header, xIndex, replicates, totalSeries, labels, series, seriesWithData,
+      inputKind: accumulator.inputKind || 'raw' };
     if(!seriesWithData.length){
       return { ...base, ok: false, reason: 'no-valid-series', seriesWithData: [] };
     }
-    if(accumulator.logX && xMinRaw <= 0 && !accumulator.logPlusOneX){
-      return { ...base, ok: false, reason: 'log-x-nonpositive' };
+    const axisValues = { x: [], y: [] };
+    for(const entry of seriesWithData) for(const point of entry.points){
+      if(!point) continue;
+      const x = point.x;
+      if(Number.isFinite(x) && (!accumulator.logX || x + (accumulator.logPlusOneX ? 1 : 0) > 0)){
+        axisValues.x.push(x);
+      }
+      const displayedY = entry.individualValues ? point.replicateSlots : [point.y];
+      if(accumulator.logY && !entry.individualValues && ['bars', 'band'].includes(entry.uncertaintyDisplay)){
+        const interval = Shared.summaryData.projectDisplayInterval(point, value =>
+          value + (accumulator.logPlusOneY ? 1 : 0) > 0 ? value : null);
+        if(interval) displayedY.push(interval.lower, interval.upper);
+      }
+      for(const y of displayedY){
+        if(Number.isFinite(y) && (!accumulator.logY || y + (accumulator.logPlusOneY ? 1 : 0) > 0)){
+          axisValues.y.push(y);
+        }
+      }
     }
-    if(accumulator.logY && yMinRaw <= 0 && !accumulator.logPlusOneY){
-      return { ...base, ok: false, reason: 'log-y-nonpositive' };
+    if(accumulator.logX){
+      xMinRaw = axisValues.x.reduce((min, value) => Math.min(min, value), Infinity);
+      xMaxRaw = axisValues.x.reduce((max, value) => Math.max(max, value), -Infinity);
+      if(!Number.isFinite(xMinRaw)){ xMinRaw = 1; xMaxRaw = 10; }
     }
-    if(accumulator.logX && accumulator.logPlusOneX){
-      seriesWithData.forEach(entry => {
-        entry.points = entry.points.map(point => (
-          point && Number.isFinite(point.x) ? { ...point, x: point.x + 1 } : point
-        ));
-      });
-      if(Number.isFinite(xMinRaw)){ xMinRaw += 1; }
-      if(Number.isFinite(xMaxRaw)){ xMaxRaw += 1; }
-    }
-    if(accumulator.logY && accumulator.logPlusOneY){
-      seriesWithData.forEach(entry => {
-        entry.points = entry.points.map(point => {
-          if(!point || !Number.isFinite(point.y)){
-            return point;
-          }
-          const nextPoint = { ...point, y: point.y + 1 };
-          if(Number.isFinite(point.lower)){ nextPoint.lower = point.lower + 1; }
-          if(Number.isFinite(point.upper)){ nextPoint.upper = point.upper + 1; }
-          if(Array.isArray(point.replicates)){
-            nextPoint.replicates = point.replicates.map(value => Number.isFinite(value) ? value + 1 : value);
-          }
-          return nextPoint;
-        });
-      });
-      if(Number.isFinite(yMinRaw)){ yMinRaw += 1; }
-      if(Number.isFinite(yMaxRaw)){ yMaxRaw += 1; }
+    if(accumulator.logY){
+      yMinRaw = axisValues.y.reduce((min, value) => Math.min(min, value), Infinity);
+      yMaxRaw = axisValues.y.reduce((max, value) => Math.max(max, value), -Infinity);
+      if(!Number.isFinite(yMinRaw)){ yMinRaw = 1; yMaxRaw = 10; }
     }
     return {
       ...base,
@@ -3428,7 +3436,98 @@
     };
   }
 
+  // The accumulator's summary points are the authoritative source for
+  // statistics, toolbars and summary modes. Only the display projection below
+  // expands them into one path per *physical* replicate column. Null entries
+  // delimit tracks as well as gaps, so neither a missing observation nor the
+  // end of a subject track can cause an accidental connection.
+  function isLineDisplayPointInRange(x, y, range, options = {}){
+    return Number.isFinite(x) && Number.isFinite(y)
+      && x >= range.xMin && x <= range.xMax
+      && y >= range.yMin && y <= range.yMax
+      && (!options.logX || x + (options.logPlusOneX ? 1 : 0) > 0)
+      && (!options.logY || y + (options.logPlusOneY ? 1 : 0) > 0);
+  }
+
+  function projectLineIndividualDisplayPoints(points, replicateCount, range, options = {}){
+    const projected = [];
+    for(let replicateIndex = 0; replicateIndex < replicateCount; replicateIndex += 1){
+      if(replicateIndex > 0) projected.push(null);
+      for(const point of points){
+        const y = point?.replicateSlots?.[replicateIndex];
+        if(!isLineDisplayPointInRange(point?.x, y, range, options)){
+          projected.push(null);
+          continue;
+        }
+        projected.push({
+          x: point.x,
+          y,
+          replicates: [y],
+          replicateCount: 1,
+          replicateIndex,
+          lower: null,
+          upper: null
+        });
+      }
+    }
+    return projected;
+  }
+
+  function projectLineMeanConnectionPoints(points, range, options = {}){
+    return (Array.isArray(points) ? points : []).map(point =>
+      point && isLineDisplayPointInRange(point.x, point.y, range, options)
+        ? { x: point.x, y: point.y } : null);
+  }
+
+  function projectLineStatisticalSeries(series, observationUnit){
+    const entries = Array.isArray(series) ? series : [];
+    const ambiguousNames = new Set(entries.map(entry => entry.name)).size !== entries.length;
+    return entries.map(entry => ({
+      ...entry,
+      // Qualify every report label when names collide, including names which
+      // already contain a literal "(dataset …)" suffix.
+      name: ambiguousNames ? `${entry.name} (dataset ${entry.sourceIndex + 1})` : entry.name,
+      points: observationUnit === 'summary' ? entry.points
+        : regressionTools.projectXYObservationRows(entry.points, observationUnit)
+    }));
+  }
+
+  // Entered summary intervals are not replicate arrays. Use the same series
+  // presentation, clipping, axis and SVG pipeline, but never run the replicate
+  // accumulator on these columns.
+  function buildLineSummarySeriesDataModel(matrix, options){
+    const source = options.summarySource;
+    const reader = Shared.summaryData.createSourceReader(source);
+    if(reader.schema.layout !== 'xy') throw new RangeError('Line requires an XY summary source.');
+    const data = Shared.summaryData.sourceMatrix(source, matrix);
+    const mode = sanitizeLineUncertaintyDisplay(options.uncertaintyDisplay, true);
+    const projection = Shared.summaryData.projectDisplay(source, data, {
+      rowIds: options.rowIds || data.map((_row, index) => index),
+      columnIds: options.columnIds || data[0].map((_cell, index) => index),
+      isExcluded: options.isExcluded, rowOrder: options.rowOrder, parseX: options.parseX,
+      display: mode === 'none' ? 'none' : (options.summaryDisplay || 'entered'),
+      confidenceLevel: options.confidenceLevel
+    });
+    const labels = projection.series.map((entry, index) => entry.name.trim() || `Series ${index + 1}`);
+    const series = createLineSeriesPresentation(labels, { ...options, uncertaintyDisplay: mode }).map((entry, index) => ({
+      ...entry,
+      // Use the same logical dataset key as the typed owner and editor.
+      styleKey: `group:${index}`,
+      connectLines: options.seriesStyles?.[`group:${index}`]?.connectLines ?? entry.connectLines,
+      points: projection.series[index].points
+    }));
+    const range = projection.range;
+    return finalizeLine2dSeriesAccumulator({
+      header: data[0], xIndex: reader.xColumn, replicates: null, totalSeries: series.length,
+      labels, series, inputKind: 'summary',
+      xMinRaw: range?.xMin ?? Infinity, xMaxRaw: range?.xMax ?? -Infinity,
+      yMinRaw: range?.yMin ?? Infinity, yMaxRaw: range?.yMax ?? -Infinity,
+      logX: options.logX, logY: options.logY, logPlusOneX: options.logPlusOneX, logPlusOneY: options.logPlusOneY
+    });
+  }
+
   function buildLine2dSeriesDataModel(matrix, options = {}){
+    if(options.summarySource) return buildLineSummarySeriesDataModel(matrix, options);
     const accumulator = createLine2dSeriesAccumulator(matrix, options);
     if(!accumulator){
       return finalizeLine2dSeriesAccumulator(null);
@@ -3462,6 +3561,45 @@
     return commands.join(' ');
   }
 
+  // Both draw and explicit Calculate use the same entered-role projection.
+  // Displayed uncertainty, visibility and axis clipping are not fit inputs.
+  function buildLineSummaryStatsInput(snapshot, regressionMode, observationUnit){
+    const unavailable = placeholder => ({ series: [], inputKind: 'entered-summary-moments-v1',
+      observationUnit, placeholder });
+    if(!Shared.summaryData.supportsXYMeanRegression('line', snapshot.schema)){
+      return unavailable('Regression requires entered means, SD or SEM, and N.');
+    }
+    if(!regressionTools.supportsSummaryRegression(regressionMode)){
+      return unavailable('Select a regression model supported for entered summaries.');
+    }
+    const input = Shared.summaryData.xyMeanInput(snapshot, 'line');
+    const series=projectLineStatisticalSeries(input.series.filter(entry=>entry.points.length||entry.invalidRows.length).map(entry=>({
+      name:entry.name,sourceIndex:entry.datasetIndex,dataSetId:entry.id,points:entry.points,invalidRows:entry.invalidRows
+    })),'summary');
+    return { inputKind: input.inputKind, observationUnit, series,
+      placeholder: 'Enter independent mean, SD/SEM and N values to calculate regression.' };
+  }
+
+  function lineParameterConfidencePlan(controls,inputKind){
+    return regressionTools.resolveParameterConfidencePlan({mode:controls.regressionMode,
+      inputKind,preference:controls.parameterConfidenceMethod});
+  }
+
+  function fitLineStatisticalSeries(points, mode, options){
+    const fitSpec=regressionTools.parameterConfidenceFitSpec(options.parameterConfidenceMethod);
+    return options.inputKind === 'entered-summary-moments-v1'
+      ? regressionTools.fitSummaryRegression(points, {mode,alpha:options.alpha,invalidRows:options.invalidRows,fitSpec:{...fitSpec,observationUnit:options.observationUnit}})
+      : regressionTools.fitRegression(points, { mode, alpha: options.alpha, forecast: options.forecast, fitSpec });
+  }
+
+  function readLineIncludedSource(hot, matrix){
+    if(Array.isArray(matrix)) return { matrix };
+    if(typeof hot?.getIncludedDataSnapshot === 'function') return hot.getIncludedDataSnapshot();
+    return { matrix: typeof hot?.getIncludedDataMatrix === 'function'
+      ? hot.getIncludedDataMatrix()
+      : (Shared.hot?.getIncludedDataMatrix ? Shared.hot.getIncludedDataMatrix(hot) : []) };
+  }
+
   function buildLineStatsContextFromOwnerData(session = null, options = {}){
     const ownerSession = ensureLineSessionOwnershipShape(session || getLineActiveSessionForState());
     if(!ownerSession){
@@ -3480,51 +3618,58 @@
       // capture and normal activation.
       hot = line.__ensureHotForActiveTab?.() || getActiveLineHotManager() || null;
     }
-    const matrix = Array.isArray(options.matrix)
-      ? options.matrix
-      : (typeof hot?.getIncludedDataMatrix === 'function'
-          ? hot.getIncludedDataMatrix()
-          : (Shared.hot?.getIncludedDataMatrix ? Shared.hot.getIncludedDataMatrix(hot) : []));
+    const summarySnapshot = hot?.getSummarySourceSnapshot?.() || null;
+    const source = summarySnapshot || readLineIncludedSource(hot, options.matrix);
+    const residualSource = summarySnapshot || Array.isArray(options.matrix) ? null : captureLineResidualSource(ownerSession);
+    const matrix = source.matrix;
     const grouped = normalizeLineOwnedGroupedState(ownerSession.state?.grouped || null);
-    const logPlusOne = normalizeLineOwnedLogPlusOneState(ownerSession.state?.logPlusOne || {
-      x: lineLogPlusOneX,
-      y: lineLogPlusOneY
-    });
-    const seriesModel = buildLine2dSeriesDataModel(matrix, {
+    const logDisplayPolicy = ownerSession.state?.logDisplayPolicy || {
+      x: lineLogPlusOneX ? 'offset' : 'hide',
+      y: lineLogPlusOneY ? 'offset' : 'hide'
+    };
+    const seriesModel = summarySnapshot ? null : buildLine2dSeriesDataModel(matrix, {
+      rowIds: source.rowIds, columnIds: source.columnIds,
       replicates: grouped.replicates,
       logX: controls.logX,
       logY: controls.logY,
-      logPlusOneX: logPlusOne.x,
-      logPlusOneY: logPlusOne.y
+      logPlusOneX: logDisplayPolicy.x === 'offset',
+      logPlusOneY: logDisplayPolicy.y === 'offset',
+      prismDatasetPresentation: ownerSession.state?.prismDatasetPresentation,
+      prismDatasetIds: ownerSession.state?.prismDatasetIds
     });
-    if(!seriesModel.ok){
+    if(!summarySnapshot && !seriesModel.ok){
       lineDebug('Debug: line stats owner-context bootstrap skipped', {
         tabId: ownerSession.tabId || null,
         reason: seriesModel.reason || 'invalid-series-model'
       });
       return null;
     }
-    const lineRefs = resolveLineRefsContext(ownerSession, options);
     const forecast = resolveForecastOptions({
       session: ownerSession,
       reason: options.reason || 'line-stats-owner-context-forecast'
     });
+    const regressionMode = controls.regressionMode || 'linear';
+    const input = summarySnapshot ? buildLineSummaryStatsInput(summarySnapshot, regressionMode, controls.summaryObservationUnit) : {
+      series: projectLineStatisticalSeries(seriesModel.seriesWithData, controls.regressionObservationUnit),
+      observationUnit: controls.regressionObservationUnit
+    };
     return {
-      series: seriesModel.seriesWithData,
+      ...input,
+      residualSource,
       statsOptions: {
         showIntervals: !!controls.showIntervals || !!controls.showPredictionIntervals,
         showConfidenceIntervals: !!controls.showIntervals,
         showPredictionIntervals: !!controls.showPredictionIntervals,
         showDiagnostics: true,
-        // Regression confidence/prediction intervals remain fixed at 95% and are
-        // intentionally independent from the inferential significance level.
-        alpha: 0.05,
-        regressionCache: new Map(),
-        forecast
+        // Confidence coverage is independent of the significance level.
+        alpha: (100-controls.confidenceLevel)/100,
+        parameterConfidenceMethod:lineParameterConfidencePlan(controls,input.inputKind).effectiveMethod,
+        forecast: summarySnapshot ? undefined : forecast
       },
       controls: {
-        method: lineRefs.statType?.value || controls.statType || 'pearson',
-        regressionMode: lineRefs.regressionMode?.value || controls.regressionMode || 'linear'
+        method: summarySnapshot ? 'none' : (controls.statType || 'pearson'),
+        regressionMode,
+        comparisonIntent:controls.comparisonIntent
       }
     };
   }
@@ -3538,7 +3683,7 @@
     if(!context){
       return false;
     }
-    primeLineStatsContext(context, { ...options, session: ownerSession });
+    primeLineStatsContext(context, { ...options, session: ownerSession, placeholder: context.placeholder });
     const statsState = getLineStatsState(ownerSession);
     const ready = !!statsState.context && Array.isArray(statsState.context.series) && statsState.context.series.length > 0;
     lineDebug('Debug: line stats owner-context reconciled', {
@@ -3551,53 +3696,27 @@
     return ready;
   }
 
-  function buildLineStatsSignature(payload){
-    if(!payload || !Array.isArray(payload.series) || !payload.series.length){
-      return 'empty';
-    }
-    const method = payload.controls?.method || 'pearson';
-    const regressionMode = payload.controls?.regressionMode || 'linear';
+  function buildLineStatsSignature(payload, session = null){
+    if(!payload || !Array.isArray(payload.series) || !payload.series.length) return 'empty';
     const forecast = payload.statsOptions?.forecast || {};
-    const forecastKey = [
-      forecast.horizon ?? '',
-      forecast.seasonLength ?? '',
-      forecast.autoTune ? 'auto' : 'manual',
-      forecast.criterion || ''
-    ].join('|');
-    let seriesKey = 'series:none';
-    if(typeof payload.signatureSeed === 'string'){
-      seriesKey = payload.signatureSeed;
-    }else{
-      const parts = payload.series.map((series, idx)=>{
-        const name = series?.name || `series-${idx}`;
-        const points = Array.isArray(series?.points) ? series.points.filter(Boolean) : [];
-        if(!points.length){
-          return `${name}:empty`;
-        }
-        let count = 0;
-        let sumX = 0;
-        let sumY = 0;
-        let sumXX = 0;
-        let sumYY = 0;
-        let sumXY = 0;
-        points.forEach(pt=>{
-          const x = Number(pt?.x);
-          const y = Number(pt?.y);
-          if(Number.isFinite(x) && Number.isFinite(y)){
-            count += 1;
-            sumX += x;
-            sumY += y;
-            sumXX += x * x;
-            sumYY += y * y;
-            sumXY += x * y;
-          }
-        });
-        return `${name}:${count}:${formatLineSignatureNumber(sumX)}:${formatLineSignatureNumber(sumY)}:${formatLineSignatureNumber(sumXX)}:${formatLineSignatureNumber(sumYY)}:${formatLineSignatureNumber(sumXY)}`;
-      });
-      seriesKey = parts.join(';');
-    }
-    const inferenceAlpha = getLineStatsAlpha();
-    return [method, regressionMode, String(inferenceAlpha), forecastKey, seriesKey].join('::');
+    // The ordered statistical observations (not their low-order moments) and
+    // physical series identities determine a result. Exclude presentation and
+    // unused grid padding. Retain the raw replicate values for derived outputs.
+    return JSON.stringify([
+      payload.inputKind === 'entered-summary-moments-v1' ? 'line-stats-v2' : 'line-stats-v3',
+      payload.inputKind || 'raw', payload.observationUnit || 'mean',
+      ...[regressionTools.resultContractVersion(payload.controls?.regressionMode)].filter(Boolean),
+      payload.controls?.method || 'pearson', payload.controls?.regressionMode || 'linear',
+      getLineStatsAlpha(session), payload.statsOptions?.alpha ?? 0.05,
+      [forecast.horizon ?? null, forecast.seasonLength ?? null, !!forecast.autoTune, forecast.criterion || null],
+      ...(payload.statsOptions?.parameterConfidenceMethod==='profile-likelihood'?['profile-likelihood']:[]),
+      payload.series.map(entry => [entry.sourceIndex, entry.dataSetId ?? null, entry.plotObjectId ?? null,
+        entry.name, (entry.points || []).flatMap((point, index) => point ? [[
+          regressionTools.xyObservationIdentity(point.sourceRow == null ? { ...point, sourceRow: index + 1 } : point),
+          point.replicates ?? null, point.replicateIndices ?? null
+        ]] : []), ...(payload.inputKind==='entered-summary-moments-v1'?[entry.invalidRows||[]]:[])]), Shared.stats.associationContractVersion,
+       ...(payload.inputKind==='entered-summary-moments-v1'?[regressionTools.summarySeriesContractVersion]:[regressionTools.modelInferenceContractVersion,payload.controls?.comparisonIntent||'none'])
+    ]);
   }
 
   function isLineStatsDisplayOnlyRefresh(reason){
@@ -3610,12 +3729,13 @@
     if(!payload || !Array.isArray(payload.series) || !payload.series.length){
       return false;
     }
-    const signature = buildLineStatsSignature(payload);
+    const signature = buildLineStatsSignature(payload, session);
     const statsState = getLineStatsState(session);
     const version = Number(statsState.version) || 0;
     return version > 0
       && signature === statsState.signature
       && statsState.lastRunVersion === version
+      && !statsState.restorePending
       && lineStatsResultsAvailable(session);
   }
 
@@ -3624,6 +3744,7 @@
     const version = Number(statsState.version) || 0;
     return version > 0
       && statsState.lastRunVersion === version
+      && !statsState.restorePending
       && lineStatsResultsAvailable(session)
       && !statsState.computationPending;
   }
@@ -3646,6 +3767,32 @@
     }
   }
 
+  function projectLineAnalysisPlan(session,context){
+    if(!isLineSessionActive(session)) return;
+    const controls=getLineRuntimeControlsForSession(session);
+    const count=context?.series?.length||0;
+    const forecast=regressionTools.isForecastModel(controls.regressionMode);
+    const plan=regressionTools.resolveXYComparisonPlan({mode:controls.regressionMode,inputKind:context?.inputKind,
+      seriesCount:count,intent:controls.comparisonIntent});
+    Shared.statsInference.projectXYComparisonControl({
+      select:getLineNodeById('lineComparisonIntent',session.tabId),note:getLineNodeById('lineComparisonNote',session.tabId),
+      plan,seriesCount:count,hidden:forecast||!!getLineSessionHotManager(session)?.getSummarySourceSchema?.()});
+    const schema=getLineSessionHotManager(session)?.getSummarySourceSchema?.();
+    Shared.statsInference.projectParameterConfidenceControl({
+      select:getLineNodeById('lineParameterConfidenceMethod',session.tabId),
+      plan:lineParameterConfidencePlan(controls,schema?'entered-summary-moments-v1':'raw'),
+      hidden:controls.viewMode==='3d'||controls.tableFormat==='3d'||(!!schema&&!Shared.summaryData.supportsXYMeanRegression('line',schema))
+    });
+    const confidence=getLineNodeById('lineConfidenceLevel',session.tabId);
+    if(confidence) confidence.value=String(controls.confidenceLevel);
+    const guidance=getLineNodeById('lineForecastGuidance',session.tabId);
+    if(guidance){
+      const invalid=forecast&&context?.series?.map(entry=>regressionTools.inspectForecastTimeAxis(entry.points)).find(result=>!result.ok);
+      guidance.hidden=!invalid;
+      guidance.textContent=invalid?'Forecast requires a regularly spaced time axis with one observation per time point. Check the time values and observation unit.':'';
+    }
+  }
+
   function updateLineRegressionOverlayControlState(statsReady = lineHasComputedStats(), options = {}){
     const tabLike = options.tab || options.tabId || getLineProjectionTabId() || null;
     const session = resolveLineRefsSession(tabLike, options);
@@ -3654,19 +3801,37 @@
     const viewModeControl = getLineNodeById('lineViewMode', tabLike) || lineRefs.viewMode || null;
     const replicateModeControl = getLineNodeById('lineTableFormat', tabLike) || lineRefs.replicateMode || null;
     const is3d = getLineViewState().viewMode === '3d' || viewModeControl?.value === '3d' || replicateModeControl?.value === '3d';
-    const disabled = !!is3d || !statsReady;
+    if(lineRefs.observationUnit){
+      const schema=getLineSessionHotManager(session)?.getSummarySourceSchema?.();
+      const runtime=getLineRuntimeControlsForSession(session);
+      lineRefs.observationUnit.value = schema ? runtime.summaryObservationUnit : runtime.regressionObservationUnit;
+      lineRefs.observationUnit.closest('label').hidden = is3d || (schema
+        ? !Shared.summaryData.supportsXYMeanRegression('line',schema) : replicateModeControl?.value !== 'grouped');
+    }
+    const nativeTrendAvailable = options.allowNativeTrend === true
+      || normalizeLineNativeCurveOverlays(session?.state?.nativeCurveOverlays).length > 0;
+    const summaries = getLineRegressionSummariesState(session);
+    const forecastUnavailable = statsReady && regressionTools.isForecastModel(getLineRuntimeControlsForSession(session).regressionMode)
+      && summaries.length > 0 && summaries.every(entry => !entry.summary || entry.summary.ok === false);
+    const disabled = !!is3d || ((!statsReady || forecastUnavailable) && !nativeTrendAvailable);
+    const statsDisabled = !!is3d || !statsReady;
+
     const msg = is3d
       ? 'Regression overlays are available in 2D line mode.'
-      : (statsReady ? '' : 'Calculate statistics before enabling regression overlays.');
+      : (forecastUnavailable && !nativeTrendAvailable ? 'Forecast unavailable. See the analysis results.'
+        : (statsReady || nativeTrendAvailable ? '' : 'Calculate statistics before enabling regression overlays.'));
     const clearWhenDisabled = options.preserveCheckedState === true ? false : true;
     const clearTrendWhenDisabled = clearWhenDisabled && !!is3d;
     setLineOverlayInputDisabled(controls.showTrendLine, disabled, msg, { clearWhenDisabled: clearTrendWhenDisabled });
-    setLineOverlayInputDisabled(controls.showPlotStats, disabled, msg, { clearWhenDisabled: clearTrendWhenDisabled });
+    setLineOverlayInputDisabled(controls.showPlotStats, statsDisabled, msg, { clearWhenDisabled: clearTrendWhenDisabled });
     const trendReady = !disabled && !!controls.showTrendLine?.checked;
     const intervalMessage = trendReady ? '' : (msg || 'Enable the trend line first.');
-    const clearIntervalsWhenDisabled = clearWhenDisabled && (!!is3d || (!disabled && !trendReady));
-    setLineOverlayInputDisabled(controls.showIntervals, disabled || !trendReady, intervalMessage, { clearWhenDisabled: clearIntervalsWhenDisabled });
-    setLineOverlayInputDisabled(controls.showPredictionIntervals, disabled || !trendReady, intervalMessage, { clearWhenDisabled: clearIntervalsWhenDisabled });
+    // Pending statistics disable rendering, not the owner's overlay preferences.
+    // Match Scatter: clear bands only for an incompatible view or an explicitly disabled trend.
+    const clearIntervalsWhenDisabled = clearWhenDisabled && (!!is3d || (!disabled && statsReady && !trendReady));
+    setLineOverlayInputDisabled(controls.showIntervals, statsDisabled || !trendReady, intervalMessage, { clearWhenDisabled: clearIntervalsWhenDisabled });
+    setLineOverlayInputDisabled(controls.showPredictionIntervals, statsDisabled || !trendReady, intervalMessage, { clearWhenDisabled: clearIntervalsWhenDisabled });
+    syncLineFitCurveOptions(session,statsDisabled ? [] : summaries,trendReady);
     Shared.checkboxDropdown?.sync?.(
       controls.showTrendLine?.closest?.('#linePage')?.querySelector?.('#lineRegressionOverlayButton')
     );
@@ -3716,9 +3881,29 @@
     primeLineStatsContext(null, { session, placeholder: placeholder || lineStatsEmptyPlaceholder });
   }
 
+  function isLegacyLineObservationSignature(saved, current){
+    return typeof saved === 'string' && saved.startsWith('["line-stats-v2","raw",')
+      && current.startsWith('["line-stats-v3","raw",');
+  }
+
+  function hasObsoleteLineResultContract(signature){
+    if(typeof signature !== 'string') return false;
+    try{
+      const parts = JSON.parse(signature);
+      if(parts?.[1]==='entered-summary-moments-v1') return !parts.includes(regressionTools.summarySeriesContractVersion);
+      if(!['line-stats-v2','line-stats-v3'].includes(parts?.[0]) || parts[1] !== 'raw') return false;
+      if(!parts.includes(Shared.stats.associationContractVersion)||!parts.includes(regressionTools.modelInferenceContractVersion)) return true;
+      // The contract token precedes the method and regression mode.
+      const mode = parts[5];
+      const expected=regressionTools.resultContractVersion(mode);
+      return !!expected && parts[3]!==expected;
+    }catch(_error){ return false; }
+  }
+
   function primeLineStatsContext(payload, options = {}){
     const session = options.session || getLineActiveSessionForState();
     const statsState = getLineStatsState(session);
+    projectLineAnalysisPlan(session,payload);
     if(!payload || !Array.isArray(payload.series) || !payload.series.length){
       statsState.context = null;
       statsState.signature = null;
@@ -3730,15 +3915,21 @@
       setLineRegressionSummariesState([], session);
       clearLineStatsOutputs(options.placeholder || lineStatsEmptyPlaceholder, { ...options, session });
       setLineStatsStatus('', { ...options, session });
-      updateLineStatsButtonState({ disabled: true, label: 'Calculate statistics' }, { ...options, session });
+      updateLineStatsButtonState({ disabled: true }, { ...options, session });
       updateLineRegressionOverlayControlState(false, { ...options, session });
       return;
     }
-    const signature = buildLineStatsSignature(payload);
+    const signature = buildLineStatsSignature(payload, session);
+    const previousCache = statsState.signature === signature ? statsState.context?.statsOptions?.regressionCache : null;
+    const regressionCache = previousCache instanceof Map ? previousCache : new Map();
+    payload = { ...payload, statsOptions: { ...payload.statsOptions, regressionCache } };
     const pendingRestore = statsState.restorePending;
     if(pendingRestore){
       statsState.restorePending = null;
-      if(pendingRestore.hasResults){
+      // A restored report belongs to the current observations and analysis
+      // settings only when its original context signature still matches.
+      if(pendingRestore.hasResults
+        && Shared.componentLifecycle.matchesComputedResultSignature(pendingRestore.signature, signature)){
         const version = Math.max(
           Number(statsState.version) || 0,
           Number(statsState.lastRunVersion) || 0,
@@ -3755,7 +3946,7 @@
           restoreLineStatsPanelModel(statsState.panelModel, { ...options, session });
         }
         setLineStatsStatus('Statistics up to date.', { ...options, session });
-        updateLineStatsButtonState({ disabled: false, label: 'Calculate statistics' }, { ...options, session });
+        updateLineStatsButtonState({ disabled: false, phase: 'current' }, { ...options, session });
         updateLineRegressionOverlayControlState(true, { ...options, session });
         console.debug('Debug: line stats restored context adopted', {
           savedSignature: pendingRestore.signature || null,
@@ -3764,9 +3955,21 @@
         });
         return;
       }
+      // Recalculate old raw XY results from the current owner rather than
+      // relabeling a signature whose source identity contract has changed.
+      if(pendingRestore.hasResults && (isLegacyLineObservationSignature(pendingRestore.signature, signature)
+        || hasObsoleteLineResultContract(pendingRestore.signature))){
+        statsState.recomputeRequested = true;
+      }
+      // Legacy unsigned or mismatched results cannot be proven current. Let the
+      // ordinary context-refresh path invalidate the model, not just its label.
+      statsState.signature = null;
+      statsState.lastRunVersion = 0;
+      statsState.hasResults = false;
     }
     const changed = signature !== statsState.signature;
-    const preserveStalePresentation = changed && lineStatsPanelHasRenderedResults({ ...options, session });
+    const preserveStalePresentation = changed && (statsState.lastRunVersion > 0
+      || lineStatsPanelHasRenderedResults({ ...options, session }));
     let version = statsState.version || 0;
     if(changed){
       version += 1;
@@ -3785,51 +3988,62 @@
         session,
         preservePresentation: preserveStalePresentation
       });
-      setLineStatsStatus('Statistics ready to calculate.', { ...options, session });
-      updateLineStatsButtonState({ disabled: false, label: 'Calculate statistics' }, { ...options, session });
+      setLineStatsStatus(preserveStalePresentation
+        ? Shared.componentLifecycle.statsCalculation.invalidationMessage('line', session)
+        : 'Statistics ready to calculate.', { ...options, session });
+      updateLineStatsButtonState({ disabled: false, phase: preserveStalePresentation ? 'invalidated' : 'ready' }, { ...options, session });
       updateLineRegressionOverlayControlState(false, { ...options, session });
+      if(preserveStalePresentation && !pendingRestore){
+        getLineSessionDataViewsManager(session)?.invalidateComputedViews?.(['line:residuals']);
+      }
       return;
     }
     if(statsState.lastRunVersion === version && lineStatsResultsAvailable(session, options)){
       setLineStatsStatus('Statistics up to date.', { ...options, session });
-      updateLineStatsButtonState({ disabled: false, label: 'Calculate statistics' }, { ...options, session });
+      updateLineStatsButtonState({ disabled: false, phase: 'current' }, { ...options, session });
       updateLineRegressionOverlayControlState(true, { ...options, session });
     }else if(!statsState.computationPending){
       setLineStatsStatus('Statistics ready to calculate.', { ...options, session });
-      updateLineStatsButtonState({ disabled: false, label: 'Calculate statistics' }, { ...options, session });
+      updateLineStatsButtonState({ disabled: false }, { ...options, session });
       updateLineRegressionOverlayControlState(false, { ...options, session });
     }
   }
 
   function requestLineStatsContextRefresh(reason, options = {}){
     const session = options.session || getLineActiveSessionForState();
-    const lineRefs = resolveLineRefsContext(session, options);
+    if(!isLineStatsDisplayOnlyRefresh(reason)){
+      Shared.componentLifecycle?.statsCalculation?.settingsChanged('line', session);
+    }
     const statsState = getLineStatsState(session);
     const context = statsState.context;
     if(!context || !Array.isArray(context.series) || !context.series.length){
       console.debug('Debug: line stats context refresh skipped',{ reason, hasContext: !!context });
       return false;
     }
-    const refreshed = {
+    const runtime=getLineRuntimeControlsForSession(session);
+    const refreshed = context.inputKind === 'entered-summary-moments-v1'
+      ? buildLineStatsContextFromOwnerData(session, options) : {
       ...context,
       statsOptions: {
         ...context.statsOptions,
         showIntervals: isLineAnyIntervalEnabled(),
-        showDiagnostics: isLineDiagnosticsEnabled()
+        showDiagnostics: isLineDiagnosticsEnabled(),
+        parameterConfidenceMethod:lineParameterConfidencePlan(runtime,context.inputKind).effectiveMethod
       },
       controls: {
         ...context.controls,
-        method: lineRefs.statType?.value || context.controls?.method || 'pearson',
-        regressionMode: lineRefs.regressionMode?.value || context.controls?.regressionMode || 'linear'
+        method: runtime.statType || context.controls?.method || 'pearson',
+        regressionMode: runtime.regressionMode || context.controls?.regressionMode || 'linear'
       }
     };
-    if(context.statsOptions?.forecast){
+    if(!refreshed) return false;
+    if(context.statsOptions?.forecast && refreshed.inputKind !== 'entered-summary-moments-v1'){
       refreshed.statsOptions.forecast = { ...context.statsOptions.forecast };
     }
     const displayOnlyRefresh = isLineStatsDisplayOnlyRefresh(reason);
     const hadCurrentRenderedStats = displayOnlyRefresh && isLineStatsCurrentForPayload(refreshed, session);
     console.debug('Debug: line stats context refresh',{ reason, seriesCount: refreshed.series.length, displayOnlyRefresh, hadCurrentRenderedStats });
-    primeLineStatsContext(refreshed, { ...options, session });
+    primeLineStatsContext(refreshed, { ...options, session, placeholder: refreshed.placeholder });
     if(hadCurrentRenderedStats && !statsState.computationPending){
       updateLineRegressionOverlayControlState(true);
       scheduleLineViewRefresh(`${reason || 'line-stats-display'}-redraw`, { force: true, skipThresholdEvaluation: true, renderImpact: 'analysis' });
@@ -3861,7 +4075,7 @@
       return false;
     }
     const controls = resolveLineOverlayControls(session?.tabId || getLineProjectionTabId() || null, { session, refs: lineRefs });
-    if(controls.showTrendLine?.checked){
+    if(controls.showTrendLine?.checked || regressionTools.isForecastModel(getLineRuntimeControlsForSession(session).regressionMode)){
       return true;
     }
     return (!!controls.showIntervals?.checked && !controls.showIntervals?.disabled)
@@ -3891,7 +4105,7 @@
       statsState.panelModel = panelModel;
       statsState.hasResults = true;
       setLineStatsStatus(options.status || 'Statistics up to date.', { ...options, session });
-      updateLineStatsButtonState({ disabled: false, label: options.buttonLabel || 'Calculate statistics' }, { ...options, session });
+      updateLineStatsButtonState({ disabled: false, phase: 'current' }, { ...options, session });
     }
     return restored;
   }
@@ -3903,11 +4117,31 @@
     }
     const statsState = getLineStatsState(session);
     const context = options.context || statsState.context;
-    if(!context || !Array.isArray(context.series) || !context.series.length){
+    if(!context || context !== statsState.context || context.signature !== statsState.signature
+      || !Array.isArray(context.series) || !context.series.length){
       return null;
     }
-    updateLineStats(context.series, { ...(context.statsOptions || {}), session });
+    if(context.inputKind === 'entered-summary-moments-v1'){
+      const fitted = regressionTools.fitSummarySeries(context.series, { mode: context.controls.regressionMode, alpha: context.statsOptions.alpha,
+        fitSpec:{...regressionTools.parameterConfidenceFitSpec(context.statsOptions.parameterConfidenceMethod),
+          observationUnit:context.observationUnit} });
+      if(!fitted.ok){
+        statsState.lastRunVersion = 0;
+        context.statsOptions.regressionCache.clear();
+        setLineRegressionSummariesState([], session);
+        clearLineStatsOutputs(fitted.message, { session });
+        setLineStatsStatus(fitted.message, { session });
+        updateLineStatsButtonState({ disabled: false }, { session });
+        updateLineRegressionOverlayControlState(false, { session });
+        return null;
+      }
+      context.statsOptions.regressionCache = fitted.results;
+    }
+    const xyComparison=regressionTools.computeXYComparisons(context.series,{mode:context.controls.regressionMode,
+      inputKind:context.inputKind,intent:context.controls.comparisonIntent});
+    updateLineStats(context.series, { ...(context.statsOptions || {}), inputKind: context.inputKind, controls: context.controls, session, residualSource: context.residualSource,xyComparison });
     statsState.lastRunVersion = context.version;
+    statsState.recomputeRequested = false;
     statsState.panelModel = captureLineStatsPanelModel(null, { session });
     statsState.hasResults = true;
     if(session?.state){
@@ -3918,6 +4152,7 @@
         version: Number(statsState.version) || Number(context.version) || 0,
         lastRunVersion: Number(statsState.lastRunVersion) || Number(context.version) || 0,
         hasResults: true,
+        recomputeRequested: false,
         regressionSummaries: getLineRegressionSummariesState(session).slice(),
         panelModel: statsState.panelModel
       });
@@ -3926,34 +4161,38 @@
     return statsState;
   }
 
+  Shared.componentLifecycle?.statsCalculation?.register('line', {
+    buttonId: 'lineComputeStats',
+    run(tabId){
+      const owner = getLineActiveSessionForState();
+      if(owner?.tabId !== tabId) return false;
+      return handleLineStatsComputeClick(null, owner);
+    }
+  });
+
   function handleLineStatsComputeClick(_event = null, ownerSession = null){
     const session = ensureLineSessionOwnershipShape(ownerSession);
-    if(!session){
+    if(!session || !isLineSessionActive(session)){
       return;
     }
     const statsState = getLineStatsState(session);
     if(statsState.computationPending){
       return;
     }
-    let context = statsState.context;
-    if(!context || !Array.isArray(context.series) || !context.series.length){
-      // A valid render cache can restore before the owning HOT manager finishes
-      // rehydrating. Rebuild the transient computation context lazily at the
-      // user action boundary so archive/recovery sessions behave like live draws
-      // without forcing an expensive redraw solely to prime statistics state.
-      reconcileLineStatsContextFromOwnerData(session, { reason: 'line-stats-compute-lazy-context' });
-      context = statsState.context;
-    }
+    // A cell edit can precede the next scheduled draw. Rebuild from the
+    // current owner table, never calculate a previous draw's observations.
+    const ready = reconcileLineStatsContextFromOwnerData(session, { reason: 'line-stats-compute-owner-context' });
+    const context = ready ? statsState.context : null;
     if(!context || !Array.isArray(context.series) || !context.series.length){
       setLineStatsStatus('Statistics unavailable until data is loaded.', { session });
       return;
     }
     statsState.computationPending = true;
-    updateLineStatsButtonState({ disabled: true, label: 'Calculating…' }, { session });
+    updateLineStatsButtonState({ disabled: true, phase: 'calculating' }, { session });
     setLineStatsStatus('Calculating statistics…', { session });
     try{
-      calculateLineStats(session, { context });
-      renderLineStats(session, { status: 'Statistics up to date.', buttonLabel: 'Calculate statistics' });
+      if(!calculateLineStats(session, { context })) return;
+      renderLineStats(session, { status: 'Statistics up to date.' });
       updateLineRegressionOverlayControlState(true);
       if(shouldRedrawLineAfterStatsCompute(session)){
         scheduleLineDrawForSession(session, { reason: 'line-stats-computed-redraw', renderImpact: 'analysis', silentOverlay: true });
@@ -3966,7 +4205,7 @@
       }
       statsState.hasResults = false;
       setLineStatsStatus('Failed to compute statistics.', { session, refs: lineRefs });
-      updateLineStatsButtonState({ disabled: false, label: 'Calculate statistics' }, { session, refs: lineRefs });
+      updateLineStatsButtonState({ disabled: false }, { session, refs: lineRefs });
       updateLineRegressionOverlayControlState(false);
     }finally{
       statsState.computationPending = false;
@@ -3991,6 +4230,7 @@
   function applyLineAxisSettings(settings, session = null, meta = {}){
     const base = createLineAxisSettings();
     if(settings && typeof settings === 'object'){
+      base.equationLines = axisExtras.normalizeEquationLines(settings.equationLines);
       const strokeCandidate = Number(settings.strokeWidth);
       if(Number.isFinite(strokeCandidate) && strokeCandidate > 0){
         base.strokeWidth = strokeCandidate;
@@ -4003,8 +4243,14 @@
       if(Number.isFinite(targetX) && targetX > 0 && Number.isFinite(targetY) && targetY > 0){
         base.prismAxisTargetPx = { x: targetX, y: targetY };
       }
+      base.cartesianFrameLayout = Shared.cartesianLayout?.resolveEditableFrameLayout?.(
+        settings.cartesianFrameLayout || settings.prismFrameGeometry
+      ) || null;
+      base.gridAxes = Shared.prismSemanticProjection.normalizeXYGridAxes(settings.gridAxes);
       const xInterval = settings.tickIntervalX ?? settings.xTickInterval ?? settings?.x?.tickInterval ?? null;
       const yInterval = settings.tickIntervalY ?? settings.yTickInterval ?? settings?.y?.tickInterval ?? null;
+      base.x.logBase = chartStyle.normalizeLogBase(settings.logBaseX ?? settings.x?.logBase);
+      base.y.logBase = chartStyle.normalizeLogBase(settings.logBaseY ?? settings.y?.logBase);
       base.x.tickInterval = xInterval === '' ? null : xInterval;
       base.y.tickInterval = yInterval === '' ? null : yInterval;
       const xTickStart = settings.tickStartX ?? settings?.x?.tickStart;
@@ -4032,6 +4278,8 @@
       const yMinorSubdiv = settings.minorTickSubdivisionsY ?? settings.minorSubdivisionsY ?? settings.y?.minorTickSubdivisions ?? settings.y?.minorSubdivisions ?? null;
       base.x.minorTickSubdivisions = clampMinorTickSubdivisions(xMinorSubdiv);
       base.y.minorTickSubdivisions = clampMinorTickSubdivisions(yMinorSubdiv);
+      base.x.minorTickSpacing=chartStyle.normalizeMinorTickSpacing(Object.hasOwn(settings,'minorTickSpacingX')?settings.minorTickSpacingX:settings.x?.minorTickSpacing);
+      base.y.minorTickSpacing=chartStyle.normalizeMinorTickSpacing(Object.hasOwn(settings,'minorTickSpacingY')?settings.minorTickSpacingY:settings.y?.minorTickSpacing);
       const xNotation = settings.axisNotationX ?? settings.notationX ?? settings?.x?.notation ?? 'auto';
       const yNotation = settings.axisNotationY ?? settings.notationY ?? settings?.y?.notation ?? 'auto';
       base.x.notation = sanitizeLineAxisNotation(xNotation);
@@ -4054,99 +4302,44 @@
       }
 
       // Handle broken axis settings
-      if(settings.brokenAxis){
-        if(settings.brokenAxis.x){
-          base.x.brokenAxis = {
-            enabled: !!settings.brokenAxis.x.enabled,
-            segments: Array.isArray(settings.brokenAxis.x.segments)
-              ? settings.brokenAxis.x.segments.filter(seg =>
-                  seg && typeof seg === 'object' &&
-                  Number.isFinite(seg.start) && Number.isFinite(seg.end) &&
-                  seg.start < seg.end
-                ).map(seg => ({ start: Number(seg.start), end: Number(seg.end) }))
-              : []
-          };
-        }
-        if(settings.brokenAxis.y){
-          base.y.brokenAxis = {
-            enabled: !!settings.brokenAxis.y.enabled,
-            segments: Array.isArray(settings.brokenAxis.y.segments)
-              ? settings.brokenAxis.y.segments.filter(seg =>
-                  seg && typeof seg === 'object' &&
-                  Number.isFinite(seg.start) && Number.isFinite(seg.end) &&
-                  seg.start < seg.end
-                ).map(seg => ({ start: Number(seg.start), end: Number(seg.end) }))
-              : []
-          };
-        }
+      for(const axis of ['x','y']){
+        const broken=settings.brokenAxis?.[axis]??settings[axis]?.brokenAxis;
+        if(broken) base[axis].brokenAxis={
+          enabled:broken.enabled===true,
+          segments:chartStyle.normalizeBrokenAxisSegments(broken.segments)
+        };
       }
     }
     const applied = setLineAxisSettingsState(session || getLineProjectionSession({ reason: 'line-projection-mutation' }), base, { ...(meta || {}), reason: meta?.reason || 'line-axis-settings-apply' });
+    const targetSession = resolveLineStateSession(session || getLineProjectionSession({ reason: 'line-axis-control-projection' }));
+    if(!targetSession || isLineSessionActive(targetSession)){
+      const tabId = targetSession?.tabId || getLineProjectionTabId() || null;
+      const logBaseXControl = getLineNodeById('lineLogBaseX', tabId);
+      const logBaseYControl = getLineNodeById('lineLogBaseY', tabId);
+      if(logBaseXControl){ logBaseXControl.value = String(applied.x.logBase); }
+      if(logBaseYControl){ logBaseYControl.value = String(applied.y.logBase); }
+    }
     console.debug('Debug: line axis settings applied',{ settings: applied });
   }
 
   function consumeLinePrismAxisLengthTarget(plan, session, frame, svgBox){
     const settings = getLineAxisSettingsState(session);
     const target = settings?.prismAxisTargetPx;
-    if(!session?.tabId || !isLineSessionActive(session)
-      || !plan?.axisFrameModel || !target || !svgBox
-      || !Number.isFinite(Number(frame?.width)) || !Number.isFinite(Number(frame?.height))){
+    if(!session?.tabId || !isLineSessionActive(session) || !target || !plan?.axisFrameModel){
       return false;
     }
-    const targetWidth = Number(target.x);
-    const targetHeight = Number(target.y);
-    const clearTarget = () => setLineAxisSettingsState(session, {
-      ...settings,
-      prismAxisTargetPx: null
-    }, { reason: 'line-prism-axis-length-target-consumed' });
-    if(!Number.isFinite(targetWidth) || targetWidth <= 0 || !Number.isFinite(targetHeight) || targetHeight <= 0){
-      clearTarget();
-      return false;
-    }
-    if(Math.abs(Number(plan.axisLengths?.x) - targetWidth) <= 0.75
-      && Math.abs(Number(plan.axisLengths?.y) - targetHeight) <= 0.75){
-      clearTarget();
-      return false;
-    }
-    const size = Shared.cartesianLayout?.resolveFrameSizeForAxisLengths?.(plan, target);
-    if(!size || typeof Shared.applyResizableBoxSize !== 'function'){
-      return false;
-    }
-    const frameChrome = Shared.cartesianLayout?.resolveFrameChromeForDrawableSize?.(svgBox, frame);
-    if(!frameChrome){
-      return false;
-    }
-    const currentWidth = Number(frame.width) + frameChrome.width;
-    const currentHeight = Number(frame.height) + frameChrome.height;
-    const width = Math.max(50, Math.round(size.width + frameChrome.width));
-    const height = Math.max(40, Math.round(size.height + frameChrome.height));
-    const changed = Math.abs(currentWidth - width) > 0.75 || Math.abs(currentHeight - height) > 0.75;
-    if(!changed){
-      clearTarget();
-      return false;
-    }
-    const applied = Shared.applyResizableBoxSize(svgBox, {
-      axis: 'both',
-      width,
-      height,
-      forceExact: true,
-      preserveAspectLock: false,
-      updateAspectRatio: true,
-      updateDefaults: false,
-      authorityMode: 'transient',
-      suppressOnResize: true,
-      reason: 'line-prism-axis-length-import'
+    const outcome = Shared.cartesianLayout.applyAxisLengthTarget({
+      plan, target, frame, svgBox, reason: 'line-prism-axis-length-import',
+      owner: { tabId: session.tabId, component: 'line' }
     });
-    if(!applied){
-      return false;
-    }
-    clearTarget();
+    if(outcome === 'pending') return false;
+    setLineAxisSettingsState(session, { ...settings, prismAxisTargetPx: null }, {
+      reason: 'line-prism-axis-length-target-consumed'
+    });
+    if(outcome !== 'applied') return false;
     scheduleActiveLineDraw({
-      tabId: session.tabId,
-      force: true,
-      reason: 'line-prism-axis-length-followup',
-      skipThresholdEvaluation: true,
-      renderImpact: 'layout'
+      tabId: session.tabId, force: true, reason: 'line-prism-axis-length-followup',
+      skipThresholdEvaluation: true, renderImpact: 'layout'
     });
     return true;
   }
@@ -4179,149 +4372,7 @@
     return { min: graphMin, max: graphMax, ticks };
   }
 
-  function computeBrokenAxisScale(config){
-    const { dataMin, dataMax, segments, plotLength, orientation } = config;
-    const isHorizontal = orientation === 'horizontal';
 
-    if(!Array.isArray(segments) || segments.length === 0){
-      // No broken axis, return standard linear scale
-      return {
-        isBroken: false,
-        min: dataMin,
-        max: dataMax,
-        valueToPixel: (value, basePos, plotLen) => {
-          const range = dataMax - dataMin || 1;
-          if(isHorizontal){
-            return basePos + plotLen * ((value - dataMin) / range);
-          }else{
-            return basePos + plotLen * (1 - (value - dataMin) / range);
-          }
-        },
-        segments: []
-      };
-    }
-
-    // Sort and validate segments
-    const validSegments = segments
-      .filter(seg => Number.isFinite(seg.start) && Number.isFinite(seg.end) && seg.start < seg.end)
-      .sort((a, b) => a.start - b.start);
-
-    if(validSegments.length === 0){
-      // No valid segments, return standard scale
-      return {
-        isBroken: false,
-        min: dataMin,
-        max: dataMax,
-        valueToPixel: (value, basePos, plotLen) => {
-          const range = dataMax - dataMin || 1;
-          if(isHorizontal){
-            return basePos + plotLen * ((value - dataMin) / range);
-          }else{
-            return basePos + plotLen * (1 - (value - dataMin) / range);
-          }
-        },
-        segments: []
-      };
-    }
-
-    // Merge overlapping segments and calculate display ranges
-    const mergedSegments = [];
-    let current = { ...validSegments[0] };
-
-    for(let i = 1; i < validSegments.length; i++){
-      const seg = validSegments[i];
-      if(seg.start <= current.end){
-        // Overlapping or adjacent, merge
-        current.end = Math.max(current.end, seg.end);
-      }else{
-        mergedSegments.push(current);
-        current = { ...seg };
-      }
-    }
-    mergedSegments.push(current);
-
-    // Calculate the total data range covered by segments
-    const totalDataRange = mergedSegments.reduce((sum, seg) => sum + (seg.end - seg.start), 0);
-
-    // Define gap size in pixels
-    const gapSizePx = BROKEN_AXIS_GAP_SIZE_PX;
-    const numGaps = mergedSegments.length - 1;
-    const totalGapLength = numGaps * gapSizePx;
-    const availableLength = plotLength - totalGapLength;
-
-    // Assign pixel lengths to each segment proportionally
-    const segmentMeta = mergedSegments.map((seg, idx) => {
-      const dataRange = seg.end - seg.start;
-      const lengthPx = (dataRange / totalDataRange) * availableLength;
-      return {
-        start: seg.start,
-        end: seg.end,
-        dataRange,
-        lengthPx,
-        pixelStart: 0, // Will be calculated next
-        pixelEnd: 0
-      };
-    });
-
-    // Calculate pixel positions
-    let currentPixel = 0;
-    for(let i = 0; i < segmentMeta.length; i++){
-      segmentMeta[i].pixelStart = currentPixel;
-      segmentMeta[i].pixelEnd = currentPixel + segmentMeta[i].lengthPx;
-      currentPixel = segmentMeta[i].pixelEnd + gapSizePx;
-    }
-
-    // Create value-to-pixel mapping function
-    const valueToPixel = (value, basePos, plotLen) => {
-      const mapPixel = pixel => {
-        if(isHorizontal){
-          return basePos + pixel;
-        }else{
-          return basePos + plotLen - pixel;
-        }
-      };
-
-      // Find which segment contains this value
-      for(let i = 0; i < segmentMeta.length; i++){
-        const seg = segmentMeta[i];
-        if(value >= seg.start && value <= seg.end){
-          // Map value within this segment to pixels
-          // Handle edge case where start === end (segment has zero range)
-          const fraction = seg.dataRange > 0 ? (value - seg.start) / seg.dataRange : 0;
-          const pixelInSegment = seg.pixelStart + fraction * seg.lengthPx;
-          return mapPixel(pixelInSegment);
-        }
-      }
-
-      // Value not in any segment - clamp to nearest segment edge
-      if(value < segmentMeta[0].start){
-        return mapPixel(segmentMeta[0].pixelStart);
-      }
-      if(value > segmentMeta[segmentMeta.length - 1].end){
-        return mapPixel(segmentMeta[segmentMeta.length - 1].pixelEnd);
-      }
-
-      // Value falls in a gap - return the end of the segment before it
-      for(let i = 0; i < segmentMeta.length - 1; i++){
-        if(value > segmentMeta[i].end && value < segmentMeta[i + 1].start){
-          // In gap between segment i and i+1
-          return mapPixel(segmentMeta[i].pixelEnd);
-        }
-      }
-
-      // Final fallback - should not reach here, but return first segment start for safety
-      return mapPixel(segmentMeta[0].pixelStart);
-    };
-
-    return {
-      isBroken: true,
-      min: mergedSegments[0].start,
-      max: mergedSegments[mergedSegments.length - 1].end,
-      segments: segmentMeta,
-      gapSizePx,
-      valueToPixel
-    };
-  }
 
   console.debug('Debug: line group labels state initialized', {
     initial: lineSeriesGroupLabels,
@@ -4351,6 +4402,7 @@
     'statsButton',
     'statsStatus',
     'regressionMode',
+    'observationUnit',
     'showTrendLine',
     'showIntervals',
     'showPredictionIntervals',
@@ -4381,6 +4433,8 @@
     'showFrame',
     'logX',
     'logY',
+    'logDisplayPolicyX',
+    'logDisplayPolicyY',
     'includeZeroX',
     'includeZeroY',
     'xMin',
@@ -4477,6 +4531,9 @@
     const zeroOrigin = refs.originMode?.value === 'zero';
     const logX = !!refs.logX?.checked;
     const logY = !!refs.logY?.checked;
+    const logBaseDisabled = String(refs.viewMode?.value || '').toLowerCase() === '3d';
+    if(refs.logBaseX){ refs.logBaseX.disabled = logBaseDisabled || !logX; }
+    if(refs.logBaseY){ refs.logBaseY.disabled = logBaseDisabled || !logY; }
     if(refs.includeZeroX){
       if(zeroOrigin && !logX){ refs.includeZeroX.checked = true; }
       refs.includeZeroX.disabled = logX || zeroOrigin;
@@ -4501,6 +4558,7 @@
       borderWidth: '',
       errorBarWidth: '',
       uncertaintyDisplay: 'bars',
+      uncertaintyMetric: 'sd',
       uncertaintyBandTransparency: '80',
       alpha: '',
       displayMode: 'line',
@@ -4515,6 +4573,12 @@
       showIntervals: false,
       showPredictionIntervals: false,
       showPlotStats: false,
+      regressionObservationUnit: 'mean',
+      summaryObservationUnit: 'individual',
+      parameterConfidenceMethod:'auto',
+      comparisonIntent:'none',
+      confidenceLevel:95,
+      autoComputeImportedStats: false,
       fontSize: '12',
       xMin: '',
       xMax: '',
@@ -4545,11 +4609,13 @@
       borderWidth: src.borderWidth != null ? String(src.borderWidth) : defaults.borderWidth,
       errorBarWidth: src.errorBarWidth != null ? String(src.errorBarWidth) : defaults.errorBarWidth,
       uncertaintyDisplay: sanitizeLineUncertaintyDisplay(src.uncertaintyDisplay ?? defaults.uncertaintyDisplay),
+      uncertaintyMetric: Shared.datasetPresentation.normalizeXYUncertaintyMetric(src.uncertaintyMetric),
       uncertaintyBandTransparency: formatLineUncertaintyBandTransparency(src.uncertaintyBandTransparency ?? defaults.uncertaintyBandTransparency),
       alpha: src.alpha != null ? String(src.alpha) : defaults.alpha,
       displayMode: sanitizeLineDisplayMode(src.displayMode != null ? src.displayMode : defaults.displayMode),
       showGrid: !!src.showGrid,
       showFrame: !!src.showFrame,
+      axisPresentation2d: Shared.cartesianAxisPresentation.fromControls(src),
       showLegend: src.showLegend !== false,
       logX: !!src.logX,
       logY: !!src.logY,
@@ -4563,6 +4629,12 @@
       showIntervals: !!src.showIntervals,
       showPredictionIntervals: !!src.showPredictionIntervals,
       showPlotStats: !!src.showPlotStats,
+      regressionObservationUnit: src.regressionObservationUnit === 'individual' ? 'individual' : 'mean',
+      summaryObservationUnit: src.summaryObservationUnit === 'mean' ? 'mean' : 'individual',
+      parameterConfidenceMethod:regressionTools.normalizeParameterConfidencePreference(src.parameterConfidenceMethod),
+      comparisonIntent:regressionTools.normalizeXYComparisonIntent(src.comparisonIntent),
+      confidenceLevel:Number(src.confidenceLevel)>=1&&Number(src.confidenceLevel)<=99.9?Number(src.confidenceLevel):95,
+      autoComputeImportedStats: src.autoComputeImportedStats === true,
       fontSize: src.fontSize != null ? String(src.fontSize) : defaults.fontSize,
       xMin: src.xMin != null ? String(src.xMin) : defaults.xMin,
       xMax: src.xMax != null ? String(src.xMax) : defaults.xMax,
@@ -4709,10 +4781,10 @@
   }
 
   function getLineSessionForEvent(event = null, meta = {}, options = {}){
-    const target = event?.currentTarget || event?.target || null;
-    const tabId = String(resolveLineTabIdFromNode(target) || '').trim();
-    if(tabId){
-      return getLineSession(tabId, { ...(meta || {}), tabId }, { create: options.create === true }) || null;
+    const ownerId = Shared.componentLifecycle.resolveControlEventTabId(event, meta);
+    if(ownerId === null){ return null; }
+    if(ownerId){
+      return getLineSession(ownerId, { ...(meta || {}), tabId: ownerId }, { create: options.create === true }) || null;
     }
     return getLineProjectionSession(meta, options) || getLineActiveSessionForState();
   }
@@ -4914,6 +4986,7 @@
     next.lastRunVersion = Number(next.lastRunVersion) || 0;
     next.hasResults = !!next.hasResults;
     next.computationPending = !!next.computationPending;
+    next.recomputeRequested = next.recomputeRequested === true;
     next.restorePending = next.restorePending && typeof next.restorePending === 'object' ? next.restorePending : null;
     next.regressionSummaries = Array.isArray(next.regressionSummaries) ? cloneLineRuntimeValue(next.regressionSummaries, []) : [];
     next.panelModel = normalizeLineStatsPanelModel(next.panelModel || next);
@@ -5032,12 +5105,15 @@
   function getLineRuntimeControlsForSession(session = null, fallback = lineFallbackRuntimeControls){
     session = ensureLineSessionOwnershipShape(session);
     const source = session?.state?.controls || fallback || createDefaultLineRuntimeControls();
-    return normalizeLineRuntimeControls(source);
+    return normalizeLineRuntimeControls({ ...source, ...normalizeLineUncertaintySettings({ ...session?.state, ...source },
+      !!session?.managers?.hot?.getSummarySourceSchema?.()) });
   }
 
   function setLineRuntimeControlsForSession(session = null, controlsSnapshot = null, meta = {}){
-    const controls = normalizeLineRuntimeControls(controlsSnapshot || lineFallbackRuntimeControls || createDefaultLineRuntimeControls());
     session = ensureLineSessionOwnershipShape(session);
+    const source = controlsSnapshot || lineFallbackRuntimeControls || createDefaultLineRuntimeControls();
+    const controls = normalizeLineRuntimeControls({ ...source, ...normalizeLineUncertaintySettings({ ...session?.state, ...source },
+      !!session?.managers?.hot?.getSummarySourceSchema?.()) });
     if(session?.state && typeof session.state === 'object'){
       session.state.controls = controls;
       session.state.updatedAt = Date.now();
@@ -5353,7 +5429,7 @@
       notes: { text: '', open: false },
       displayMode: 'line',
       last2d: createDefaultLineLast2dState(),
-      logPlusOne: { x: false, y: false },
+      logDisplayPolicy: { x: null, y: null },
       labels: createDefaultLineLabelsState(),
       theme: createDefaultLineThemeState(),
       styles: createDefaultLineStyleState(),
@@ -5390,6 +5466,7 @@
       hasResults: !!input.hasResults || lineStatsPanelModelHasContent(panelModel),
       computationPending: false,
       restorePending: null,
+      recomputeRequested: input.recomputeRequested === true,
       regressionSummaries: Array.isArray(input.regressionSummaries) ? cloneLineRuntimeValue(input.regressionSummaries, []) : [],
       panelModel,
       resultsModel: panelModel.resultsModel,
@@ -5415,18 +5492,36 @@
       version: 3,
       componentKey: 'line',
       tabId: stateTabId,
+      summaryDisplay: input.summaryDisplay === undefined ? undefined : Shared.summaryData.normalizeDisplaySettings(input.summaryDisplay),
       updatedAt: Date.now(),
       fileName: typeof input.fileName === 'string' && input.fileName.trim() ? input.fileName.trim() : 'line.graph',
       notes: normalizeLineCanonicalNotes(input.notes),
       displayMode: sanitizeLineDisplayMode(input.displayMode || 'line'),
       last2d: normalizeLineOwnedLast2dState(input.last2d),
-      logPlusOne: normalizeLineOwnedLogPlusOneState(input.logPlusOne),
+      logDisplayPolicy: {
+        x: chartStyle.normalizeLogDisplayPolicy(input.logDisplayPolicy?.x, input.logPlusOne?.x === true, null),
+        y: chartStyle.normalizeLogDisplayPolicy(input.logDisplayPolicy?.y, input.logPlusOne?.y === true, null)
+      },
       labels: normalizeLineOwnedLabelsState(input.labels),
       theme: normalizeLineOwnedThemeState(input.theme),
       styles: normalizeLineOwnedStyleState(input.styles),
       grouped: normalizeLineOwnedGroupedState(input.grouped),
+      prismDatasetPresentation: normalizeLinePrismDatasetPresentation(input.prismDatasetPresentation)
+        || linePrismDatasetPresentationFromLegacy(input.prismXYPresentation, input.prismXYUncertaintyVisible),
+      prismDatasetIds: normalizeLinePrismDatasetIds(input.prismDatasetIds)
+        || deriveLinePrismDatasetIds(input.prismDatasetPresentation),
+      prismXYPresentation: normalizeLineXYPresentationArray(input.prismXYPresentation),
+      prismXYSourcePresentation: normalizeLineXYPresentationArray(input.prismXYSourcePresentation || input.prismXYPresentation),
+      prismXYUncertaintyVisible: normalizeLineXYUncertaintyVisibleArray(input.prismXYUncertaintyVisible),
+      xColumnFormat: input.xColumnFormat === undefined
+        ? Shared.columnFormats?.fromPrism(input.prismXCoordinate) || undefined
+        : Shared.columnFormats?.normalizeDurationFormat(input.xColumnFormat),
+      prismAnalysisSource: Shared.prismAnalyses?.normalizeIndependentAnalysisSource(input.prismAnalysisSource) || null,
+      prismAnalysisBridges: normalizeLinePrismAnalysisBridges(input.prismAnalysisBridges),
+      nativeCurveOverlays: normalizeLineNativeCurveOverlays(input.nativeCurveOverlays),
       forecast: normalizeLineOwnedForecastState(input.forecast),
-      controls: normalizeLineRuntimeControls(input.controls || createDefaultLineRuntimeControls()),
+      controls: normalizeLineRuntimeControls({ ...input.controls,
+        ...normalizeLineUncertaintySettings({ ...input, ...input.controls }) }),
       axisSettings: input.axisSettings && typeof input.axisSettings === 'object'
         ? cloneLineRuntimeValue(input.axisSettings, null)
         : (typeof createLineAxisSettings === 'function' ? createLineAxisSettings() : null),
@@ -5493,11 +5588,12 @@
     const migratedState = ownedRuntimeRecord ? normalizeLineCanonicalState({
       displayMode: ownedRuntimeRecord.displayMode,
       last2d: ownedRuntimeRecord.last2d,
-      logPlusOne: ownedRuntimeRecord.logPlusOne,
+      logDisplayPolicy: ownedRuntimeRecord.logDisplayPolicy,
       labels: ownedRuntimeRecord.labels,
       theme: ownedRuntimeRecord.theme,
       styles: ownedRuntimeRecord.styles,
       grouped: ownedRuntimeRecord.grouped,
+      xColumnFormat: ownedRuntimeRecord.xColumnFormat,
       forecast: ownedRuntimeRecord.forecast,
       axisSettings: ownedRuntimeRecord.axisSettings,
       gridStyle: ownedRuntimeRecord.gridStyle,
@@ -5653,6 +5749,7 @@
     return normalizeLineCanonicalState({
       tabId,
       fileName: getLineFileNameForSession(canonicalSession),
+      summaryDisplay: canonicalSession?.state?.summaryDisplay,
       notes: { text: notesText, open: notesOpen },
       displayMode: lineDisplayMode,
       last2d: {
@@ -5665,11 +5762,21 @@
         showPredictionIntervals: lineLast2dShowPredictionIntervals,
         showPlotStats: lineLast2dShowPlotStats
       },
-      logPlusOne: { x: lineLogPlusOneX, y: lineLogPlusOneY },
+      logDisplayPolicy: { x: getLineLogDisplayPolicy('x', canonicalSession), y: getLineLogDisplayPolicy('y', canonicalSession) },
       labels: labelsSnapshot,
       theme: themeSnapshot,
       styles: stylesSnapshot,
       grouped: groupedSnapshot,
+      prismDatasetPresentation: normalizeLinePrismDatasetPresentation(getLinePrismDatasetPresentation(canonicalSession?.state)),
+      prismDatasetIds: normalizeLinePrismDatasetIds(canonicalSession?.state?.prismDatasetIds)
+        || deriveLinePrismDatasetIds(canonicalSession?.state?.prismDatasetPresentation),
+      prismXYPresentation: normalizeLineXYPresentationArray(canonicalSession?.state?.prismXYPresentation),
+      prismXYSourcePresentation: normalizeLineXYPresentationArray(canonicalSession?.state?.prismXYSourcePresentation),
+      prismXYUncertaintyVisible: normalizeLineXYUncertaintyVisibleArray(canonicalSession?.state?.prismXYUncertaintyVisible),
+      xColumnFormat: canonicalSession?.state?.xColumnFormat || null,
+      prismAnalysisSource: Shared.prismAnalyses?.normalizeIndependentAnalysisSource(canonicalSession?.state?.prismAnalysisSource) || null,
+      prismAnalysisBridges: normalizeLinePrismAnalysisBridges(canonicalSession?.state?.prismAnalysisBridges),
+      nativeCurveOverlays: normalizeLineNativeCurveOverlays(canonicalSession?.state?.nativeCurveOverlays),
       forecast: forecastSnapshot,
       controls: cloneLineRuntimeValue(getLineRuntimeControlsForSession(canonicalSession, lineFallbackRuntimeControls), createDefaultLineRuntimeControls()),
       axisSettings: axisSettingsSnapshot,
@@ -5722,8 +5829,8 @@
     lineLast2dShowIntervals = !!canonical.last2d.showIntervals;
     lineLast2dShowPredictionIntervals = !!canonical.last2d.showPredictionIntervals;
     lineLast2dShowPlotStats = !!canonical.last2d.showPlotStats;
-    lineLogPlusOneX = !!canonical.logPlusOne.x;
-    lineLogPlusOneY = !!canonical.logPlusOne.y;
+    lineLogPlusOneX = canonical.logDisplayPolicy?.x === 'offset';
+    lineLogPlusOneY = canonical.logDisplayPolicy?.y === 'offset';
     const canonicalOwnerSession = projectedLineSession && String(projectedLineSession.tabId || '') === String(canonical.tabId || meta?.tabId || '')
       ? projectedLineSession
       : getLineSession(canonical.tabId || meta?.tabId || null, { ...(meta || {}), tabId: canonical.tabId || meta?.tabId || null, reason: 'line-apply-canonical-axis-session' }, { create: !!(canonical.tabId || meta?.tabId) });
@@ -5763,6 +5870,7 @@
       canonicalStatsState.restorePending = null;
     }
     canonicalStatsState.computationPending = false;
+    canonicalStatsState.recomputeRequested = canonical.stats.recomputeRequested === true;
     const modeSession = projectedLineSession || getLineSession(canonical.tabId || meta?.tabId || null, { ...(meta || {}), tabId: canonical.tabId || meta?.tabId || null, reason: 'line-apply-canonical-mode-cache' }, { create: !!(canonical.tabId || meta?.tabId) });
     setLineSessionModeCache(modeSession, canonical.modeCache);
     const autoDrawManager = getActiveLineAutoDrawManager();
@@ -5774,11 +5882,23 @@
         const restoredStatsPanel = restoreLineStatsPanelModel(canonicalStatsState.panelModel, { session: canonicalOwnerSession });
         if(restoredStatsPanel && canonicalStatsState.version > 0 && canonicalStatsState.lastRunVersion === canonicalStatsState.version){
           canonicalStatsState.hasResults = true;
-          setLineStatsStatus('Statistics up to date.');
-          updateLineStatsButtonState({ disabled: false, label: 'Calculate statistics' });
+          setLineStatsStatus('Validating saved statistics…', { session: canonicalOwnerSession });
+          updateLineStatsButtonState({ disabled: false }, { session: canonicalOwnerSession });
         }
       }
       syncLineRuntimeControlsFromState(canonical.controls, meta?.tab || meta?.tabId || canonical.tabId || null);
+      // A live owner can be activated without a redraw or cache restoration.
+      // Adopt a restored result here only if its already-mounted input matches;
+      // a new/unhydrated owner must wait for the normal draw/restore boundary.
+      const pending = canonicalStatsState.restorePending;
+      const ownerHot = getLineSessionHotManager(canonicalOwnerSession);
+      if(pending && ownerHot && isLineSessionActive(canonicalOwnerSession)){
+        const context = buildLineStatsContextFromOwnerData(canonicalOwnerSession, { hot: ownerHot });
+        if(context && Shared.componentLifecycle.matchesComputedResultSignature(
+          pending.signature, buildLineStatsSignature(context, canonicalOwnerSession))){
+          primeLineStatsContext(context, { session: canonicalOwnerSession });
+        }
+      }
       syncLineAspectControls('session-state');
     }
     return canonical;
@@ -5798,8 +5918,8 @@
     lineLast2dShowIntervals = !!canonical.last2d.showIntervals;
     lineLast2dShowPredictionIntervals = !!canonical.last2d.showPredictionIntervals;
     lineLast2dShowPlotStats = !!canonical.last2d.showPlotStats;
-    lineLogPlusOneX = !!canonical.logPlusOne.x;
-    lineLogPlusOneY = !!canonical.logPlusOne.y;
+    lineLogPlusOneX = canonical.logDisplayPolicy?.x === 'offset';
+    lineLogPlusOneY = canonical.logDisplayPolicy?.y === 'offset';
     lineTitleText = canonical.labels.title;
     lineXLabelText = canonical.labels.x;
     lineYLabelText = canonical.labels.y;
@@ -5930,7 +6050,7 @@
       border: lineRefs.border?.value ?? currentControls.border,
       borderWidth: lineRefs.borderWidth?.value ?? currentControls.borderWidth,
       errorBarWidth: lineRefs.errorBarWidth?.value ?? currentControls.errorBarWidth,
-      uncertaintyDisplay: lineRefs.uncertaintyDisplay?.value ?? currentControls.uncertaintyDisplay,
+      uncertaintyDisplay: currentControls.uncertaintyDisplay,
       uncertaintyBandTransparency: lineRefs.uncertaintyBandTransparency?.value ?? currentControls.uncertaintyBandTransparency,
       alpha: lineRefs.alpha?.value ?? currentControls.alpha,
       displayMode: lineRefs.displayMode?.value ?? currentControls.displayMode,
@@ -6042,6 +6162,7 @@
     refs.statsButton = byId('lineComputeStats');
     refs.statsStatus = byId('lineStatsStatus');
     refs.regressionMode = byId('lineRegressionMode');
+    refs.observationUnit = byId('lineObservationUnit');
     refs.showTrendLine = byId('lineShowTrendLine');
     refs.showIntervals = byId('lineShowIntervals');
     refs.showPredictionIntervals = byId('lineShowPredictionIntervals');
@@ -6071,6 +6192,10 @@
     refs.showFrame = byId('lineShowFrame');
     refs.logX = byId('lineLogX');
     refs.logY = byId('lineLogY');
+    refs.logBaseX = byId('lineLogBaseX');
+    refs.logBaseY = byId('lineLogBaseY');
+    refs.logDisplayPolicyX = byId('lineLogDisplayPolicyX');
+    refs.logDisplayPolicyY = byId('lineLogDisplayPolicyY');
     refs.includeZeroX = byId('lineIncludeZeroX');
     refs.includeZeroY = byId('lineIncludeZeroY');
     refs.xMin = byId('lineXMin');
@@ -6317,8 +6442,348 @@
     console.debug(label, payload);
   }
 
-  function sanitizeLineUncertaintyDisplay(value){
-    return String(value || '').trim().toLowerCase() === 'band' ? 'band' : 'bars';
+  function sanitizeLineUncertaintyDisplay(value, enteredSummary = false){
+    const normalized = String(value || '').trim().toLowerCase();
+    if(enteredSummary && ['individual', 'individual-means', 'source', 'mixed'].includes(normalized)){
+      // Migrate previously selectable raw-only modes without inventing data.
+      return ['source', 'mixed'].includes(normalized) ? 'bars' : 'none';
+    }
+    return ['bars', 'band', 'none', 'individual', 'individual-means', 'mixed', 'source'].includes(normalized) ? normalized : 'bars';
+  }
+
+  function normalizeLineUncertaintySettings(config = {}, enteredSummary = false){
+    return Shared.datasetPresentation.normalizeXYUncertaintySettings({
+      ...config, uncertaintyDisplay: sanitizeLineUncertaintyDisplay(config.uncertaintyDisplay, enteredSummary)
+    }, 'line');
+  }
+
+  function sanitizeLineXYPresentation(value){
+    const normalized = String(value || '').trim().toLowerCase();
+    return ['individual', 'mean', 'mean-sd', 'mean-sem', 'mean-ci', 'mean-range'].includes(normalized)
+      ? normalized : '';
+  }
+
+  function normalizeLineXYPresentationArray(value){
+    return Array.isArray(value)
+      ? value.map(item => sanitizeLineXYPresentation(item) || null)
+      : null;
+  }
+
+  function normalizeLineXYUncertaintyVisibleArray(value){
+    return Array.isArray(value)
+      ? value.map(item => typeof item === 'boolean' ? item : null)
+      : null;
+  }
+
+  function normalizeLinePrismDatasetIds(value){
+    return Array.isArray(value)
+      ? value.map(item => item == null || item === '' ? null : String(item))
+      : null;
+  }
+
+  function normalizeLinePrismAnalysisBridges(value){
+    return (Array.isArray(value) ? value : [])
+      .map(entry => Shared.prismAnalyses?.parameterOnlyBridge?.(entry))
+      .filter(Boolean);
+  }
+
+  function normalizeLineNativeCurveOverlays(value){
+    return (Array.isArray(value) ? value : []).map(entry => {
+      const source = cloneSimple(entry);
+      if(!source || source.provenance !== 'graphitix-computed-analysis'
+        || !source.analysisId || !source.parameterSignature) return null;
+      const samples = Array.isArray(source.samples) ? source.samples.map(sample => ({
+        x: Number(sample?.x), y: Number(sample?.y)
+      })).filter(sample => Number.isFinite(sample.x) && Number.isFinite(sample.y)) : [];
+      return samples.length >= 2 ? {
+        ...source,
+        samples,
+        label: String(source.label || source.nativeDatasetId || ''),
+        provenance: 'graphitix-computed-analysis'
+      } : null;
+    }).filter(Boolean);
+  }
+
+  function extendLineForecastBounds(series, range, options = {}){
+    const next={...range};
+    const xMin=Number.isFinite(options.xMinManual)?options.xMinManual:-Infinity;
+    const xMax=Number.isFinite(options.xMaxManual)?options.xMaxManual:Infinity;
+    const yMin=Number.isFinite(options.yMinManual)?options.yMinManual:-Infinity;
+    const yMax=Number.isFinite(options.yMaxManual)?options.yMaxManual:Infinity;
+    const validX=x=>Number.isFinite(x) && (!options.logX || x+(options.logPlusOneX?1:0)>0) && x>=xMin && x<=xMax;
+    const validY=y=>Number.isFinite(y) && (!options.logY || y+(options.logPlusOneY?1:0)>0);
+    const include=(x,low,high)=>{
+      if(!validX(x) || !validY(low) || !validY(high) || high<yMin || low>yMax) return;
+      if(!Number.isFinite(xMin)) next.xMin=Math.min(next.xMin,x);
+      if(!Number.isFinite(xMax)) next.xMax=Math.max(next.xMax,x);
+      if(!Number.isFinite(yMin)) next.yMin=Math.min(next.yMin,low);
+      if(!Number.isFinite(yMax)) next.yMax=Math.max(next.yMax,high);
+    };
+    for(const entry of series){
+      const model=entry.regression;
+      if(!model?.forecast?.points?.length || model.ok===false || entry.visible===false
+        || !Shared.datasetPresentation.isFitCurveVisible(options.seriesStyles,lineFitSeriesKey(entry))) continue;
+      for(const point of model.forecast.points){
+        include(point.x,point.y,point.y);
+      }
+      for(const sample of model.intervals?.samples || []){
+        if(options.showConfidenceIntervals) include(sample.x,sample.ciLow,sample.ciHigh);
+        if(options.showPredictionIntervals) include(sample.x,sample.piLow,sample.piHigh);
+      }
+    }
+    return next;
+  }
+
+  function collectLineNativeCurveOverlayYBounds(overlays, options = {}){
+    const source = Array.isArray(overlays) ? overlays : [];
+    if(!source.length) return null;
+    const minX = Number.isFinite(options.minX) ? options.minX : null;
+    const maxX = Number.isFinite(options.maxX) ? options.maxX : null;
+    const logX = options.logX === true;
+    const logY = options.logY === true;
+    const logPlusOneX = options.logPlusOneX === true;
+    const logPlusOneY = options.logPlusOneY === true;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let modelCount = 0;
+    let sampleCount = 0;
+    source.forEach(overlay => {
+      let contributed = false;
+      (Array.isArray(overlay?.samples) ? overlay.samples : []).forEach(sample => {
+        const x = Number(sample?.x);
+        const y = Number(sample?.y);
+        if(!Number.isFinite(x) || !Number.isFinite(y)
+          || (logX && x + (logPlusOneX ? 1 : 0) <= 0) || (logY && y + (logPlusOneY ? 1 : 0) <= 0)
+          || (minX !== null && x < minX) || (maxX !== null && x > maxX)) return;
+        minY = Math.min(minY, y);
+        maxY = Math.max(maxY, y);
+        sampleCount += 1;
+        contributed = true;
+      });
+      if(contributed) modelCount += 1;
+    });
+    return Number.isFinite(minY) && Number.isFinite(maxY)
+      ? { minY, maxY, modelCount, sampleCount }
+      : null;
+  }
+
+  function attachLinePrismAnalyses(result, ownerSession, rows = null){
+    if(!ownerSession?.state){ return []; }
+    const {bridges,batch,recomputeRequested} = Shared.prismAnalyses.planXYOwnerImport(result,'line',rows,
+      ownerSession.managers?.hot?.getSummarySourceSnapshot?.() || null);
+    ownerSession.state.prismAnalysisSource = Shared.prismAnalyses.normalizeIndependentAnalysisSource(result?.analysisSource);
+    ownerSession.state.prismAnalysisBridges = normalizeLinePrismAnalysisBridges(bridges);
+    // The ordinary Line engine already fits each Y series independently.
+    // A multi-Y import is executable only when every displayed Y has one
+    // independently validated, uniform native OLS recipe.
+    const linearPlan = batch?.status === 'supported'
+      ? (batch.mode === 'uniform-line-ols' ? batch.datasets[0] : batch.regression)
+      : null;
+    if(linearPlan){
+      const controls = getLineRuntimeControlsForSession(ownerSession);
+      setLineRuntimeControlsForSession(ownerSession, {
+        ...controls, regressionMode: linearPlan.controls.regressionMode,
+        regressionObservationUnit: linearPlan.observationUnit || 'mean',
+        autoComputeImportedStats: recomputeRequested,
+        showTrendLine:true,showIntervals:!!linearPlan.controls.showCI,showPredictionIntervals:!!linearPlan.controls.showPI
+      }, { reason: 'line-prism-linear-regression-parameters' });
+      ownerSession.state.last2d = normalizeLineOwnedLast2dState({
+        ...ownerSession.state.last2d, showTrendLine:true,showIntervals:!!linearPlan.controls.showCI,
+        showPredictionIntervals:!!linearPlan.controls.showPI
+      });
+      Shared.statsInference?.setState?.({alpha:1-linearPlan.confidenceLevel/100},
+        {tabId:ownerSession.tabId,persist:false,reason:'prism-xy-analysis-batch-import'});
+      if(isLineSessionActive(ownerSession)){
+        syncLineRuntimeControlsFromState(getLineRuntimeControlsForSession(ownerSession), ownerSession.tabId);
+      }
+      const deferredOutputs = batch?.mode === 'uniform-line-ols'
+        ? [...new Set(batch.datasets.flatMap(plan => plan.deferredNativeOutputs))]
+        : linearPlan.deferredNativeOutputs;
+      if(deferredOutputs.length){
+        console.warn('Prism linear regression: OLS core imported; ancillary prediction reports are not imported:',
+          deferredOutputs.join(', '));
+      }
+    }else if(batch){
+      console.warn('Prism XY analyses retained without automatic Line execution:', batch.reason);
+    }
+    const nativeCurveOverlays = normalizeLineNativeCurveOverlays(result?.prismNativeCurveOverlays);
+    ownerSession.state.nativeCurveOverlays = nativeCurveOverlays;
+    if(nativeCurveOverlays.length){
+      ownerSession.state.last2d = normalizeLineOwnedLast2dState({
+        ...ownerSession.state.last2d,
+        showTrendLine: true
+      });
+      if(isLineSessionActive(ownerSession)){
+        lineLast2dShowTrendLine = true;
+        const trendControl = resolveLineOverlayControls(ownerSession.tabId).showTrendLine;
+        if(trendControl){ trendControl.checked = true; }
+      }
+    }
+    ownerSession.updatedAt = Date.now();
+    return ownerSession.state.prismAnalysisBridges;
+  }
+
+  line.importIndependentSummaryAnalyses = function(plan,{tabId}={}){
+    const owner = getLineSession(tabId,{tabId,reason:'native-summary-analysis-import'},{create:false});
+    const snapshot = owner?.managers?.hot?.getSummarySourceSnapshot?.();
+    const source = Shared.prismAnalyses.normalizeIndependentAnalysisSource(plan?.analysisSource);
+    if(!owner || !snapshot || !isLineSessionActive(owner) || !source) return false;
+    const bound = Shared.prismAnalyses.forIndependentSummary(plan.prismAnalyses,source,snapshot.schema);
+    owner.state.prismDatasetIds = source.datasetIds.slice();
+    attachLinePrismAnalyses({analysisSource:source,prismTableId:source.sheetId,prismAnalyses:bound.analyses},owner,snapshot.matrix);
+    global.Main?.session?.persistActiveTabState?.(global.Main.session.getActiveTab(),{
+      reason:'prism-analysis-source-bound',origin:'import',snapshotIntent:{captureLivePayload:true,allowSkipLivePayloadCapture:false}
+    });
+    return true;
+  };
+
+  function deriveLinePrismDatasetIds(presentation){
+    const ids = normalizeLinePrismDatasetPresentation(presentation)?.map(item => item.sourceId || null) || [];
+    return ids.some(Boolean) ? ids : null;
+  }
+
+  function normalizeLinePrismDatasetPresentation(value){
+    return Shared.datasetPresentation?.normalize?.(value, { role: 'dataset-series' })
+      || Shared.tableImport?.normalizePrismDatasetPresentation?.(value)
+      || (Array.isArray(value) ? value.map((item, index) => ({
+        version: 1,
+        index,
+        dataSetId: item?.dataSetId == null ? null : String(item.dataSetId),
+        connectLines: typeof item?.connectLines === 'boolean' ? item.connectLines : null,
+        xyPresentation: sanitizeLineXYPresentation(item?.xyPresentation) || null,
+        individualConnection: ['means', 'replicates'].includes(item?.individualConnection)
+          ? item.individualConnection : null,
+        uncertaintyVisible: typeof item?.uncertaintyVisible === 'boolean' ? item.uncertaintyVisible : null,
+        symbolsVisible: typeof item?.symbolsVisible === 'boolean' ? item.symbolsVisible : null,
+        pointsVisible: typeof item?.pointsVisible === 'boolean' ? item.pointsVisible : null
+      })) : null);
+  }
+
+  function linePrismDatasetPresentationFromLegacy(presentations, visibility){
+    if(!Array.isArray(presentations) && !Array.isArray(visibility)) return null;
+    const count = Math.max(presentations?.length || 0, visibility?.length || 0);
+    if(!count) return null;
+    return normalizeLinePrismDatasetPresentation(Array.from({ length: count }, (_unused, index) => ({
+      index,
+      xyPresentation: presentations?.[index] || null,
+      uncertaintyVisible: typeof visibility?.[index] === 'boolean' ? visibility[index] : null
+    })));
+  }
+
+  function getLinePrismDatasetPresentation(state){
+    return normalizeLinePrismDatasetPresentation(state?.prismDatasetPresentation)
+      || linePrismDatasetPresentationFromLegacy(state?.prismXYPresentation, state?.prismXYUncertaintyVisible);
+  }
+
+  function resolveLineIndividualValuesDisplay(display, presentation){
+    const mode = sanitizeLineUncertaintyDisplay(display);
+    return mode === 'individual' || mode === 'individual-means'
+      || (['source', 'mixed'].includes(mode) && sanitizeLineXYPresentation(presentation) === 'individual');
+  }
+
+  function resolveLineIndividualConnection(display, presentation, importedConnection){
+    const mode = sanitizeLineUncertaintyDisplay(display);
+    if(mode === 'individual-means') return 'means';
+    if(mode === 'individual') return 'replicates';
+    if(!['source', 'mixed'].includes(mode) || sanitizeLineXYPresentation(presentation) !== 'individual') return null;
+    // Legacy Prism owners without this later native receipt retain their
+    // previous per-replicate connection behavior.
+    return importedConnection === 'means' ? 'means' : 'replicates';
+  }
+
+  function resolveLineXYUncertaintyDisplay(display, record){
+    const mode = sanitizeLineUncertaintyDisplay(display);
+    if(mode === 'individual' || mode === 'individual-means') return 'none';
+    if(!['source', 'mixed'].includes(mode)) return mode;
+    const geometry = Shared.datasetPresentation.xyUncertaintyDisplayForRecord(record,'line');
+    return ['bars','band'].includes(geometry) ? geometry : 'none';
+  }
+
+  // Geometry and statistical uncertainty are independent ordinary settings.
+  // Mixed settings use the existing source-identified dataset records.
+  function resolveLineExplicitSummaryPresentation(display, metric){
+    return Shared.datasetPresentation.xySummaryMode(sanitizeLineUncertaintyDisplay(display), metric);
+  }
+
+  function accumulatorSeriesSummaryModes(options, totalSeries){
+    const explicit = resolveLineExplicitSummaryPresentation(options?.uncertaintyDisplay, options?.uncertaintyMetric);
+    if(explicit) return Array(totalSeries).fill(explicit);
+    const datasetPresentation = getLinePrismDatasetPresentation(options);
+    const sourceIds = normalizeLinePrismDatasetIds(options?.prismDatasetIds);
+    return Array.from({ length: totalSeries }, (_unused, index) => {
+      const sourceId = sourceIds?.[index] || null;
+      const record = Shared.datasetPresentation.resolve(datasetPresentation, { sourceId, index });
+      const visible = record?.uncertaintyVisible
+        ?? (Array.isArray(options?.prismXYUncertaintyVisible) ? options.prismXYUncertaintyVisible[index] : null);
+      const imported = record?.xyPresentation;
+      if(!imported) return 'mean-sd';
+      return visible === false || imported === 'individual' || imported === 'mean'
+        ? 'mean' : imported;
+    });
+  }
+
+  function accumulatorSeriesUncertaintyDisplay(options, index){
+    const records = getLinePrismDatasetPresentation(options);
+    const sourceId = normalizeLinePrismDatasetIds(options?.prismDatasetIds)?.[index] || null;
+    const record = Shared.datasetPresentation.resolve(records, { sourceId, index });
+    return resolveLineXYUncertaintyDisplay(options?.uncertaintyDisplay,record);
+  }
+
+  function captureLineUncertaintySettings(session){
+    const controls = getLineRuntimeControlsForSession(session);
+    return {
+      uncertaintyDisplay: controls.uncertaintyDisplay,
+      uncertaintyMetric: controls.uncertaintyMetric,
+      prismDatasetPresentation: getLinePrismDatasetPresentation(session.state),
+      prismXYPresentation: normalizeLineXYPresentationArray(session.state.prismXYPresentation),
+      summaryDisplay: session.state.summaryDisplay
+    };
+  }
+
+  // One transaction owns both editable controls and the existing per-series
+  // semantic records. Undo restores the exact former mixture, not a guessed
+  // global mode or the original imported defaults.
+  function planLineUncertaintySettings(previous, patch){
+    return Shared.datasetPresentation.planXYUncertaintySettings(previous, patch, 'line');
+  }
+
+  function writeLineUncertaintySettings(session, settings){
+    if(!session?.state) return false;
+    session.state.prismDatasetPresentation = normalizeLinePrismDatasetPresentation(settings.prismDatasetPresentation);
+    session.state.prismXYPresentation = normalizeLineXYPresentationArray(settings.prismXYPresentation);
+    if(settings.summaryDisplay !== undefined) session.state.summaryDisplay = settings.summaryDisplay;
+    setLineRuntimeControlsForSession(session, { ...getLineRuntimeControlsForSession(session),
+      uncertaintyDisplay: settings.uncertaintyDisplay, uncertaintyMetric: settings.uncertaintyMetric });
+    return true;
+  }
+
+  function setLinePrismPresentationForDisplay(value, session = getLineActiveSessionForState()){
+    if(!session?.state) return false;
+    const previous = captureLineUncertaintySettings(session);
+    const next = planLineUncertaintySettings(previous, { uncertaintyDisplay: sanitizeLineUncertaintyDisplay(value) });
+    return next !== previous && writeLineUncertaintySettings(session, next);
+  }
+
+  function changeLineUncertaintySettings(session, patch){
+    const tabId = session?.tabId;
+    if(!tabId || global.Main?.session?.getActiveTab?.()?.id !== tabId || !isLineSessionActive(session)) return false;
+    const previous = captureLineUncertaintySettings(session);
+    const schema = session.managers?.hot?.getSummarySourceSchema?.();
+    const next = schema ? Shared.summaryData.planXYEnteredUncertaintySettings(previous,patch,schema.format)
+      : planLineUncertaintySettings(previous,patch);
+    if(next === previous) return false;
+    function apply(settings){
+      const owner = getLineSession(tabId, { reason: 'line-uncertainty-settings' }, { create: false });
+      if(!owner || global.Main?.session?.getActiveTab?.()?.id !== tabId || !isLineSessionActive(owner)) return false;
+      writeLineUncertaintySettings(owner, settings);
+      syncLineUncertaintyToolbarValue();
+      Shared.componentLifecycle?.persistOwnedUserState?.('line', owner, {
+        tabId, reason: 'line-uncertainty-settings'
+      });
+      scheduleLineViewRefresh('line-uncertainty-settings', { tabId, force: true, renderImpact: 'structural' });
+      return true;
+    }
+    return Shared.workspaceToolbar.commitXYUncertaintyChange({tabId,previous,next,apply});
   }
 
   function clampLineUncertaintyBandTransparency(value){
@@ -6342,8 +6807,9 @@
   }
 
   function formatLineErrorBarWidth(value){
-    const rounded = Math.round(clampLineErrorBarWidth(value) * 100) / 100;
-    return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+    // Projection and undo must retain the exact ordinary width, not a
+    // rounded toolbar display value.
+    return String(clampLineErrorBarWidth(value));
   }
 
   function getLineErrorBarWidthInput(){
@@ -6371,6 +6837,7 @@
   }
 
   function syncLineUncertaintyToolbarValue(){
+    Shared.workspaceToolbar.refreshXYUncertaintyControls();
     const widthInput = getLineErrorBarWidthInput();
     const displayInput = getLineUncertaintyDisplayInput();
     const transparencyInput = getLineUncertaintyBandTransparencyInput();
@@ -6379,18 +6846,18 @@
     }
 
     const widthText = formatLineErrorBarWidth(widthInput.value);
-    const displayValue = sanitizeLineUncertaintyDisplay(displayInput.value);
+    const activeSession = getLineActiveSessionForState();
+    const enteredSummary = !!activeSession?.managers?.hot?.getSummarySourceSchema?.();
+    const controls = getLineRuntimeControlsForSession(activeSession);
+    const displayValue = sanitizeLineUncertaintyDisplay(controls.uncertaintyDisplay, enteredSummary);
     const transparencyText = formatLineUncertaintyBandTransparency(transparencyInput.value);
     if(widthInput.value !== widthText){ widthInput.value = widthText; }
     if(displayInput.value !== displayValue){ displayInput.value = displayValue; }
     if(transparencyInput.value !== transparencyText){ transparencyInput.value = transparencyText; }
 
-    const modeToolbarCurrent = canLineUncertaintyToolbarMutate(lineUncertaintyToolbarModeSelect);
     const widthToolbarCurrent = canLineUncertaintyToolbarMutate(lineUncertaintyToolbarWidthInput);
     const transparencyToolbarCurrent = canLineUncertaintyToolbarMutate(lineUncertaintyToolbarTransparencyInput);
-    if(modeToolbarCurrent && lineUncertaintyToolbarModeSelect.value !== displayValue){
-      lineUncertaintyToolbarModeSelect.value = displayValue;
-    }
+    const sourceDatasetPresentation = getLinePrismDatasetPresentation(activeSession?.state) || [];
     if(widthToolbarCurrent && lineUncertaintyToolbarWidthInput.value !== widthText){
       lineUncertaintyToolbarWidthInput.value = widthText;
     }
@@ -6401,11 +6868,18 @@
       lineUncertaintyToolbarTransparencyValue.textContent = `${transparencyText}%`;
     }
 
-    const bandMode = displayValue === 'band';
+    const sourceDisplays = sourceDatasetPresentation.map(item =>
+      Shared.datasetPresentation.xyUncertaintyDisplayForRecord(item,'line'));
+    const hasSourceBand = sourceDisplays.includes('band');
+    const hasSourceBars = sourceDisplays.includes('bars');
+    const hiddenSummary = enteredSummary && activeSession.state.summaryDisplay?.metric === 'none';
+    const bandMode = !hiddenSummary && (displayValue === 'band' || (displayValue === 'mixed' && hasSourceBand));
+    const barMode = !hiddenSummary && (displayValue === 'bars' || (displayValue === 'mixed' && hasSourceBars));
+    if(lineUncertaintyToolbarPanel) lineUncertaintyToolbarPanel.hidden = !bandMode && !barMode;
     const widthField = widthToolbarCurrent
       ? (lineUncertaintyToolbarWidthInput?.closest?.('.additional-line-controls-panel__field') || null)
       : null;
-    if(widthField){ widthField.hidden = bandMode; }
+    if(widthField){ widthField.hidden = !barMode; }
     if(transparencyToolbarCurrent && lineUncertaintyToolbarTransparencyField){
       lineUncertaintyToolbarTransparencyField.hidden = !bandMode;
     }
@@ -6449,7 +6923,6 @@
       lineUncertaintyToolbarPanel.remove();
     }
     lineUncertaintyToolbarPanel = null;
-    lineUncertaintyToolbarModeSelect = null;
     lineUncertaintyToolbarWidthInput = null;
     lineUncertaintyToolbarTransparencyField = null;
     lineUncertaintyToolbarTransparencyInput = null;
@@ -6457,6 +6930,7 @@
   }
 
   function syncLineUncertaintyToolbarControl(host){
+    Shared.workspaceToolbar.refreshXYUncertaintyControls();
     const targetHost = resolveLineUncertaintyToolbarHost(host);
     if(!targetHost){
       clearLineUncertaintyToolbarControl(null);
@@ -6466,7 +6940,7 @@
     const widthBacking = getLineErrorBarWidthInput();
     const displayBacking = getLineUncertaintyDisplayInput();
     const transparencyBacking = getLineUncertaintyBandTransparencyInput();
-    const shouldShow = isLineGroupedModeActive();
+    const shouldShow = isLineGroupedModeActive() || !!getLineActiveSessionForState()?.managers?.hot?.getSummarySourceSchema?.();
     if(!shouldShow || !widthBacking || !displayBacking || !transparencyBacking){
       clearLineUncertaintyToolbarControl(targetHost);
       lineDebug('Debug: line uncertainty toolbar visibility updated', { visible: false, groupedMode: shouldShow });
@@ -6480,14 +6954,6 @@
       backingInput.value = nextText;
       backingInput.dispatchEvent(new Event('input', { bubbles: true }));
       return nextText;
-    };
-    const applyUncertaintyDisplayBacking = value => {
-      const backingInput = getLineUncertaintyDisplayInput();
-      if(!backingInput){ return null; }
-      const nextValue = sanitizeLineUncertaintyDisplay(value);
-      backingInput.value = nextValue;
-      backingInput.dispatchEvent(new Event('change', { bubbles: true }));
-      return nextValue;
     };
     const applyUncertaintyTransparencyBacking = value => {
       const backingInput = getLineUncertaintyBandTransparencyInput();
@@ -6539,26 +7005,6 @@
         });
       });
       input.__lineUncertaintyWidthBound = true;
-    };
-    const bindModeSelect = select => {
-      if(!select || select.__lineUncertaintyModeBound === true){ return; }
-      select.addEventListener('change', () => {
-        if(!canLineUncertaintyToolbarMutate(select)){ return; }
-        const backingInput = getLineUncertaintyDisplayInput();
-        if(!backingInput){ return; }
-        const previous = sanitizeLineUncertaintyDisplay(backingInput.value);
-        const nextValue = sanitizeLineUncertaintyDisplay(select.value);
-        if(backingInput.value !== nextValue){
-          applyUncertaintyDisplayBacking(nextValue);
-        }
-        syncLineUncertaintyToolbarValue();
-        if(previous === nextValue){ return; }
-        recordLineChange('line:uncertainty-display', previous, nextValue, value => {
-          applyUncertaintyDisplayBacking(value);
-          syncLineUncertaintyToolbarValue();
-        });
-      });
-      select.__lineUncertaintyModeBound = true;
     };
     const bindTransparencyInput = input => {
       if(!input || input.__lineUncertaintyTransparencyBound === true){ return; }
@@ -6613,7 +7059,7 @@
       const toolbarApi = Shared.getWorkspaceToolbarApi();
       const panelParts = toolbarApi.createSubPanel({
         panelClass: 'additional-line-controls-panel line-uncertainty-inline-panel',
-        title: 'Uncertainty (±SD)',
+        title: 'Uncertainty style',
         rowClass: 'additional-line-controls-panel__row'
       });
       panel = panelParts.panel;
@@ -6621,27 +7067,6 @@
       panel.dataset.ownerTabId = String(getLineProjectionTabId() || '');
       panelParts.title.classList.add('additional-line-controls-panel__title');
       const row = panelParts.row;
-
-      const modeSelect = doc.createElement('select');
-      modeSelect.className = 'additional-line-controls-panel__input additional-line-controls-panel__input--select';
-      modeSelect.setAttribute('aria-label', 'Uncertainty display');
-      modeSelect.setAttribute('data-undo-ignore', '1');
-      [
-        { value: 'bars', label: 'Error bars' },
-        { value: 'band', label: 'Shaded band' }
-      ].forEach(option => {
-        const el = doc.createElement('option');
-        el.value = option.value;
-        el.textContent = option.label;
-        modeSelect.appendChild(el);
-      });
-      const modeField = toolbarApi.createLabeledField({
-        fieldClass: 'additional-line-controls-panel__field additional-line-controls-panel__field--style',
-        label: 'Display',
-        labelClass: 'additional-line-controls-panel__field-label',
-        control: modeSelect
-      }).field;
-      row.appendChild(modeField);
 
       const widthInput = doc.createElement('input');
       widthInput.type = 'number';
@@ -6679,13 +7104,11 @@
       }).field;
       row.appendChild(transparencyField);
 
-      bindModeSelect(modeSelect);
       bindWidthInput(widthInput);
       bindTransparencyInput(transparencyParts.input);
       targetHost.appendChild(panel);
 
       lineUncertaintyToolbarPanel = panel;
-      lineUncertaintyToolbarModeSelect = modeSelect;
       lineUncertaintyToolbarWidthInput = widthInput;
       lineUncertaintyToolbarTransparencyField = transparencyField;
       lineUncertaintyToolbarTransparencyInput = transparencyParts.input;
@@ -6694,12 +7117,10 @@
     }else{
       lineUncertaintyToolbarPanel = panel;
       panel.dataset.ownerTabId = String(getLineProjectionTabId() || '');
-      lineUncertaintyToolbarModeSelect = panel.querySelector('select[aria-label="Uncertainty display"]');
       lineUncertaintyToolbarWidthInput = panel.querySelector('input[aria-label="Error bar thickness"]');
       lineUncertaintyToolbarTransparencyField = panel.querySelector('.additional-line-controls-panel__field--transparency');
       lineUncertaintyToolbarTransparencyInput = lineUncertaintyToolbarTransparencyField?.querySelector('input[type="range"]') || null;
       lineUncertaintyToolbarTransparencyValue = lineUncertaintyToolbarTransparencyField?.querySelector('.additional-line-controls-panel__range-value') || null;
-      bindModeSelect(lineUncertaintyToolbarModeSelect);
       bindWidthInput(lineUncertaintyToolbarWidthInput);
       bindTransparencyInput(lineUncertaintyToolbarTransparencyInput);
     }
@@ -6727,7 +7148,7 @@
   }
 
   function ensureLineDataViewsForHot(hotInstance, options = {}){
-    if(!hotInstance || typeof hotInstance.getData !== 'function'){
+    if(!hotInstance || hotInstance.getSummarySourceSchema?.() || typeof hotInstance.getData !== 'function'){
       return null;
     }
     if(typeof Shared.dataViews?.createManager !== 'function'){
@@ -6736,6 +7157,7 @@
     const ownerSession = getLineSessionForHot(hotInstance, { reason: 'line-dataviews-owner' }, { create: true });
     if(!hotInstance.__lineDataViewsManager){
       hotInstance.__lineDataViewsManager = Shared.dataViews.createManager({
+        ownerTable: hotInstance,
         componentKey: 'line',
         maxViews: LINE_DATA_VIEW_MAX,
         initialData: hotInstance.getData() || [],
@@ -6795,7 +7217,7 @@
 
   function syncLineActiveDataViewFromHot(hotInstance, reason){
     const hot = hotInstance || getActiveLineHotManager() || refs.hot;
-    if(!hot || typeof hot.getData !== 'function'){
+    if(!hot || hot.getSummarySourceSchema?.() || typeof hot.getData !== 'function'){
       return;
     }
     if(Shared.dataViews?.isTableProjectionActive?.(hot)){
@@ -6830,11 +7252,20 @@
       return false;
     }
     syncLineActiveDataViewFromHot(hot, 'transform-before');
-    const result = manager.applyTransform(transformSpec, {
+    const request=Shared.workspaceToolbar.resolveXYTransformRequest('line',hot,transformSpec,
+      Object.assign({}, LINE_TRANSFORM_SCOPE_DEFAULT, options.transformOptions || {}));
+    if(!request.ok){
+      global.alert?.(request.error);
+      return false;
+    }
+    const transformRequest = {
       title: options.title,
       reason: options.reason || 'toolbar-transform',
-      transformOptions: Object.assign({}, LINE_TRANSFORM_SCOPE_DEFAULT, options.transformOptions || {})
-    });
+      transformOptions: request.options
+    };
+    const linked = Shared.workspaceToolbar.submitLinkedTransform('line', hot, manager, transformSpec, transformRequest);
+    if(linked) return linked;
+    const result = manager.applyTransform(transformSpec, transformRequest);
     if(!result?.ok){
       const message = result?.error || 'Transformation failed.';
       if(typeof global.alert === 'function'){
@@ -6854,17 +7285,6 @@
     return true;
   }
 
-  const LINE_TRANSFORM_OPTION_MAP = Object.freeze({
-    cpm: { spec: { type: 'cpm', orientation: 'column' }, title: 'CPM' },
-    log2p1: { spec: { type: 'log', base: 2, pseudoCount: 1 }, title: 'log2(x+1)' },
-    centerRowsMean: { spec: { type: 'centerRows', method: 'mean' }, title: 'Center rows (mean)' },
-    centerRowsMedian: { spec: { type: 'centerRows', method: 'median' }, title: 'Center rows (median)' },
-    centerColsMean: { spec: { type: 'centerColumns', method: 'mean' }, title: 'Center cols (mean)' },
-    centerColsMedian: { spec: { type: 'centerColumns', method: 'median' }, title: 'Center cols (median)' },
-    normalizeRows: { spec: { type: 'normalizeRows' }, title: 'Normalize rows (z)' },
-    normalizeCols: { spec: { type: 'normalizeColumns' }, title: 'Normalize cols (z)' }
-  });
-
   function promptLineCustomExpression(){
     const toolbarApi = Shared.workspaceToolbar || null;
     const expression = String(toolbarApi?.getCustomTransformExpression?.('line') || '').trim();
@@ -6876,31 +7296,6 @@
       global.alert('Enter a custom transformation formula using x, then click "Apply custom".');
     }
     return null;
-  }
-
-  function resolveLineToolbarTransformOption(optionKey, customExpression){
-    const key = String(optionKey || '').trim();
-    if(!key){
-      return null;
-    }
-    if(key === 'custom'){
-      const normalized = String(customExpression || '').trim();
-      if(!normalized){
-        return null;
-      }
-      return {
-        spec: { type: 'custom', expression: normalized },
-        title: `Custom: ${normalized.slice(0, 24)}${normalized.length > 24 ? '...' : ''}`
-      };
-    }
-    const preset = LINE_TRANSFORM_OPTION_MAP[key];
-    if(!preset){
-      return null;
-    }
-    return {
-      spec: Object.assign({}, preset.spec),
-      title: preset.title
-    };
   }
 
   function applyLineTransformPipelineToNewView(transformSpecs, options = {}){
@@ -6921,11 +7316,20 @@
       return false;
     }
     syncLineActiveDataViewFromHot(hot, 'transform-before');
-    const result = manager.applyPipeline(specs, {
+    const request=Shared.workspaceToolbar.resolveXYTransformRequest('line',hot,specs,
+      Object.assign({}, LINE_TRANSFORM_SCOPE_DEFAULT, options.transformOptions || {}));
+    if(!request.ok){
+      global.alert?.(request.error);
+      return false;
+    }
+    const transformRequest = {
       title: options.title,
       reason: options.reason || 'toolbar-transform-pipeline',
-      transformOptions: Object.assign({}, LINE_TRANSFORM_SCOPE_DEFAULT, options.transformOptions || {})
-    });
+      transformOptions: request.options
+    };
+    const linked = Shared.workspaceToolbar.submitLinkedTransform('line', hot, manager, specs, transformRequest);
+    if(linked) return linked;
+    const result = manager.applyPipeline(specs, transformRequest);
     if(!result?.ok){
       const message = result?.error || 'Transformation failed.';
       if(typeof global.alert === 'function'){
@@ -7011,6 +7415,11 @@
       setAttribute(markerNodes, 'stroke-opacity', opacity);
       setAttribute(legendMarkers, 'opacity', opacity);
     }
+    if(patch.markerFillAlpha !== undefined || patch.markerOutlineAlpha !== undefined){
+      // A full redraw resolves legacy and explicit channels, including cached
+      // 3D rotation descriptors. Never compound element opacity.
+      return false;
+    }
     const supportedKeys = new Set([
       'alpha', 'borderColor', 'fill', 'lineAlpha', 'lineStroke', 'lineStrokeWidth',
       'markerAlpha', 'markerFill', 'markerStroke', 'markerStrokeWidth', 'stroke', 'strokeWidth'
@@ -7036,13 +7445,13 @@
         if(!customExpression){
           return false;
         }
-        const customTransform = resolveLineToolbarTransformOption('custom', customExpression);
+        const customTransform = Shared.workspaceToolbar.resolveTransformOption('custom', customExpression);
         if(customTransform){
           resolved.push(customTransform);
         }
         continue;
       }
-      const next = resolveLineToolbarTransformOption(optionKey);
+      const next = Shared.workspaceToolbar.resolveTransformOption(optionKey);
       if(next){
         resolved.push(next);
       }
@@ -7059,10 +7468,7 @@
         resolved.map(item => item.spec),
         { reason: 'toolbar-transform-multi' }
       );
-    if(ok){
-      toolbarApi?.clearSelectedTransforms?.('line');
-    }
-    return ok;
+    return Shared.workspaceToolbar.finishTransformSelection('line', ok);
   }
 
   function bindLineDataToolbar(){
@@ -7071,9 +7477,7 @@
     }
     if(!lineDataToolbarBound){
       global.document.addEventListener('click', event => {
-      const button = event.target?.closest?.(
-        '#lineTransformApplySelected, #lineTransformCustomApply, #lineTransformCpm, #lineTransformLog2p1, #lineTransformCenterRowsMean, #lineTransformCenterRowsMedian, #lineTransformCenterColsMean, #lineTransformCenterColsMedian, #lineTransformNormalizeRows, #lineTransformNormalizeCols, #lineTransformCustom'
-      );
+      const button = Shared.workspaceToolbar.getTransformActionButton(event, 'line');
       if(!button){
         return;
       }
@@ -7087,7 +7491,7 @@
         if(!customExpression){
           return;
         }
-        const customTransform = resolveLineToolbarTransformOption('custom', customExpression);
+        const customTransform = Shared.workspaceToolbar.resolveTransformOption('custom', customExpression);
         if(!customTransform){
           return;
         }
@@ -7118,13 +7522,13 @@
         if(!customExpression){
           return;
         }
-        const customTransform = resolveLineToolbarTransformOption(optionKey, customExpression);
+        const customTransform = Shared.workspaceToolbar.resolveTransformOption(optionKey, customExpression);
         if(customTransform){
           applyLineTransformToNewView(customTransform.spec, { title: customTransform.title });
         }
         return;
       }
-      const resolved = resolveLineToolbarTransformOption(optionKey);
+      const resolved = Shared.workspaceToolbar.resolveTransformOption(optionKey);
       if(resolved){
         applyLineTransformToNewView(resolved.spec, { title: resolved.title });
       }
@@ -7236,7 +7640,9 @@
     }
     appendRow(`X: ${formatLineTooltipNumber(pt.x)}`);
     appendRow(`Y: ${formatLineTooltipNumber(pt.y)}`);
-    if(Array.isArray(pt.replicates) && pt.replicates.length){
+    if(Number.isInteger(pt.replicateIndex)){
+      appendRow(`Replicate: ${pt.replicateIndex + 1}`);
+    }else if(Array.isArray(pt.replicates) && pt.replicates.length){
       const values = pt.replicates.map(formatLineTooltipNumber).join(', ');
       appendRow(`Replicates (${pt.replicates.length}): ${values}`);
     }
@@ -7385,13 +7791,40 @@
     configureLineChartPointKeyboard(plotRoot, ownerTabId);
     return Shared.chartPointKeyboard?.registerPoint(plotRoot, el, {
       kind: 'series-line',
-      seriesName: String(el.dataset?.series || '').trim()
+      seriesName: String(el.dataset?.seriesLabel || el.dataset?.series || '').trim(),
+      styleKey: el.dataset?.seriesStyleKey || null
     }) === true;
+  }
+
+  function stampLineSeriesIdentity(el, series){
+    if(Number.isSafeInteger(series?.sourceIndex)) el.dataset.lineSeriesSourceIndex = String(series.sourceIndex);
+    if(series?.dataSetId != null) el.dataset.lineSeriesSourceId = String(series.dataSetId);
+    if(series?.plotObjectId != null) el.dataset.lineSeriesPlotId = String(series.plotObjectId);
+  }
+
+  function lineSeriesInteractionIdentity(el){
+    const point = el?.__linePointData || {};
+    const rawIndex = point.sourceIndex ?? el?.dataset?.lineSeriesSourceIndex;
+    const index = rawIndex == null || rawIndex === '' ? null : Number(rawIndex);
+    return {
+      name: point.seriesName || el?.dataset?.seriesLabel || el?.dataset?.series || '',
+      plotObjectId: point.plotObjectId ?? el?.dataset?.lineSeriesPlotId ?? null,
+      sourceId: point.sourceId ?? el?.dataset?.lineSeriesSourceId ?? null,
+      index: Number.isSafeInteger(index) && index >= 0 ? index : null,
+      styleKey: point.styleKey || el?.dataset?.seriesStyleKey || null
+    };
   }
 
   function attachLineMarkerTooltip(el, seriesEntry, pt){
     if(!el || !pt){ return; }
-    el.__linePointData = { seriesName: seriesEntry?.name || '', point: pt };
+    el.__linePointData = {
+      seriesName: seriesEntry?.name || '',
+      plotObjectId: seriesEntry?.plotObjectId ?? null,
+      sourceId: seriesEntry?.dataSetId ?? null,
+      sourceIndex: seriesEntry?.sourceIndex ?? null,
+      styleKey: seriesEntry?.styleKey || null,
+      point: pt
+    };
     try{ el.setAttribute('data-line-point-interaction', JSON.stringify(el.__linePointData)); }catch(_err){}
     const plotRoot = el.closest?.('#linePlot') || getLineNodeById('linePlot');
     const ownerTabId = plotRoot?.dataset?.lineRenderedTabId
@@ -7446,13 +7879,33 @@
     try{ if(typeof Shared.hideAllFormatControls === 'function') Shared.hideAllFormatControls({ force: true }); }catch(e){}
     if(Shared.symbolToolbar && typeof Shared.symbolToolbar.show === 'function'){
       const toolbarSession = getLineProjectionSession({ reason: 'line-series-toolbar-open' });
-      const canEditToolbarOwner = () => !toolbarSession || isLineSessionActive(toolbarSession);
+      if(!toolbarSession) return;
+      const canEditToolbarOwner = () => isLineSessionActive(toolbarSession);
       const dotSizeInput = getLineNodeById('lineDotSize');
       const strokeInput = getLineNodeById('lineBorder');
       const strokeWidthInput = getLineNodeById('lineBorderWidth');
       const alphaInput = getLineNodeById('lineAlpha');
       const alphaVal = getLineNodeById('lineAlphaVal');
-      let seriesKey = target?.__linePointData?.seriesName || target?.dataset?.series || null;
+      const initialIdentity = lineSeriesInteractionIdentity(target);
+      let seriesKey = initialIdentity.name || null;
+      let seriesPlotObjectId = initialIdentity.plotObjectId;
+      let seriesStyleScopeKey = initialIdentity.styleKey || (seriesPlotObjectId != null
+        ? (Shared.datasetPresentation?.keyFor?.({ plotObjectId: seriesPlotObjectId }) || null)
+        : null);
+      const summaryInput = getLineSessionHotManager(toolbarSession)?.getSummarySourcePayload?.();
+      const summaryBlocks = summaryInput ? Shared.summaryData.createSourceReader(summaryInput.schema).blocks : null;
+      const physical = !!summaryBlocks || Shared.datasetPresentation.usesLineGroupSlots(toolbarSession?.state || {});
+      const indexForScope = key => {
+        if (physical && /^group:\d+$/.test(key)) return Number(key.slice(6));
+        if (key.startsWith('plot:')) {
+          const record = Shared.datasetPresentation.resolve(getLinePrismDatasetPresentation(toolbarSession.state),
+            {plotObjectId: key.slice(5)}, {allowIndex: false});
+          return Number.isInteger(record?.order) ? record.order : -1;
+        }
+        const labels = Array.isArray(lineSeriesGroupLabels) ? lineSeriesGroupLabels : [];
+        const index = labels.indexOf(key);
+        return index >= 0 && labels.lastIndexOf(key) === index ? index : -1;
+      };
       const resolveAlpha = value => {
         const n = Number(value);
         return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : null;
@@ -7486,14 +7939,18 @@
         if(!canEditToolbarOwner()){
           return;
         }
-        const resolvedKey = String(keyOverride == null ? seriesKey : keyOverride).trim();
+        const resolvedKey = String(keyOverride == null ? (seriesStyleScopeKey || seriesKey) : keyOverride).trim();
         if(!resolvedKey){ return; }
         patchLineSeriesStyleState(toolbarSession, resolvedKey, patch, { reason: 'line-series-style-change' });
+        if(Object.hasOwn(patch,'markerFillAlpha') || Object.hasOwn(patch,'markerOutlineAlpha')){
+          Shared.componentLifecycle.persistOwnedUserState('line',toolbarSession,{reason:'line-series-marker-paint'});
+        }
         if(!projectLineSeriesStyle(resolvedKey, patch, toolbarSession)){
           scheduleLineViewRefresh('line-series-style-change', { tabId: toolbarSession?.tabId || undefined, renderImpact: 'paint' });
         }
       };
       const knownSeriesKeys = () => {
+        if(physical) return (summaryBlocks || getLineGroupedState(toolbarSession).labels || []).map((_entry, i) => Shared.datasetPresentation.groupKey(i));
         const keys = new Set(Object.keys(lineSeriesStyles || {}));
         Object.keys(lineLabelColors || {}).forEach(name => {
           const normalized = name == null ? '' : String(name).trim();
@@ -7520,26 +7977,29 @@
           const normalized = name == null ? '' : String(name).trim();
           return !!normalized;
         });
-        if(!seriesKey){
-          return keys;
-        }
-        return [seriesKey].concat(keys.filter(name => name !== seriesKey));
+        const selected = seriesStyleScopeKey || seriesKey;
+        if(!selected || !keys.includes(selected)) return keys;
+        return [selected].concat(keys.filter(name => name !== selected));
       };
       const resolveScopedSeriesKey = ctx => {
         const kind = String(ctx?.scope || '').trim().toLowerCase();
         if(kind !== 'series'){
           return '';
         }
+        const stableScopeKey = String(ctx?.scopeKey || '').trim();
+        if(stableScopeKey){
+          return stableScopeKey;
+        }
         const datasetFromContext = String(ctx?.scopeDataset || '').trim();
-        if(datasetFromContext){
+        if(datasetFromContext && !physical){
           return datasetFromContext;
         }
         const parsed = decodeScopeValue(ctx?.scopeValue || ctx?.scope);
         const datasetFromScope = String(parsed.dataset || '').trim();
-        if(datasetFromScope){
+        if(datasetFromScope && !physical){
           return datasetFromScope;
         }
-        return String(seriesKey || '').trim();
+        return String(seriesStyleScopeKey || seriesKey || '').trim();
       };
       const applyGlobalPatch = (key, value) => {
         if(!canEditToolbarOwner()){
@@ -7551,7 +8011,14 @@
         keys.forEach(k => {
           nextSeries[k] = Object.assign({}, nextSeries[k] || {}, { [key]: value });
         });
-        patchLineStylesState(toolbarSession, { series: nextSeries }, { reason: 'line-series-style-global-change' });
+        const patch = { series: nextSeries };
+        if(key === 'markerFillAlpha' || key === 'markerOutlineAlpha'){
+          patch.markerPaint = { ...currentStyles.markerPaint, [key]: value };
+        }
+        patchLineStylesState(toolbarSession, patch, { reason: 'line-series-style-global-change' });
+        if(patch.markerPaint){
+          Shared.componentLifecycle.persistOwnedUserState('line',toolbarSession,{reason:'line-global-marker-paint'});
+        }
         const projected = keys.length > 0 && keys.every(seriesName => projectLineSeriesStyle(seriesName, { [key]: value }, toolbarSession));
         if(!projected){
           scheduleLineViewRefresh('line-series-style-global-change', { tabId: toolbarSession?.tabId || undefined, renderImpact: 'paint' });
@@ -7594,18 +8061,11 @@
         if(scopedSeriesKey){
           return style?.markerStroke || style?.stroke || style?.borderColor || '#000000';
         }
-        if(typeof style?.markerStroke === 'string' && style.markerStroke){ return style.markerStroke; }
-        if(typeof style?.stroke === 'string' && style.stroke){ return style.stroke; }
-        if(typeof style?.borderColor === 'string' && style.borderColor){ return style.borderColor; }
         return '#000000';
       };
       const getMarkerBorderWidth = ctx => {
         const scopedSeriesKey = resolveScopedSeriesKey(ctx);
         const style = resolveSeriesStyle(scopedSeriesKey);
-        if(scopedSeriesKey){
-          if(Number.isFinite(Number(style?.markerStrokeWidth))){ return Number(style.markerStrokeWidth); }
-          if(Number.isFinite(Number(style?.strokeWidth))){ return Number(style.strokeWidth); }
-        }
         if(Number.isFinite(Number(style?.markerStrokeWidth))){ return Number(style.markerStrokeWidth); }
         if(Number.isFinite(Number(style?.strokeWidth))){ return Number(style.strokeWidth); }
         return 0;
@@ -7613,10 +8073,6 @@
       const getMarkerAlpha = ctx => {
         const scopedSeriesKey = resolveScopedSeriesKey(ctx);
         const style = resolveSeriesStyle(scopedSeriesKey);
-        if(scopedSeriesKey){
-          if(resolveAlpha(style?.markerAlpha) != null){ return resolveAlpha(style.markerAlpha); }
-          if(resolveAlpha(style?.alpha) != null){ return resolveAlpha(style.alpha); }
-        }
         if(resolveAlpha(style?.markerAlpha) != null){ return resolveAlpha(style.markerAlpha); }
         if(resolveAlpha(style?.alpha) != null){ return resolveAlpha(style.alpha); }
         return resolveAlpha(alphaInput?.value) || 0;
@@ -7655,17 +8111,61 @@
         return resolveAlpha(alphaInput?.value) || 0;
       };
       const seriesScopeLabel = (typeof seriesKey === 'string' && seriesKey.trim()) ? seriesKey : 'Series';
+      const seriesStyleScopes = (() => {
+        const scopes = [];
+        const seen = new Set();
+        const addScope = (label, plotObjectId, fallbackKey = null, identity = {}) => {
+          const normalizedLabel = String(label == null ? '' : label).trim();
+          const normalizedPlotObjectId = plotObjectId == null ? null : String(plotObjectId).trim() || null;
+          const scopeKey = normalizedPlotObjectId != null
+            ? (Shared.datasetPresentation?.keyFor?.({ plotObjectId: normalizedPlotObjectId }) || fallbackKey || normalizedLabel)
+            : (fallbackKey || normalizedLabel);
+          if(!scopeKey || seen.has(scopeKey)){ return; }
+          seen.add(scopeKey);
+          scopes.push({ label: normalizedLabel || scopeKey, name: identity.name || normalizedLabel,
+            plotObjectId: normalizedPlotObjectId, sourceId: identity.sourceId ?? null,
+            index: identity.index ?? null, scopeKey });
+        };
+        if(physical){
+          const labels = summaryBlocks
+            ? summaryBlocks.map(block => Shared.summaryData.xyDatasetTitle(block.dataset, summaryInput.matrix[0][block.firstColumn]))
+            : getLineGroupedState(toolbarSession).labels;
+          const counts = countLineSeriesLabels(labels);
+          labels.forEach((label, index) => addScope(
+            counts.get(label) > 1 ? `${label} (dataset ${index + 1})` : label,
+            null, Shared.datasetPresentation.groupKey(index), {name:label,index,sourceId:toolbarSession?.state?.prismDatasetIds?.[index]}));
+          return scopes;
+        }
+        addScope(seriesKey, seriesPlotObjectId, seriesStyleScopeKey, initialIdentity);
+        const plotHost = refs.plot || getLineNodeById('linePlot');
+        const pointNodes = plotHost?.querySelectorAll?.('[data-line-point-interaction]') || [];
+        pointNodes.forEach(node => {
+          const identity = lineSeriesInteractionIdentity(node);
+          addScope(identity.name, identity.plotObjectId, identity.styleKey,identity);
+        });
+        plotHost?.querySelectorAll?.('path[data-line-style-role="line"]').forEach(node => {
+          const identity = lineSeriesInteractionIdentity(node);
+          addScope(identity.name,identity.plotObjectId,identity.styleKey,identity);
+        });
+        Object.keys(lineSeriesStyles || {}).forEach(key => {
+          const normalized = String(key || '').trim();
+          if(!normalized){ return; }
+          addScope(normalized.replace(/^plot:/, ''), null, normalized);
+        });
+        return scopes;
+      })();
+      const seriesStyleScopeByKey = new Map(seriesStyleScopes.map(scope => [scope.scopeKey, scope]));
       const seriesScopeOptions = (() => {
         const options = [{ value: 'global', label: 'Global', disabled: false }];
-        const keys = orderedSeriesKeys();
-        if(keys.length){
-          keys.forEach(name => {
+        if(seriesStyleScopes.length){
+          seriesStyleScopes.forEach(scope => {
             options.push({
               value: 'series',
-              label: name,
-              datasetLabel: name,
-              scopeDataset: name,
+              label: scope.label,
+              datasetLabel: scope.label,
+              scopeDataset: scope.label,
               scopeKind: 'series',
+              scopeKey: scope.scopeKey,
               disabled: false
             });
           });
@@ -7676,6 +8176,7 @@
             datasetLabel: seriesScopeLabel,
             scopeDataset: seriesScopeLabel,
             scopeKind: 'series',
+            scopeKey: seriesStyleScopeKey || seriesScopeLabel,
             disabled: !seriesKey
           });
         }
@@ -7687,16 +8188,38 @@
         target,
         anchorId: 'lineFontHost',
         scopeId: 'line',
+        ownerTabId: toolbarSession?.tabId,
+        markerPaintTransaction: {
+          isActive: () => !!toolbarSession && isLineSessionActive(toolbarSession),
+          capture: () => {
+            const { series, markerPaint } = getLineStylesState(toolbarSession);
+            return cloneLineRuntimeValue({ series, markerPaint },{});
+          },
+          restore(snapshot){
+            if(!toolbarSession || getLineSession(toolbarSession.tabId,{}, {create:false}) !== toolbarSession) return false;
+            patchLineStylesState(toolbarSession,snapshot,{reason:'line-marker-paint-history'});
+            Shared.componentLifecycle.persistOwnedUserState('line',toolbarSession,{
+              reason:'line-marker-paint-history',payloadPatch:{config:{seriesStyles:snapshot.series,...snapshot.markerPaint}},
+              replaceConfigFields:['seriesStyles']
+            });
+            scheduleLineViewRefresh('line-marker-paint-history',{tabId:toolbarSession.tabId,renderImpact:'paint'});
+            return true;
+          }
+        },
         formClass: 'workspace-toolbar__form workspace-toolbar__form--single scatter-format-controls line-point-controls',
         scope: {
           label: 'Scope',
           options: seriesScopeOptions,
           value: seriesKey ? 'series' : 'global',
+          scopeKey: seriesStyleScopeKey,
           onChange(nextScope, ctx){
             if(nextScope === 'series'){
               const scopedSeriesKey = resolveScopedSeriesKey(ctx);
               if(scopedSeriesKey){
-                seriesKey = scopedSeriesKey;
+                const selectedScope = seriesStyleScopeByKey.get(String(ctx?.scopeKey || '').trim()) || null;
+                seriesKey = String(ctx?.scopeDataset || selectedScope?.label || scopedSeriesKey).trim();
+                seriesPlotObjectId = selectedScope?.plotObjectId ?? null;
+                seriesStyleScopeKey = String(ctx?.scopeKey || '').trim() || scopedSeriesKey;
               }
             }
           }
@@ -7710,9 +8233,8 @@
           getShape(ctx){
             const scopedSeriesKey = resolveScopedSeriesKey(ctx);
             if(scopedSeriesKey){
-              const idx = Array.isArray(lineSeriesGroupLabels) ? lineSeriesGroupLabels.findIndex(name => name === scopedSeriesKey) : -1;
-              const safe = idx >= 0 ? idx : 0;
-              return sanitizeShape(getLineGroupShape(safe), safe);
+              const idx = indexForScope(scopedSeriesKey);
+              return idx >= 0 ? sanitizeShape(getLineGroupShape(idx), idx) : null;
             }
             const total = Array.isArray(lineSeriesGroupLabels) ? lineSeriesGroupLabels.length : 0;
             const shapes = ensureLineGroupShapeCapacity(total);
@@ -7744,11 +8266,11 @@
             if(!LINE_GROUP_SHAPE_OPTIONS?.length){ return; }
             const scopedSeriesKey = resolveScopedSeriesKey(ctx);
             if(scopedSeriesKey){
-              const idx = Array.isArray(lineSeriesGroupLabels) ? lineSeriesGroupLabels.findIndex(name => name === scopedSeriesKey) : -1;
-              const safe = idx >= 0 ? idx : 0;
-              const shapes = ensureLineGroupShapeCapacity(Math.max((lineSeriesGroupLabels || []).length, safe + 1));
-              shapes[safe] = sanitizeShape(nextShape, safe);
-              setLineGroupShapesState(getLineProjectionSession({ reason: 'line-projection-mutation' }), shapes, { reason: 'line-marker-shape-change' });
+              const idx = indexForScope(scopedSeriesKey);
+              if (idx < 0 || !canEditToolbarOwner()) return;
+              const shapes = ensureLineGroupShapeCapacity(Math.max((lineSeriesGroupLabels || []).length, idx + 1));
+              shapes[idx] = sanitizeShape(nextShape, idx);
+              setLineGroupShapesState(toolbarSession, shapes, { reason: 'line-marker-shape-change' });
               scheduleActiveLineDraw({ reason: 'line-marker-shape-change', renderImpact: 'paint' });
               return;
             }
@@ -7826,38 +8348,107 @@
           }
         },
         transparency: {
-          label: 'Transparency',
-          get(ctx){
-            return getMarkerAlpha(ctx);
-          },
-          onChange(nextValue, ctx){
-            const normalized = Math.min(1, Math.max(0, Number(nextValue) || 0));
-            const scopedSeriesKey = resolveScopedSeriesKey(ctx);
-            if(scopedSeriesKey){
-              applySeriesPatch({ markerAlpha: normalized }, scopedSeriesKey);
-            }else{
-              applyGlobalPatch('markerAlpha', normalized);
-            }
+          label: 'Fill transparency',
+          get(ctx){ return 1-symbolGeometry.resolvePaint(resolveSeriesStyle(resolveScopedSeriesKey(ctx)),
+            getLineStylesState(toolbarSession).markerPaint,getMarkerAlpha(ctx),'markerAlpha').fillOpacity; },
+          onChange(value,ctx){
+            const key = resolveScopedSeriesKey(ctx), markerFillAlpha = symbolGeometry.normalizeAlpha(value);
+            if(key) applySeriesPatch({markerFillAlpha},key);
+            else applyGlobalPatch('markerFillAlpha',markerFillAlpha);
+          }
+        },
+        outlineTransparency: {
+          label: 'Outline transparency',
+          get(ctx){ return 1-symbolGeometry.resolvePaint(resolveSeriesStyle(resolveScopedSeriesKey(ctx)),
+            getLineStylesState(toolbarSession).markerPaint,getMarkerAlpha(ctx),'markerAlpha').strokeOpacity; },
+          onChange(value,ctx){
+            const key = resolveScopedSeriesKey(ctx), markerOutlineAlpha = symbolGeometry.normalizeAlpha(value);
+            if(key) applySeriesPatch({markerOutlineAlpha},key);
+            else applyGlobalPatch('markerOutlineAlpha',markerOutlineAlpha);
           }
         }
       });
+      let syncConnectionControl = null;
+      if(symbolToolbarState?.wrap && seriesKey){
+        const connectionField = doc.createElement('label');
+        connectionField.className = 'additional-line-controls-panel__field';
+        connectionField.setAttribute('data-line-series-connection-control', '1');
+        const connectionLabel = doc.createElement('span');
+        connectionLabel.className = 'additional-line-controls-panel__field-label';
+        connectionLabel.textContent = 'Connect points';
+        const connectionInput = doc.createElement('input');
+        connectionInput.type = 'checkbox';
+        connectionInput.setAttribute('aria-label', `Connect points for ${seriesKey}`);
+        const currentScope = () => {
+          const key = seriesStyleScopeKey || seriesKey;
+          const scope = seriesStyleScopeByKey.get(key);
+          const index = physical && /^group:\d+$/.test(key) ? Number(key.slice(6)) : scope?.index;
+          const plotId = scope?.plotObjectId ?? (key.startsWith('plot:') ? key.slice(5) : null);
+          return {name:scope?.name || seriesKey,index,plotObjectId:plotId,
+            sourceId:scope?.sourceId ?? (index != null ? toolbarSession?.state?.prismDatasetIds?.[index] : null),styleKey:key};
+        };
+        const readConnection = identity => resolveLineSeriesConnection({
+          ...toolbarSession.state,seriesStyles:getLineStylesState(toolbarSession).series
+        },identity,physical);
+        syncConnectionControl = () => {
+          const identity = currentScope();
+          const globalScope = symbolToolbarState.scopeSelect?.value === 'global';
+          connectionField.hidden = globalScope;
+          connectionInput.disabled = globalScope;
+          connectionInput.setAttribute('aria-label', 'Connect points for '+identity.name);
+          connectionInput.checked = readConnection(identity);
+        };
+        connectionInput.addEventListener('change', () => {
+          if(!canEditToolbarOwner() || connectionInput.disabled) return;
+          const identity = currentScope();
+          const previous = readConnection(identity);
+          const next = connectionInput.checked;
+          const applyConnection = value => {
+            patchLineSeriesStyleState(toolbarSession, identity.styleKey, { connectLines: !!value }, {
+              reason: 'line-series-connection-change'
+            });
+            scheduleLineViewRefresh('line-series-connection-change', {
+              tabId: toolbarSession.tabId, renderImpact: 'geometry'
+            });
+          };
+          recordLineChange('Connect points: '+identity.name, previous, next, applyConnection);
+          applyConnection(next);
+        });
+        connectionField.append(connectionLabel, connectionInput);
+        symbolToolbarState.wrap.appendChild(connectionField);
+        syncConnectionControl();
+      }
       const toolbarHost = symbolToolbarState?.host || null;
       const markerScopeSelect = symbolToolbarState?.scopeSelect || null;
       if(toolbarHost){
         const selectedScopeDataset = selectEl => {
-          const selected = selectEl && selectEl.selectedOptions && selectEl.selectedOptions.length
-            ? selectEl.selectedOptions[0]
+          const selected = selectEl && Number.isInteger(selectEl.selectedIndex) && selectEl.selectedIndex >= 0
+            ? selectEl.options[selectEl.selectedIndex]
             : null;
           return String(selected?.dataset?.scopeDataset || '').trim();
         };
-        const selectScopeOption = (selectEl, scopeValue, scopeDataset) => {
+        const selectedScopeKey = selectEl => {
+          const selected = selectEl && Number.isInteger(selectEl.selectedIndex) && selectEl.selectedIndex >= 0
+            ? selectEl.options[selectEl.selectedIndex]
+            : null;
+          return String(selected?.dataset?.scopeKey || '').trim();
+        };
+        const selectScopeOption = (selectEl, scopeValue, scopeDataset, scopeKey) => {
           if(!selectEl){ return false; }
           const requestedValue = String(scopeValue == null ? '' : scopeValue).trim();
           const requestedDataset = String(scopeDataset == null ? '' : scopeDataset).trim();
+          const requestedKey = String(scopeKey == null ? '' : scopeKey).trim();
           const options = Array.from(selectEl.options || []);
           let matchIndex = -1;
-          if(requestedDataset){
+          if(requestedKey){
             matchIndex = options.findIndex(opt => (
+              !opt.disabled
+              && opt.value === requestedValue
+              && String(opt?.dataset?.scopeKey || '').trim() === requestedKey
+            ));
+          }
+          if(requestedDataset){
+            matchIndex = matchIndex >= 0 ? matchIndex : options.findIndex(opt => (
               !opt.disabled
               && opt.value === requestedValue
               && String(opt?.dataset?.scopeDataset || '').trim() === requestedDataset
@@ -7885,10 +8476,15 @@
             if(scopedSeriesKey){
               seriesKey = scopedSeriesKey;
             }
+            const scopedKey = String(opts.scopeKey || '').trim();
+            if(scopedKey){
+              seriesStyleScopeKey = scopedKey;
+              seriesPlotObjectId = seriesStyleScopeByKey.get(scopedKey)?.plotObjectId ?? null;
+            }
           }
           lineScopeValue = normalized;
           if(markerScopeSelect){
-            const didSelect = selectScopeOption(markerScopeSelect, normalized, seriesKey);
+            const didSelect = selectScopeOption(markerScopeSelect, normalized, seriesKey, seriesStyleScopeKey);
             if(didSelect && opts.dispatchMarkerChange !== false){
               markerScopeSelect.dispatchEvent(new Event('change', { bubbles: true }));
             }
@@ -7901,13 +8497,15 @@
             if(additionalLineControls && typeof additionalLineControls.setScope === 'function'){
               additionalLineControls.setScope(lineScopeValue, {
                 triggerChange: false,
-                scopeDataset: seriesKey
+                scopeDataset: seriesKey,
+                scopeKey: seriesStyleScopeKey
               });
             }
             if(additionalLineControls && typeof additionalLineControls.refresh === 'function'){
               additionalLineControls.refresh();
             }
             syncLineUncertaintyToolbarControl(toolbarHost);
+            syncConnectionControl?.();
           }catch(err){}
         };
         if(additionalLineControls && typeof additionalLineControls.show === 'function'){
@@ -7928,8 +8526,9 @@
               label: 'Scope',
               options: seriesScopeOptions,
               value: lineScopeValue,
+              scopeKey: seriesStyleScopeKey,
               onChange(nextScope, ctx){
-                setLineScope(nextScope, { scopeDataset: ctx?.scopeDataset });
+                setLineScope(nextScope, { scopeDataset: ctx?.scopeDataset, scopeKey: ctx?.scopeKey });
               }
             },
             controls: {
@@ -7995,6 +8594,7 @@
           ? normalizeLineOverlayToolbarScope(clickedOverlayScopeRaw)
           : normalizeLineOverlayToolbarScope(lineOverlayToolbarScope);
         const overlaySeriesKeys = (() => {
+          if(physical) return knownSeriesKeys();
           const activeSet = new Set();
           const addActive = value => {
             const normalized = normalizeLineOverlaySeriesKey(value);
@@ -8045,7 +8645,7 @@
             overlaySeriesKeys.forEach(seriesName => {
               options.push({
                 value: buildLineOverlaySeriesScopeValue(overlayKey, seriesName),
-                label: `${label}: ${seriesName}`
+                label: `${label}: ${seriesStyleScopeByKey.get(seriesName)?.label || seriesName}`
               });
             });
           };
@@ -8075,9 +8675,9 @@
           const parsed = parseLineOverlayToolbarScope(scope);
           const scopedSeriesKey = parsed.mode === 'series'
             ? normalizeLineOverlaySeriesKey(parsed.seriesKey)
-            : normalizeLineOverlaySeriesKey(seriesKey || target?.dataset?.series);
+            : normalizeLineOverlaySeriesKey(seriesStyleScopeKey || seriesKey || target?.dataset?.series);
           const seriesContext = scopedSeriesKey
-            ? { scope: 'series', scopeValue: 'series', scopeDataset: scopedSeriesKey, target }
+            ? { scope: 'series', scopeValue: 'series', scopeKey: scopedSeriesKey, scopeDataset: scopedSeriesKey, target }
             : { scope: 'global', scopeValue: 'global', scopeDataset: '', target };
           const lineColor = getPathColor(seriesContext);
           return resolveLineOverlayStrokeColor(style?.color, lineColor, strokeInput?.value || '#000000');
@@ -8304,7 +8904,8 @@
           markerScopeSelect.addEventListener('change', () => {
             setLineScope(markerScopeSelect.value, {
               dispatchMarkerChange: false,
-              scopeDataset: selectedScopeDataset(markerScopeSelect)
+              scopeDataset: selectedScopeDataset(markerScopeSelect),
+              scopeKey: selectedScopeKey(markerScopeSelect)
             });
             syncPathToolbar();
           });
@@ -8424,6 +9025,9 @@
       target: getActiveLineRefs().statsResults || null,
       tabId: getLineProjectionTabId() || null
     }) === true;
+    if(Shared.statsReporting?.formatPValueNumber){
+      return Shared.statsReporting.formatPValueNumber(p, { scientific });
+    }
     if(typeof formatter === 'function'){
       return formatter(p, { scientific, forceScientific: scientific });
     }
@@ -8437,8 +9041,8 @@
     return getLineProjectionTabId() || getLineActiveSessionForState()?.tabId || null;
   }
 
-  function getLineStatsAlpha(){
-    const alpha = Number(Shared.statsInference?.getAlpha?.({ tabId: getLineStatsInferenceTabId() }));
+  function getLineStatsAlpha(session = null){
+    const alpha = Number(Shared.statsInference?.getAlpha?.({ tabId: session?.tabId || getLineStatsInferenceTabId() }));
     return Number.isFinite(alpha) && alpha > 0 && alpha < 1
       ? alpha
       : (Shared.statsInference?.DEFAULT_ALPHA || 0.05);
@@ -8477,8 +9081,10 @@
       includeComparisons: false,
       method: 'none',
       source: 'line-stats-inference',
-      onChange: ({ key }) => {
-        requestLineStatsContextRefresh(`stats-inference-${key}-change`);
+      onChange: ({ key, tabId }) => {
+        const owner = getLineActiveSessionForState();
+        if(owner?.tabId !== tabId || !isLineSessionActive(owner)) return;
+        requestLineStatsContextRefresh(`stats-inference-${key}-change`, { session: owner });
       }
     });
   }
@@ -8500,37 +9106,6 @@
 
   function getLineAssociationSymbol(method){
     return String(method || '').trim().toLowerCase().startsWith('spearman') ? 'rₛ' : 'r';
-  }
-
-  function lineStudentTTwoSidedPValue(t, df){
-    const helper = Shared.stats?.studentTTwoSidedPValue;
-    if(typeof helper === 'function'){
-      const value = toNumericPValue(helper(t, df));
-      return isValidPValue(value) ? value : NaN;
-    }
-    if(t === Number.POSITIVE_INFINITY || t === Number.NEGATIVE_INFINITY) return 0;
-    const valueT = toNumericPValue(t);
-    const valueDf = toNumericPValue(df);
-    const cdf = global.jStat?.studentt?.cdf;
-    if(typeof cdf !== 'function' || !Number.isFinite(valueT) || !Number.isFinite(valueDf)) return NaN;
-    const value = toNumericPValue(2 * (1 - cdf(Math.abs(valueT), valueDf)));
-    return isValidPValue(value) ? value : NaN;
-  }
-
-  function lineFUpperTailPValue(f, df1, df2){
-    const helper = Shared.stats?.fUpperTail;
-    if(typeof helper === 'function'){
-      const value = toNumericPValue(helper(f, df1, df2));
-      return isValidPValue(value) ? value : NaN;
-    }
-    if(f === Number.POSITIVE_INFINITY) return 0;
-    const valueF = toNumericPValue(f);
-    const valueDf1 = toNumericPValue(df1);
-    const valueDf2 = toNumericPValue(df2);
-    const cdf = global.jStat?.centralF?.cdf;
-    if(typeof cdf !== 'function' || !Number.isFinite(valueF) || !Number.isFinite(valueDf1) || !Number.isFinite(valueDf2)) return NaN;
-    const value = toNumericPValue(1 - cdf(valueF, valueDf1, valueDf2));
-    return isValidPValue(value) ? value : NaN;
   }
 
   const formatMetricValue = (value, digits = 4) => Number.isFinite(value) ? value.toFixed(digits) : 'n/a';
@@ -8563,7 +9138,7 @@
     if(!models.length){
       return;
     }
-    const existingValues = new Set(Array.from(selectEl.options || []).map(option => String(option.value)));
+    const existingOptions = new Map(Array.from(selectEl.options || []).map(option => [String(option.value), option]));
     const familyHosts = new Map();
     Array.from(selectEl.querySelectorAll('optgroup')).forEach(group => {
       familyHosts.set(String(group.label || '').trim(), group);
@@ -8591,14 +9166,17 @@
     });
     orderedModels.forEach(model => {
       const value = String(model.id || '').trim();
-      if(!value || existingValues.has(value)){
+      if(!value) return;
+      const existing = existingOptions.get(value);
+      if(existing){
+        existing.textContent = model.label || value;
         return;
       }
       const option = document.createElement('option');
       option.value = value;
       option.textContent = model.label || value;
       resolveFamilyHost(model.family).appendChild(option);
-      existingValues.add(value);
+      existingOptions.set(value, option);
     });
   }
 
@@ -8686,13 +9264,7 @@
 
   // PART: ADVISOR
   function hasRegularLineAdvisorSpacing(points){
-    const x=points.map(point=>point.x).sort((a,b)=>a-b);
-    if(x.length<3 || x.some(value=>!Number.isFinite(value))){ return false; }
-    const step=x[1]-x[0];
-    if(!(step>0)){ return false; }
-    const scale=x.reduce((largest,value)=>Math.max(largest,Math.abs(value)),step);
-    const tolerance=Math.max(step*1e-7,Number.EPSILON*scale*8);
-    return x.slice(1).every((value,index)=>value>x[index] && Math.abs((value-x[index])-step)<=tolerance);
+    return regressionTools.inspectForecastTimeAxis(points).ok;
   }
 
   function buildLineAdvisorContext(series, options = {}){
@@ -9033,6 +9605,10 @@
       return;
     }
     const settingsTitle=container.querySelector('#lineStatsSettingsTitle');
+    if(getLineSessionHotManager(session)?.getSummarySourceSchema?.()){
+      if(settingsTitle && settingsTitle.parentElement !== container) container.replaceChildren(settingsTitle);
+      return;
+    }
     const advisorState = getLineAdvisorState(session);
     const view = Shared.statsAdvisor.begin({ host: container, component: 'line', tabId: session.tabId, advisor: advisorState, getAdvisor: () => getLineAdvisorState(session), isActive: () => isLineSessionActive(session) });
     const isAdvisorOwnerCurrent = view.isCurrent;
@@ -9205,18 +9781,26 @@
     if(label == null) return fallback;
     const raw = String(label).trim();
     if(!raw) return fallback;
-    const cleaned = raw
-      .replace(/\s*[—–:-]\s*subject\s*#?\d+$/i,'')
-      .replace(/\s*\(?(?:rep(?:licate)?|r)\s*#?\d+\)?$/i,'')
-      .replace(/\s*[:\-]\s*(?:rep(?:licate)?|r)\s*#?\d+$/i,'')
-      .replace(/\s*(?:rep(?:licate)?|r)\s*#?\d+$/i,'')
-      .replace(/\s*[:\-]\s*y\d+$/i,'')
-      .replace(/\s*y\d+$/i,'')
+    const cleaned = stripExplicitLineReplicateSuffix(raw)
+      .replace(/\s+[—–:]\s*subject\s*#?\d+$/i,'')
       .replace(/\s+title$/i,'')
       .trim();
     const result = cleaned || fallback;
     lineDebug('Debug: inferSeriesBaseName',{ label: raw, result, fallback });
     return result;
+  }
+
+  function stripExplicitLineReplicateSuffix(label){
+    const raw = String(label == null ? '' : label).trim();
+    const match = /^(.*?)(\s+-\s*|[_:]\s*|\s+|-)(?:\(\s*)?(?:rep(?:licate)?|r)\s*#?\d+(?:\s*\))?$/i.exec(raw);
+    if(!match){ return raw; }
+    const prefix = match[1].trim();
+    // A hyphen attached to a replicate token is a delimiter unless it is the
+    // final character of slash notation such as "Ezh2 -/-Rep 1".
+    if(match[2] === '-' && /\/$/.test(prefix)){
+      return raw;
+    }
+    return prefix;
   }
 
   function resolveLineSeriesAnchorColumnIndex(seriesIndex, options = {}){
@@ -9360,7 +9944,7 @@
     if(!changed){
       return false;
     }
-    if(options.migrateStyles !== false){
+    if(options.migrateStyles !== false && !Shared.datasetPresentation.usesLineGroupSlots(owner?.state || {})){
       migrateLineSeriesLabelKeys(
         owner,
         resolveLineSeriesLabelRenames(previous, next),
@@ -9554,95 +10138,52 @@
     return Array.from({ length: safeCount }, (_unused, index) => sanitizeLineGroupShape(source[index], index));
   }
 
-  function resolveLineSingleSeriesLabelsFromHot(hotInstance, seriesCount){
-    const matrix = hotInstance && typeof hotInstance.getData === 'function' ? hotInstance.getData() : [];
-    const header = Array.isArray(matrix?.[0]) ? matrix[0] : [];
-    return resolveLine2dSeriesLabelsFromHeader(header, Math.max(0, Number(seriesCount) || 0), { replicates: LINE_MIN_REPLICATES });
-  }
 
-  function getLineColumnIdentityHistory(hotInstance){
-    if(!hotInstance || typeof hotInstance !== 'object'){
-      return null;
-    }
-    if(!hotInstance.__lineColumnIdentityHistory || typeof hotInstance.__lineColumnIdentityHistory !== 'object'){
-      hotInstance.__lineColumnIdentityHistory = { deletions: [] };
-    }
-    if(!Array.isArray(hotInstance.__lineColumnIdentityHistory.deletions)){
-      hotInstance.__lineColumnIdentityHistory.deletions = [];
-    }
-    return hotInstance.__lineColumnIdentityHistory;
-  }
-
-  function findLineColumnDeletionHistoryEntry(hotInstance, startIndex, count, status, direction = 'backward'){
-    const history = getLineColumnIdentityHistory(hotInstance);
-    if(!history){
-      return null;
-    }
-    const start = Math.max(0, Math.floor(Number(startIndex) || 0));
-    const length = Math.max(0, Math.floor(Number(count) || 0));
-    const entries = history.deletions;
-    const first = direction === 'forward' ? 0 : entries.length - 1;
-    const limit = direction === 'forward' ? entries.length : -1;
-    const step = direction === 'forward' ? 1 : -1;
-    for(let index = first; index !== limit; index += step){
-      const entry = entries[index];
-      if(entry?.status === status && entry.start === start && entry.count === length){
-        return entry;
-      }
-    }
-    return null;
-  }
-
-  function captureLineDeletedSeriesIdentity(owner, seriesStart, count){
-    const start = Math.max(0, Math.floor(Number(seriesStart) || 0));
-    const length = Math.max(0, Math.floor(Number(count) || 0));
+  function captureLineSourceStructureState(owner){
+    if(!owner?.state) return null;
     const grouped = getLineGroupedState(owner);
-    const labels = (Array.isArray(grouped.labels) ? grouped.labels : []).slice(start, start + length);
-    const shapes = normalizeLineSeriesShapeSequence(grouped.shapes, Math.max(start + length, Array.isArray(grouped.shapes) ? grouped.shapes.length : 0))
-      .slice(start, start + length);
-    const colorSource = getLineLabelsState(owner).colors || {};
-    const styleSource = getLineStylesState(owner).series || {};
-    const colors = {};
-    const seriesStyles = {};
-    labels.forEach(label => {
-      const key = label == null ? '' : String(label).trim();
-      if(!key){
-        return;
-      }
-      if(Object.prototype.hasOwnProperty.call(colorSource, key)){
-        colors[key] = colorSource[key];
-      }
-      if(Object.prototype.hasOwnProperty.call(styleSource, key)){
-        seriesStyles[key] = cloneLineRuntimeValue(styleSource[key], {}) || {};
-      }
-    });
-    return { labels, shapes, colors, seriesStyles };
+    const styles = getLineStylesState(owner);
+    return {
+      tabId: owner.tabId,
+      labels: cloneLineRuntimeValue(grouped.labels, []),
+      shapes: cloneLineRuntimeValue(grouped.shapes, []),
+      colors: cloneLineRuntimeValue(getLineLabelsState(owner).colors, {}),
+      series: cloneLineRuntimeValue(styles.series, {}),
+      overlays: cloneLineRuntimeValue(styles.overlays?.bySeries, {})
+    };
   }
 
-  function restoreLineDeletedSeriesLabelStyles(owner, snapshot){
-    const saved = snapshot && typeof snapshot === 'object' ? snapshot : null;
-    if(!saved){
-      return false;
-    }
-    const currentLabels = getLineLabelsState(owner);
-    const nextColors = cloneLineRuntimeValue(currentLabels.colors, {}) || {};
-    Object.entries(saved.colors || {}).forEach(([key, value]) => {
-      nextColors[key] = value;
-    });
-    const currentStyles = getLineStylesState(owner);
-    const nextSeries = cloneLineRuntimeValue(currentStyles.series, {}) || {};
-    Object.entries(saved.seriesStyles || {}).forEach(([key, value]) => {
-      nextSeries[key] = cloneLineRuntimeValue(value, {}) || {};
-    });
-    patchLineLabelsState(owner, { colors: nextColors }, { reason: 'line-dataset-column-delete-undo-colors' });
-    patchLineStylesState(owner, { series: nextSeries }, { reason: 'line-dataset-column-delete-undo-styles' });
+  function restoreLineSourceStructureState(owner, snapshot){
+    if(!owner?.state || !snapshot || owner.tabId !== snapshot.tabId) return false;
+    const meta = {reason:'line-source-structure-restore'};
+    patchLineGroupedState(owner,{labels:snapshot.labels,shapes:snapshot.shapes},meta);
+    patchLineLabelsState(owner,{colors:snapshot.colors},meta);
+    patchLineStylesState(owner,{series:snapshot.series,overlays:{
+      ...getLineStylesState(owner).overlays,bySeries:snapshot.overlays
+    }},meta);
     return true;
   }
 
-  function remapLineSingleSeriesStructureForColumnSplice(hotInstance, startIndex, deleteCount, insertCount, source){
-    if(!hotInstance || getLineTableFormatForHot(hotInstance, { reason: 'line-column-structure-style-remap' }) !== 'single'){
-      return false;
-    }
+  function remapLineGroupPresentation(owner, transform, reason){
+    if(!Shared.datasetPresentation.usesLineGroupSlots(owner?.state || {})) return;
+    const styles = getLineStylesState(owner);
+    const remap = (values, field) => transform.indexed(values, field, { prefix: 'group:' });
+    patchLineLabelsState(owner, { colors: remap(getLineLabelsState(owner).colors, 'line.labelColors') }, { reason });
+    patchLineStylesState(owner, { series: remap(styles.series, 'line.seriesStyles'),
+      overlays: { ...styles.overlays, bySeries: remap(styles.overlays?.bySeries, 'line.overlayStyles') } }, { reason });
+  }
+
+  function lineGroupStructure(hotInstance){
+    const format = getLineTableFormatForHot(hotInstance, { reason: 'line-column-structure-style-remap' });
+    return { format, prefix: format === '3d' ? 0 : 1,
+      span: format === '3d' ? LINE_3D_COLS_PER_DATASET
+        : format === 'grouped' ? getLineGroupedReplicateCount({ hotInstance }) : 1 };
+  }
+
+  function remapLineSeriesStructureForColumnSplice(hotInstance, startIndex, deleteCount, insertCount, source){
+    if(!hotInstance) return false;
+    const { format, prefix, span } = lineGroupStructure(hotInstance);
+    if(startIndex < prefix || (startIndex - prefix) % span || deleteCount % span || insertCount % span) return false;
     const owner = getLineSessionForHot(hotInstance, { reason: 'line-column-structure-style-remap' }, { create: false, fallbackActive: false });
     if(!owner){
       return false;
@@ -9652,61 +10193,33 @@
       Array.isArray(grouped.labels) ? grouped.labels.length : 0,
       Array.isArray(grouped.shapes) ? grouped.shapes.length : 0
     );
-    const nextSeriesCount = Math.max(0, (Number(hotInstance.countCols?.()) || 0) - 1);
-    const rawRemoveCount = Math.max(0, Math.floor(Number(deleteCount) || 0));
-    const rawAddCount = Math.max(0, Math.floor(Number(insertCount) || 0));
+    const nextSeriesCount = Math.max(0, Math.ceil(((Number(hotInstance.countCols?.()) || 0) - prefix) / span));
+    const rawRemoveCount = deleteCount / span;
+    const rawAddCount = insertCount / span;
     const fallbackPreviousCount = Math.max(0, nextSeriesCount + rawRemoveCount - rawAddCount);
     const previousCount = storedCount || fallbackPreviousCount;
-    const seriesStart = Math.max(0, Math.min(previousCount, Math.floor(Number(startIndex) || 0) - 1));
+    const seriesStart = Math.max(0, Math.min(previousCount, (startIndex - prefix) / span));
 
-    if(source === 'header-menu' && rawRemoveCount > 0){
-      const history = getLineColumnIdentityHistory(hotInstance);
-      if(history){
-        history.deletions = history.deletions.filter(entry => entry?.status !== 'undone');
-        history.deletions.push({
-          start: Math.max(0, Math.floor(Number(startIndex) || 0)),
-          count: rawRemoveCount,
-          snapshot: captureLineDeletedSeriesIdentity(owner, seriesStart, rawRemoveCount),
-          status: 'applied'
-        });
-      }
-    }
+    const before = Array.from({ length: Math.max(previousCount, fallbackPreviousCount) }, (_, index) => index);
+    const after = before.slice();
+    let nextIdentity = before.length;
+    after.splice(seriesStart, rawRemoveCount, ...Array.from({ length: rawAddCount }, () => nextIdentity++));
+    after.length = Math.min(after.length, nextSeriesCount);
+    while(after.length < nextSeriesCount) after.push(nextIdentity++);
+    remapLineGroupPresentation(owner, Shared.linkedDatasets.columnIdentityTransform(before, after), source);
 
     const nextShapes = normalizeLineSeriesShapeSequence(grouped.shapes, previousCount);
     const insertedShapes = Array.from({ length: rawAddCount }, (_unused, offset) => sanitizeLineGroupShape(null, seriesStart + offset));
     nextShapes.splice(seriesStart, rawRemoveCount, ...insertedShapes);
     const normalizedShapes = normalizeLineSeriesShapeSequence(nextShapes, nextSeriesCount);
-    const nextLabels = resolveLineSingleSeriesLabelsFromHot(hotInstance, nextSeriesCount);
-
-    if(source === 'undo:delete-cols' && rawAddCount > 0){
-      const entry = findLineColumnDeletionHistoryEntry(hotInstance, startIndex, rawAddCount, 'applied', 'backward');
-      if(entry){
-        const savedLabels = Array.isArray(entry.snapshot?.labels) ? entry.snapshot.labels : [];
-        const savedShapes = Array.isArray(entry.snapshot?.shapes) ? entry.snapshot.shapes : [];
-        for(let offset = 0; offset < rawAddCount; offset += 1){
-          if(savedLabels[offset] != null){
-            nextLabels[seriesStart + offset] = savedLabels[offset];
-          }
-          if(savedShapes[offset] != null){
-            normalizedShapes[seriesStart + offset] = sanitizeLineGroupShape(savedShapes[offset], seriesStart + offset);
-          }
-        }
-        restoreLineDeletedSeriesLabelStyles(owner, entry.snapshot);
-        entry.status = 'undone';
-      }
-    }
+    const nextLabels = format === '3d'
+      ? resolveLine3dDatasetLabels(hotInstance.getData(), nextSeriesCount, { labels: [] })
+      : resolveLine2dSeriesLabelsFromHeader(hotInstance.getDataAtRow(0), nextSeriesCount, { replicates: span });
 
     patchLineGroupedState(owner, {
       labels: nextLabels,
       shapes: normalizedShapes
     }, { reason: source || 'line-single-series-column-splice' });
-
-    if(source === 'redo:delete-cols' && rawRemoveCount > 0){
-      const entry = findLineColumnDeletionHistoryEntry(hotInstance, startIndex, rawRemoveCount, 'undone', 'forward');
-      if(entry){
-        entry.status = 'applied';
-      }
-    }
 
     lineDebug('Debug: line single-series column structure remapped', {
       source: source || null,
@@ -9720,10 +10233,9 @@
     return true;
   }
 
-  function remapLineSingleSeriesStructureForColumnPermutation(hotInstance, permutationOldByNew, source){
-    if(!hotInstance || getLineTableFormatForHot(hotInstance, { reason: 'line-column-permutation-style-remap' }) !== 'single'){
-      return false;
-    }
+  function remapLineSeriesStructureForColumnPermutation(hotInstance, permutationOldByNew, source){
+    if(!hotInstance) return false;
+    const { format, prefix, span } = lineGroupStructure(hotInstance);
     const permutation = Array.isArray(permutationOldByNew)
       ? permutationOldByNew.map(value => Number(value))
       : [];
@@ -9735,23 +10247,20 @@
       return false;
     }
     const grouped = getLineGroupedState(owner);
-    const nextSeriesCount = Math.max(0, (Number(hotInstance.countCols?.()) || 0) - 1);
+    const transform = Shared.linkedDatasets.columnPermutation(permutation)?.blocks(span, prefix);
+    if(!transform) return false;
+    const nextSeriesCount = transform.oldByNew.length;
     const sourceCount = Math.max(
       nextSeriesCount,
       Array.isArray(grouped.labels) ? grouped.labels.length : 0,
       Array.isArray(grouped.shapes) ? grouped.shapes.length : 0
     );
-    const sourceShapes = normalizeLineSeriesShapeSequence(grouped.shapes, sourceCount);
-    const nextShapes = Array.from({ length: nextSeriesCount }, (_unused, newSeriesIndex) => {
-      const newColumnIndex = newSeriesIndex + 1;
-      const oldColumnIndex = newColumnIndex < permutation.length ? permutation[newColumnIndex] : newColumnIndex;
-      const oldSeriesIndex = oldColumnIndex - 1;
-      if(oldSeriesIndex >= 0 && oldSeriesIndex < sourceShapes.length){
-        return sanitizeLineGroupShape(sourceShapes[oldSeriesIndex], newSeriesIndex);
-      }
-      return sanitizeLineGroupShape(null, newSeriesIndex);
-    });
-    const nextLabels = resolveLineSingleSeriesLabelsFromHot(hotInstance, nextSeriesCount);
+    const mappedShapes = transform.indexed(normalizeLineSeriesShapeSequence(grouped.shapes, sourceCount), 'line.groupShapes');
+    const nextShapes = normalizeLineSeriesShapeSequence(mappedShapes, nextSeriesCount);
+    remapLineGroupPresentation(owner, transform, source);
+    const nextLabels = format === '3d'
+      ? resolveLine3dDatasetLabels(hotInstance.getData(), nextSeriesCount, { labels: [] })
+      : resolveLine2dSeriesLabelsFromHeader(hotInstance.getDataAtRow(0), nextSeriesCount, { replicates: span });
     patchLineGroupedState(owner, {
       labels: nextLabels,
       shapes: nextShapes
@@ -9763,6 +10272,80 @@
     });
     return true;
   }
+
+
+  line.prepareLinkedColumnSplice = function(payload, record, plan){
+    const c = payload.config;
+    if(c?.tableFormat !== 'grouped' || c.viewMode === '3d' || !plan.structure.insert) return plan;
+    const span = Number(c.replicates);
+    const count = (record.columnIds.length - 1) / span;
+    if(!Number.isSafeInteger(span) || span < 1 || !Number.isSafeInteger(count) || count < 1) return null;
+    const labels = resolveLine2dSeriesLabelsFromHeader(record.cells[0], count, { replicates: span });
+    return Shared.linkedDatasets.initializeInsertedBlockHeaders(plan, { span, prefix: 1, labels });
+  };
+
+  line.supportsLinkedSummaryAxisTransform = function(payload){
+    return payload?.type === 'line' && payload.config?.inputData?.layout === 'xy'
+      && payload.config.viewMode !== '3d' && Shared.linkedDatasets.supportsXYOwnerColumns(payload);
+  };
+
+  line.planLinkedColumnTransform = function(payload, permutation, nextData, _nextExclusions, projected = null){
+    const c = payload?.config && normalizeLinePayloadPresentation(payload);
+    if(payload?.type !== 'line' || !c || c.viewMode === '3d' || !Shared.linkedDatasets.supportsXYOwnerColumns(payload)) return null;
+    let series, groupLabels, remap, config = c;
+    if(c.inputData){
+      if(!line.supportsLinkedSummaryAxisTransform(payload)) return null;
+      const metadata = Shared.linkedDatasets.planXYOwnerSeriesMetadata({ ...payload, config: c }, projected);
+      if(!metadata) return null;
+      ({ series, groupLabels, config } = metadata);
+      remap = Shared.datasetPresentation.usesLineGroupSlots(c)
+        ? (values, field) => series.indexed(values, field, { prefix: 'group:' }) : metadata.remap;
+    }else{
+      if(projected || !['single', 'grouped'].includes(c.tableFormat) || permutation.index(0) !== 0
+        || c.prismDatasetPresentation?.length || c.prismDatasetIds?.length
+        || c.prismXYPresentation?.length || c.prismXYSourcePresentation?.length || c.prismXYUncertaintyVisible?.length) return null;
+      const span = c.tableFormat === 'grouped' ? Number(c.replicates) : LINE_MIN_REPLICATES;
+      series = permutation.blocks(span, 1);
+      if(!series) return null;
+      groupLabels = resolveLine2dSeriesLabelsFromHeader(nextData[0], series.oldByNew.length, { replicates: span });
+      config = c;
+      remap = (values, field) => series.indexed(values, field, { prefix: 'group:' });
+    }
+    const mappedShapes = series.indexed(c.groupShapes || [], 'line.groupShapes');
+    const groupShapes = Array.from({ length: series.oldByNew.length }, (_, i) => sanitizeLineGroupShape(mappedShapes[i], i));
+    const labelColors = remap(c.labelColors, 'line.labelColors');
+    const seriesStyles = remap(c.seriesStyles, 'line.seriesStyles');
+    const bySeries = remap(c.overlayStyles?.bySeries, 'line.overlayStyles');
+    if(!labelColors || !seriesStyles || !bySeries) return null;
+    return { ...payload, config: { ...config, groupShapes, groupLabels, labelColors, seriesStyles,
+      overlayStyles: { ...c.overlayStyles, bySeries },
+      regression: { ...c.regression, seriesSummaries: [] },
+      stats: { ...c.stats, panelModel: { resultsModel: null, reportModel: null },
+        resultsModel: null, reportModel: null, hasResults: false, signature: null, lastRunVersion: 0, version: 0 } } };
+  };
+
+  line.applyLinkedColumnTransform = function(tab, payload){
+    const owner = getLineSession(tab.id, { reason: 'linked-column-transform' }, { create: false });
+    if(!owner) return;
+    const c = payload.config;
+    // Native presentation is ordinary owner-local data; its graph identity
+    // was already remapped in the pure source transaction before publication.
+    if(c.inputData){
+      owner.state.prismDatasetPresentation = normalizeLinePrismDatasetPresentation(c.prismDatasetPresentation);
+      owner.state.prismDatasetIds = normalizeLinePrismDatasetIds(c.prismDatasetIds);
+      owner.state.prismXYPresentation = normalizeLineXYPresentationArray(c.prismXYPresentation);
+      owner.state.prismXYSourcePresentation = normalizeLineXYPresentationArray(c.prismXYSourcePresentation);
+      owner.state.prismXYUncertaintyVisible = normalizeLineXYUncertaintyVisibleArray(c.prismXYUncertaintyVisible);
+    }
+    patchLineGroupedState(owner, { labels: c.groupLabels, shapes: c.groupShapes }, { reason: 'linked-column-transform' });
+    patchLineLabelsState(owner, { colors: c.labelColors }, { reason: 'linked-column-transform' });
+    patchLineStylesState(owner, { series: c.seriesStyles, overlays: c.overlayStyles }, { reason: 'linked-column-transform' });
+    setLineStatsState(createDefaultLineStatsState(), owner);
+    setLineRegressionSummariesState([], owner);
+    if(isLineSessionActive(owner)) clearLineStatsOutputs(null, { session: owner });
+    markLineOwnerDrawPending(owner, { reason: 'linked-column-transform' });
+    Shared.workspaceTabs?.captureRuntimeState?.(tab, 'line', null, { reason: 'linked-column-transform' });
+  };
 
   function getLineGroupedHeaderCellRole(colIndex, options = {}){
     const col = Number(colIndex);
@@ -9807,7 +10390,7 @@
 
   function normalizeLineGroupedHeaderRow(hotInstance, options = {}){
     const hot = hotInstance || getActiveLineHotManager();
-    if(!hot || typeof hot.getData !== 'function' || typeof hot.setDataAtCell !== 'function'){
+    if(!hot || hot.getSummarySourceSchema?.() || typeof hot.getData !== 'function' || typeof hot.setDataAtCell !== 'function'){
       return false;
     }
     if(!isLineGroupedModeActive(hot, options)){
@@ -9832,23 +10415,8 @@
       const startCol = 1 + s * replicates;
       const currentRaw = headerRow[startCol] != null ? String(headerRow[startCol]).trim() : '';
       const fallbackTitle = `Group ${s + 1} title`;
-      const genericLegacyHeader = !currentRaw
-        || /^series\s*\d+$/i.test(currentRaw)
-        || /^col(?:umn)?\s*\d+$/i.test(currentRaw)
-        || /^rep(?:licate)?\s*\d+$/i.test(currentRaw)
-        || /^y\s*title$/i.test(currentRaw)
-        || /^z\s*title$/i.test(currentRaw);
-      let normalizedAnchor = fallbackTitle;
-      if(!genericLegacyHeader){
-        const stripped = currentRaw
-          .replace(/\s*\(?(?:rep(?:licate)?|r)\s*#?\d+\)?$/i, '')
-          .replace(/\s*[:\-]\s*(?:rep(?:licate)?|r)\s*#?\d+$/i, '')
-          .replace(/\s*(?:rep(?:licate)?|r)\s*#?\d+$/i, '')
-          .replace(/\s*[:\-]\s*$/, '')
-          .trim();
-        normalizedAnchor = stripped || fallbackTitle;
-      }
-      nextLabels[s] = inferSeriesBaseName(normalizedAnchor || `Group ${s + 1}`, `Group ${s + 1}`);
+      const normalizedAnchor = normalizeLineGroupedHeaderLabel(currentRaw, fallbackTitle);
+      nextLabels[s] = normalizedAnchor;
       if(currentRaw !== normalizedAnchor){
         changes.push([0, startCol, normalizedAnchor]);
       }
@@ -9873,6 +10441,20 @@
       replicates
     });
     return true;
+  }
+
+  function normalizeLineGroupedHeaderLabel(currentRaw, fallbackTitle){
+    const raw = String(currentRaw == null ? '' : currentRaw).trim();
+    const fallback = String(fallbackTitle || 'Group title');
+    const genericLegacyHeader = !raw
+      || /^series\s*\d+$/i.test(raw)
+      || /^col(?:umn)?\s*\d+$/i.test(raw)
+      || /^rep(?:licate)?\s*\d+$/i.test(raw)
+      || /^y\s*title$/i.test(raw)
+      || /^z\s*title$/i.test(raw);
+    if(genericLegacyHeader){ return fallback; }
+    const stripped = stripExplicitLineReplicateSuffix(raw);
+    return inferSeriesBaseName(stripped || fallback, fallback);
   }
 
   function buildLineAgColHeaders(hotInstance, options = {}){
@@ -10143,6 +10725,23 @@
         'stroke-opacity': strokeOpacity
       });
     }
+    if(normalized === 'asterisk' || normalized === 'plus' || normalized === 'star'){
+      let d;
+      if(normalized === 'asterisk'){
+        d = symbolGeometry.asteriskPath(cx,cy,radius);
+      }else if(normalized === 'plus'){
+        const half = Math.max(radius,1), hb = Math.max(half/3,1);
+        d = `M ${cx-hb} ${cy-half} H ${cx+hb} V ${cy-hb} H ${cx+half} V ${cy+hb} H ${cx+hb} V ${cy+half} H ${cx-hb} V ${cy+hb} H ${cx-half} V ${cy-hb} H ${cx-hb} Z`;
+      }else{
+        const outer = Math.max(radius,1), inner = Math.max(outer*0.45,1);
+        d = Array.from({length:10},(_,i) => {
+          const a = i*Math.PI/5-Math.PI/2, r = i%2 ? inner : outer;
+          return `${i ? 'L' : 'M'} ${cx+Math.cos(a)*r} ${cy+Math.sin(a)*r}`;
+        }).join(' ')+' Z';
+      }
+      return create('path',{d,fill,'fill-opacity':fillOpacity,stroke:strokeWidth > 0 ? stroke : 'none',
+        'stroke-width':strokeWidth,'stroke-opacity':strokeOpacity});
+    }
     return create('circle', {
       cx,
       cy,
@@ -10155,17 +10754,64 @@
     });
   }
 
+  function lineFitSeriesKey(entry){
+    return entry.styleKey || (entry.plotObjectId != null
+      ? Shared.datasetPresentation.keyFor({plotObjectId:entry.plotObjectId}) : entry.name);
+  }
+
+  function syncLineFitCurveOptions(owner, summaries, enabled){
+    if(!owner || !isLineSessionActive(owner)) return;
+    const context = getLineStatsState(owner).context;
+    const sourceSeries = new Map((context?.series || []).map(entry=>[entry.sourceIndex,entry]));
+    const summaryInput = context?.inputKind === 'entered-summary-moments-v1' ||
+      !!getLineSessionHotManager(owner)?.getSummarySourceSchema?.();
+    const entries = summaries.filter(entry=>entry.summary && entry.summary.ok !== false &&
+      Number.isInteger(entry.sourceIndex) && entry.sourceIndex >= 0).map(entry=>{
+      const source = sourceSeries.get(entry.sourceIndex);
+      const {physical,record} = resolveLineSeriesPresentationIdentity(entry.sourceIndex,owner.state);
+      const name = source?.baseName || source?.name || entry.name;
+      return {
+        key:lineFitSeriesKey({styleKey:summaryInput || physical ? Shared.datasetPresentation.groupKey(entry.sourceIndex) : null,
+          plotObjectId:record?.plotObjectId,name}),
+        label:name
+      };
+    });
+    Shared.checkboxDropdown.syncFitCurveOptions(getLineNodeById('lineRegressionOverlayMenu',owner.tabId),{
+      entries,
+      enabled,tabId:owner.tabId,scope:'lineGraphPanel',
+      isActive:()=>isLineSessionActive(owner),
+      isLive:()=>getLineSession(owner.tabId,{}, {create:false})===owner,
+      readStyles:()=>getLineStylesState(owner).series,
+      writeStyles(styles){
+        const reason='line-fit-curve-visibility';
+        patchLineStylesState(owner,{series:styles},{reason});
+        Shared.componentLifecycle.persistOwnedUserState('line',owner,{
+          reason,payloadPatch:{config:{seriesStyles:styles}},replaceConfigFields:['seriesStyles']
+        });
+        scheduleLineViewRefresh(reason,{tabId:owner.tabId,renderImpact:'layout'});
+        return true;
+      }
+    });
+  }
+
+  function resolveLineSeriesStyle(styleState, seriesEntry){
+    const styles = styleState?.series && typeof styleState.series === 'object'
+      ? styleState.series : {};
+    const plotKey = seriesEntry?.plotObjectId != null
+      ? Shared.datasetPresentation?.keyFor?.({ plotObjectId: seriesEntry.plotObjectId })
+      : null;
+    return (seriesEntry?.styleKey && styles[seriesEntry.styleKey]) || (plotKey && styles[plotKey])
+      || ((!seriesEntry?.styleKey || seriesEntry?.dataSetId != null) && styles[String(seriesEntry?.name || '')]) || {};
+  }
+
   function createLineLegendEntry(seriesEntry, index, options){
     const opts = options || {};
     const name = String(seriesEntry?.name || '');
     const color = typeof opts.color === 'string' && opts.color ? opts.color : '#000000';
-    const style = opts.styles?.series?.[name] || {};
+    const style = resolveLineSeriesStyle(opts.styles, seriesEntry);
     const fallbackAlpha = clampLineAlpha(opts.alpha);
     const lineAlpha = style.lineAlpha != null
       ? clampLineAlpha(style.lineAlpha)
-      : (style.alpha != null ? clampLineAlpha(style.alpha) : fallbackAlpha);
-    const markerAlpha = style.markerAlpha != null
-      ? clampLineAlpha(style.markerAlpha)
       : (style.alpha != null ? clampLineAlpha(style.alpha) : fallbackAlpha);
     const lineStrokeWidth = Number.isFinite(Number(style.lineStrokeWidth))
       ? Number(style.lineStrokeWidth)
@@ -10188,9 +10834,9 @@
       || opts.markerStroke
       || color;
     return {
-      label: name,
+      label: String(style.legendLabel || seriesEntry?.legendLabel || name),
       fill: color,
-      key: name,
+      key: seriesEntry?.styleKey || name,
       editable: true,
       shape: opts.shape,
       seriesIndex: Number.isInteger(opts.seriesIndex)
@@ -10199,17 +10845,19 @@
       swatch: {
         type: 'line-marker',
         line: {
+          visible: seriesEntry?.connectLines !== false,
           stroke: lineStroke,
           strokeWidth: Number.isFinite(lineStrokeWidth) ? Math.max(0, lineStrokeWidth) : 1,
           opacity: Math.max(0, 1 - lineAlpha)
         },
         marker: {
-          visible: Number.isFinite(markerSize) ? markerSize > 0 : true,
+          visible: seriesEntry?.symbolsVisible !== false && seriesEntry?.visible !== false
+            && (Number.isFinite(markerSize) ? markerSize > 0 : true),
           shape: opts.shape,
           fill: markerFill,
           stroke: markerStroke,
           strokeWidth: Math.max(0, markerStrokeWidth),
-          opacity: Math.max(0, 1 - markerAlpha)
+          ...symbolGeometry.resolvePaint(style,opts.styles?.markerPaint,fallbackAlpha,'markerAlpha')
         }
       }
     };
@@ -10339,7 +10987,7 @@
 
   function updateLineNestedHeaders(hotInstance = null, options = {}){
     const hot = hotInstance || getActiveLineHotManager();
-    if(!hot || typeof hot.updateSettings !== 'function') return;
+    if(!hot || hot.getSummarySourceSchema?.() || typeof hot.updateSettings !== 'function') return;
     const tableFormat = getLineTableFormatForHot(hot, options);
     const groupedActive = tableFormat === 'grouped';
     const threeDActive = tableFormat === '3d';
@@ -10369,11 +11017,8 @@
       hot.updateSettings({
         nestedHeaders: false,
         colHeaders: true,
+        pinFirstColumn: false,
         columnGroups: buildLine3dColumnGroups(hot, { ...options, force3d: true })
-      });
-      applyLineFirstColumnPinningForFormat(hot, tableFormat, {
-        ...options,
-        reason: options.reason || 'line-3d-nested-header-projection'
       });
       lineDebug('Debug: updateLineNestedHeaders applied 3d', {
         datasets: inferLine3dSeriesCount(hot.getData?.() || [])
@@ -10381,22 +11026,15 @@
       return;
     }
     if(!groupedActive){
-      hot.updateSettings({ nestedHeaders: false, colHeaders: true, columnGroups: null });
-      applyLineFirstColumnPinningForFormat(hot, tableFormat, {
-        ...options,
-        reason: options.reason || 'line-single-header-projection'
-      });
+      hot.updateSettings({ nestedHeaders: false, colHeaders: true, columnGroups: null, pinFirstColumn: true });
       lineDebug('Debug: updateLineNestedHeaders disabled',{ replicates, tableFormat });
       return;
     }
     hot.updateSettings({
       nestedHeaders: false,
       colHeaders: buildLineAgColHeaders(hot, { ...options, forceGrouped: true }),
+      pinFirstColumn: true,
       columnGroups: buildLineGroupedColumnGroups(hot, { ...options, forceGrouped: true })
-    });
-    applyLineFirstColumnPinningForFormat(hot, tableFormat, {
-      ...options,
-      reason: options.reason || 'line-grouped-header-projection'
     });
     lineDebug('Debug: updateLineNestedHeaders applied',{
       grouped: true,
@@ -10405,77 +11043,9 @@
     });
   }
 
-  function getLineGridColumnStateApi(hotInstance = null){
-    const hot = hotInstance || null;
-    const candidates = [
-      hot?.columnApi,
-      hot?.gridApi?.columnApi,
-      hot?.gridApi,
-      hot?.api
-    ];
-    for(const candidate of candidates){
-      if(candidate && typeof candidate.applyColumnState === 'function'){
-        return candidate;
-      }
-    }
-    return null;
-  }
-
-  function applyLineFirstColumnPinningForFormat(hotInstance = null, tableFormat = null, options = {}){
-    const hot = hotInstance || getActiveLineHotManager();
-    if(!hot){
-      return false;
-    }
-    const normalizedFormat = tableFormat === '3d' || tableFormat === 'grouped' || tableFormat === 'single'
-      ? tableFormat
-      : getLineTableFormatForHot(hot, options);
-    const shouldPinFirstDataColumn = normalizedFormat !== '3d';
-    const columnStateApi = getLineGridColumnStateApi(hot);
-    if(!columnStateApi){
-      return false;
-    }
-    try{
-      const currentState = typeof columnStateApi.getColumnState === 'function'
-        ? columnStateApi.getColumnState()
-        : null;
-      const firstDataColumnExists = Array.isArray(currentState)
-        ? currentState.some(entry => entry?.colId === 'c0')
-        : true;
-      if(!firstDataColumnExists){
-        return false;
-      }
-      const existing = Array.isArray(currentState)
-        ? currentState.find(entry => entry?.colId === 'c0')
-        : null;
-      const nextPinned = shouldPinFirstDataColumn ? 'left' : null;
-      if(existing && (existing.pinned || null) === nextPinned){
-        return false;
-      }
-      columnStateApi.applyColumnState({
-        state: [{ colId: 'c0', pinned: nextPinned }],
-        applyOrder: false
-      });
-      hot.gridApi?.refreshHeader?.();
-      hot.gridApi?.refreshCells?.({ force: true, suppressFlash: true });
-      lineDebug('Debug: line first data-column pinning applied', {
-        tableFormat: normalizedFormat,
-        pinned: nextPinned,
-        reason: options.reason || null
-      });
-      return true;
-    }catch(err){
-      console.error('line first data-column pinning update failed', {
-        tableFormat: normalizedFormat,
-        reason: options.reason || null,
-        message: err?.message || String(err)
-      });
-      return false;
-    }
-  }
-
   function applyLineTableFormatToHot(hotInstance = null, options = {}){
     const hot = hotInstance || getActiveLineHotManager();
-    if(!hot){
+    if(!hot || hot.getSummarySourceSchema?.()){
       return false;
     }
     const hotTabId = String(
@@ -10505,7 +11075,6 @@
       }
     }
     updateLineNestedHeaders(hot, { ...options, tableFormat });
-    applyLineFirstColumnPinningForFormat(hot, tableFormat, options);
     const signature = `${tableFormat}:${tableFormat === '3d' ? LINE_3D_COLS_PER_DATASET : getLineGroupedReplicateCount({ ...options, hotInstance: hot })}:${typeof hot.countCols === 'function' ? hot.countCols() : ''}`;
     hot.__lineAppliedTableFormatSignature = signature;
     console.debug('Debug: line table format applied to HOT', {
@@ -10526,6 +11095,7 @@
     const sourceReplicates = clampLineReplicateCount(options?.sourceReplicates ?? lineReplicates);
     const overrideData = options?.dataOverride;
     const hot = getActiveLineHotManager();
+    if(hot?.getSummarySourceSchema?.()) return null;
     const matrix = Array.isArray(overrideData) ? overrideData : (hot ? hot.getData() : []);
     const shouldResetLabels = options?.resetGroupLabels ?? Boolean(options?.groupLabels || options?.dataOverride);
     const structure = buildLineReplicateMatrix(matrix, sourceReplicates, normalized, {
@@ -11052,6 +11622,7 @@
       exclusions: exclusionSnapshot,
       replicates: lineReplicates,
       tableFormat: refs.replicateMode?.value || (lineReplicates > LINE_MIN_REPLICATES ? 'grouped' : 'single'),
+      ...(Shared.datasetPresentation.usesLineGroupSlots(getLineActiveSessionForState()?.state || {}) ? { linePresentationIdentity: 1 } : {}),
       groupLabels: Array.isArray(lineSeriesGroupLabels) ? lineSeriesGroupLabels.slice() : [],
       groupShapes: Array.isArray(lineGroupShapes) ? lineGroupShapes.slice() : [],
       labelColors: lineLabelColors && typeof lineLabelColors === 'object' ? { ...lineLabelColors } : {}
@@ -11074,7 +11645,8 @@
       patchLineGroupedState(getLineProjectionSession({ reason: 'line-projection-mutation' }), groupedPatch, { reason: 'line-hot-state-restore-grouped' });
     }
     if(snapshot.labelColors && typeof snapshot.labelColors === 'object'){
-      lineLabelColors = { ...snapshot.labelColors };
+      const c = Shared.datasetPresentation.migrateLineGroupStyles({ ...getLineActiveSessionForState()?.state, ...snapshot }, snapshot.groupLabels || []);
+      patchLineLabelsState(getLineActiveSessionForState(), { colors: c.labelColors }, { reason: 'line-mode-color-restore' });
     }
     if(Number.isFinite(snapshot.replicates)){
       lineReplicates = clampLineReplicateCount(snapshot.replicates);
@@ -11211,6 +11783,7 @@
   }
 
   function enterLine3dMode(options = {}){
+    if(getActiveLineHotManager()?.getSummarySourceSchema?.()) return false;
     const skipDraw = options.skipDraw === true;
     const resetRotation = options.resetRotation === true;
     const modeCache = getActiveLineModeCache({ reason: 'line-enter-3d-mode-cache' });
@@ -11491,6 +12064,7 @@
       const points = Array.isArray(source.points) ? source.points.map(normalizePoint) : [];
       return {
         name: source.name != null ? String(source.name) : `Series ${index + 1}`,
+        styleKey: source.styleKey || null,
         seriesIndex: Number.isInteger(source.seriesIndex) ? source.seriesIndex : index,
         shape: sanitizeLineGroupShape(source.shape, index),
         points,
@@ -11576,7 +12150,7 @@
     if(!owner || !key || !patch || typeof patch !== 'object' || !model){
       return false;
     }
-    const seriesEntry = model.series.find(entry => String(entry.name || '').trim() === key);
+    const seriesEntry = model.series.find(entry => String(entry.styleKey || entry.name || '').trim() === key);
     if(!seriesEntry){
       return false;
     }
@@ -11722,13 +12296,15 @@
       path.setAttribute('stroke', seriesEntry.line.stroke);
       path.setAttribute('stroke-width', String(seriesEntry.line.strokeWidth));
       path.setAttribute('stroke-opacity', String(seriesEntry.line.opacity));
-      path.dataset.series = seriesEntry.name;
+      path.dataset.series = seriesEntry.styleKey || seriesEntry.name;
+      if(seriesEntry.styleKey){ path.dataset.seriesStyleKey = seriesEntry.styleKey; path.dataset.seriesLabel = seriesEntry.name; }
+      stampLineSeriesIdentity(path,seriesEntry);
       path.dataset.lineStyleRole = 'line';
       path.dataset.viewMode = '3d';
       path.style.cursor = 'pointer';
       bindLinePathFormatInteraction(path);
       const markerGroup = global.document.createElementNS(NS, 'g');
-      markerGroup.dataset.series = seriesEntry.name;
+      markerGroup.dataset.series = seriesEntry.styleKey || seriesEntry.name;
       markerGroup.dataset.lineStyleRole = 'markers';
       const markers = seriesEntry.points.map((point, pointIndex) => {
         if(!point || !(seriesEntry.marker.radius > 0)){
@@ -12063,7 +12639,7 @@
       }
     });
     Object.keys(nextColors).forEach(label => {
-      if(!labelSet.has(label)){
+      if(!labelSet.has(label) && !label.startsWith('group:')){
         delete nextColors[label];
         changed = true;
       }
@@ -12073,159 +12649,104 @@
     console.debug('Debug: ensureLineLabelColors sync complete',{count:Object.keys(nextColors).length});
   }
 
-  function upsertLineResidualsDataView(series, options = {}){
-    const hot = line.__ensureHotForActiveTab?.() || getActiveLineHotManager() || refs.hot;
-    if(!hot || typeof hot.getData !== 'function'){
-      return false;
+  // Residual observations belong to the original physical replicate columns.
+  // Work on a copy because the raw data view remains editable, while the
+  // derived residual view is read-only and can be regenerated from the source.
+  function buildLineResidualsMatrix(source, series, replicateCount){
+    const replicates = clampLineReplicateCount(replicateCount);
+    const matrix = source.map((row,index) => index === 0 ? row.slice() : row.map((value,col) => col === 0 ? value : ''));
+    const header = matrix[0] || [];
+    const groupStartForColumn = col => 1 + Math.floor((col-1)/replicates)*replicates;
+    const groups = new Set();
+    for(let col=1; col<header.length; col++){
+      if(String(header[col] ?? '').trim()) groups.add(groupStartForColumn(col));
     }
-    const manager = ensureLineDataViewsForHot(hot, {
-      wrapper: refs.hotWrapper,
-      container: hot.__lineHostContainer || refs.hotContainer
-    });
-    if(!manager || typeof manager.createDerivedView !== 'function'){
-      return false;
-    }
-    const source = hot.getData() || [];
-    if(!Array.isArray(source) || source.length < 2){
-      return false;
-    }
-    const matrix = source.map(row => (Array.isArray(row) ? row.slice() : []));
-    const header = Array.isArray(matrix[0]) ? matrix[0] : [];
-    const replicates = Math.max(LINE_MIN_REPLICATES, Number(lineReplicates) || LINE_MIN_REPLICATES);
-    const seriesByName = new Map((Array.isArray(series) ? series : []).map(entry => [entry?.name, entry]));
-    for(let s = 0; s < Math.max(0, Math.floor((header.length - 1) / replicates)); s += 1){
-      const colStart = 1 + (s * replicates);
-      const label = String(header[colStart] != null ? header[colStart] : `Series ${s + 1}`).trim() || `Series ${s + 1}`;
-      const seriesEntry = seriesByName.get(label) || null;
-      const model = seriesEntry?.regression || null;
-      if(typeof model?.predict !== 'function' || !Array.isArray(seriesEntry?.points)){
-        continue;
-      }
-      for(let rowOffset = 0; rowOffset < seriesEntry.points.length; rowOffset += 1){
-        const point = seriesEntry.points[rowOffset];
-        if(!point || !Number.isFinite(point.x)){
-          continue;
-        }
-        const prediction = Number(model.predict(point.x));
-        if(!Number.isFinite(prediction)){
-          continue;
-        }
-        const matrixRowIndex = rowOffset + 1;
-        const matrixRow = Array.isArray(matrix[matrixRowIndex]) ? matrix[matrixRowIndex] : null;
-        if(!matrixRow){
-          continue;
-        }
-        const replicateValues = Array.isArray(point.replicates) && point.replicates.length
-          ? point.replicates
-          : [point.y];
-        for(let rep = 0; rep < replicates; rep += 1){
-          const colIndex = colStart + rep;
-          if(colIndex >= matrixRow.length){
-            continue;
-          }
-          const sourceValue = Number(replicateValues[rep]);
-          if(Number.isFinite(sourceValue)){
-            matrixRow[colIndex] = sourceValue - prediction;
-          }else if(rep === 0 && Number.isFinite(point.y)){
-            matrixRow[colIndex] = point.y - prediction;
-          }else{
-            matrixRow[colIndex] = '';
-          }
-        }
-      }
-      for(let rep = 0; rep < replicates; rep += 1){
-        const colIndex = colStart + rep;
-        if(colIndex < header.length){
-          const suffix = replicates > 1 ? ` (residual r${rep + 1})` : ' (residual)';
-          header[colIndex] = `${label}${suffix}`;
+    for(const entry of series || []){
+      for(const point of entry.points || []){
+        for(const col of point?.sourceColumns || [point?.sourceColumn]){
+          if(Number.isSafeInteger(col) && col>0 && col<header.length) groups.add(groupStartForColumn(col));
         }
       }
     }
-    const staleResidualViews = (manager.getViews?.() || [])
-      .filter(view => view && view.kind !== 'raw' && String(view?.summary?.transform || '').toLowerCase() === 'residuals');
-    staleResidualViews.forEach(view => manager.removeView?.(view.id, { silent: true, reason: 'replace-residuals' }));
-    manager.createDerivedView({
-      title: options.title || 'Residuals',
-      data: matrix,
-      sourceViewId: manager.getActiveViewId?.() || null,
-      transformSpec: { type: 'residuals' },
-      summary: {
-        transform: 'residuals',
-        rows: Math.max(0, matrix.length - 1),
-        cols: header.length,
-        seriesCount: Array.isArray(series) ? series.length : 0,
-        generatedAt: Date.now()
-      },
-      activate: options.activate === true,
-      reason: options.reason || 'line-residuals'
-    });
-    manager.refresh?.();
-    lineDebug('Debug: line residuals data view updated', {
-      rows: Math.max(0, matrix.length - 1),
-      cols: header.length
-    });
-    return true;
+    for(const start of groups){
+      const label = String(source[0][start] || `Series ${Math.floor((start-1)/replicates)+1}`).trim();
+      for(let slot=0; slot<replicates && start+slot<header.length; slot++){
+        header[start+slot] = label + (replicates > 1 ? ` (residual r${slot+1})` : ' (residual)');
+      }
+    }
+    for(const entry of series || []){
+      const model = entry.regression;
+      if(model?.ok === false || !model?.residualContract) continue;
+      for(const point of entry.points || []){
+        if(!point || !Number.isSafeInteger(point.sourceRow) || point.sourceRow < 1) continue;
+        const row = matrix[point.sourceRow];
+        if(!row) continue;
+        const cells = Array.isArray(point.replicates)
+          ? point.replicates.map((y,index) => [point.sourceColumns?.[index],y])
+          : [[point.sourceColumn,point.y]];
+        for(const [col,y] of cells){
+          if(!Number.isSafeInteger(col)||col<=0||col>=row.length||!Number.isFinite(y)) continue;
+          const projected=regressionTools.projectResidualObservation(model,{x:point.x,y});
+          if(!projected) continue;
+          row[col]=projected.residual;
+          if(model.residualContract.scale==='log Y') header[col]=header[col].replace('(residual','(log-Y residual');
+
+        }
+      }
+    }
+    return matrix;
   }
 
-  function computeLineCorrelationConfidenceInterval(r, n, alpha){
-    const rNum = Number(r);
-    const count = Number(n);
-    if(!Number.isFinite(rNum) || !Number.isFinite(count) || count <= 3){
-      return null;
-    }
-    const clamped = Math.max(-0.999999999999, Math.min(0.999999999999, rNum));
-    const z = 0.5 * Math.log((1 + clamped) / (1 - clamped));
-    const se = 1 / Math.sqrt(count - 3);
-    if(!Number.isFinite(se) || se <= 0){
-      return null;
-    }
-    const normal = global.jStat?.normal;
-    const zCritical = (normal && typeof normal.inv === 'function')
-      ? normal.inv(1 - ((alpha || 0.05) / 2), 0, 1)
-      : 1.959963984540054;
-    const loZ = z - (zCritical * se);
-    const hiZ = z + (zCritical * se);
-    const toR = value => {
-      const e2 = Math.exp(2 * value);
-      return (e2 - 1) / (e2 + 1);
-    };
-    return { low: toR(loZ), high: toR(hiZ), method: 'fisher-z' };
+  function captureLineResidualSource(session){
+    const view = getLineSessionDataViewsManager(session)?.getActiveView?.();
+    if(!view || !Number.isSafeInteger(view.revision)) return null;
+    return { sourceViewId:view.id, expectedSourceRevision:view.revision, replicates:getLineGroupedState(session).replicates };
   }
 
+  function upsertLineResidualsDataView(series, session, source){
+    if(!source) return false;
+    const manager=getLineSessionDataViewsManager(session);
+    const {sourceViewId,expectedSourceRevision}=source;
+    const view=manager?.getView(sourceViewId);
+    if(view?.revision !== expectedSourceRevision || !Array.isArray(view.data) || view.data.length<2
+      || Shared.dataViewPersistence.isViewLineageCurrent(manager.getViews(),sourceViewId)!==true) return false;
+    const matrix=buildLineResidualsMatrix(view.data,series,source.replicates);
+    const hasResiduals=matrix.slice(1).some(row=>row.slice(1).some(Number.isFinite));
+    if(!hasResiduals){
+      return manager.retireComputedView({computationKey:'line:residuals',sourceViewId,expectedSourceRevision,
+        transformType:'residuals',reason:'line-residuals-unavailable'});
+    }
+    const published=manager.publishComputedView({
+      computationKey:'line:residuals',
+      title:'Residuals',
+      data:matrix,
+      sourceViewId,
+      expectedSourceRevision,
+      transformSpec:{type:'residuals',runtimeOnly:true,numericalVersion:Shared.dataViewPersistence.REGRESSION_RESIDUAL_VERSION},
+      summary:{transform:'residuals',runtimeOnly:true,rows:matrix.length-1,cols:matrix[0].length},
+      activate:false,
+      reason:'line-stats-residuals'
+    });
+    if(published) manager.refresh?.();
+    return !!published;
+  }
+
+  // Scatter, Line and Heatmap must use one statistical interval definition.
+  // In particular, Spearman's Fisher-z interval uses its own variance
+  // adjustment; it is not a Pearson interval applied to ranked observations.
   function computeLineCorrelationStats(method, x, y, jStatLib, alpha = 0.05){
-    const n = x.length;
-    const pearson = jStatLib.corrcoeff(x, y);
-    const ciAlpha = Number.isFinite(Number(alpha)) && Number(alpha) > 0 && Number(alpha) < 1 ? Number(alpha) : 0.05;
-    if(method === 'pearson'){
-      const bounded = Math.max(-0.999999999999, Math.min(0.999999999999, pearson));
-      const t = bounded * Math.sqrt((n - 2) / Math.max(1e-12, 1 - (bounded * bounded)));
-      const p = lineStudentTTwoSidedPValue(t, n - 2);
-      return {
-        label: 'Pearson',
-        r: pearson,
-        p,
-        pMethod: 'Student t approximation',
-        ci: computeLineCorrelationConfidenceInterval(pearson, n, ciAlpha),
-        ciApproximate: false
-      };
-    }
-    const spearman = Shared.stats?.spearmanPermutationTest?.(x, y) || null;
-    const rho = Number.isFinite(spearman?.rho) ? spearman.rho : jStatLib.spearmancoeff(x, y);
-    return {
-      label: 'Spearman',
-      r: rho,
-      p: spearman?.available === true ? spearman.pValue : NaN,
-      pMethod: spearman?.method || 'not calculated',
-      ci: computeLineCorrelationConfidenceInterval(rho, n, ciAlpha),
-      ciApproximate: true
-    };
+    const result=Shared.stats.computeAssociation(method,x,y,{alpha});
+    return {...result,label:result.methodLabel};
   }
 
   function buildLinePlotStatsLines(series, options = {}){
-    const list = Array.isArray(series) ? series.filter(entry => entry?.regression) : [];
+    const list = Array.isArray(series) ? series.filter(entry => entry?.regression && entry.regression.ok !== false) : [];
     if(!list.length){ return []; }
     const regressionMode = String(options.regressionMode || '').toLowerCase();
     const formatValue = value => Number.isFinite(Number(value)) ? formatMetricValue(Number(value), 3) : 'n/a';
+    const configuredConfidence = options.confidenceAlpha != null && Number.isFinite(Number(options.confidenceAlpha))
+      ? Number(((1 - Number(options.confidenceAlpha)) * 100).toPrecision(10))
+      : 95;
     const formatRegression = (entry, compact = false) => {
       const model = entry.regression || {};
       const summary = typeof regressionTools.createSummary === 'function' ? regressionTools.createSummary(model) : (model.summary || {});
@@ -12247,7 +12768,7 @@
       if(Number.isFinite(Number(slope?.estimate))){
         let slopeText = `slope = ${formatValue(slope.estimate)}`;
         if(Number.isFinite(Number(slope?.ciLow)) && Number.isFinite(Number(slope?.ciHigh))){
-          slopeText += `; 95% CI [${formatValue(slope.ciLow)}, ${formatValue(slope.ciHigh)}]`;
+          slopeText += `; ${configuredConfidence}% CI [${formatValue(slope.ciLow)}, ${formatValue(slope.ciHigh)}]`;
         }
         bits.push(slopeText);
         const slopeP = toNumericPValue(slope?.p);
@@ -12266,89 +12787,42 @@
   }
 
   function computeLineDerivedRegressionStats(regressionModel){
-    const mode = String(regressionModel?.mode || '').toLowerCase();
-    if(mode !== 'linear' && mode !== 'linearthroughorigin'){
-      return null;
-    }
-    const coefficientStats = Array.isArray(regressionModel?.coefficientStats) ? regressionModel.coefficientStats : [];
-    const interceptStat = coefficientStats.find(stat => String(stat?.term || '').toLowerCase() === 'intercept') || null;
-    const slopeStat = coefficientStats.find(stat => String(stat?.term || '').toLowerCase() === 'slope') || null;
-    const intercept = Number.isFinite(interceptStat?.estimate)
-      ? interceptStat.estimate
-      : Number(regressionModel?.summary?.intercept);
-    const slope = Number.isFinite(slopeStat?.estimate)
-      ? slopeStat.estimate
-      : Number(regressionModel?.summary?.slope);
-    if(!Number.isFinite(slope) || slope === 0){
-      return null;
-    }
-    const reciprocalSlope = 1 / slope;
-    let reciprocalSlopeCi = null;
-    if(Number.isFinite(slopeStat?.ciLow) && Number.isFinite(slopeStat?.ciHigh) && slopeStat.ciLow !== 0 && slopeStat.ciHigh !== 0){
-      const lo = 1 / slopeStat.ciLow;
-      const hi = 1 / slopeStat.ciHigh;
-      reciprocalSlopeCi = { low: Math.min(lo, hi), high: Math.max(lo, hi) };
-    }
-    let xIntercept = null;
-    let xInterceptCi = null;
-    if(Number.isFinite(intercept)){
-      xIntercept = -intercept / slope;
-      const covariance = Array.isArray(regressionModel?.coefficientCovariance) ? regressionModel.coefficientCovariance : null;
-      const tCritical = Number(regressionModel?.intervals?.tCritical);
-      if(covariance && Number.isFinite(tCritical) && covariance.length >= 2){
-        const varIntercept = Number(covariance?.[0]?.[0]);
-        const varSlope = Number(covariance?.[1]?.[1]);
-        const covInterceptSlope = Number(covariance?.[0]?.[1]);
-        if(Number.isFinite(varIntercept) && Number.isFinite(varSlope) && Number.isFinite(covInterceptSlope)){
-          const variance = (varIntercept / (slope * slope))
-            + ((intercept * intercept * varSlope) / Math.pow(slope, 4))
-            - ((2 * intercept * covInterceptSlope) / Math.pow(slope, 3));
-          if(Number.isFinite(variance) && variance >= 0){
-            const se = Math.sqrt(variance);
-            xInterceptCi = {
-              low: xIntercept - (tCritical * se),
-              high: xIntercept + (tCritical * se)
-            };
-          }
-        }
-      }
-    }
-    return {
-      xIntercept,
-      xInterceptCi,
-      reciprocalSlope,
-      reciprocalSlopeCi
-    };
+    return typeof regressionTools?.computeDerivedLinearStats === 'function'
+      ? regressionTools.computeDerivedLinearStats(regressionModel)
+      : null;
   }
 
   // PART: STATS
   function computeLineStats(points,method,jStatLib,regressionMode,options = {}){
+    if(options.inputKind === 'entered-summary-moments-v1'){
+      const model = options.precomputedRegression;
+      if(!model) return null;
+      if(!model.ok) return {method:'Entered summaries',r:NaN,p:NaN,slope:NaN,regression:model,derived:null};
+      const primary = model.summary?.primaryParameter;
+      return { method: 'Entered summaries', r: NaN, p: NaN, slope: primary?.value ?? NaN,
+        slopeLabel: primary?.label || 'Estimate', regression: model, derived: computeLineDerivedRegressionStats(model) };
+    }
     const x=points.map(p=>p.x);
     const y=points.map(p=>p.y);
     const n=points.length;
-    if(n<3) return null;
+    const isForecast = regressionTools.isForecastModel(regressionMode);
+    if(n<3 && !isForecast) return null;
     const alpha = Number.isFinite(options.alpha) ? options.alpha : 0.05;
-    const correlation = computeLineCorrelationStats(method, x, y, jStatLib, alpha);
+    const correlation = n >= 3 ? computeLineCorrelationStats(method, x, y, jStatLib, alpha)
+      : { r: NaN, p: NaN, label: method === 'spearman' ? 'Spearman' : 'Pearson' };
     const r = correlation.r;
     const p = correlation.p;
     const label = correlation.label;
     let regressionModel=options.precomputedRegression || null;
     if(!regressionModel && typeof regressionTools.fitRegression==='function'){
       try{
-        regressionModel=regressionTools.fitRegression(points,{ mode: regressionMode, alpha, forecast: options.forecast });
+        regressionModel=fitLineStatisticalSeries(points,regressionMode,{...options,alpha});
       }catch(err){
         console.error('line compute regression error', err);
       }
     }
-    const slopeFallback = (()=>{
-      const xMean=jStatLib.mean(x);
-      const yMean=jStatLib.mean(y);
-      const num=x.reduce((s,xi,i)=>s+(xi-xMean)*(y[i]-yMean),0);
-      const den=x.reduce((s,xi)=>s+Math.pow(xi-xMean,2),0);
-      return den!==0?num/den:NaN;
-    })();
     const summaryForRegression = regressionModel?.summary;
-    let slope = Number.isFinite(summaryForRegression?.slope) ? summaryForRegression.slope : slopeFallback;
+    let slope = regressionTools.projectRegressionMetrics(regressionModel).m;
     let slopeLabel = 'Slope';
     if(summaryForRegression?.primaryParameter && Number.isFinite(summaryForRegression.primaryParameter.value)){
       slope = summaryForRegression.primaryParameter.value;
@@ -12376,8 +12850,10 @@
   function buildLineFigureSummary(seriesEntries, options = {}){
     const entries = Array.isArray(seriesEntries) ? seriesEntries.filter(entry => entry?.stats) : [];
     if(!entries.length){ return null; }
+    const enteredSummary = options.inputKind === 'entered-summary-moments-v1';
     const methodLabel = String(options.methodLabel || entries[0]?.stats?.method || options.method || 'Pearson').trim();
     const associationSymbol = getLineAssociationSymbol(methodLabel);
+    const associationRequested = !enteredSummary && options.method !== 'none';
     const regressionMode = String(options.regressionMode || 'linear').trim();
     const regressionLabel = getLineRegressionLabel(regressionMode);
     const confidenceAlpha = Number.isFinite(Number(options.confidenceAlpha ?? options.alpha))
@@ -12390,10 +12866,10 @@
       .map(entry => String(entry?.stats?.pMethod || '').trim())
       .map(method => method.replace(/\s*(?:[;(,]|\band\s+)?\s*two-sided\s*\)?\s*$/i, '').trim())
       .filter(Boolean)));
-    const associationMethodSummary = associationPMethods.length
+    const associationMethodSummary = associationRequested && associationPMethods.length
       ? `; association p-values use ${associationPMethods.join('; ')}`
       : '';
-    const finite = value => Number.isFinite(Number(value));
+    const finite = value => value!=null&&value!==''&&Number.isFinite(Number(value));
     const finiteP = value => {
       const numeric = toNumericPValue(value);
       return Number.isFinite(numeric) && numeric >= 0 && numeric <= 1;
@@ -12412,21 +12888,27 @@
       if(inference){ token.__statsInference = createLineInferenceSpec(); }
       return token;
     };
+    const nonlinear=regressionTools.isSummaryNonlinearRegression(regressionMode);
+    const profile=entries.some(entry=>entry.stats.regression?.profileLikelihood);
+    const inferenceDescription=nonlinear
+      ? (associationRequested?'Two-sided association tests; ':'')+
+        (profile?'Profile parameter intervals':'Wald parameter intervals')+' where estimable; no nonlinear coefficient zero-null tests'
+      : associationRequested?'Two-sided association and model-coefficient tests':'Two-sided model-coefficient tests';
     const analysisRows = [{
       label:'Analysis',
-      value:`${entries.length} series · ${methodLabel} association · ${regressionLabel}`,
+      value: enteredSummary ? `${entries.length} series · entered independent means, SD/SEM and N · ${regressionLabel} (OLS)` : `${entries.length} series · ${methodLabel} association · ${regressionLabel}`,
       figureRole:'analysis',
       figurePriority:80
     }, {
       label:'Inference',
-      value:`Two-sided association and model-coefficient tests; ${confidenceLevel.toFixed(confidenceLevel % 1 === 0 ? 0 : 1)}% confidence intervals; α = ${alphaLabel}${associationMethodSummary}${entries.length > 1 ? '; separate per-series inferential p-values are not multiplicity-adjusted across series' : ''}`,
+      value:`${inferenceDescription}; ${confidenceLevel.toFixed(confidenceLevel % 1 === 0 ? 0 : 1)}% confidence intervals; α = ${alphaLabel}${associationMethodSummary}${entries.length > 1 ? '; separate per-series inferential p-values are not multiplicity-adjusted across series' : ''}`,
       figureRole:'inference',
       figurePriority:70
     }];
     if(options.showDiagnostics){
       analysisRows.push({
         label:'Diagnostics',
-        value:'Residual diagnostics are advisory model checks; their p-values are unadjusted and should be interpreted with residual plots and study context.'
+        value: enteredSummary ? 'Lack-of-fit is calculated when estimable; individual residual diagnostics are unavailable.' : 'Residual diagnostics are advisory model checks; their p-values are unadjusted and should be interpreted with residual plots and study context.'
       });
     }
     const resultRows = [];
@@ -12440,7 +12922,7 @@
       const stats = entry.stats || {};
       const model = stats.regression || null;
       const n = Number(model?.metrics?.sampleSize ?? entry.pointCount);
-      if(finite(stats.r)){
+      if(associationRequested && finite(stats.r)){
         const parts = [];
         if(Number.isFinite(n)){ parts.push(`n = ${Math.round(n)}; `); }
         parts.push(`${associationSymbol} = ${fmt(stats.r, 4)}`);
@@ -12452,6 +12934,13 @@
       }
 
       if(!model){ return; }
+      if(model.ok === false){
+        if(enteredSummary) resultRows.push({label:name,value:regressionTools.describeFitOutcome(model),figureRole:'diagnostic'});
+        else forecastRows.push({label:name,valueParts:[model.failureReason],figureRole:'diagnostic'});
+        return;
+      }
+      const status=enteredSummary?regressionTools.describeFitOutcome(model):'';
+      if(status) resultRows.push({label:name,value:status,figureRole:'diagnostic'});
       const metrics = model.metrics || {};
       if(isForecastMode || ['arima','holtwinters'].includes(String(model.mode || '').toLowerCase())){
         const parts = [];
@@ -12470,9 +12959,9 @@
           });
         }
       }else{
-        const modelParts = [];
+        const modelParts = enteredSummary ? [`N = ${n}; ${metrics.summaryPointCount} entered summaries; residual df = ${metrics.degreesOfFreedom}`] : [];
         if(finite(metrics.r2)){
-          modelParts.push(`${metrics.r2Kind === 'uncentered' ? 'uncentered R²' : 'R²'} = ${fmt(metrics.r2, 4)}`);
+          modelParts.push(`${modelParts.length ? '; ' : ''}${Shared.regressionTools?.r2Label?.(metrics, { short: true }) || 'R²'} = ${fmt(metrics.r2, 4)}`);
         }
         if(finite(metrics.adjR2)){ modelParts.push(`${modelParts.length ? '; ' : ''}adjusted R² = ${fmt(metrics.adjR2, 4)}`); }
         if(finite(entry.modelF) && finite(entry.modelDf1) && finite(entry.modelDf2)){
@@ -12487,7 +12976,11 @@
       const df = Number(model?.intervals?.degreesOfFreedom);
       coefficients.forEach(stat => {
         if(!finite(stat?.estimate)){ return; }
-        const parts = [`Estimate = ${fmt(stat.estimate, 4)}`];
+        const parts = [`Estimate = ${regressionTools.formatParameterEstimate(stat,v=>fmt(v,4))}`];
+        const ci=regressionTools.formatReportedParameterCI(stat,v=>fmt(v,4));
+        if(ci){
+          parts.push(`; ${confidenceLevel.toFixed(confidenceLevel % 1 === 0 ? 0 : 1)}% CI [${ci.join(', ')}]`);
+        }
         if(finite(stat.standardError ?? stat.se)){ parts.push(`; SE = ${fmt(stat.standardError ?? stat.se, 4)}`); }
         const statistic = Number(stat.statistic ?? stat.tStatistic ?? stat.zStatistic);
         const statisticLabel = String(stat.statisticLabel || (finite(stat.zStatistic) ? 'z' : 't')).trim();
@@ -12495,10 +12988,7 @@
           parts.push(`; ${statisticLabel}${statisticLabel.toLowerCase() === 't' && Number.isFinite(df) ? `(${Math.round(df)})` : ''} = ${fmt(statistic, 3)}`);
         }
         if(finiteP(stat.pValue)){ parts.push('; p = ', rawPToken(stat.pValue)); }
-        if(finite(stat.ciLow) && finite(stat.ciHigh)){
-          parts.push(`; ${confidenceLevel.toFixed(confidenceLevel % 1 === 0 ? 0 : 1)}% CI [${fmt(stat.ciLow, 4)}, ${fmt(stat.ciHigh, 4)}]`);
-        }
-        coefficientRows.push({ label:`${name} · ${String(stat.term || 'coefficient')}`, valueParts:parts });
+        coefficientRows.push({ label:`${name} · ${regressionTools.parameterDisplayLabel(stat)}`, valueParts:parts, figureRole:'effect' });
       });
 
       if(options.showDiagnostics && model.diagnostics){
@@ -12529,19 +13019,10 @@
       ...(resultRows.length ? [{ key:'results', label:'Results', rows:resultRows }] : [])
     ];
     if(coefficientRows.length){
-      if(coefficientRows.length <= 12){
-        sections.push({ key:'coefficients', label:'Coefficients', rows:coefficientRows });
-      }else{
-        const prioritized = coefficientRows.filter(row => /·\s*(slope|trend|time|x\b)/i.test(row.label)).slice(0,8);
-        sections.push({
-          key:'coefficients',
-          label:'Coefficients',
-          rows:[
-            { label:'Coefficient family', value:`${coefficientRows.length} coefficient tests across ${entries.length} series; showing ${prioritized.length || Math.min(8, coefficientRows.length)} primary/trend coefficients below. The complete coefficient table remains in the canonical statistical results.` },
-            ...(prioritized.length ? prioritized : coefficientRows.slice(0,8))
-          ]
-        });
-      }
+      // The compact projection owns the all-or-none family decision. Keep
+      // every computed coefficient in its source model: an upstream "first
+      // eight" selection cannot be distinguished from the full family later.
+      sections.push({ key:'coefficients', label:'Coefficients', rows:coefficientRows });
     }
     if(forecastRows.length){ sections.push({ key:'forecast', label:'Forecast', rows:forecastRows }); }
     if(diagnosticRows.length){ sections.push({ key:'diagnostics', label:'Diagnostics', rows:diagnosticRows }); }
@@ -12567,9 +13048,12 @@
       statsResults.textContent='Statistics unavailable (jStat missing).';
       return;
     }
-    const method=lineRefs.statType.value||'pearson';
-    const regressionMode=lineRefs.regressionMode?.value || 'linear';
+    const enteredSummary = options.inputKind === 'entered-summary-moments-v1';
+    const meanUnit=enteredSummary && getLineRuntimeControlsForSession(session).summaryObservationUnit==='mean';
+    const method=options.controls?.method || lineRefs.statType.value || 'pearson';
+    const regressionMode=options.controls?.regressionMode || lineRefs.regressionMode?.value || 'linear';
     const regressionModeLabel = getLineRegressionLabel(regressionMode);
+    const isForecastAnalysis = regressionTools.isForecastModel(regressionMode);
     let parameterColumnLabel = 'Slope';
     let parameterLabelResolved = false;
     const rSquaredLabel = String(regressionMode || '').toLowerCase() === 'linearthroughorigin'
@@ -12578,6 +13062,7 @@
     const showIntervals = !!options.showIntervals;
     const showDiagnostics = isLineDiagnosticsEnabled();
     const regressionAlpha = Number.isFinite(options.alpha) ? options.alpha : 0.05;
+    const confidenceLevel = Number(((1 - regressionAlpha) * 100).toPrecision(10));
     const regressionCache = options.regressionCache instanceof Map ? options.regressionCache : new Map();
     renderLineStatsAdvisor({ ...options, session, refs: lineRefs, showIntervals, showDiagnostics });
     console.debug('Debug: updateLineStats',{seriesCount:series.length,method,regressionMode,showIntervals,showDiagnostics}); // Debug: stats update entry
@@ -12593,29 +13078,25 @@
     const regressionSummaries = [];
     series.forEach(s=>{
       const pts=s.points.filter(Boolean);
-      if(pts.length>=3){
-        const cached = regressionCache.get(s.name);
-        const stats=computeLineStats(pts,method,jStatLib,regressionMode,{ alpha: regressionAlpha, precomputedRegression: cached, forecast: options.forecast });
+      if(enteredSummary || pts.length>=3 || (isForecastAnalysis && pts.length)){
+        const cached = regressionCache.get(s.sourceIndex);
+        const stats=computeLineStats(pts,method,jStatLib,regressionMode,{ inputKind: options.inputKind, alpha: regressionAlpha, precomputedRegression: cached, forecast: options.forecast, parameterConfidenceMethod:options.parameterConfidenceMethod });
         if(stats){
           s.regression = stats.regression || null;
+          if(s.regression) regressionCache.set(s.sourceIndex, s.regression);
           methodLabel=stats.method;
           const summary = typeof regressionTools.createSummary === 'function' ? regressionTools.createSummary(stats.regression) : null;
-          regressionSummaries.push({ name: s.name, mode: regressionMode, summary });
+          regressionSummaries.push({ sourceIndex: s.sourceIndex, name: s.name, mode: regressionMode, summary });
           const r2Value = summary?.metrics?.r2 ?? stats.regression?.metrics?.r2;
           const adjR2Value = summary?.metrics?.adjR2 ?? stats.regression?.metrics?.adjR2;
           const rmseValue = summary?.metrics?.rmse ?? stats.regression?.metrics?.rmse;
           const maeValue = summary?.metrics?.mae ?? stats.regression?.metrics?.mae;
           const logLossValue = summary?.metrics?.logLoss ?? stats.regression?.metrics?.logLoss;
-          const predictorCount = Number(summary?.metrics?.predictors ?? stats.regression?.metrics?.predictors);
           const sampleSizeValue = summary?.metrics?.sampleSize ?? stats.regression?.metrics?.sampleSize ?? pts.length;
           const isForecastModel = ['arima', 'holtwinters'].includes(String(stats.regression?.mode || regressionMode || '').toLowerCase());
-          const modelF = !isForecastModel && Number.isFinite(r2Value) && Number.isFinite(sampleSizeValue) && Number.isFinite(predictorCount)
-            && sampleSizeValue > (predictorCount + 1) && predictorCount > 0 && r2Value < 1
-            ? (r2Value / predictorCount) / ((1 - r2Value) / (sampleSizeValue - predictorCount - 1))
-            : NaN;
-          const modelFP = Number.isFinite(modelF) && Number.isFinite(predictorCount) && Number.isFinite(sampleSizeValue)
-            ? lineFUpperTailPValue(modelF, predictorCount, sampleSizeValue - predictorCount - 1)
-            : NaN;
+          const modelInference=stats.regression?.metrics || {};
+          const modelF=modelInference.modelF;
+          const modelFP=modelInference.modelP;
           const corrCi = stats.correlationCI && Number.isFinite(stats.correlationCI.low) && Number.isFinite(stats.correlationCI.high)
             ? `${formatMetricValue(stats.correlationCI.low)} to ${formatMetricValue(stats.correlationCI.high)}`
             : 'n/a';
@@ -12625,7 +13106,11 @@
           }
           tableRows.push({
             series:s.name,
+            fitStatus: regressionTools.describeFitOutcome(stats.regression)||stats.regression?.failureReason||'',
+            fitFailed:stats.regression?.ok===false,
             n:formatMetricValue(sampleSizeValue,0),
+            summaryCount:formatMetricValue(stats.regression?.metrics?.summaryPointCount,0),
+            df:formatMetricValue(stats.regression?.metrics?.degreesOfFreedom,0),
             r:formatMetricValue(stats.r),
             rCi:corrCi,
             p:formatP(stats.p),
@@ -12636,9 +13121,12 @@
             r2:formatMetricValue(r2Value),
             adjR2:formatMetricValue(adjR2Value),
             rmse:formatMetricValue(rmseValue),
+            syx:formatMetricValue(stats.regression?.metrics?.syx),
+            sse:formatMetricValue(stats.regression?.metrics?.sse),
             mae:formatMetricValue(maeValue),
             logLoss:formatMetricValue(logLossValue,6),
             modelF:formatMetricValue(modelF),
+            modelTestScale:modelInference.modelTestScale,
             modelFP:formatP(modelFP),
             modelPValueCell:lineInferencePValue(modelFP)
           });
@@ -12649,15 +13137,13 @@
             regressionSummary:summary,
             modelF,
             modelFP,
-            modelDf1:Number.isFinite(predictorCount) ? predictorCount : NaN,
-            modelDf2:Number.isFinite(sampleSizeValue) && Number.isFinite(predictorCount)
-              ? sampleSizeValue - predictorCount - 1
-              : NaN
+            modelDf1:modelInference.modelDf1,
+            modelDf2:modelInference.modelDf2
           });
           if(stats.regression?.summary?.parameters && typeof stats.regression.summary.parameters === 'object'){
             Object.entries(stats.regression.summary.parameters).forEach(([label, value]) => {
               if(value == null || value === '') return;
-              const formattedValue = Number.isFinite(value) ? formatMetricValue(value) : String(value);
+              const formattedValue = Number.isFinite(value) ? regressionTools.formatReportedParameter(stats.regression,label,value,formatMetricValue) : String(value);
               const normalizedLabel = String(label || '').toLowerCase();
               if(normalizedLabel.startsWith('seasonal') || normalizedLabel.includes('season length')){
                 seasonalRows.push({ series: s.name, label, value: formattedValue });
@@ -12677,17 +13163,21 @@
             const summaryIntervals = stats.regression.intervals.summary;
             intervalRows.push({
               series: s.name,
+              ciTarget: stats.regression.intervals.kind==='conditional-median-confidence'?'Conditional median':'Fitted response',
               ciLow: formatMetricValue(summaryIntervals.ciMin),
               ciHigh: formatMetricValue(summaryIntervals.ciMax),
               piLow: formatMetricValue(summaryIntervals.piMin),
               piHigh: formatMetricValue(summaryIntervals.piMax)
             });
           }
-          if(showDiagnostics && stats.regression?.diagnostics){
+          if(showDiagnostics && stats.regression?.diagnostics
+            && (!enteredSummary || stats.regression.diagnostics.lackOfFit?.available)){
             const runs = stats.regression.diagnostics.runsTest || null;
             const lackOfFit = stats.regression.diagnostics.lackOfFit || null;
             diagnosticRows.push({
               series: s.name,
+              residualScale:stats.regression.diagnostics.residualScale||'original Y',
+              status:stats.regression.diagnostics.reason||stats.regression.diagnostics.note||'',
               skewness: formatMetricValue(stats.regression.diagnostics.skewness,3),
               kurtosis: formatMetricValue(stats.regression.diagnostics.kurtosis,3),
               jb: formatMetricValue(stats.regression.diagnostics.jarqueBera,3),
@@ -12709,7 +13199,7 @@
             if(Number.isFinite(stats.derived.xInterceptCi?.low) && Number.isFinite(stats.derived.xInterceptCi?.high)){
               parameterRows.push({
                 series: s.name,
-                parameter: 'X-intercept (95% CI)',
+                parameter: `X-intercept (${confidenceLevel}% CI)`,
                 value: `${formatMetricValue(stats.derived.xInterceptCi.low)} to ${formatMetricValue(stats.derived.xInterceptCi.high)}`
               });
             }
@@ -12723,7 +13213,7 @@
             if(Number.isFinite(stats.derived.reciprocalSlopeCi?.low) && Number.isFinite(stats.derived.reciprocalSlopeCi?.high)){
               parameterRows.push({
                 series: s.name,
-                parameter: '1/Slope (95% CI)',
+                parameter: `1/Slope (${confidenceLevel}% CI)`,
                 value: `${formatMetricValue(stats.derived.reciprocalSlopeCi.low)} to ${formatMetricValue(stats.derived.reciprocalSlopeCi.high)}`
               });
             }
@@ -12733,14 +13223,15 @@
               if(!stat) return;
               coefficientRows.push({
                 series: s.name,
-                term: stat.term,
-                estimate: formatMetricValue(stat.estimate),
+                term: regressionTools.parameterDisplayLabel(stat),
+                estimate: regressionTools.formatParameterEstimate(stat,formatMetricValue),
+                testNotRequested:regressionTools.parameterTestNotRequested(stat),
                 se: formatMetricValue(stat.standardError),
                 t: formatMetricValue(stat.tStatistic,3),
                 p: formatP(stat.pValue),
                 pValueCell: lineInferencePValue(stat.pValue),
-                ciLow: formatMetricValue(stat.ciLow),
-                ciHigh: formatMetricValue(stat.ciHigh)
+                ciLow: regressionTools.formatParameterLimit(stat,'lower',formatMetricValue),
+                ciHigh: regressionTools.formatParameterLimit(stat,'upper',formatMetricValue)
               });
             });
           }
@@ -12770,7 +13261,7 @@
         }
       }else{
         s.regression = null;
-        regressionSummaries.push({ name: s.name, mode: regressionMode, summary: null });
+        regressionSummaries.push({ sourceIndex: s.sourceIndex, name: s.name, mode: regressionMode, summary: null });
       }
     });
     setLineRegressionSummariesState(regressionSummaries, session);
@@ -12785,13 +13276,9 @@
         && String(coefficient.term || '').trim().toLowerCase() === String(parameterColumnLabel || '').trim().toLowerCase()
       ))
     ));
-    if(tableRows.length && options.createResidualView !== false){
+    if(!enteredSummary && tableRows.length && options.createResidualView !== false){
       try{
-        upsertLineResidualsDataView(series, {
-          title: 'Residuals',
-          activate: false,
-          reason: 'line-stats-residuals'
-        });
+        upsertLineResidualsDataView(series, session, options.residualSource);
       }catch(err){
         console.error('line residual data view update failed', err);
       }
@@ -12823,13 +13310,13 @@
       }
       if(Shared.statsTable && typeof Shared.statsTable.render==='function'){
         const associationPMethods = [...new Set(tableRows.map(row => row.pMethod).filter(value => value && value !== '—'))];
-        Shared.statsTable.render({
+        if(!enteredSummary && method!=='none') Shared.statsTable.render({
           target: statsResults,
           columns:[
             {key:'series',label:'Series',align:'left'},
             {key:'n',label:'N',align:'right'},
             {key:'r',label:associationSymbol,align:'right'},
-            {key:'rCi',label:`${associationSymbol} (95% CI)`,align:'right'},
+            {key:'rCi',label:`${associationSymbol} (${confidenceLevel}% CI)`,align:'right'},
             {key:'pValueCell',label:'Association p-value',align:'right'}
           ],
           rows:tableRows,
@@ -12844,9 +13331,11 @@
         });
         if(regressionMode !== 'none'){
           const regressionFitColumns = [
-            { key:'modelF', label:'Model F', align:'right' },
-            { key:'modelPValueCell', label:'Model p', align:'right' },
+            { key:'modelF', label:tableRows.some(row=>row.modelTestScale==='log Y')?'Model F (log Y)':'Model F', align:'right' },
+            { key:'modelPValueCell', label:tableRows.some(row=>row.modelTestScale==='log Y')?'Model p (log Y)':'Model p', align:'right' },
             { key:'rmse', label:'RMSE', align:'right' },
+            { key:'syx', label:'Residual standard error', align:'right' },
+            { key:'sse', label:'Residual sum of squares', align:'right' },
             { key:'mae', label:'MAE', align:'right' },
             { key:'logLoss', label:'Log loss', align:'right' }
           ].filter(column => tableRows.some(row => {
@@ -12862,9 +13351,12 @@
             target:statsResults,
             columns:[
               { key:'series', label:'Series', align:'left' },
-              ...(primaryCoefficientIsReported ? [] : [{ key:'slope', label:parameterColumnLabel, align:'right' }]),
+              ...(enteredSummary ? [{ key:'summaryCount', label:'Entered summaries', align:'right' },
+                { key:'n', label:meanUnit?'Number of means':'Total N', align:'right' }, { key:'df', label:'Residual df', align:'right' }] : []),
+              ...(isForecastAnalysis || primaryCoefficientIsReported ? [] : [{ key:'slope', label:parameterColumnLabel, align:'right' }]),
+              ...(tableRows.some(row => row.fitStatus) ? [{ key:'fitStatus', label:'Fit status', align:'left' }] : []),
               { key:'r2', label:rSquaredLabel, align:'right' },
-              { key:'adjR2', label:'Adjusted R²', align:'right' },
+              ...(!enteredSummary || tableRows.some(row => row.adjR2 !== 'n/a') ? [{ key:'adjR2', label:'Adjusted R²', align:'right' }] : []),
               ...regressionFitColumns
             ],
             rows:tableRows,
@@ -12879,6 +13371,7 @@
             target: supplementaryBody,
             columns:[
               { key:'series', label:'Series', align:'left' },
+              { key:'ciTarget', label:'Confidence target' },
               { key:'ciLow', label:'CI Low', align:'right' },
               { key:'ciHigh', label:'CI High', align:'right' },
               { key:'piLow', label:'PI Low', align:'right' },
@@ -12896,17 +13389,18 @@
             target: supplementaryBody,
             columns:[
               { key:'series', label:'Series', align:'left' },
-              { key:'skewness', label:'Skewness', align:'right' },
-              { key:'kurtosis', label:'Kurtosis', align:'right' },
+              ...(!enteredSummary ? [{key:'residualScale',label:'Residual scale'}, { key:'skewness', label:'Skewness', align:'right' },
+              { key:'kurtosis', label:'Excess kurtosis', align:'right' },
               { key:'jb', label:'JB', align:'right' },
-              { key:'jbP', label:'JB p', align:'right' },
+              { key:'jbP', label:'JB p (approx.)', align:'right' },
               { key:'runsZ', label:'Runs z', align:'right' },
-              { key:'runsP', label:'Runs p', align:'right' },
+              { key:'runsP', label:'Runs p', align:'right' }] : []),
               { key:'lofF', label:'Lack-of-fit F', align:'right' },
-              { key:'lofP', label:'Lack-of-fit p', align:'right' }
+              { key:'lofP', label:'Lack-of-fit p', align:'right' },
+              ...(!enteredSummary?[{key:'status',label:'Diagnostic status'}]:[])
             ],
             rows: diagnosticRows,
-            caption: 'Residual diagnostics',
+            caption: enteredSummary ? 'Lack-of-fit test' : 'Residual diagnostics',
             section:'diagnostics',
             options:{ fileName:'line-diagnostics', contextLabel:'line-diagnostics' },
             append:true
@@ -12977,7 +13471,7 @@
               { key:'pValueCell', label:'p-value', align:'right' },
               { key:'ciLow', label:'CI Low', align:'right' },
               { key:'ciHigh', label:'CI High', align:'right' }
-            ],
+            ].filter(field=>!['t','pValueCell'].includes(field.key)||coefficientRows.some(row=>!row.testNotRequested)),
             rows: coefficientRows,
             caption: 'Coefficient estimates',
             section:'estimates',
@@ -12987,14 +13481,14 @@
         }
       }else{
         const table=document.createElement('table');
-        table.innerHTML=`<tr><th>Series</th><th>N</th><th>${associationSymbol}</th><th>${associationSymbol} (95% CI)</th><th>p</th><th>p method</th><th>${parameterColumnLabel}</th><th>${rSquaredLabel}</th><th>Adjusted R²</th><th>Model F</th><th>Model p</th><th>RMSE</th><th>MAE</th><th>Log loss</th></tr>`+
+        table.innerHTML=`<tr><th>Series</th><th>N</th><th>${associationSymbol}</th><th>${associationSymbol} (${confidenceLevel}% CI)</th><th>p</th><th>p method</th><th>${parameterColumnLabel}</th><th>${rSquaredLabel}</th><th>Adjusted R²</th><th>Model F</th><th>Model p</th><th>RMSE</th><th>MAE</th><th>Log loss</th></tr>`+
           tableRows.map(row=>`<tr><td>${row.series}</td><td>${row.n}</td><td>${row.r}</td><td>${row.rCi}</td><td>${row.p}</td><td>${row.pMethod}</td><td>${row.slope}</td><td>${row.r2}</td><td>${row.adjR2}</td><td>${row.modelF}</td><td>${row.modelFP}</td><td>${row.rmse}</td><td>${row.mae}</td><td>${row.logLoss}</td></tr>`).join('');
         statsResults.appendChild(table);
         console.debug('Debug: updateLineStats fallback table rendered',{rowCount:tableRows.length});
         if(showIntervals && intervalRows.length){
           const intervalTable=document.createElement('table');
-          intervalTable.innerHTML='<tr><th>Series</th><th>CI Low</th><th>CI High</th><th>PI Low</th><th>PI High</th></tr>'+
-            intervalRows.map(row=>`<tr><td>${row.series}</td><td>${row.ciLow}</td><td>${row.ciHigh}</td><td>${row.piLow}</td><td>${row.piHigh}</td></tr>`).join('');
+          intervalTable.innerHTML='<tr><th>Series</th><th>Confidence target</th><th>CI Low</th><th>CI High</th><th>PI Low</th><th>PI High</th></tr>'+
+            intervalRows.map(row=>`<tr><td>${row.series}</td><td>${row.ciTarget}</td><td>${row.ciLow}</td><td>${row.ciHigh}</td><td>${row.piLow}</td><td>${row.piHigh}</td></tr>`).join('');
           supplementaryBody.appendChild(intervalTable);
         }
         if(showDiagnostics && diagnosticRows.length){
@@ -13038,23 +13532,49 @@
       statsResults.textContent='Not enough data for statistics.';
     }
     if(tableRows.length && statsResults && Shared.statsReporting && typeof Shared.statsReporting.appendReportPanel==='function'){
-      const methodsParts = [
-        `Association and regression statistics were computed for ${tableRows.length} series using ${methodLabel || method} correlation with ${regressionModeLabel}. Inferential decisions used α = ${Shared.statsInference?.formatLevel?.(getLineStatsAlpha()) || getLineStatsAlpha()}.`,
+      const unavailableFits = tableRows.filter(row => row.fitStatus).map(row => row.series + ': ' + row.fitStatus);
+      const analysisCount = isForecastAnalysis
+        ? `${tableRows.length-unavailableFits.length} of ${tableRows.length} series produced a forecast.`
+        : enteredSummary?`${tableRows.filter(row=>!row.fitFailed).length} of ${tableRows.length} series produced a curve estimate.`:`${tableRows.length} series were analyzable.`;
+      const methodsParts = enteredSummary ? [
+        `${regressionModeLabel} ordinary least squares was fitted to ${tableRows.length} series of entered independent arithmetic means, SD or SEM and sample sizes on the original Y scale.`,
+        meanUnit
+          ? 'Each row mean contributed one equally weighted response; SD/SEM and N were not used for fitting or residual variance. No artificial observations were generated.'
+          : 'Each mean was weighted by its sample count; within-X variation was included in the residual sum of squares and total N was used for residual degrees of freedom. No artificial observations were generated.',
+        'Association statistics, MAE, runs tests, normality checks and individual residual plots are not reported. Lack-of-fit is reported when estimable.',
+
+        ...(regressionTools.summaryRegressionUsesLogConcentration(regressionMode)
+          ? ['The entered X coordinates are log10 concentrations.'] : []),
+        `Coefficient confidence intervals are ${confidenceLevel}%; inferential decisions used α = ${getLineStatsAlpha()}.`
+      ] : [
+        `${isForecastAnalysis ? 'Forecasting' : 'Regression statistics'} were computed for ${tableRows.length} series using ${regressionModeLabel}${method !== 'none' ? ' with separate ' + (methodLabel || method) + ' correlation analyses' : ''}. Inferential decisions used α = ${Shared.statsInference?.formatLevel?.(getLineStatsAlpha()) || getLineStatsAlpha()}.`,
         'For each series, only rows with finite numeric X and Y values were analyzed; missing or non-numeric pairs were omitted before correlation, regression, and diagnostics.',
         showIntervals ? 'Confidence and prediction interval bounds were calculated from the fitted regression model where estimable.' : null,
         showDiagnostics ? 'Residual diagnostic summaries were requested, including distributional checks, runs tests, and lack-of-fit summaries when the data supported them.' : null,
-        forecastRows.length ? 'Forecast accuracy metrics were summarized for forecast models with available holdout information.' : null
+        isForecastAnalysis ? 'Forecasting requires unique, regularly spaced time points; no missing steps are filled and no replicate measurements are combined automatically. Ordinary correlation p-values do not account for serial dependence.' : null,
+        forecastRows.length ? 'Forecast accuracy metrics summarize fitted one-step-ahead errors, not independent holdout validation.' : null
       ].filter(Boolean);
-      const bestSeries = tableRows[0] || null;
+      if(regressionTools.isSummaryNonlinearRegression(regressionMode)){
+        methodsParts.push(options.parameterConfidenceMethod==='profile-likelihood'
+          ? 'Parameter intervals use extra sum-of-squares profiling; curve bands use local Jacobian covariance where available.'
+          : 'Parameter intervals use a local Jacobian (Wald) approximation where available.');
+        methodsParts.push('Ordinary nonlinear coefficient zero-null tests and an omnibus model F-test are not reported.');
+      }
+      Shared.statsTable.renderXYComparison(statsResults,options.xyComparison,{tabId:session?.tabId,component:'line'});
+      if(options.xyComparison?.ok) methodsParts.push(options.xyComparison.assumption);
+      if(regressionMode === 'doseResponse5pl') methodsParts.push(regressionTools.describeParameterSemantics(regressionMode));
+      const bestSeries = tableRows.find(row=>!row.fitFailed) || null;
       const resultsParts = [
-        `${tableRows.length} series were analyzable.`,
-        bestSeries ? `For ${bestSeries.series}, ${associationSymbol} = ${bestSeries.r}, ${formatLinePExpression(bestSeries.pRaw)}, and ${rSquaredLabel} = ${bestSeries.r2}.` : null,
+        ...unavailableFits,
+        analysisCount,
+        bestSeries ? method === 'none' && !enteredSummary ? `For ${bestSeries.series}, N = ${bestSeries.n} and ${rSquaredLabel} = ${bestSeries.r2}.` : enteredSummary ? `For ${bestSeries.series}, ${meanUnit?'number of means':'total N'} = ${bestSeries.n}, residual df = ${bestSeries.df}, and ${rSquaredLabel} = ${bestSeries.r2}.` : `For ${bestSeries.series}, ${associationSymbol} = ${bestSeries.r}, ${formatLinePExpression(bestSeries.pRaw)}, and ${rSquaredLabel} = ${bestSeries.r2}.` : null,
         forecastRows.length ? `${forecastRows.length} series produced forecast accuracy statistics.` : null,
         coefficientRows.length ? `${coefficientRows.length} coefficient estimates were tabulated.` : null
       ].filter(Boolean);
       const structuredResultsParts = [
-        `${tableRows.length} series were analyzable.`,
-        bestSeries ? [' ', `For ${bestSeries.series}, ${associationSymbol} = ${bestSeries.r}, p = `, { type:'pValue', value:bestSeries.pRaw, fallback:String(bestSeries.p), __statsInference:createLineInferenceSpec() }, `, and ${rSquaredLabel} = ${bestSeries.r2}.`] : null,
+        ...unavailableFits.map(reason => reason + ' '),
+        analysisCount,
+        bestSeries ? method === 'none' && !enteredSummary ? `For ${bestSeries.series}, N = ${bestSeries.n} and ${rSquaredLabel} = ${bestSeries.r2}.` : enteredSummary ? ` For ${bestSeries.series}, ${meanUnit?'number of means':'total N'} = ${bestSeries.n}, residual df = ${bestSeries.df}, and ${rSquaredLabel} = ${bestSeries.r2}.` : [' ', `For ${bestSeries.series}, ${associationSymbol} = ${bestSeries.r}, p = `, { type:'pValue', value:bestSeries.pRaw, fallback:String(bestSeries.p), __statsInference:createLineInferenceSpec() }, `, and ${rSquaredLabel} = ${bestSeries.r2}.`] : null,
         forecastRows.length ? ` ${forecastRows.length} series produced forecast accuracy statistics.` : null,
         coefficientRows.length ? ` ${coefficientRows.length} coefficient estimates were tabulated.` : null
       ].filter(Boolean);
@@ -13063,7 +13583,7 @@
         resultsText: resultsParts.join(' '),
         resultsParts: structuredResultsParts,
         figureSummary: buildLineFigureSummary(figureSeriesStats, {
-          method,
+          inputKind: options.inputKind, method,
           methodLabel:methodLabel || method,
           regressionMode,
           showDiagnostics,
@@ -13072,6 +13592,7 @@
         }),
         analysisSpec: {
           component: 'line',
+          ...(enteredSummary ? { inputKind: options.inputKind } : {}),
           method,
           regressionMode,
           regressionLabel: regressionModeLabel,
@@ -13118,11 +13639,14 @@
     return matrix.map(row => Array.isArray(row) ? row.slice(0, lastBodyCol + 1) : row);
   }
 
-  function buildLinePayloadSeriesStyles(data, viewMode){
-    const sourceStyles = getLineStylesState(getLineActiveSessionForState()).series || {};
+  function buildLinePayloadSeriesStyles(data, viewMode, session = getLineActiveSessionForState(), summarySource = null){
+    const sourceStyles = getLineStylesState(session).series || {};
     const headerRow = Array.isArray(data?.[0]) ? data[0] : [];
     let labels = [];
-    if(viewMode === '3d'){
+    if(summarySource){
+      const reader = Shared.summaryData.createSourceReader(summarySource);
+      labels = reader.blocks.map(block => Shared.summaryData.xyDatasetTitle(block.dataset, headerRow[block.firstColumn]).trim());
+    }else if(viewMode === '3d'){
       const seriesCount = Math.max(inferLine3dSeriesCount(data), Array.isArray(lineSeriesGroupLabels) ? lineSeriesGroupLabels.length : 0);
       labels = Array.from({ length: seriesCount }, (_entry, idx) => {
         const label = lineSeriesGroupLabels?.[idx];
@@ -13135,7 +13659,19 @@
         : Math.max(0, Array.isArray(lineSeriesGroupLabels) ? lineSeriesGroupLabels.length : 0);
       labels = resolveLine2dSeriesLabelsFromHeader(headerRow, seriesCount, { replicates: lineReplicates });
     }
-    const allowed = new Set(labels.map(label => String(label == null ? '' : label).trim()).filter(Boolean));
+    const physical = Shared.datasetPresentation.usesLineGroupSlots(session?.state || {});
+    const allowed = new Set(physical ? labels.map((_label, index) => Shared.datasetPresentation.groupKey(index))
+      : labels.map(label => String(label == null ? '' : label).trim()).filter(Boolean));
+    if(summarySource) labels.forEach((_label, index) => allowed.add(Shared.datasetPresentation.groupKey(index)));
+    const presentation = getLinePrismDatasetPresentation(session?.state);
+    (Array.isArray(presentation) ? presentation : []).forEach(record => {
+      const plotKey = record?.plotObjectId != null
+        ? Shared.datasetPresentation?.keyFor?.({ plotObjectId: record.plotObjectId })
+        : null;
+      if(plotKey){
+        allowed.add(plotKey);
+      }
+    });
     const filtered = {};
     Object.keys(sourceStyles).forEach(key => {
       const normalized = String(key == null ? '' : key).trim();
@@ -13184,6 +13720,12 @@
       type: 'line',
       data: header ? [header] : [],
       config: {
+        linePresentationIdentity: config.linePresentationIdentity,
+        viewMode: config.viewMode,
+        tableFormat: config.tableFormat,
+        replicates: config.replicates,
+        groupLabels: config.groupLabels,
+        inputData: config.inputData,
         colorScheme: theme.colorScheme || config.colorScheme || getLineDefaultSchemeId(),
         border: controls.border || config.border,
         labelColors: projectMap(config.labelColors, labels),
@@ -13197,14 +13739,45 @@
     };
   }
 
-  function getLineGraphPayload(){
-    const activeHot = (typeof line.__ensureHotForActiveTab === 'function' ? line.__ensureHotForActiveTab() : null) || getActiveLineHotManager();
-    if(!activeHot) return null;
-    const axisSettings = ensureLineAxisSettings();
+  function getLineGraphPayload(context = {}){
+    const captureContext = Shared.componentLifecycle?.resolvePayloadCaptureContext?.('line', context, {
+      component: line,
+      projectedSession: projectedLineSession,
+      root: refs.root
+    }) || null;
+    const requestedTabId = captureContext?.requestedTabId
+      || (typeof context?.tabId === 'string' && context.tabId.trim() ? context.tabId.trim() : null);
+    if(requestedTabId && captureContext?.canCaptureLive !== true){
+      const canonicalPayload = cloneLineRuntimeValue(captureContext?.requestedTab?.payload || context?.tab?.payload, null);
+      if(canonicalPayload && typeof canonicalPayload === 'object'){
+        canonicalPayload.type = 'line';
+        return canonicalPayload;
+      }
+      return null;
+    }
+    const payloadSession = requestedTabId
+      ? getLineSession(requestedTabId, { tabId: requestedTabId, reason: 'line-payload-owner-session' }, { create: false })
+      : getLineActiveSessionForState();
+    const payloadLabels = getLineLabelsState(payloadSession);
+    // Capture reads the mounted owner's existing table. Ensuring it here reapplies
+    // nested headers and settings while AG Grid may still be destroying an editor.
+    const activeHot = payloadSession?.managers?.hot
+      || (captureContext?.canCaptureLive === true || !requestedTabId
+        ? getActiveLineHotManager({ allowFallback: false })
+        : null);
+    if(activeHot && payloadSession?.tabId
+      && getLineSessionForHot(activeHot, { reason: 'line-payload-hot-owner' }, { create: false }) !== payloadSession){
+      const canonicalPayload = cloneLineRuntimeValue(captureContext?.requestedTab?.payload || context?.tab?.payload, null);
+      return canonicalPayload && typeof canonicalPayload === 'object' ? canonicalPayload : null;
+    }
+    if(!activeHot){
+      const canonicalPayload = cloneLineRuntimeValue(captureContext?.requestedTab?.payload || context?.tab?.payload, null);
+      return canonicalPayload && typeof canonicalPayload === 'object' ? canonicalPayload : null;
+    }
+    const axisSettings = ensureLineAxisSettings(payloadSession);
     const controls = syncLineRuntimeControlsFromRefs();
-    const payloadSession = getLineSession(getLineProjectionTabId() || null, { reason: 'line-payload-session' }, { create: true }) || getLineActiveSessionForState();
     const fontStyles = exportFontStyles('line', { tabId: payloadSession?.tabId || getLineProjectionTabId() || null });
-    rememberLineSessionState(getLineProjectionTabId() || null, { reason: 'line-payload-capture' }, { readControls: false });
+    rememberLineSessionState(payloadSession?.tabId || getLineProjectionTabId() || null, { reason: 'line-payload-capture' }, { readControls: false });
     const payloadForecast = getLineForecastState(payloadSession);
     const viewMode = getLineViewState().viewMode === '3d' ? '3d' : '2d';
     const noteControl = canUseLineNotesControl(notesState.control) ? notesState.control : null;
@@ -13216,20 +13789,17 @@
       : !!notesState.open;
     notesState.text = notesText;
     notesState.open = notesOpen;
-    const activeManager = ensureLineDataViewsForHot(activeHot, {
-      wrapper: refs.hotWrapper,
-      container: activeHot.__lineHostContainer || refs.hotContainer
-    });
-    syncLineActiveDataViewFromHot(activeHot, 'payload');
+    const summaryInput = activeHot.getSummarySourcePayload?.();
+    const activeManager = summaryInput ? null : (payloadSession?.managers?.dataViews || activeHot.__lineDataViewsManager || null);
     const dataViewsPayload = activeManager?.serialize?.({ includeData: true }) || null;
-    const includeDataViews = !!(dataViewsPayload && Array.isArray(dataViewsPayload.views) && dataViewsPayload.views.length > 1);
+    const includeDataViews = Shared.dataViewPersistence.shouldPersistDataViews(dataViewsPayload);
     const payloadSourceData = Shared.dataViews?.resolveRawDataForPersistence?.(dataViewsPayload, activeHot.getData())
       || activeHot.getData();
     const showTrendLine = !!controls.showTrendLine;
     const showConfidenceIntervals = !!controls.showIntervals;
     const showPredictionIntervals = !!controls.showPredictionIntervals;
-    const payloadData = trimLinePayloadData(payloadSourceData, viewMode);
-    const payloadSeriesStyles = buildLinePayloadSeriesStyles(payloadData, viewMode);
+    const payloadData = summaryInput?.matrix || trimLinePayloadData(payloadSourceData, viewMode);
+    const payloadSeriesStyles = buildLinePayloadSeriesStyles(payloadData, viewMode, payloadSession, summaryInput?.schema);
     const persistedPayloadData = includeDataViews ? payloadSourceData : payloadData;
     return {
       type:'line',
@@ -13239,11 +13809,16 @@
       dataViews: includeDataViews ? dataViewsPayload : undefined,
       activeDataViewId: includeDataViews ? (dataViewsPayload?.activeViewId || null) : undefined,
       config:{
+        ...(Shared.datasetPresentation.usesLineGroupSlots({ ...payloadSession?.state, inputData: summaryInput?.schema })
+          ? { linePresentationIdentity: 1 } : {}),
+        ...(summaryInput ? { inputData: summaryInput.schema,
+          summaryDisplay: Shared.summaryData.normalizeDisplaySettings(payloadSession.state.summaryDisplay, summaryInput.schema.format) } : {}),
         viewMode,
-        title:lineTitleText,
-        xLabel:lineXLabelText,
-        yLabel:lineYLabelText,
-        zLabel: lineZLabelText,
+        title: payloadLabels.title,
+        xLabel: payloadLabels.x,
+        yLabel: payloadLabels.y,
+        zLabel: payloadLabels.z,
+        axisLabelInference: payloadLabels.axisLabelInference,
         rotation: getLineViewState().rotation ? {
           x: getLineViewState().rotation.x,
           y: getLineViewState().rotation.y,
@@ -13266,23 +13841,41 @@
         border:controls.border,
         borderWidth:controls.borderWidth,
         errorBarWidth:controls.errorBarWidth || controls.borderWidth,
-        uncertaintyDisplay:sanitizeLineUncertaintyDisplay(controls.uncertaintyDisplay),
+        uncertaintyDisplay:sanitizeLineUncertaintyDisplay(controls.uncertaintyDisplay, !!summaryInput),
+        ...(!summaryInput ? { uncertaintyMetric: controls.uncertaintyMetric } : {}),
+        ...(Array.isArray(payloadSession?.state?.prismDatasetPresentation)
+          ? { prismDatasetPresentation: normalizeLinePrismDatasetPresentation(payloadSession.state.prismDatasetPresentation) } : {}),
+        ...(Array.isArray(payloadSession?.state?.prismDatasetIds)
+          ? { prismDatasetIds: normalizeLinePrismDatasetIds(payloadSession.state.prismDatasetIds) } : {}),
+        ...(Array.isArray(payloadSession?.state?.prismXYPresentation)
+          ? { prismXYPresentation: payloadSession.state.prismXYPresentation.slice() } : {}),
+        ...(Array.isArray(payloadSession?.state?.prismXYSourcePresentation)
+          ? { prismXYSourcePresentation: payloadSession.state.prismXYSourcePresentation.slice() } : {}),
+        ...(Array.isArray(payloadSession?.state?.prismXYUncertaintyVisible)
+          ? { prismXYUncertaintyVisible: payloadSession.state.prismXYUncertaintyVisible.slice() } : {}),
+        xColumnFormat: Shared.columnFormats?.normalizeDurationFormat(payloadSession?.state?.xColumnFormat) ?? null,
+        prismAnalysisSource: Shared.prismAnalyses?.normalizeIndependentAnalysisSource(payloadSession?.state?.prismAnalysisSource) || null,
+        prismAnalysisBridges: normalizeLinePrismAnalysisBridges(payloadSession?.state?.prismAnalysisBridges),
+        nativeCurveOverlays: normalizeLineNativeCurveOverlays(payloadSession?.state?.nativeCurveOverlays),
         uncertaintyBandTransparency:formatLineUncertaintyBandTransparency(controls.uncertaintyBandTransparency),
         alpha:controls.alpha,
         labelColors:{ ...lineLabelColors },
         seriesStyles: payloadSeriesStyles,
+        ...getLineStylesState(payloadSession).markerPaint,
         displayMode: sanitizeLineDisplayMode(controls.displayMode || lineDisplayMode),
         showGrid:!!controls.showGrid,
         gridStyle: getLineGridStyle(getLineAxisStrokeWidth()),
         showFrame:!!controls.showFrame,
+        axisPresentation2d:controls.axisPresentation2d,
         showLegend:controls.showLegend !== false,
         equalAxes: getLineViewState().equalAxes,
         equalScaleAxes: getLineViewState().equalScaleAxes,
         axesVarianceScaled: getLineViewState().axesVarianceScaled,
         logX:!!controls.logX,
         logY:!!controls.logY,
-        logPlusOneX:!!lineLogPlusOneX,
-        logPlusOneY:!!lineLogPlusOneY,
+        logBaseX: chartStyle.normalizeLogBase(axisSettings.x?.logBase),
+        logBaseY: chartStyle.normalizeLogBase(axisSettings.y?.logBase),
+        logDisplayPolicy: { x: getLineLogDisplayPolicy('x'), y: getLineLogDisplayPolicy('y') },
         showTrendLine,
         showIntervals: showConfidenceIntervals || showPredictionIntervals,
         showConfidenceIntervals,
@@ -13302,6 +13895,12 @@
         fontStyles: fontStyles || undefined,
         regression:{
           mode: controls.regressionMode || 'linear',
+          observationUnit: controls.regressionObservationUnit,
+          summaryObservationUnit:controls.summaryObservationUnit,
+          parameterConfidenceMethod:controls.parameterConfidenceMethod,
+          comparisonIntent:controls.comparisonIntent,
+          confidenceLevel:controls.confidenceLevel,
+          autoComputeImportedStats: controls.autoComputeImportedStats,
           seriesSummaries: getLineRegressionSummariesState(payloadSession)
         },
         forecast:{
@@ -13314,6 +13913,8 @@
           strokeWidth: axisSettings.strokeWidth,
           color: axisSettings.color,
           prismAxisTargetPx: axisSettings.prismAxisTargetPx || null,
+          cartesianFrameLayout: axisSettings.cartesianFrameLayout || null,
+          gridAxes: axisSettings.gridAxes || null,
           tickIntervalX: axisSettings.x?.tickInterval ?? null,
           tickIntervalY: axisSettings.y?.tickInterval ?? null,
           tickStartX: axisSettings.x?.tickStart ?? null,
@@ -13327,8 +13928,11 @@
           minorTicksY: axisSettings.y?.minorTicks ?? false,
           minorTickSubdivisionsX: clampMinorTickSubdivisions(axisSettings.x?.minorTickSubdivisions),
           minorTickSubdivisionsY: clampMinorTickSubdivisions(axisSettings.y?.minorTickSubdivisions),
+          minorTickSpacingX:chartStyle.normalizeMinorTickSpacing(axisSettings.x?.minorTickSpacing),
+          minorTickSpacingY:chartStyle.normalizeMinorTickSpacing(axisSettings.y?.minorTickSpacing),
           notationX: axisSettings.x?.notation ?? 'auto',
           notationY: axisSettings.y?.notation ?? 'auto',
+          equationLines: axisExtras.normalizeEquationLines(axisSettings.equationLines),
           additionalTicks: {
             x: sanitizeLineAxisAdditionalTicks(axisSettings.x?.additionalTicks),
             y: sanitizeLineAxisAdditionalTicks(axisSettings.y?.additionalTicks)
@@ -13356,6 +13960,7 @@
           })(),
           lastRunVersion: getLineStatsState(payloadSession).lastRunVersion || 0,
           hasResults: lineStatsResultsAvailable(payloadSession),
+          recomputeRequested: getLineStatsState(payloadSession).recomputeRequested === true,
           signature: getLineStatsState(payloadSession).signature || null,
           version: getLineStatsState(payloadSession).version || 0,
           controls: {
@@ -13385,6 +13990,26 @@
     };
   }
 
+  function normalizeLinePayloadPresentation(payload){
+    const original = payload.config || {};
+    const c = { ...original, ...normalizeLineUncertaintySettings(original, !!original.inputData) };
+    if(!Shared.datasetPresentation.usesLineGroupSlots(c) || c.linePresentationIdentity === 1) return c;
+    const data = payload.data || [];
+    const header = data[0] || [];
+    let labels;
+    if(c.inputData){
+      const reader = Shared.summaryData.createSourceReader(c.inputData);
+      labels = reader.blocks.map(block => Shared.summaryData.xyDatasetTitle(block.dataset, header[block.firstColumn]).trim());
+    }else if(c.viewMode === '3d'){
+      labels = resolveLine3dDatasetLabels(data, Math.max(inferLine3dSeriesCount(data), c.groupLabels?.length || 0), { labels: c.groupLabels || [] });
+    }else{
+      const replicates = clampLineReplicateCount(c.replicates ?? LINE_MIN_REPLICATES);
+      const count = Math.ceil(computeUsedSeriesColumns(data) / replicates);
+      labels = resolveLine2dSeriesLabelsFromHeader(header, count, { replicates });
+    }
+    return Shared.datasetPresentation.migrateLineGroupStyles(c, labels);
+  }
+
   function applyLineGraphPayload(obj, meta = {}){
     if(!obj || typeof obj !== 'object'){
       console.error('line payload missing or invalid', { meta });
@@ -13409,7 +14034,7 @@
     const skipDraw = meta?.skipDraw === true;
     const styleOnly = meta?.styleOnly === true || meta?.colorSchemeOnly === true;
     const skipDataLoad = meta?.skipDataLoad === true || styleOnly;
-    const c=obj.config||{};
+    const c = normalizeLinePayloadPresentation(obj);
     const payloadTabLike = meta?.tab || meta?.tabId || getLineProjectionTabId() || null;
     const payloadSession = bindLineSessionForTab(payloadTabLike, { ...(meta || {}), reason: meta?.reason || 'line-payload-bind-session' }, { syncControls: false });
     const payloadStateSession = payloadSession
@@ -13420,6 +14045,23 @@
       || getLineActiveSessionForState();
     if(!styleOnly){
       setLineAdvisorState(c.advisorState || c.statsAdvisor || createDefaultLineAdvisorState(), payloadStateSession);
+      payloadStateSession.state.prismDatasetPresentation = normalizeLinePrismDatasetPresentation(c.prismDatasetPresentation)
+        || linePrismDatasetPresentationFromLegacy(c.prismXYPresentation, c.prismXYUncertaintyVisible);
+      payloadStateSession.state.prismDatasetIds = normalizeLinePrismDatasetIds(c.prismDatasetIds)
+        || deriveLinePrismDatasetIds(c.prismDatasetPresentation);
+      payloadStateSession.state.xColumnFormat = (Object.hasOwn(c, 'xColumnFormat')
+        ? Shared.columnFormats?.normalizeDurationFormat(c.xColumnFormat)
+        : Shared.columnFormats?.fromPrism(c.prismXCoordinate)) ?? null;
+      payloadStateSession.state.prismXYPresentation = normalizeLineXYPresentationArray(c.prismXYPresentation);
+      payloadStateSession.state.prismXYSourcePresentation = normalizeLineXYPresentationArray(c.prismXYSourcePresentation || c.prismXYPresentation);
+      payloadStateSession.state.prismXYUncertaintyVisible = normalizeLineXYUncertaintyVisibleArray(c.prismXYUncertaintyVisible);
+      payloadStateSession.state.prismAnalysisSource = Shared.prismAnalyses?.normalizeIndependentAnalysisSource(c.prismAnalysisSource) || null;
+      if(Object.prototype.hasOwnProperty.call(c, 'prismAnalysisBridges')){
+        payloadStateSession.state.prismAnalysisBridges = normalizeLinePrismAnalysisBridges(c.prismAnalysisBridges);
+      }
+      if(Object.prototype.hasOwnProperty.call(c, 'nativeCurveOverlays')){
+        payloadStateSession.state.nativeCurveOverlays = normalizeLineNativeCurveOverlays(c.nativeCurveOverlays);
+      }
     }
     const payloadRefs = resolveLineRefsContext(payloadSession, meta);
     let scheduleBackup = null;
@@ -13456,10 +14098,15 @@
     if(hot){
       setActiveLineHotManager(hot);
     }
+    const summarySchema = !skipDataLoad ? Shared.hot.validateOwnerSourcePayload(hot, obj, 'line') : null;
+    if(!skipDataLoad && payloadStateSession?.state){
+      payloadStateSession.state.summaryDisplay = summarySchema
+        ? Shared.summaryData.normalizeDisplaySettings(c.summaryDisplay, summarySchema.format) : undefined;
+    }
     const storedViewMode = typeof c.viewMode === 'string' ? String(c.viewMode).toLowerCase() : null;
     const storedTableFormat = typeof c.tableFormat === 'string' ? String(c.tableFormat).toLowerCase() : null;
-    const wants3d = storedViewMode === '3d' || storedTableFormat === '3d';
-    const storedReplicates = wants3d
+    const wants3d = !summarySchema && (storedViewMode === '3d' || storedTableFormat === '3d');
+    const storedReplicates = wants3d || summarySchema
       ? LINE_MIN_REPLICATES
       : clampLineReplicateCount(c.replicates ?? lineReplicates);
     const rawDataMatrix = Array.isArray(obj.data) ? obj.data : null;
@@ -13501,6 +14148,11 @@
     lineLast2dLogX = !!c.logX;
     lineLast2dLogY = !!c.logY;
     lineLast2dShowFrame = !!c.showFrame;
+    setLineRuntimeControlsForSession(payloadStateSession, {
+      ...getLineRuntimeControlsForSession(payloadStateSession),
+      axisPresentation2d: Shared.cartesianAxisPresentation.normalize(c.axisPresentation2d, { showFrame: !!c.showFrame }),
+      ...(!styleOnly ? normalizeLineUncertaintySettings(c, !!summarySchema) : {})
+    }, { reason: 'line-axis-presentation-restore' });
     lineLast2dShowTrendLine = !!c.showTrendLine;
     lineLast2dShowIntervals = !!(c.showConfidenceIntervals ?? c.showIntervals);
     lineLast2dShowPredictionIntervals = !!(c.showPredictionIntervals ?? c.showIntervals);
@@ -13549,7 +14201,7 @@
           payloadRefs.replicateMode.value = '3d';
           Shared.workspaceToolbar?.syncReplicateMode?.(payloadRefs.replicateMode);
         }
-        payloadHot.loadData(matrixForLoad);
+        payloadHot.loadData(matrixForLoad, { structureOperation: 'hydrate' });
         if(exclusionsToApply){
           payloadHot.applyExclusions?.(exclusionsToApply);
         }
@@ -13643,7 +14295,7 @@
           lastGroupedReplicateCount: lineLastGroupedReplicateCount
         }, { reason: 'line-payload-replicates' });
         updateLineReplicateModeControls();
-        payloadHot.loadData(matrixData);
+        payloadHot.loadData(matrixData, { structureOperation: 'hydrate' });
         updateLineNestedHeaders(payloadHot);
         if(exclusionsToApply){
           payloadHot.applyExclusions?.(exclusionsToApply);
@@ -13683,10 +14335,10 @@
         payloadHot.applyFilters?.(filtersToApply, { schedule: false });
       }
     }
-    lineTitleText=c.title||lineTitleText;
-    lineXLabelText=c.xLabel||lineXLabelText;
-    lineYLabelText=c.yLabel||lineYLabelText;
-    lineZLabelText=c.zLabel||lineZLabelText;
+    lineTitleText = Object.hasOwn(c, 'title') ? String(c.title == null ? '' : c.title) : lineTitleText;
+    lineXLabelText = Object.hasOwn(c, 'xLabel') ? String(c.xLabel == null ? '' : c.xLabel) : lineXLabelText;
+    lineYLabelText = Object.hasOwn(c, 'yLabel') ? String(c.yLabel == null ? '' : c.yLabel) : lineYLabelText;
+    lineZLabelText = Object.hasOwn(c, 'zLabel') ? String(c.zLabel == null ? '' : c.zLabel) : lineZLabelText;
     if(c.rotation){
       try{
         getLineViewState().rotation = plot3d.createRotationState(c.rotation);
@@ -13711,7 +14363,7 @@
       }
     }
     if(payloadRefs.uncertaintyDisplay){
-      payloadRefs.uncertaintyDisplay.value=sanitizeLineUncertaintyDisplay(c.uncertaintyDisplay);
+      payloadRefs.uncertaintyDisplay.value=sanitizeLineUncertaintyDisplay(c.uncertaintyDisplay, !!hot?.getSummarySourceSchema?.());
     }
     if(payloadRefs.uncertaintyBandTransparency){
       payloadRefs.uncertaintyBandTransparency.value=formatLineUncertaintyBandTransparency(c.uncertaintyBandTransparency);
@@ -13738,6 +14390,10 @@
     setLineStylesState(payloadStateSession, {
       ...getLineStylesState(payloadStateSession),
       series: restoredSeriesStyles,
+      markerPaint: styleOnly ? getLineStylesState(payloadStateSession).markerPaint : {
+        markerFillAlpha: c.markerFillAlpha,
+        markerOutlineAlpha: c.markerOutlineAlpha
+      },
       overlays: restoredOverlayStyles
     }, {
       ...(meta || {}),
@@ -13759,8 +14415,8 @@
         ? c.includeZeroY === true
         : (c.originMode != null ? c.originMode === 'zero' && c.logY !== true : createDefaultLineRuntimeControls().includeZeroY);
     }
-    lineLogPlusOneX=!!c.logPlusOneX;
-    lineLogPlusOneY=!!c.logPlusOneY;
+    setLineLogDisplayPolicy('x', c.logDisplayPolicy?.x ?? (c.logPlusOneX ? 'offset' : (c.logX ? 'hide' : null)), payloadStateSession);
+    setLineLogDisplayPolicy('y', c.logDisplayPolicy?.y ?? (c.logPlusOneY ? 'offset' : (c.logY ? 'hide' : null)), payloadStateSession);
     if(wants3d){
       const overlayControls = resolveLineOverlayControls(meta?.tab || meta?.tabId || getLineProjectionTabId() || null);
       if(overlayControls.showTrendLine){ overlayControls.showTrendLine.checked = false; }
@@ -13787,8 +14443,33 @@
       chartStyle.renderFontSizeLabel({ element: payloadRefs.fontSizeVal, pt: Number(payloadRefs.fontSize.value), input: payloadRefs.fontSize, manual: true });
     }
     if(c.axis){
-      applyLineAxisSettings(c.axis, payloadStateSession, { ...(meta || {}), reason: 'line-payload-axis' });
+      const previousAxis=styleOnly?getLineAxisSettingsState(payloadStateSession):{};
+      const payloadAxisSettings={
+        ...previousAxis,...c.axis,
+        logBaseX:c.logBaseX??c.axis.logBaseX??previousAxis.x?.logBase,
+        logBaseY:c.logBaseY??c.axis.logBaseY??previousAxis.y?.logBase
+      };
+      if(!styleOnly){
+        const savedAxis=(meta?.unmergedConfig??c).axis||{};
+        for(const axis of ['x','y']){
+          const field='minorTickSpacing'+axis.toUpperCase();
+          payloadAxisSettings[field]=chartStyle.normalizeMinorTickSpacing(
+            Object.hasOwn(savedAxis,field)?savedAxis[field]:savedAxis[axis]?.minorTickSpacing);
+        }
+      }
+      applyLineAxisSettings(payloadAxisSettings,payloadStateSession,{...(meta||{}),reason:'line-payload-axis'});
       console.debug('Debug: line axis settings restored',{ axis: ensureLineAxisSettings(payloadStateSession) });
+    }
+    if(c.regression && !styleOnly){
+      setLineRuntimeControlsForSession(payloadStateSession, {
+        ...getLineRuntimeControlsForSession(payloadStateSession),
+        regressionObservationUnit: c.regression.observationUnit === 'individual' ? 'individual' : 'mean',
+        summaryObservationUnit: c.regression.summaryObservationUnit === 'mean' ? 'mean' : 'individual',
+        parameterConfidenceMethod:regressionTools.readSavedParameterConfidencePreference((meta?.unmergedConfig??c).regression),
+        comparisonIntent:c.regression.comparisonIntent,
+        confidenceLevel:c.regression.confidenceLevel,
+        autoComputeImportedStats: c.regression.autoComputeImportedStats === true
+      }, { reason: 'line-regression-source-unit-restore' });
     }
     if(payloadRefs.regressionMode && c.regression?.mode){
       ensureLineRegressionSelection();
@@ -13904,6 +14585,7 @@
           const s = c.stats || {};
           const payloadStatsState = getLineStatsState(payloadSession);
           payloadStatsState.signature = s.signature || payloadStatsState.signature;
+          payloadStatsState.recomputeRequested = s.recomputeRequested === true;
           payloadStatsState.version = Number(s.version) || payloadStatsState.version || 0;
           payloadStatsState.lastRunVersion = Number(s.lastRunVersion) || 0;
           payloadStatsState.panelModel = normalizeLineStatsPanelModel(s.panelModel || s);
@@ -13936,12 +14618,12 @@
               }
             : null;
           if(hasRestoredResults && payloadStatsState.lastRunVersion){
-            setLineStatsStatus('Statistics up to date.', { session: payloadSession, refs: payloadRefs });
-            updateLineStatsButtonState({ disabled: false, label: 'Calculate statistics' }, { session: payloadSession, refs: payloadRefs });
-            updateLineRegressionOverlayControlState(true, { session: payloadSession, refs: payloadRefs });
+            setLineStatsStatus('Validating saved statistics…', { session: payloadSession, refs: payloadRefs });
+            updateLineStatsButtonState({ disabled: false }, { session: payloadSession, refs: payloadRefs });
+            updateLineRegressionOverlayControlState(false, { session: payloadSession, refs: payloadRefs, preserveCheckedState: true });
           }else{
             // leave button enabled so user can (re)calculate
-            updateLineStatsButtonState({ disabled: false, label: 'Calculate statistics' }, { session: payloadSession, refs: payloadRefs });
+            updateLineStatsButtonState({ disabled: false }, { session: payloadSession, refs: payloadRefs });
             updateLineRegressionOverlayControlState(false, { session: payloadSession, refs: payloadRefs });
           }
           payloadStatsState.context = null;
@@ -13965,8 +14647,9 @@
           payloadStatsState.context = null;
           payloadStatsState.computationPending = false;
           payloadStatsState.restorePending = null;
+          payloadStatsState.recomputeRequested = false;
           setLineRegressionSummariesState([], payloadSession);
-          updateLineStatsButtonState({ disabled: true, label: 'Calculate statistics' }, { session: payloadSession, refs: payloadRefs });
+          updateLineStatsButtonState({ disabled: true }, { session: payloadSession, refs: payloadRefs });
         }catch(err){
           console.debug('Debug: clearing line stats during payload apply failed', { err: err?.message || String(err) });
         }
@@ -13978,6 +14661,9 @@
       x: lineXLabelText,
       y: lineYLabelText,
       z: lineZLabelText,
+      axisLabelInference: Object.hasOwn(c, 'axisLabelInference')
+        ? c.axisLabelInference
+        : getLineLabelsState(payloadStateSession).axisLabelInference,
       colors: lineLabelColors,
       positions: lineLabelPositions
     }, {
@@ -14142,9 +14828,9 @@
       const axisHeaders = resolveLine3dAxisHeaders(matrix);
       const prevAxisLabels = { x: lineLabelsState.x, y: lineLabelsState.y, z: lineLabelsState.z };
       const inferredAxisLabels = {};
-      if(!String(lineLabelsState.x || '').trim() || lineLabelsState.x === 'X') inferredAxisLabels.x = axisHeaders.xLabel;
-      if(!String(lineLabelsState.y || '').trim() || lineLabelsState.y === 'Y title') inferredAxisLabels.y = axisHeaders.yLabel;
-      if(!String(lineLabelsState.z || '').trim() || lineLabelsState.z === 'Z') inferredAxisLabels.z = axisHeaders.zLabel;
+      if(lineLabelsState.axisLabelInference.x && (!String(lineLabelsState.x || '').trim() || lineLabelsState.x === 'X')) inferredAxisLabels.x = axisHeaders.xLabel;
+      if(lineLabelsState.axisLabelInference.y && (!String(lineLabelsState.y || '').trim() || lineLabelsState.y === 'Y title')) inferredAxisLabels.y = axisHeaders.yLabel;
+      if(lineLabelsState.axisLabelInference.z && (!String(lineLabelsState.z || '').trim() || lineLabelsState.z === 'Z')) inferredAxisLabels.z = axisHeaders.zLabel;
       if(Object.keys(inferredAxisLabels).length){
         lineLabelsState = patchLineLabelsState(invocation.session, inferredAxisLabels, { reason: 'line-3d-axis-label-sync' });
       }
@@ -14175,7 +14861,8 @@
           nextLabels[s] = resolvedName;
           lineGroupedState = patchLineGroupedState(invocation.session, { labels: nextLabels }, { reason: 'line-3d-series-label-default' });
         }
-        series.push({ name: resolvedName, points: [], shape: getLineGroupShape(s, invocation.session), seriesIndex: s });
+        series.push({ name: resolvedName, points: [], shape: getLineGroupShape(s, invocation.session), seriesIndex: s,
+          ...(Shared.datasetPresentation.usesLineGroupSlots(invocation.session?.state || {}) ? { styleKey: Shared.datasetPresentation.groupKey(s) } : {}) });
       }
       let xMinRaw = Infinity;
       let xMaxRaw = -Infinity;
@@ -14262,10 +14949,10 @@
         handleLineStatsUnavailable(null, 'Adjust the axis range to render a 3D line plot.');
         return;
       }
-      const labelsUsed = seriesWithData.map(s => s.name);
+      const labelsUsed = series.some(s => s.styleKey) ? series.map(s => s.styleKey) : seriesWithData.map(s => s.name);
       ensureLineLabelColors(labelsUsed, invocation.session);
       lineLabelsState = patchLineLabelsState(invocation.session, { colors: lineLabelColors }, { reason: 'line-3d-label-colors-sync' });
-      const colors = seriesWithData.map((s, i) => lineLabelsState.colors?.[s.name] || borderColor || DEFAULT_SCATTER_COLORS[i % DEFAULT_SCATTER_COLORS.length]);
+      const colors = seriesWithData.map((s, i) => lineLabelsState.colors?.[s.styleKey || s.name] || borderColor || DEFAULT_SCATTER_COLORS[i % DEFAULT_SCATTER_COLORS.length]);
       const seriesShapes = seriesWithData.map((s) => {
         const idx = Number.isInteger(s.seriesIndex) ? s.seriesIndex : 0;
         const resolvedShape = sanitizeLineGroupShape(s.shape, idx);
@@ -14827,10 +15514,7 @@
         const entry = renderQueue[i];
         const s = entry.series;
         const color = colors[entry.index] || borderColor || DEFAULT_SCATTER_COLORS[i % DEFAULT_SCATTER_COLORS.length];
-        const styleOverride = lineStylesState.series?.[s.name] || {};
-        const seriesAlpha = styleOverride && styleOverride.markerAlpha != null
-          ? clampLineAlpha(styleOverride.markerAlpha)
-          : (styleOverride && styleOverride.alpha != null ? clampLineAlpha(styleOverride.alpha) : alpha);
+        const styleOverride = resolveLineSeriesStyle(lineStylesState, s);
         const seriesStrokeWidth = Number.isFinite(Number(styleOverride.lineStrokeWidth))
           ? Number(styleOverride.lineStrokeWidth)
           : (Number.isFinite(Number(styleOverride.strokeWidth)) ? Number(styleOverride.strokeWidth) : borderWidthPx);
@@ -14851,7 +15535,7 @@
           || color;
         const seriesMarkerFill = (typeof styleOverride.markerFill === 'string' && styleOverride.markerFill)
           || (typeof styleOverride.fill === 'string' && styleOverride.fill)
-          || lineLabelsState.colors?.[s.name]
+          || lineLabelsState.colors?.[s.styleKey || s.name]
           || color;
         let pathStr = '';
         let started = false;
@@ -14878,14 +15562,16 @@
           path.setAttribute('stroke', seriesLineColor);
           path.setAttribute('stroke-width', String(seriesStrokeWidth));
           path.setAttribute('stroke-opacity', String(Math.max(0, 1 - (seriesLineAlpha != null ? seriesLineAlpha : alpha))));
-          path.dataset.series = s.name || '';
+          path.dataset.series = s.styleKey || s.name || '';
+        if(s.styleKey){ path.dataset.seriesStyleKey = s.styleKey; path.dataset.seriesLabel = s.name; }
+        stampLineSeriesIdentity(path,s);
           path.dataset.lineStyleRole = 'line';
           path.dataset.viewMode = '3d';
           path.style.cursor = 'pointer';
           bindLinePathFormatInteraction(path);
           lineLayer.appendChild(path);
           const mGroup = global.document.createElementNS(NS, 'g');
-          mGroup.dataset.series = s.name || '';
+          mGroup.dataset.series = s.styleKey || s.name || '';
           mGroup.dataset.lineStyleRole = 'markers';
           markerLayer.appendChild(mGroup);
           if(seriesDotSize > 0){
@@ -14910,10 +15596,10 @@
                 cx: markerEntry.proj.x,
                 cy: markerEntry.proj.y,
                 fill: seriesMarkerFill,
-                fillOpacity: 1 - (seriesAlpha != null ? seriesAlpha : alpha),
+                fillOpacity: symbolGeometry.resolvePaint(styleOverride,lineStylesState.markerPaint,alpha,'markerAlpha').fillOpacity,
                 stroke: seriesMarkerStroke,
                 strokeWidth: Math.max(0, Number(seriesMarkerStrokeWidth) || 0),
-                strokeOpacity: 1 - (seriesAlpha != null ? seriesAlpha : alpha)
+                strokeOpacity: symbolGeometry.resolvePaint(styleOverride,lineStylesState.markerPaint,alpha,'markerAlpha').strokeOpacity
               });
               if(marker){
                 attachLineMarkerTooltip(marker, s, markerEntry.pt);
@@ -15037,16 +15723,14 @@
 
       const line3dRotationSeries = renderSeries3d.map((renderSeries, index) => {
         const sourceSeries = seriesWithData[index] || renderSeries;
-        const styleOverride = lineStylesState.series?.[sourceSeries.name] || {};
-        const seriesAlpha = styleOverride.markerAlpha != null
-          ? clampLineAlpha(styleOverride.markerAlpha)
-          : (styleOverride.alpha != null ? clampLineAlpha(styleOverride.alpha) : alpha);
+        const styleOverride = resolveLineSeriesStyle(lineStylesState, sourceSeries);
         const seriesLineAlpha = styleOverride.lineAlpha != null
           ? clampLineAlpha(styleOverride.lineAlpha)
           : (styleOverride.alpha != null ? clampLineAlpha(styleOverride.alpha) : alpha);
         const color = colors[index] || borderColor || DEFAULT_SCATTER_COLORS[index % DEFAULT_SCATTER_COLORS.length];
         return {
           name: sourceSeries.name,
+          styleKey: sourceSeries.styleKey,
           seriesIndex: Number.isInteger(sourceSeries.seriesIndex) ? sourceSeries.seriesIndex : index,
           shape: sourceSeries.shape || 'circle',
           points: renderSeries.points.map(point => point ? { x: point.x, y: point.y, z: point.z } : null),
@@ -15059,13 +15743,13 @@
           },
           marker: {
             radius: Number.isFinite(Number(styleOverride.dotSize)) ? Number(styleOverride.dotSize) : dotSizePx,
-            fill: styleOverride.markerFill || styleOverride.fill || lineLabelsState.colors?.[sourceSeries.name] || color,
-            fillOpacity: Math.max(0, 1 - seriesAlpha),
+            fill: styleOverride.markerFill || styleOverride.fill || lineLabelsState.colors?.[sourceSeries.styleKey || sourceSeries.name] || color,
+            fillOpacity: symbolGeometry.resolvePaint(styleOverride,lineStylesState.markerPaint,alpha,'markerAlpha').fillOpacity,
             stroke: styleOverride.markerStroke || styleOverride.stroke || styleOverride.borderColor || borderColor || color,
             strokeWidth: Number.isFinite(Number(styleOverride.markerStrokeWidth))
               ? Number(styleOverride.markerStrokeWidth)
               : (Number.isFinite(Number(styleOverride.strokeWidth)) ? Number(styleOverride.strokeWidth) : 0),
-            strokeOpacity: Math.max(0, 1 - seriesAlpha)
+            strokeOpacity: symbolGeometry.resolvePaint(styleOverride,lineStylesState.markerPaint,alpha,'markerAlpha').strokeOpacity
           }
         };
       });
@@ -15225,7 +15909,7 @@
       const borderWidthRaw=Number(controls.borderWidth);
       const errorBarWidthInput=Number(controls.errorBarWidth);
       const errorBarWidthRaw=Number.isFinite(errorBarWidthInput)?errorBarWidthInput:borderWidthRaw;
-      const uncertaintyDisplay=sanitizeLineUncertaintyDisplay(controls.uncertaintyDisplay);
+      const uncertaintyDisplay=sanitizeLineUncertaintyDisplay(controls.uncertaintyDisplay, !!invocation.session?.managers?.hot?.getSummarySourceSchema?.());
       const uncertaintyBandTransparency=clampLineUncertaintyBandTransparency(controls.uncertaintyBandTransparency);
       const borderColor=controls.border;
       const drawableFrame = resolveLineDrawableFrame(refs.plot);
@@ -15286,6 +15970,13 @@
       console.debug('Debug: line showLegend state',{showLegend});
       const logX=!!controls.logX;
       const logY=!!controls.logY;
+      const axisSettingsForScale = getLineAxisSettingsState(invocation.session);
+      const logBaseX = chartStyle.normalizeLogBase(axisSettingsForScale.x?.logBase);
+      const logBaseY = chartStyle.normalizeLogBase(axisSettingsForScale.y?.logBase);
+      const transformLogX = value => chartStyle.transformLogValue(value, logBaseX, getLineLogDisplayPolicy('x') === 'offset');
+      const transformLogY = value => chartStyle.transformLogValue(value, logBaseY, getLineLogDisplayPolicy('y') === 'offset');
+      const invertLogX = exponent => chartStyle.invertLogValue(exponent, logBaseX) - (getLineLogDisplayPolicy('x') === 'offset' ? 1 : 0);
+      const invertLogY = exponent => chartStyle.invertLogValue(exponent, logBaseY) - (getLineLogDisplayPolicy('y') === 'offset' ? 1 : 0);
       const displayModeCurrent = sanitizeLineDisplayMode(controls.displayMode || lineDisplayMode);
       if(displayModeCurrent !== lineDisplayMode){
         lineDisplayMode = displayModeCurrent;
@@ -15307,10 +15998,12 @@
       let showConfidenceIntervals = !!controls.showIntervals;
       let showPredictionIntervals = !!controls.showPredictionIntervals;
       let showIntervals = showConfidenceIntervals || showPredictionIntervals;
+      const nativeCurveOverlays = normalizeLineNativeCurveOverlays(invocation.session?.state?.nativeCurveOverlays);
+      const nativeTrendRequested = showTrendLine && nativeCurveOverlays.length > 0;
       const showDiagnostics=isLineDiagnosticsEnabled();
       const regressionModeCurrent = controls.regressionMode || 'linear';
       // Regression confidence/prediction intervals are 95%; do not couple them to inferential α.
-      const regressionAlpha = 0.05;
+      const regressionAlpha = (100-controls.confidenceLevel)/100;
       const forecastOptions = resolveForecastOptions({ session: invocation.session, reason: 'line-draw-forecast-options' });
       console.debug('Debug: line regression configuration',{ showTrendLine, showIntervals, showConfidenceIntervals, showPredictionIntervals, showDiagnostics, regressionMode: regressionModeCurrent, forecastOptions });
       const xMinManual=parseFloat(controls.xMin);
@@ -15322,11 +16015,14 @@
       const originMode=controls.originMode;
       const originXInput=parseFloat(controls.originX);
       const originYInput=parseFloat(controls.originY);
-      const data = typeof hot?.getIncludedDataMatrix === 'function'
-        ? hot.getIncludedDataMatrix()
-        : (Shared.hot?.getIncludedDataMatrix ? Shared.hot.getIncludedDataMatrix(hot) : []);
-      const regressionCache=new Map();
-      const statsContext={ showIntervals, showConfidenceIntervals, showPredictionIntervals, showDiagnostics, alpha: regressionAlpha, regressionCache, forecast: forecastOptions };
+      const summarySnapshot = hot.getSummarySourceSnapshot?.() || null;
+      const summarySource = summarySnapshot?.schema || null;
+      const source = summarySnapshot || readLineIncludedSource(hot);
+      const residualSource = summarySnapshot ? null : captureLineResidualSource(invocation.session);
+      const data = source.matrix;
+      const statsContext={ showIntervals, showConfidenceIntervals, showPredictionIntervals, showDiagnostics,
+        alpha: regressionAlpha, forecast: forecastOptions,
+        parameterConfidenceMethod:lineParameterConfidencePlan(controls,summarySource?'entered-summary-moments-v1':'raw').effectiveMethod };
       if(!Array.isArray(data) || !data.length){
         resetLineRenderState('no-data-matrix',{
           message: Shared.getEmptyPlotNoticeMessage ? Shared.getEmptyPlotNoticeMessage() : 'Add data to the input table to generate a plot.',
@@ -15334,23 +16030,38 @@
         handleLineStatsUnavailable(statsContext, lineStatsEmptyPlaceholder);
         return;
       }
-      const lineSeriesAccumulator = createLine2dSeriesAccumulator(data, {
+      const seriesOptions = {
+        rowIds: source.rowIds, columnIds: source.columnIds,
         replicates: lineReplicates,
         logX,
         logY,
         logPlusOneX: lineLogPlusOneX,
-        logPlusOneY: lineLogPlusOneY
-      });
-      for(let rowIndex = 1; rowIndex < data.length; rowIndex += 1){
-        if((rowIndex & 1023) === 0 && !(await checkpoint())){
-          return false;
+        logPlusOneY: lineLogPlusOneY,
+        uncertaintyDisplay,
+        uncertaintyMetric: controls.uncertaintyMetric,
+        prismDatasetPresentation: invocation.session?.state?.prismDatasetPresentation,
+        prismDatasetIds: invocation.session?.state?.prismDatasetIds,
+        seriesStyles: getLineStylesState(invocation.session).series,
+        linePresentationIdentity: 1,
+        prismXYPresentation: invocation.session?.state?.prismXYPresentation,
+        prismXYUncertaintyVisible: invocation.session?.state?.prismXYUncertaintyVisible
+      };
+      let initialSeriesModel;
+      if(summarySource){
+        const settings = Shared.summaryData.normalizeDisplaySettings(invocation.session.state.summaryDisplay, summarySource.format);
+        initialSeriesModel = buildLine2dSeriesDataModel(data, { ...seriesOptions, ...summarySnapshot, summarySource,
+          summaryDisplay: settings.metric, confidenceLevel: settings.confidenceLevel });
+      }else{
+        const accumulator = createLine2dSeriesAccumulator(data, seriesOptions);
+        for(let rowIndex = 1; rowIndex < data.length; rowIndex += 1){
+          if((rowIndex & 1023) === 0 && !(await checkpoint())) return false;
+          appendLine2dSeriesAccumulatorRow(accumulator, rowIndex);
         }
-        appendLine2dSeriesAccumulatorRow(lineSeriesAccumulator, rowIndex);
+        initialSeriesModel = finalizeLine2dSeriesAccumulator(accumulator);
       }
-      const initialSeriesModel = finalizeLine2dSeriesAccumulator(lineSeriesAccumulator);
       const header = initialSeriesModel.header || (Array.isArray(data[0]) ? data[0] : []);
       const xIndex = Number.isInteger(initialSeriesModel.xIndex) ? initialSeriesModel.xIndex : 0;
-      if(!String(lineLabelsState.x || '').trim() || lineLabelsState.x === 'X'){
+      if(lineLabelsState.axisLabelInference.x && (!String(lineLabelsState.x || '').trim() || lineLabelsState.x === 'X')){
         lineLabelsState = patchLineLabelsState(invocation.session, {
           x: (header[xIndex] && String(header[xIndex]).trim()) || 'X'
         }, { reason: 'line-2d-x-label-sync' });
@@ -15368,17 +16079,21 @@
           handleLineStatsUnavailable(statsContext, 'Not enough data for statistics.');
           return;
         }
-        if(initialSeriesModel.reason === 'log-x-nonpositive'){
-          resetLineRenderState('log-x-nonpositive',{ message: 'Log scale requires positive X values.' });
-          handleLineStatsUnavailable(statsContext, 'Log scale requires positive X values before statistics can be calculated.');
-          return;
-        }
-        if(initialSeriesModel.reason === 'log-y-nonpositive'){
-          resetLineRenderState('log-y-nonpositive',{ message: 'Log scale requires positive Y values.' });
-          handleLineStatsUnavailable(statsContext, 'Log scale requires positive Y values before statistics can be calculated.');
-          return;
-        }
+
       }
+      const logAxes = [
+        { field: 'x', label: 'X', enabled: logX, base: logBaseX, policy: getLineLogDisplayPolicy('x', invocation.session) },
+        { field: 'y', label: 'Y', enabled: logY, base: logBaseY, policy: getLineLogDisplayPolicy('y', invocation.session) }
+      ];
+      const sourcePoints = initialSeriesModel.series.flatMap(entry => entry.points.flatMap(point => {
+        if(!point) return [];
+        return entry.individualValues
+          ? point.replicateSlots.filter(Number.isFinite).map(y => ({ x: point.x, y }))
+          : [point];
+      }));
+      chartStyle.updateLogDomainWarning(refs.logY?.closest('fieldset'), sourcePoints, logAxes);
+      logAxes.forEach((axis, index) => chartStyle.syncLogDisplayControl(index ? refs.logDisplayPolicyY : refs.logDisplayPolicyX,
+        { ...axis, values: sourcePoints.map(point => point[axis.field]) }));
       const series = initialSeriesModel.series;
       series.forEach((entry, index) => {
         entry.shape = getLineGroupShape(index, invocation.session);
@@ -15397,11 +16112,9 @@
       if(logY && lineLogPlusOneY){
         console.debug('Debug: line log+1 transform applied to Y');
       }
+      const logDomain = { logX, logY, logPlusOneX: lineLogPlusOneX, logPlusOneY: lineLogPlusOneY };
       const filterPointByRange = (pt, range) => {
-        if(!pt){ return null; }
-        if(pt.x < range.xMin || pt.x > range.xMax || pt.y < range.yMin || pt.y > range.yMax){
-          return null;
-        }
+        if(!pt || !isLineDisplayPointInRange(pt.x, pt.y, range, logDomain)) return null;
         return pt;
       };
       const clipSeriesToRange = (inputSeries, range) => {
@@ -15409,12 +16122,17 @@
         const clipped = [];
         inputSeries.forEach(s => {
           const originalCount = s.points.filter(Boolean).length;
-          const clippedPoints = s.points.map(pt => filterPointByRange(pt, range));
+          const clippedPoints = s.points.map(pt => {
+            if(!s.individualValues) return filterPointByRange(pt, range);
+            return pt?.replicateSlots?.some(y => isLineDisplayPointInRange(pt.x, y, range, logDomain))
+              ? pt : null;
+          });
           const visibleCount = clippedPoints.filter(Boolean).length;
           if(originalCount !== visibleCount){
             console.debug('Debug: line filtered points outside axis',{ series: s.name, removed: originalCount - visibleCount, range });
           }
-          if(visibleCount > 0){
+          const visibleForecast = s.regression?.forecast?.points?.some(pt=>isLineDisplayPointInRange(pt.x,pt.y,range,logDomain));
+          if(visibleCount > 0 || visibleForecast){
             clipped.push({ ...s, points: clippedPoints });
           }else if(debugEnabled){
             console.debug('Debug: line dropped series after range clipping',{ series: s.name, range });
@@ -15422,25 +16140,43 @@
         });
         return clipped;
       };
-        const labelsUsed=seriesWithData.map(s=>s.name);
+      const labelsUsed = series.some(s => s.styleKey) ? series.map(s => s.styleKey) : seriesWithData.map(s => s.name);
       const lineStatsPayloadForDraw = {
-        series: seriesWithData,
-        statsOptions: statsContext,
+        ...(summarySource ? buildLineSummaryStatsInput(summarySnapshot, regressionModeCurrent, controls.summaryObservationUnit) : {
+          series: projectLineStatisticalSeries(seriesWithData, controls.regressionObservationUnit),
+          observationUnit: controls.regressionObservationUnit
+        }),
+        residualSource,
+        statsOptions: summarySource ? { ...statsContext, forecast: undefined } : statsContext,
         controls: {
-          method: refs.statType?.value || 'pearson',
-          regressionMode: regressionModeCurrent
+          method: summarySource ? 'none' : (controls.statType || 'pearson'),
+          regressionMode: regressionModeCurrent,
+          comparisonIntent:controls.comparisonIntent
         }
       };
-      primeLineStatsContext(lineStatsPayloadForDraw);
-      const regressionStatsCurrent = isLineStatsCurrentForPayload(lineStatsPayloadForDraw);
-      updateLineRegressionOverlayControlState(regressionStatsCurrent);
+      primeLineStatsContext(lineStatsPayloadForDraw, { session: invocation.session,
+        placeholder: lineStatsPayloadForDraw.placeholder });
+      const regressionCache = getLineStatsState(invocation.session).context?.statsOptions?.regressionCache || new Map();
+      if((controls.autoComputeImportedStats || getLineStatsState(invocation.session).recomputeRequested)
+        && !isLineStatsCurrentForPayload(lineStatsPayloadForDraw, invocation.session)){
+        const statsState = getLineStatsState(invocation.session);
+        if(statsState.context && !statsState.computationPending){
+          statsState.recomputeRequested = false;
+          if(calculateLineStats(invocation.session, { context: statsState.context })) renderLineStats(invocation.session);
+          // The signed context owns the fit cache populated by calculateLineStats.
+        }
+      }
+      const regressionStatsCurrent = isLineStatsCurrentForPayload(lineStatsPayloadForDraw, invocation.session);
+      updateLineRegressionOverlayControlState(regressionStatsCurrent, {
+        allowNativeTrend: nativeCurveOverlays.length > 0
+      });
       if(!regressionStatsCurrent && (showTrendLine || showIntervals || showPlotStats)){
         console.debug('Debug: line regression overlays disabled until stats are calculated', {
           showTrendLine,
           showConfidenceIntervals,
           showPredictionIntervals
         });
-        showTrendLine = false;
+        showTrendLine = nativeTrendRequested;
         showPlotStats = false;
         showConfidenceIntervals = false;
         showPredictionIntervals = false;
@@ -15448,14 +16184,20 @@
       }
       const shouldPrepareVisualRegression = regressionStatsCurrent;
       if(typeof regressionTools.fitRegression==='function' && shouldPrepareVisualRegression){
+        const statisticalSeries = new Map(lineStatsPayloadForDraw.series.map(entry => [entry.sourceIndex, entry]));
         seriesWithData.forEach(s=>{
-          const pts=s.points.filter(Boolean);
-          if(pts.length>=3){
+          const statisticalEntry=statisticalSeries.get(s.sourceIndex);
+          const pts=statisticalEntry?.points.filter(Boolean)||[];
+          s.regression=null;
+          if(pts.length >= (summarySource ? 2 : 3)){
             try{
-              const regressionModel=regressionCache.get(s.name) || regressionTools.fitRegression(pts,{ mode: regressionModeCurrent, alpha: regressionAlpha, forecast: forecastOptions });
-              if(regressionModel){
-                regressionCache.set(s.name, regressionModel);
-                s.regression=regressionModel;
+              const regressionModel=regressionCache.get(s.sourceIndex) || fitLineStatisticalSeries(pts, regressionModeCurrent, {inputKind:lineStatsPayloadForDraw.inputKind,observationUnit:lineStatsPayloadForDraw.observationUnit,invalidRows:statisticalEntry?.invalidRows,alpha:regressionAlpha,forecast:forecastOptions,
+              parameterConfidenceMethod:lineStatsPayloadForDraw.statsOptions.parameterConfidenceMethod});
+              if(regressionModel && (!summarySource || regressionModel.ok)){
+                regressionCache.set(s.sourceIndex, regressionModel);
+                if(regressionModel.ok === false) return;
+                // Axis-range changes are view-only. Do not mutate the cached fit.
+                s.regression={ ...regressionModel };
                 console.debug('Debug: line regression prepared',{
                   series: s.name,
                   mode: regressionModeCurrent,
@@ -15482,9 +16224,20 @@
           });
         }
       }
+      if(summarySource && !Shared.datasetPresentation.usesLineGroupSlots(invocation.session?.state || {})){
+        const oldColors = getLineLabelsState(invocation.session).colors || {};
+        const colorsBySlot = Object.fromEntries(series.flatMap(entry => {
+          const color = oldColors[entry.styleKey] || oldColors[entry.name];
+          return color ? [[entry.styleKey, color]] : [];
+        }));
+        if(Object.keys(oldColors).length !== Object.keys(colorsBySlot).length
+          || Object.entries(colorsBySlot).some(([key, color]) => oldColors[key] !== color)){
+          patchLineLabelsState(invocation.session, { colors: colorsBySlot }, { reason: 'line-summary-palette-slots' });
+        }
+      }
       ensureLineLabelColors(labelsUsed, invocation.session);
       lineLabelsState = patchLineLabelsState(invocation.session, { colors: lineLabelColors }, { reason: 'line-2d-label-colors-sync' });
-      const colors=seriesWithData.map((s,i)=>lineLabelsState.colors?.[s.name]||borderColor||DEFAULT_SCATTER_COLORS[i%DEFAULT_SCATTER_COLORS.length]);
+      const colors=seriesWithData.map((s,i)=>lineLabelsState.colors?.[s.styleKey || s.name]||borderColor||DEFAULT_SCATTER_COLORS[i%DEFAULT_SCATTER_COLORS.length]);
       if(!(await checkpoint())){
         return false;
       }
@@ -15645,16 +16398,25 @@
       xMax = xRange.max;
       yMin = yRange.min;
       yMax = yRange.max;
+        ({xMin,xMax,yMin,yMax}=extendLineForecastBounds(seriesWithData,{xMin,xMax,yMin,yMax},{
+        seriesStyles:lineStylesState.series,
+        ...logDomain,xMinManual,xMaxManual,yMinManual,yMaxManual,showConfidenceIntervals,showPredictionIntervals
+      }));
+      const nativeOverlayBounds = collectLineNativeCurveOverlayYBounds(nativeCurveOverlays, {
+        minX: xMin,
+        maxX: xMax,
+        logX,
+        logY,
+        logPlusOneX: logX && lineLogPlusOneX,
+        logPlusOneY: logY && lineLogPlusOneY
+      });
+      if(nativeOverlayBounds){
+        if(!Number.isFinite(yMinManual)) yMin = Math.min(yMin, nativeOverlayBounds.minY);
+        if(!Number.isFinite(yMaxManual)) yMax = Math.max(yMax, nativeOverlayBounds.maxY);
+      }
       const rangeForClipping = { xMin, xMax, yMin, yMax };
       seriesWithData = clipSeriesToRange(seriesWithData, rangeForClipping);
-      if(!seriesWithData.length){
-        resetLineRenderState('no-valid-series-after-clipping', {
-          message: 'Adjust the axis range to include at least two valid points.'
-        });
-        handleLineStatsUnavailable(statsContext, 'Adjust the axis range to enable statistics.');
-        console.debug('Debug: line plot aborted due to clipping',{ range: rangeForClipping });
-        return;
-      }
+      // Empty display domains still publish axes; raw statistics remain available.
       const pointsInRange = [];
       seriesWithData.forEach(seriesEntry => {
         seriesEntry.points.forEach(pt => {
@@ -15685,6 +16447,9 @@
       const W=baseWidth;
       plotEl.style.position='relative';
       const svg=document.createElementNS(NS,'svg');
+      svg.__lineRegressionSignature = regressionStatsCurrent && (showTrendLine || showIntervals || showPlotStats
+        || regressionTools.isForecastModel(regressionModeCurrent))
+        ? getLineStatsState(invocation.session).signature : null;
       svg.setAttribute('width',String(W));
       svg.setAttribute('height',String(H));
       svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
@@ -15716,10 +16481,10 @@
           && (!invocation.session || isLineSessionActive(invocation.session))
       });
       svg.addEventListener('mouseleave', handleLinePlotMouseLeave);
-      let xMinT=logX?Math.log10(xMin):xMin;
-      let xMaxT=logX?Math.log10(xMax):xMax;
-      let yMinT=logY?Math.log10(yMin):yMin;
-      let yMaxT=logY?Math.log10(yMax):yMax;
+      let xMinT=logX?transformLogX(xMin):xMin;
+      let xMaxT=logX?transformLogX(xMax):xMax;
+      let yMinT=logY?transformLogY(yMin):yMin;
+      let yMaxT=logY?transformLogY(yMax):yMax;
       const axisTickTools = chartStyle.axisTicks || null;
       const buildAxisScale = opts => {
         if(axisTickTools && typeof axisTickTools.buildScale === 'function'){
@@ -15736,8 +16501,15 @@
             const applied = axisTickTools.applyLogTicks(scale, {
               manualMin: Number.isFinite(manualMin) ? manualMin : null,
               manualMax: Number.isFinite(manualMax) ? manualMax : null,
-              fallbackMin,
-              fallbackMax
+              fallbackMin, fallbackMax,
+              autoRangeHint: shouldEqualScale ? null : axisSettingsForScale[axisKey]?.autoRangeHint,
+              transformAutoRangeValue: axisKey === 'x' ? transformLogX : transformLogY,
+              // The stored interval is the linear-axis interval. Log axes use
+              // decade ticks unless a future log-specific interval is present.
+              tickInterval: null,
+              tickStart: Number.isFinite(axisSettingsForScale[axisKey]?.tickStart)
+                ? (axisKey === 'x' ? transformLogX(axisSettingsForScale[axisKey].tickStart) : transformLogY(axisSettingsForScale[axisKey].tickStart))
+                : 0
             });
             if(applied && Shared.isDebugEnabled?.()){
               console.debug('Debug: line log tick override',{ axis: axisKey, tickCount: scale.ticks.length });
@@ -15748,17 +16520,22 @@
       console.debug('Debug: line initial tick targets',{xTickTarget,yTickTarget,width:W,height:H});
       const lineNotationX = getLineAxisNotation('x', invocation.session);
       const lineNotationY = getLineAxisNotation('y', invocation.session);
-      const lineAxisFormatOptionsX = { notation: lineNotationX, maxDecimals: 2, logScale: logX };
-      const lineAxisFormatOptionsY = { notation: lineNotationY, maxDecimals: 2, logScale: logY };
+      const lineAxisFormatOptionsX = { notation: lineNotationX, maxDecimals: 2, logScale: logX, logBase: logBaseX, logOffset: lineLogPlusOneX ? 1 : 0 };
+      const lineAxisFormatOptionsY = { notation: lineNotationY, maxDecimals: 2, logScale: logY, logBase: logBaseY, logOffset: lineLogPlusOneY ? 1 : 0 };
       let formatTickX = chartStyle.createAxisTickFormatter([], lineAxisFormatOptionsX);
       let formatTickY = chartStyle.createAxisTickFormatter([], lineAxisFormatOptionsY);
+      const formatLogTickX = exponent => formatTickX(invertLogX(exponent));
+      const formatLogTickY = exponent => formatTickY(invertLogY(exponent));
       const refreshLineAxisTickFormatters = () => {
-        formatTickX = chartStyle.createAxisTickFormatter(
-          xScale.ticks.map(t => logX ? Math.pow(10, t) : t),
+        const numericXFormatter = chartStyle.createAxisTickFormatter(
+          xScale.ticks.map(t => logX ? invertLogX(t) : t),
           lineAxisFormatOptionsX
         );
+        const format = invocation.session?.state?.xColumnFormat;
+        formatTickX = value => Shared.columnFormats?.formatTick(value, format)
+          ?? numericXFormatter(value);
         formatTickY = chartStyle.createAxisTickFormatter(
-          yScale.ticks.map(t => logY ? Math.pow(10, t) : t),
+          yScale.ticks.map(t => logY ? invertLogY(t) : t),
           lineAxisFormatOptionsY
         );
       };
@@ -15802,10 +16579,10 @@
         left: Math.max(cartesianMarginRequirements.requiredMargins.left, margin.left),
         bottom: Math.max(cartesianMarginRequirements.requiredMargins.bottom, bottomLayout.requiredBottom || margin.bottom)
       };
-      let manualXMinValue = Number.isFinite(xMinManual) && (!logX || xMinManual > 0) ? (logX ? Math.log10(xMinManual) : xMinManual) : null;
-      let manualXMaxValue = Number.isFinite(xMaxManual) && (!logX || xMaxManual > 0) ? (logX ? Math.log10(xMaxManual) : xMaxManual) : null;
-      let manualYMinValue = Number.isFinite(yMinManual) && (!logY || yMinManual > 0) ? (logY ? Math.log10(yMinManual) : yMinManual) : null;
-      let manualYMaxValue = Number.isFinite(yMaxManual) && (!logY || yMaxManual > 0) ? (logY ? Math.log10(yMaxManual) : yMaxManual) : null;
+      let manualXMinValue = Number.isFinite(xMinManual) && (!logX || xMinManual > 0) ? (logX ? transformLogX(xMinManual) : xMinManual) : null;
+      let manualXMaxValue = Number.isFinite(xMaxManual) && (!logX || xMaxManual > 0) ? (logX ? transformLogX(xMaxManual) : xMaxManual) : null;
+      let manualYMinValue = Number.isFinite(yMinManual) && (!logY || yMinManual > 0) ? (logY ? transformLogY(yMinManual) : yMinManual) : null;
+      let manualYMaxValue = Number.isFinite(yMaxManual) && (!logY || yMaxManual > 0) ? (logY ? transformLogY(yMaxManual) : yMaxManual) : null;
       const shouldEqualScale = !!getLineViewState().equalScaleAxes;
       const shouldEqualAxes = !!getLineViewState().equalAxes;
       const lineAxisSettingsForScale = getLineAxisSettingsState(invocation.session);
@@ -15835,9 +16612,11 @@
       let yScale=buildAxisScale({ dataMin: yMinT, dataMax: yMaxT, autoRangeDataMin: yMinRaw, autoRangeDataMax: yMaxRaw, autoRangeHint: lineAutoRangeHintY, fixedStep: lineAutoRangeHintY ? manualIntervalY : null, tickStart: lineAutoRangeHintY?.tickStart, manualMin: manualYMinValue, manualMax: manualYMaxValue, targetTickCount: yTickTarget });
       applyLogTickOverride('x', xScale, manualXMinValue, manualXMaxValue, xMinT, xMaxT, logX);
       applyLogTickOverride('y', yScale, manualYMinValue, manualYMaxValue, yMinT, yMaxT, logY);
+      if(getBrokenAxisEnabled('x',invocation.session)) xScale.ticks=chartStyle.resolveBrokenAxisMajorTicks(xScale,getBrokenAxisSegments('x',invocation.session));
+      if(getBrokenAxisEnabled('y',invocation.session)) yScale.ticks=chartStyle.resolveBrokenAxisMajorTicks(yScale,getBrokenAxisSegments('y',invocation.session));
       refreshLineAxisTickFormatters();
-      let xTickLabels=xScale.ticks.map(t=>formatTickX(logX?Math.pow(10,t):t));
-      let yTickLabels=yScale.ticks.map(t=>formatTickY(logY?Math.pow(10,t):t));
+      let xTickLabels=(getBrokenAxisEnabled('x',invocation.session)?chartStyle.resolveBrokenAxisTickLabels(xScale,getBrokenAxisSegments('x',invocation.session),getLineAxisAdditionalTicks('x',invocation.session),t=>logX?formatLogTickX(t):formatTickX(t),value=>logX?transformLogX(value):Number(value)):xScale.ticks.map(t=>logX ? formatLogTickX(t) : formatTickX(t)));
+      let yTickLabels=(getBrokenAxisEnabled('y',invocation.session)?chartStyle.resolveBrokenAxisTickLabels(yScale,getBrokenAxisSegments('y',invocation.session),getLineAxisAdditionalTicks('y',invocation.session),t=>logY?formatLogTickY(t):formatTickY(t),value=>logY?transformLogY(value):Number(value)):yScale.ticks.map(t=>logY ? formatLogTickY(t) : formatTickY(t)));
       let maxYLabelWidth=0;
       let maxXLabelWidth=0;
       for(let pass=0;pass<2;pass++){
@@ -15897,9 +16676,11 @@
         }
         applyLogTickOverride('x', xScale, manualXMinValue, manualXMaxValue, xMinT, xMaxT, logX);
         applyLogTickOverride('y', yScale, manualYMinValue, manualYMaxValue, yMinT, yMaxT, logY);
+        if(getBrokenAxisEnabled('x',invocation.session)) xScale.ticks=chartStyle.resolveBrokenAxisMajorTicks(xScale,getBrokenAxisSegments('x',invocation.session));
+        if(getBrokenAxisEnabled('y',invocation.session)) yScale.ticks=chartStyle.resolveBrokenAxisMajorTicks(yScale,getBrokenAxisSegments('y',invocation.session));
         refreshLineAxisTickFormatters();
-        xTickLabels=xScale.ticks.map(t=>formatTickX(logX?Math.pow(10,t):t));
-        yTickLabels=yScale.ticks.map(t=>formatTickY(logY?Math.pow(10,t):t));
+        xTickLabels=(getBrokenAxisEnabled('x',invocation.session)?chartStyle.resolveBrokenAxisTickLabels(xScale,getBrokenAxisSegments('x',invocation.session),getLineAxisAdditionalTicks('x',invocation.session),t=>logX?formatLogTickX(t):formatTickX(t),value=>logX?transformLogX(value):Number(value)):xScale.ticks.map(t=>logX ? formatLogTickX(t) : formatTickX(t)));
+        yTickLabels=(getBrokenAxisEnabled('y',invocation.session)?chartStyle.resolveBrokenAxisTickLabels(yScale,getBrokenAxisSegments('y',invocation.session),getLineAxisAdditionalTicks('y',invocation.session),t=>logY?formatLogTickY(t):formatTickY(t),value=>logY?transformLogY(value):Number(value)):yScale.ticks.map(t=>logY ? formatLogTickY(t) : formatTickY(t)));
         const yLabelWidths=yTickLabels.map(lbl=>chartStyle.measureText(lbl,tickFont));
         maxYLabelWidth=Math.max(...yLabelWidths,0);
         const xLabelWidths=xTickLabels.map(lbl=>chartStyle.measureText(lbl,xTickMeasureFont));
@@ -15984,11 +16765,16 @@
         xTitle: chartStyle.resolveTitleBlockLayout({ text: lineLabelsState.x, role: 'xTitle', styles: lineFontStyles, fallbackPx: fs }),
         yTitle: chartStyle.resolveTitleBlockLayout({ text: lineLabelsState.y, role: 'yTitle', styles: lineFontStyles, fallbackPx: fs })
       };
+      const importedFrameLayout = Shared.cartesianLayout?.resolveEditableFrameLayout?.(
+        invocation.session?.state?.axisSettings?.cartesianFrameLayout
+          || invocation.session?.state?.axisSettings?.prismFrameGeometry
+      );
       let lineCartesianPlan = Shared.cartesianLayout?.planCartesianLayout?.({
         owner: lineLayoutOwner,
         userFrame: { width: W, height: H },
-        baselineMargins: margin,
+        baselineMargins: importedFrameLayout?.baselineMargins || margin,
         requiredMargins,
+        axisFrameModel: importedFrameLayout?.axisFrameModel,
         titleBlocks: lineTitleBlocks,
         auxiliaryReserves: [],
         externalExtensions: { right: legendWidth },
@@ -16047,10 +16833,10 @@
 
 
       // Broken axis support
-      const brokenXEnabled = getBrokenAxisEnabled('x');
-      const brokenXSegments = brokenXEnabled ? getBrokenAxisSegments('x') : [];
+      const brokenXEnabled = getBrokenAxisEnabled('x',invocation.session);
+      const brokenXSegments = brokenXEnabled ? getBrokenAxisSegments('x',invocation.session) : [];
       const brokenXScale = brokenXEnabled && brokenXSegments.length > 0
-        ? computeBrokenAxisScale({
+        ? chartStyle.computeBrokenAxisScale({
             dataMin: xScale.min,
             dataMax: xScale.max,
             segments: brokenXSegments,
@@ -16059,10 +16845,10 @@
           })
         : null;
 
-      const brokenYEnabled = getBrokenAxisEnabled('y');
-      const brokenYSegments = brokenYEnabled ? getBrokenAxisSegments('y') : [];
+      const brokenYEnabled = getBrokenAxisEnabled('y',invocation.session);
+      const brokenYSegments = brokenYEnabled ? getBrokenAxisSegments('y',invocation.session) : [];
       const brokenYScale = brokenYEnabled && brokenYSegments.length > 0
-        ? computeBrokenAxisScale({
+        ? chartStyle.computeBrokenAxisScale({
             dataMin: yScale.min,
             dataMax: yScale.max,
             segments: brokenYSegments,
@@ -16104,15 +16890,42 @@
         }
         return margin.top+plotH*(1-(safeV-yScale.min)/(yScale.max-yScale.min));
       };
-      function add(tag,attrs){const el=document.createElementNS(NS,tag);for(const[k,v]of Object.entries(attrs))el.setAttribute(k,String(v));svg.appendChild(el);return el;}
+      let axisDrawingRole = null;
+      let axisRoles = null;
+      function add(tag,attrs,parent){const el=document.createElementNS(NS,tag);for(const[k,v]of Object.entries(attrs))el.setAttribute(k,String(v));(parent || (axisDrawingRole && axisRoles?.[axisDrawingRole]) || svg).appendChild(el);return el;}
+      // The reference background has its own stable paint order, independent of
+      // when axes, fitted curves, data marks or their overlays are appended.
+      const { shadingLayer, lineLayer } = axisExtras.createReferenceBackgroundLayers(svg);
+      axisExtras.renderEquationLines({entries:ensureLineAxisSettings(invocation.session).equationLines,layer:lineLayer,xScale,yScale,
+        xToPixel:x2px,yToPixel:y2px,supported:!logX && !logY && !brokenXScale?.isBroken && !brokenYScale?.isBroken});
+      for(const axis of ['x', 'y']){
+        const isX = axis === 'x';
+        const scale = isX ? xScale : yScale;
+        const broken = isX ? brokenXScale : brokenYScale;
+        axisExtras?.renderShading?.({
+          entries: getLineAxisAdditionalTicks(axis, invocation.session),
+          axis, axisMin: scale.min, axisMax: scale.max,
+          toScaleValue: isX
+            ? (value => logX ? transformLogX(value) : Number(value))
+            : (value => logY ? transformLogY(value) : Number(value)),
+          toPixel: isX ? x2px : y2px,
+          plotStart: isX ? margin.top : margin.left,
+          plotEnd: isX ? margin.top + plotH : margin.left + plotW,
+          visibleSegments: broken?.isBroken ? broken.segments : null,
+          addRect: attrs => { add('rect', attrs, shadingLayer); }
+        });
+      }
       if(showGrid){
+        const gridAxes = Shared.prismSemanticProjection.resolveXYGridAxes({
+          showGrid, gridAxes: invocation.session?.state?.axisSettings?.gridAxes
+        });
         const gridSegments = [];
-        xScale.ticks.forEach(t=>{
+        if(gridAxes.x) xScale.ticks.forEach(t=>{
           if(!isXValueVisible(t)){ return; }
           const x=x2px(t);
           gridSegments.push({ x1:x, y1:margin.top, x2:x, y2:margin.top+plotH });
         });
-        yScale.ticks.forEach(t=>{
+        if(gridAxes.y) yScale.ticks.forEach(t=>{
           if(!isYValueVisible(t)){ return; }
           const y=y2px(t);
           gridSegments.push({ x1:margin.left, y1:y, x2:margin.left+plotW, y2:y });
@@ -16125,19 +16938,19 @@
       }
       const clampedXT = Shared.axisRange.resolveOrigin({
         mode: originMode, min: xScale.min, max: xScale.max, log: logX,
-        custom: logX ? (originXInput > 0 ? Math.log10(originXInput) : NaN) : originXInput
+        custom: logX ? transformLogX(originXInput) : originXInput
       });
       const clampedYT = Shared.axisRange.resolveOrigin({
         mode: originMode, min: yScale.min, max: yScale.max, log: logY,
-        custom: logY ? (originYInput > 0 ? Math.log10(originYInput) : NaN) : originYInput
+        custom: logY ? transformLogY(originYInput) : originYInput
       });
       if(isAreaMode){
         const axisMinTransformed = Number.isFinite(yScale.min) ? yScale.min : yMinT;
         const axisMaxTransformed = Number.isFinite(yScale.max) ? yScale.max : yMaxT;
-        const axisMinDomain = logY ? Math.pow(10, axisMinTransformed) : axisMinTransformed;
-        const axisMaxDomain = logY ? Math.pow(10, axisMaxTransformed) : axisMaxTransformed;
+        const axisMinDomain = logY ? invertLogY(axisMinTransformed) : axisMinTransformed;
+        const axisMaxDomain = logY ? invertLogY(axisMaxTransformed) : axisMaxTransformed;
         const baselineTransformedCandidate = Number.isFinite(clampedYT) ? clampedYT : axisMinTransformed;
-        let baselineDomain = logY ? Math.pow(10, baselineTransformedCandidate) : baselineTransformedCandidate;
+        let baselineDomain = logY ? invertLogY(baselineTransformedCandidate) : baselineTransformedCandidate;
         if(!Number.isFinite(baselineDomain)){
           baselineDomain = resolveLineAreaBaselineValue({ yMin: axisMinDomain, yMax: axisMaxDomain, logY });
         }
@@ -16152,7 +16965,7 @@
           baselineDomain = Math.max(Math.min(fallbackPositive, 1), 1e-6);
         }
         areaBaselineValue = baselineDomain;
-        areaBaselineTransformed = logY ? Math.log10(areaBaselineValue) : areaBaselineValue;
+        areaBaselineTransformed = logY ? transformLogY(areaBaselineValue) : areaBaselineValue;
       }
       const areaBaselinePx = (isAreaMode && Number.isFinite(areaBaselineTransformed)) ? y2px(areaBaselineTransformed) : null;
       if(isAreaMode){
@@ -16160,18 +16973,16 @@
       }
       const xAxisY=y2px(clampedYT);
       const yAxisX=x2px(clampedXT);
-      const xTickPositions=xScale.ticks.map(t=>x2px(t));
-      const yTickPositions=yScale.ticks.map(t=>y2px(t));
-      const axisXMinPos=x2px(Number.isFinite(xScale.min)?xScale.min:xMinT);
-      const axisXMaxPos=x2px(Number.isFinite(xScale.max)?xScale.max:xMaxT);
-      const axisYMinPos=y2px(Number.isFinite(yScale.min)?yScale.min:yMinT);
-      const axisYMaxPos=y2px(Number.isFinite(yScale.max)?yScale.max:yMaxT);
-      let axisXStart=xTickPositions.length?Math.min(...xTickPositions,axisXMinPos):axisXMinPos;
-      let axisXEnd=xTickPositions.length?Math.max(...xTickPositions,axisXMaxPos):axisXMaxPos;
-      let axisYStart=yTickPositions.length?Math.min(...yTickPositions,axisYMinPos):axisYMinPos;
-      let axisYEnd=yTickPositions.length?Math.max(...yTickPositions,axisYMaxPos):axisYMaxPos;
-      if(axisXStart===axisXEnd){axisXStart=margin.left;axisXEnd=margin.left+plotW;}
-      if(axisYStart===axisYEnd){axisYStart=margin.top;axisYEnd=margin.top+plotH;}
+      // Axis spines follow the scale frame, not the first/last major tick.
+      // The Y projection is inverted: its minimum is at the bottom of the plot.
+      const xFrameSpan = chartStyle.axisTicks.resolveFrameSpan(xScale, x2px);
+      const yFrameSpan = chartStyle.axisTicks.resolveFrameSpan(yScale, y2px);
+      let axisXStart = xFrameSpan ? xFrameSpan.start : margin.left;
+      let axisXEnd = xFrameSpan ? xFrameSpan.end : margin.left + plotW;
+      let axisYStart = yFrameSpan ? yFrameSpan.start : margin.top;
+      let axisYEnd = yFrameSpan ? yFrameSpan.end : margin.top + plotH;
+      if(axisXStart === axisXEnd){ axisXStart = margin.left; axisXEnd = margin.left + plotW; }
+      if(axisYStart === axisYEnd){ axisYStart = margin.top; axisYEnd = margin.top + plotH; }
       console.debug('Debug: line axis span',{axisXStart,axisXEnd,axisYStart,axisYEnd});
       const axisCrossTickTolerance = Math.max(1.5, axisStrokeWidth * 1.5);
       const axisCrossLabelTolerance = Math.max(1.5, axisStrokeWidth * 1.5, tickLen * 0.2);
@@ -16184,31 +16995,35 @@
       const shouldHideXAxisTickLabel = pixel => yAxisCrossesXLabelZone && Number.isFinite(pixel) && Math.abs(pixel - yAxisX) <= axisCrossLabelTolerance;
       const shouldHideYAxisTickLabel = pixel => xAxisCrossesYLabelZone && Number.isFinite(pixel) && Math.abs(pixel - xAxisY) <= axisCrossLabelTolerance;
       const minorTickStyle = chartStyle.resolveMinorTickStyle({ tickLength: tickLen, strokeWidth: axisStrokeWidth });
-      const minorSubdivisionsX = getLineAxisMinorTickSubdivisions('x', invocation.session);
-      const minorSubdivisionsY = getLineAxisMinorTickSubdivisions('y', invocation.session);
-      const minorTicksX = getLineAxisMinorTicksEnabled('x', invocation.session)
-        ? chartStyle.computeMinorTickPositions({
+      const minorSettingsX=getOwnedMinorTickSettings('x',invocation.session);
+      const minorSettingsY=getOwnedMinorTickSettings('y',invocation.session);
+      const minorTicksX = minorSettingsX?.minorTicks===true
+        ? chartStyle.computeBrokenAxisMinorTicks({
             majorTicks: xScale.ticks,
             min: Number.isFinite(xScale.min) ? xScale.min : xMinT,
             max: Number.isFinite(xScale.max) ? xScale.max : xMaxT,
             scale: logX ? 'log' : 'linear',
             domainMin: logX ? xMin : null,
             domainMax: logX ? xMax : null,
-            logBase: 10,
-            subdivisions: minorSubdivisionsX
-          })
+            logBase: logBaseX,
+            subdivisions: clampMinorTickSubdivisions(minorSettingsX.minorTickSubdivisions),
+            spacing:minorSettingsX.minorTickSpacing,
+            notation:minorSettingsX.notation
+          },brokenXScale)
         : [];
-      const minorTicksY = getLineAxisMinorTicksEnabled('y', invocation.session)
-        ? chartStyle.computeMinorTickPositions({
+      const minorTicksY = minorSettingsY?.minorTicks===true
+        ? chartStyle.computeBrokenAxisMinorTicks({
             majorTicks: yScale.ticks,
             min: Number.isFinite(yScale.min) ? yScale.min : yMinT,
             max: Number.isFinite(yScale.max) ? yScale.max : yMaxT,
             scale: logY ? 'log' : 'linear',
             domainMin: logY ? yMin : null,
             domainMax: logY ? yMax : null,
-            logBase: 10,
-            subdivisions: minorSubdivisionsY
-          })
+            logBase: logBaseY,
+            subdivisions: clampMinorTickSubdivisions(minorSettingsY.minorTickSubdivisions),
+            spacing:minorSettingsY.minorTickSpacing,
+            notation:minorSettingsY.notation
+          },brokenYScale)
         : [];
       const getAdditionalLineStyle = entry => {
         if(axisExtras && typeof axisExtras.getLineStyle === 'function'){
@@ -16261,6 +17076,19 @@
       });
 
       // Draw X-axis with broken axis support
+      const axisPresentation = Shared.cartesianAxisPresentation.fromControls(controls);
+      const axisPlan = Shared.cartesianAxisPresentation.plan(axisPresentation, {
+        plotRect: { x: margin.left, y: margin.top, width: plotW, height: plotH },
+        xTicks: xScale.ticks.filter(isXValueVisible).map(x2px),
+        yTicks: yScale.ticks.filter(isYValueVisible).map(y2px),
+        xMinorTicks: minorTicksX.filter(isFinite).map(x2px),
+        yMinorTicks: minorTicksY.filter(isFinite).map(y2px),
+        xMinorTickLength: minorTickStyle.length, yMinorTickLength: minorTickStyle.length,
+        xTickLength: xMajorTickLength, yTickLength: yMajorTickLength
+      });
+      axisRoles = Shared.cartesianAxisPresentation.createRoleGroups(svg, axisPresentation, { gap: axisPlan?.offsets.x });
+      Shared.cartesianAxisPresentation.paint(axisPlan, { parent: svg, stroke: axisStroke, strokeWidth: axisStrokeWidth });
+      axisDrawingRole = 'x';
       if(brokenXScale && brokenXScale.isBroken){
         // Draw each segment separately
         let combinedLeft = Infinity;
@@ -16323,16 +17151,17 @@
             'pointer-events': 'stroke'
           });
           if(axisControls && typeof axisControls.registerAxisElement === 'function'){
-            axisControls.registerAxisElement(hitLine, axisControlConfig('x'));
+            if(axisRoles.visible.x) axisControls.registerAxisElement(hitLine, axisControlConfig('x'));
           }
         }
       }else{
         const xAxisLine = add('line',{x1:axisXStart,y1:xAxisY,x2:axisXEnd,y2:xAxisY,stroke:axisStroke,'stroke-linecap':'square','stroke-width':axisStrokeWidth});
         if(axisControls && typeof axisControls.registerAxisElement === 'function'){
-          axisControls.registerAxisElement(xAxisLine, axisControlConfig('x'));
+          if(axisRoles.visible.x) axisControls.registerAxisElement(xAxisLine, axisControlConfig('x'));
         }
       }
 
+      axisDrawingRole = 'y';
       // Draw Y-axis with broken axis support
       if(brokenYScale && brokenYScale.isBroken){
         // Draw each segment separately
@@ -16396,21 +17225,17 @@
             'pointer-events': 'stroke'
           });
           if(axisControls && typeof axisControls.registerAxisElement === 'function'){
-            axisControls.registerAxisElement(hitLine, axisControlConfig('y'));
+            if(axisRoles.visible.y) axisControls.registerAxisElement(hitLine, axisControlConfig('y'));
           }
         }
       }else{
         const yAxisLine = add('line',{x1:yAxisX,y1:axisYStart,x2:yAxisX,y2:axisYEnd,stroke:axisStroke,'stroke-linecap':'square','stroke-width':axisStrokeWidth});
         if(axisControls && typeof axisControls.registerAxisElement === 'function'){
-          axisControls.registerAxisElement(yAxisLine, axisControlConfig('y'));
+          if(axisRoles.visible.y) axisControls.registerAxisElement(yAxisLine, axisControlConfig('y'));
         }
       }
       console.debug('Debug: line axes stroke scaled',{ axisStrokeWidth, axisStrokeWidthBase, axisStroke });
-      if(showFrame){
-        console.debug('Debug: line frame request',{stroke:axisStroke, showFrame, axisStrokeWidth}); // Debug: frame styling inputs
-        chartStyle.drawPlotFrame({ svg, margin, plotW, plotH, stroke: axisStroke, strokeWidth: axisStrokeWidth, sides: ['top','right'] });
-      }
-      // Frame closes plot area using existing axis styling for continuity
+      axisDrawingRole = 'x';
       const xTickNodes=[];
       const xMajorTickLabels=[];
       let xTickFontCount=0;
@@ -16423,10 +17248,11 @@
             x1: x,
             y1: xAxisY,
             x2: x,
-            y2: xAxisY + minorTickStyle.length,
+            y2: xAxisY + (axisPresentation.frameStyle === 'inward' ? -minorTickStyle.length : minorTickStyle.length),
             stroke: axisStroke,
             'stroke-width': minorTickStyle.strokeWidth,
-            'stroke-linecap': 'round',
+            'stroke-linecap': minorTickStyle.strokeLinecap,
+            'data-axis-minor-tick':'x',
             opacity: minorTickStyle.opacity,
             'data-line-axis-minor-target': '1'
           });
@@ -16441,21 +17267,22 @@
           lineDebug('Debug: line x-axis tick mark hidden at axis crossing',{ value: t, pixel: x, crossingPixel: yAxisX });
           return;
         }
-        add('line',{x1:x,y1:xAxisY,x2:x,y2:xAxisY+xMajorTickLength,stroke:axisStroke,'stroke-width':axisStrokeWidth,'data-line-axis-style-target':'1'});
+        add('line',{x1:x,y1:xAxisY,x2:x,y2:xAxisY+(axisPresentation.frameStyle === 'inward' ? -xMajorTickLength : xMajorTickLength),stroke:axisStroke,'stroke-width':axisStrokeWidth,'data-line-axis-style-target':'1'});
         if(shouldHideXAxisTickLabel(x)){
           lineDebug('Debug: line x-axis tick label hidden at axis crossing',{ value: t, pixel: x, crossingPixel: yAxisX });
           return;
         }
         const extra = Shared.computeAxisLabelYOffset ? Shared.computeAxisLabelYOffset(fs, xMajorTickLength, tickGap) : 0;
         const txt=add('text',{x,y:xAxisY+xMajorTickLength+tickGap+extra,'font-size':fs,'text-anchor':'middle',fill:lineThemeTextColor});
-        txt.textContent=formatTickX(logX?Math.pow(10,t):t);
+        txt.textContent=logX ? formatLogTickX(t) : formatTickX(t);
         Shared.applyTextBaseline && Shared.applyTextBaseline(txt,'hanging',fs);
         markFontEditable(txt,'xTick');
         xTickFontCount+=1;
         xTickNodes.push(txt);
         xMajorTickLabels.push({ pixel: x, node: txt });
       });
-      const additionalXTicks = getLineAxisAdditionalTicks('x', invocation.session);
+      const additionalXTicks = Shared.prismSemanticProjection.resolveXYReferenceTicks(getLineAxisAdditionalTicks('x', invocation.session),
+        { min: xScale.min, max: xScale.max, log: logX, originMode, origin: originXInput });
       if(additionalXTicks.length){
         const renderExtras = axisExtras && typeof axisExtras.renderLinearExtras === 'function'
           ? axisExtras.renderLinearExtras
@@ -16464,6 +17291,7 @@
           renderExtras({
             entries: additionalXTicks,
             logScale: logX,
+            toScaleValue: value => logX ? transformLogX(value) : Number(value),
             axisMin: xScale.min,
             axisMax: xScale.max,
             majorTicks: xScale.ticks,
@@ -16491,7 +17319,7 @@
                 stroke: style.stroke,
                 'stroke-width': style.strokeWidth,
                 opacity: Number.isFinite(style.opacity) ? style.opacity : 1
-              });
+              }, lineLayer);
               if(style.strokeDasharray){
                 lineEl.setAttribute('stroke-dasharray', style.strokeDasharray);
               }
@@ -16509,7 +17337,7 @@
                 x1: pixel,
                 y1: xAxisY,
                 x2: pixel,
-                y2: xAxisY + xMajorTickLength,
+                y2: xAxisY + (axisPresentation.frameStyle === 'inward' ? -xMajorTickLength : xMajorTickLength),
                 stroke: axisStroke,
                 'stroke-width': axisStrokeWidth,
                 'data-line-axis-style-target': '1'
@@ -16541,6 +17369,7 @@
         }
       }
       chartStyle.applyLabelOrientation(xTickNodes, chartStyle.resolveXAxisLabelOrientation(bottomLayout, getLineXAxisTickLabelAngle(invocation.session)));
+      axisDrawingRole = 'y';
       const yMajorTickLabels=[];
       let yTickFontCount=0;
       if(minorTicksY.length){
@@ -16549,13 +17378,14 @@
           const y = y2px(value);
           if(shouldHideYAxisTickMark(y)){ return; }
           add('line',{
-            x1: yAxisX - minorTickStyle.length,
+            x1: yAxisX + (axisPresentation.frameStyle === 'inward' ? minorTickStyle.length : -minorTickStyle.length),
             y1: y,
             x2: yAxisX,
             y2: y,
             stroke: axisStroke,
             'stroke-width': minorTickStyle.strokeWidth,
-            'stroke-linecap': 'round',
+            'stroke-linecap': minorTickStyle.strokeLinecap,
+            'data-axis-minor-tick':'y',
             opacity: minorTickStyle.opacity,
             'data-line-axis-minor-target': '1'
           });
@@ -16570,18 +17400,19 @@
           lineDebug('Debug: line y-axis tick mark hidden at axis crossing',{ value: t, pixel: y, crossingPixel: xAxisY });
           return;
         }
-        add('line',{x1:yAxisX - yMajorTickLength,y1:y,x2:yAxisX,y2:y,stroke:axisStroke,'stroke-width':axisStrokeWidth,'data-line-axis-style-target':'1'});
+        add('line',{x1:yAxisX + (axisPresentation.frameStyle === 'inward' ? yMajorTickLength : -yMajorTickLength),y1:y,x2:yAxisX,y2:y,stroke:axisStroke,'stroke-width':axisStrokeWidth,'data-line-axis-style-target':'1'});
         if(shouldHideYAxisTickLabel(y)){
           lineDebug('Debug: line y-axis tick label hidden at axis crossing',{ value: t, pixel: y, crossingPixel: xAxisY });
           return;
         }
         const txt=add('text',{x:yAxisX-(yMajorTickLength+tickGap),y,'font-size':fs,'text-anchor':'end','dominant-baseline':'middle',fill:lineThemeTextColor});
-        txt.textContent=formatTickY(logY?Math.pow(10,t):t);
+        txt.textContent=logY ? formatLogTickY(t) : formatTickY(t);
         markFontEditable(txt,'yTick');
         yTickFontCount+=1;
         yMajorTickLabels.push({ pixel: y, node: txt });
       });
-      const additionalYTicks = getLineAxisAdditionalTicks('y', invocation.session);
+      const additionalYTicks = Shared.prismSemanticProjection.resolveXYReferenceTicks(getLineAxisAdditionalTicks('y', invocation.session),
+        { min: yScale.min, max: yScale.max, log: logY, originMode, origin: originYInput });
       if(additionalYTicks.length){
         const renderExtras = axisExtras && typeof axisExtras.renderLinearExtras === 'function'
           ? axisExtras.renderLinearExtras
@@ -16590,6 +17421,7 @@
           renderExtras({
             entries: additionalYTicks,
             logScale: logY,
+            toScaleValue: value => logY ? transformLogY(value) : Number(value),
             axisMin: yScale.min,
             axisMax: yScale.max,
             majorTicks: yScale.ticks,
@@ -16617,7 +17449,7 @@
                 stroke: style.stroke,
                 'stroke-width': style.strokeWidth,
                 opacity: Number.isFinite(style.opacity) ? style.opacity : 1
-              });
+              }, lineLayer);
               if(style.strokeDasharray){
                 lineEl.setAttribute('stroke-dasharray', style.strokeDasharray);
               }
@@ -16632,7 +17464,7 @@
                 return;
               }
               add('line',{
-                x1: yAxisX - yMajorTickLength,
+                x1: yAxisX + (axisPresentation.frameStyle === 'inward' ? yMajorTickLength : -yMajorTickLength),
                 y1: pixel,
                 x2: yAxisX,
                 y2: pixel,
@@ -16665,11 +17497,15 @@
       }
       console.debug('Debug: line font tick binding',{ xTickFontCount, yTickFontCount }); // Debug: tick font binding counts
       console.debug('Debug: line ticks stroke scaled',{xTickCount:xScale.ticks.length,yTickCount:yScale.ticks.length,axisStrokeWidth});
-      const showErrorBars=replicates>1 && uncertaintyDisplay === 'bars';
-      const showUncertaintyBand=replicates>1 && uncertaintyDisplay === 'band';
+      // The primary-axis role ends here. Series, uncertainty and regression
+      // elements must stay in the data layer even when both axes are hidden.
+      axisDrawingRole = null;
+      const showAnyErrorBars=seriesWithData.some(series => series.uncertaintyDisplay === 'bars' && series.points.some(Shared.summaryData.hasDisplayInterval));
+      const showAnyUncertaintyBand=seriesWithData.some(series => series.uncertaintyDisplay === 'band' && series.points.some(Shared.summaryData.hasDisplayInterval));
       const errorStrokeWidth=errorBarWidthPx;
       const errorCapHalf=Math.max(4, dotSizePx*1.2);
       svg.dataset.lineUncertaintyDisplay = uncertaintyDisplay;
+      svg.dataset.lineUncertaintyMetric = summarySource ? Shared.summaryData.normalizeDisplaySettings(invocation.session.state.summaryDisplay, summarySource.format).metric : controls.uncertaintyMetric;
       svg.dataset.lineUncertaintyBandTransparency = String(uncertaintyBandTransparency);
       const buildLineIntervalBandPath = (samples, lowerKey, upperKey) => {
         const ordered = Array.isArray(samples) ? samples.slice().sort((a, b) => (a?.x ?? 0) - (b?.x ?? 0)) : [];
@@ -16685,15 +17521,9 @@
           if(xRaw < xMin || xRaw > xMax){
             return;
           }
-          if(logX && xRaw <= 0){
-            return;
-          }
-          if(logY && (upperRaw <= 0 || lowerRaw <= 0)){
-            return;
-          }
-          const xVal = logX ? Math.log10(xRaw) : xRaw;
-          const upperVal = logY ? Math.log10(upperRaw) : upperRaw;
-          const lowerVal = logY ? Math.log10(lowerRaw) : lowerRaw;
+          const xVal = logX ? chartStyle.projectLogCoordinate(xRaw, logBaseX, logAxes[0].policy) : xRaw;
+          const upperVal = logY ? chartStyle.projectLogCoordinate(upperRaw, logBaseY, logAxes[1].policy) : upperRaw;
+          const lowerVal = logY ? chartStyle.projectLogCoordinate(lowerRaw, logBaseY, logAxes[1].policy) : lowerRaw;
           if(!Number.isFinite(xVal) || !Number.isFinite(upperVal) || !Number.isFinite(lowerVal)){
             return;
           }
@@ -16780,7 +17610,7 @@
         const strokeColor = resolveLineOverlayStrokeColor(style?.color, seriesLineColor, fallbackColor);
         const el = createLineRegressionOverlayPath({
           overlayKey: 'trend',
-          seriesName: series.name || '',
+          seriesName: series.styleKey || series.name || '',
           pathData,
           fill: 'none',
           stroke: strokeColor,
@@ -16793,10 +17623,10 @@
           return null;
         }
         svg.appendChild(el);
-        registerLineOverlayControlElement(el, 'trend', series.name);
+        registerLineOverlayControlElement(el, 'trend', series.styleKey || series.name);
         return el;
       };
-      const uncertaintyBandLayer=showUncertaintyBand?document.createElementNS(NS,'g'):null;
+      const uncertaintyBandLayer=showAnyUncertaintyBand?document.createElementNS(NS,'g'):null;
       if(uncertaintyBandLayer){
         uncertaintyBandLayer.setAttribute('data-layer','line-uncertainty-bands');
         uncertaintyBandLayer.style.pointerEvents='none';
@@ -16825,11 +17655,12 @@
       const seriesElems=[];
       for(let i = 0; i < seriesWithData.length; i += 1){
         const s = seriesWithData[i];
+        const seriesUncertaintyDisplay = sanitizeLineUncertaintyDisplay(s.uncertaintyDisplay);
+        const hasSeriesUncertainty = !s.individualValues && s.points.some(Shared.summaryData.hasDisplayInterval);
+        const showErrorBars = hasSeriesUncertainty && seriesUncertaintyDisplay === 'bars';
+        const showUncertaintyBand = hasSeriesUncertainty && seriesUncertaintyDisplay === 'band';
         const color=colors[i];
-        const styleOverride = lineStylesState.series?.[s.name] || {};
-        const seriesAlpha = styleOverride && styleOverride.markerAlpha != null
-          ? clampLineAlpha(styleOverride.markerAlpha)
-          : (styleOverride && styleOverride.alpha != null ? clampLineAlpha(styleOverride.alpha) : alpha);
+        const styleOverride = resolveLineSeriesStyle(lineStylesState, s);
         const seriesLineAlpha = styleOverride && styleOverride.lineAlpha != null
           ? clampLineAlpha(styleOverride.lineAlpha)
           : (styleOverride && styleOverride.alpha != null ? clampLineAlpha(styleOverride.alpha) : alpha);
@@ -16850,11 +17681,12 @@
           || color;
         const seriesMarkerFill = (typeof styleOverride.markerFill === 'string' && styleOverride.markerFill)
           || (typeof styleOverride.fill === 'string' && styleOverride.fill)
-          || lineLabelsState.colors?.[s.name]
+          || lineLabelsState.colors?.[s.styleKey || s.name]
           || color;
-        const confidenceStyle = getLineOverlayStyle('confidence', s.name);
-        const predictionStyle = getLineOverlayStyle('prediction', s.name);
-        if((showConfidenceIntervals || showPredictionIntervals) && s.regression?.intervals?.samples?.length){
+        const fitCurveVisible = Shared.datasetPresentation.isFitCurveVisible(lineStylesState.series,lineFitSeriesKey(s));
+        const confidenceStyle = getLineOverlayStyle('confidence', s.styleKey || s.name);
+        const predictionStyle = getLineOverlayStyle('prediction', s.styleKey || s.name);
+        if(fitCurveVisible && (showConfidenceIntervals || showPredictionIntervals) && s.regression?.intervals?.samples?.length){
           const intervalSamples = s.regression.intervals.samples;
           const confidencePath = showConfidenceIntervals ? buildLineIntervalBandPath(intervalSamples, 'ciLow', 'ciHigh') : null;
           const predictionPath = showPredictionIntervals ? buildLineIntervalBandPath(intervalSamples, 'piLow', 'piHigh') : null;
@@ -16864,7 +17696,7 @@
               overlayKey: 'confidence',
               pathData: confidencePath,
               style: confidenceStyle,
-              seriesName: s.name,
+              seriesName: s.styleKey || s.name,
               seriesLineColor,
               fallbackColor: color
             });
@@ -16873,7 +17705,7 @@
               overlayKey: 'prediction',
               pathData: predictionPath,
               style: predictionStyle,
-              seriesName: s.name,
+              seriesName: s.styleKey || s.name,
               seriesLineColor,
               fallbackColor: color
             });
@@ -16887,8 +17719,8 @@
           }
         }
         let trendPathEl=null;
-        if(showTrendLine && s.regression){
-          const trendStyle = getLineOverlayStyle('trend', s.name);
+        if(fitCurveVisible && showTrendLine && s.regression){
+          const trendStyle = getLineOverlayStyle('trend', s.styleKey || s.name);
           const domainMinX = Number.isFinite(s.regression?.domain?.minX) ? s.regression.domain.minX : xMin;
           const domainMaxX = Number.isFinite(s.regression?.domain?.maxX) ? s.regression.domain.maxX : xMax;
           const sampleCount = String(s.regression?.mode || '').toLowerCase() === 'linear' ? 60 : 160;
@@ -16902,6 +17734,10 @@
           const trendPath = buildLineRegressionTrendPath(trendSamplesRaw, {
             logX,
             logY,
+            logBaseX,
+            logBaseY,
+            logPlusOneX: logAxes[0].policy === 'offset',
+            logPlusOneY: logAxes[1].policy === 'offset',
             xMin: xScale.min,
             xMax: xScale.max,
             yMin: yScale.min,
@@ -16946,37 +17782,40 @@
           errorGroup.setAttribute('stroke-linecap','square');
           errorGroup.setAttribute('stroke-opacity',1-(seriesLineAlpha != null ? seriesLineAlpha : alpha));
         }
-        for(let pointIndex = 0; pointIndex < s.points.length; pointIndex += 1){
+        const displayPoints = s.individualValues
+          ? projectLineIndividualDisplayPoints(s.points, replicates, rangeForClipping, logDomain)
+          : s.points;
+        const connectMeans = s.individualValues && s.individualConnection === 'means';
+        const appendConnectionPoint = pt => {
+          if(!pt){
+            if(currentSegment){ segments.push(currentSegment); currentSegment = null; }
+            return;
+          }
+          const xv = logX ? transformLogX(pt.x) : pt.x;
+          const yv = logY ? transformLogY(pt.y) : pt.y;
+          const px = x2px(xv), py = y2px(yv);
+          if(!currentSegment){
+            currentSegment = { commands: [`M${px} ${py}`], firstX: px, lastX: px };
+          }else{
+            currentSegment.commands.push(`L${px} ${py}`);
+            currentSegment.lastX = px;
+          }
+        };
+        for(let pointIndex = 0; pointIndex < displayPoints.length; pointIndex += 1){
           if((pointIndex & 511) === 0 && !(await checkpoint())){
             return false;
           }
-          const pt = s.points[pointIndex];
+          const pt = displayPoints[pointIndex];
           if(pt){
-            const xv=logX?Math.log10(pt.x):pt.x;
-            const yv=logY?Math.log10(pt.y):pt.y;
+            const xv=logX?transformLogX(pt.x):pt.x;
+            const yv=logY?transformLogY(pt.y):pt.y;
             const px=x2px(xv);
             const py=y2px(yv);
-            if(!currentSegment){
-              currentSegment={ commands: [`M${px} ${py}`], firstX: px, lastX: px };
-            }else{
-              currentSegment.commands.push(`L${px} ${py}`);
-              currentSegment.lastX = px;
-            }
-            if(currentSegment){
-              currentSegment.lastX = px;
-            }
+            if(!connectMeans){ appendConnectionPoint(pt); }
             const replicateCount=Number.isInteger(pt?.replicateCount)?pt.replicateCount:(Array.isArray(pt?.replicates)?pt.replicates.length:0);
-            const hasUncertaintySpread=replicateCount>1 && Number.isFinite(pt.lower) && Number.isFinite(pt.upper) && pt.upper>=pt.lower;
-            let lowerPx=null;
-            let upperPx=null;
-            if(hasUncertaintySpread){
-              const lowerVal=logY?(pt.lower>0?Math.log10(pt.lower):null):pt.lower;
-              const upperVal=logY?(pt.upper>0?Math.log10(pt.upper):null):pt.upper;
-              if(lowerVal!=null && upperVal!=null && Number.isFinite(lowerVal) && Number.isFinite(upperVal)){
-                lowerPx=y2px(lowerVal);
-                upperPx=y2px(upperVal);
-              }
-            }
+            const interval=Shared.summaryData.projectDisplayInterval(pt, logY ? transformLogY : undefined);
+            const lowerPx=interval ? y2px(interval.lower) : null;
+            const upperPx=interval ? y2px(interval.upper) : null;
             const hasProjectedUncertainty=Number.isFinite(lowerPx) && Number.isFinite(upperPx);
             if(showErrorBars){
               if(hasProjectedUncertainty && errorGroup){
@@ -16998,7 +17837,7 @@
                   errorPath.setAttribute('data-line-error-segment-count',String(errorSegments.length));
                   errorGroup.appendChild(errorPath);
                 }
-              }else if(replicateCount<=1){
+              }else if(!summarySource && replicateCount<=1){
                 console.debug('Debug: line error bar suppressed for single value',{ series:s.name, x:pt.x, replicateCount });
               }
             }
@@ -17012,7 +17851,7 @@
                 flushUncertaintyBandSegment();
               }
             }
-            if(seriesDotSize > 0){
+            if(seriesDotSize > 0 && s.symbolsVisible !== false && s.visible !== false){
               const markerShape = seriesShapes[i] || s.shape || 'circle';
               const marker=createLineMarkerShape(document, markerShape, {
                 index: i,
@@ -17020,10 +17859,10 @@
                 cx: px,
                 cy: py,
                 fill: seriesMarkerFill,
-                fillOpacity: 1 - (seriesAlpha != null ? seriesAlpha : alpha),
+                fillOpacity: symbolGeometry.resolvePaint(styleOverride,lineStylesState.markerPaint,alpha,'markerAlpha').fillOpacity,
                 stroke: seriesMarkerStroke,
                 strokeWidth: Math.max(0, Number(seriesMarkerStrokeWidth) || 0),
-                strokeOpacity: 1 - (seriesAlpha != null ? seriesAlpha : alpha)
+                strokeOpacity: symbolGeometry.resolvePaint(styleOverride,lineStylesState.markerPaint,alpha,'markerAlpha').strokeOpacity
               });
               if(marker){
                 attachLineMarkerTooltip(marker, s, pt);
@@ -17031,13 +17870,18 @@
               }
             }
           } else {
-            if(currentSegment){
-              segments.push(currentSegment);
-              currentSegment=null;
-            }
+            if(!connectMeans){ appendConnectionPoint(null); }
             if(showUncertaintyBand){
               flushUncertaintyBandSegment();
             }
+          }
+        }
+        // Individual markers use physical replicate positions; their mean
+        // connection is a separate projection of the same source observations.
+        // The same path builder handles both connection modes and all gaps.
+        if(connectMeans){
+          for(const point of projectLineMeanConnectionPoints(s.points, rangeForClipping, logDomain)){
+            appendConnectionPoint(point);
           }
         }
         if(currentSegment){
@@ -17058,18 +17902,19 @@
             fillCommands.push('Z');
           }
         });
-        const pathStr=strokeCommands.join('');
+        const connectSeries = s.connectLines !== false;
+        const pathStr=connectSeries ? strokeCommands.join('') : '';
         let attachedErrorGroup=null;
         let uncertaintyBandGroup=null;
         let areaPathEl=null;
-        if(fillCommands.length && areaFillOpacity > 0){
+        if(connectSeries && fillCommands.length && areaFillOpacity > 0){
           const areaPathStr=fillCommands.join('');
           areaPathEl=document.createElementNS(NS,'path');
           areaPathEl.setAttribute('d',areaPathStr);
           areaPathEl.setAttribute('fill',seriesLineColor);
           areaPathEl.setAttribute('fill-opacity',String(areaFillOpacity));
           areaPathEl.setAttribute('stroke','none');
-          areaPathEl.dataset.series=s.name;
+          areaPathEl.dataset.series=s.styleKey || s.name;
           areaPathEl.dataset.lineStyleRole='area';
           areaPathEl.dataset.renderMode='area-fill';
           areaPathEl.style.pointerEvents='none';
@@ -17083,7 +17928,7 @@
           if(bandOpacity>0){
             uncertaintyBandGroup=document.createElementNS(NS,'g');
             uncertaintyBandGroup.dataset.lineUncertaintyBandLayer='1';
-            uncertaintyBandGroup.dataset.lineUncertaintySeries=s.name || '';
+            uncertaintyBandGroup.dataset.lineUncertaintySeries=s.styleKey || s.name || '';
             uncertaintyBandGroup.style.pointerEvents='none';
             uncertaintyBandSegments.forEach((segmentPoints,segmentIndex)=>{
               const pathData=buildLineProjectedUncertaintyBandPath(segmentPoints);
@@ -17095,7 +17940,7 @@
               bandPath.setAttribute('stroke','none');
               bandPath.setAttribute('data-line-uncertainty-band','1');
               bandPath.setAttribute('data-line-uncertainty-segment-index',String(segmentIndex));
-              bandPath.dataset.lineUncertaintySeries=s.name || '';
+              bandPath.dataset.lineUncertaintySeries=s.styleKey || s.name || '';
               bandPath.style.pointerEvents='none';
               uncertaintyBandGroup.appendChild(bandPath);
             });
@@ -17119,74 +17964,93 @@
         };
         pathAttrs['data-render-mode']=displayModeCurrent;
         const path=add('path',pathAttrs);
-        path.dataset.series = s.name || '';
+        path.dataset.series = s.styleKey || s.name || '';
+        if(s.styleKey){ path.dataset.seriesStyleKey = s.styleKey; path.dataset.seriesLabel = s.name; }
+        stampLineSeriesIdentity(path,s);
         path.dataset.lineStyleRole = 'line';
+        path.dataset.lineConnection = connectSeries ? 'connected' : 'disconnected';
+        if(!connectSeries){
+          path.style.display = 'none';
+        }
         path.style.cursor = 'pointer';
         bindLinePathFormatInteraction(path);
         const mGroup=add('g',{});
-        mGroup.dataset.series = s.name || '';
+        mGroup.dataset.series = s.styleKey || s.name || '';
         mGroup.dataset.lineStyleRole = 'markers';
         mGroup.appendChild(markerFrag);
         let forecastPathEl=null;
-        const forecastPointsRaw = Array.isArray(s.regression?.forecast?.points) ? s.regression.forecast.points.slice() : null;
-        if(forecastPointsRaw && forecastPointsRaw.length){
-          const sortedForecast = forecastPointsRaw
-            .filter(pt=>pt && Number.isFinite(pt.x) && Number.isFinite(pt.y) && pt.x>=xMin && pt.x<=xMax && pt.y>=yMin && pt.y<=yMax)
-            .sort((a,b)=>a.x-b.x);
-          if(sortedForecast.length){
-            let forecastStr='';
-            let forecastStarted=false;
-            const lastObserved = (() => {
-              for(let idx=s.points.length-1; idx>=0; idx--){
-                const candidate=s.points[idx];
-                if(candidate && Number.isFinite(candidate.x) && Number.isFinite(candidate.y)){
-                  return candidate;
-                }
-              }
-              return null;
-            })();
-            sortedForecast.forEach((pt,idx)=>{
-              let xVal=logX?Math.log10(pt.x):pt.x;
-              let yVal=logY?Math.log10(pt.y):pt.y;
-              if(!Number.isFinite(xVal) || !Number.isFinite(yVal)){
-                return;
-              }
-              const px=x2px(xVal);
-              const py=y2px(yVal);
-              if(!forecastStarted){
-                if(lastObserved){
-                  const obsX=logX?Math.log10(lastObserved.x):lastObserved.x;
-                  const obsY=logY?Math.log10(lastObserved.y):lastObserved.y;
-                  if(Number.isFinite(obsX) && Number.isFinite(obsY)){
-                    const pxObs=x2px(obsX);
-                    const pyObs=y2px(obsY);
-                    forecastStr+=`M${pxObs} ${pyObs}`;
-                    forecastStarted=true;
-                  }
-                }
-              }
-              if(!forecastStarted){
-                forecastStr+=`M${px} ${py}`;
-                forecastStarted=true;
-              }else{
-                forecastStr+=`L${px} ${py}`;
-              }
-            });
-            if(forecastStr){
-              forecastPathEl=document.createElementNS(NS,'path');
-              forecastPathEl.setAttribute('d',forecastStr);
-              forecastPathEl.setAttribute('fill','none');
-              const forecastStroke=Math.max(borderWidthPx||0, chartStyle.scaleStrokeWidth(1, styleScaleInfo, { context: 'line-forecast', min: 0.5 }));
-              forecastPathEl.setAttribute('stroke',color);
-              forecastPathEl.setAttribute('stroke-width',forecastStroke);
-              forecastPathEl.setAttribute('stroke-opacity',Math.max(0.2,1-alpha));
-              forecastPathEl.setAttribute('stroke-dasharray','6 4');
-              forecastPathEl.dataset.series = s.name;
-              svg.appendChild(forecastPathEl);
-            }
+        const forecastPoints = s.regression?.forecast?.points;
+        if(fitCurveVisible && forecastPoints?.length){
+          const observations = lineStatsPayloadForDraw.series.find(entry=>entry.sourceIndex===s.sourceIndex)?.points || [];
+          const lastObserved = observations.reduce((last,point)=>point && (!last || point.x>last.x) ? point : last,null);
+          const samples=lastObserved ? [lastObserved,...forecastPoints] : forecastPoints;
+          const projection=buildLineRegressionTrendPath(samples,{
+            logX,logY,logBaseX,logBaseY,
+            logPlusOneX:logAxes[0].policy==='offset',logPlusOneY:logAxes[1].policy==='offset',
+            xMin:xScale.min,xMax:xScale.max,yMin:yScale.min,yMax:yScale.max,
+            isXVisible:isXValueVisible,isYVisible:isYValueVisible,projectX:x2px,projectY:y2px
+          });
+          if(projection){
+            forecastPathEl=document.createElementNS(NS,'path');
+            forecastPathEl.setAttribute('d',projection.d);
+            forecastPathEl.setAttribute('fill','none');
+            forecastPathEl.setAttribute('stroke',color);
+            forecastPathEl.setAttribute('stroke-width',Math.max(borderWidthPx||0,chartStyle.scaleStrokeWidth(1,styleScaleInfo,{context:'line-forecast',min:0.5})));
+            forecastPathEl.setAttribute('stroke-opacity',Math.max(0.2,1-alpha));
+            forecastPathEl.setAttribute('stroke-dasharray','6 4');
+            forecastPathEl.dataset.series=s.styleKey || s.name;
+            forecastPathEl.dataset.lineForecast='true';
+            svg.appendChild(forecastPathEl);
           }
         }
         seriesElems.push({path,mGroup,errorGroup:attachedErrorGroup,uncertaintyBandGroup,trendPath:trendPathEl,forecastPath:forecastPathEl,areaPath:areaPathEl});
+      }
+      if(nativeTrendRequested){
+        nativeCurveOverlays.forEach((overlay, index) => {
+          const trendPath = buildLineRegressionTrendPath(overlay.samples, {
+            logX,
+            logY,
+            logBaseX,
+            logBaseY,
+            logPlusOneX: logAxes[0].policy === 'offset',
+            logPlusOneY: logAxes[1].policy === 'offset',
+            xMin: xScale.min,
+            xMax: xScale.max,
+            yMin: yScale.min,
+            yMax: yScale.max,
+            isXVisible: isXValueVisible,
+            isYVisible: isYValueVisible,
+            projectX: x2px,
+            projectY: y2px
+          });
+          if(!trendPath) return;
+          const label = overlay.label || `Native curve ${index + 1}`;
+          const nativeColor = overlay.nativeStyle?.lineColor?.hex || '';
+          const fallbackColor = nativeColor || colors[index % Math.max(1, colors.length)]
+            || DEFAULT_SCATTER_COLORS[index % DEFAULT_SCATTER_COLORS.length];
+          const trendPathEl = appendLineTrendOverlay({
+            series: { name: label },
+            pathData: trendPath.d,
+            style: nativeColor
+              ? { ...getLineOverlayStyle('trend', label), color: nativeColor }
+              : getLineOverlayStyle('trend', label),
+            seriesLineColor: fallbackColor,
+            fallbackColor
+          });
+          if(trendPathEl){
+            trendPathEl.dataset.nativeProvenance = overlay.provenance || 'stored-native-result-view';
+            trendPathEl.dataset.analysisId = overlay.analysisId || '';
+            trendPathEl.dataset.nativeDatasetId = overlay.nativeDatasetId || '';
+      trendPathEl.dataset.plotObjectId = overlay.plotObjectId ?? '';
+            lineDebug('Debug: line native regression path drawn', {
+              label,
+              sampleCount: overlay.samples.length,
+              commandCount: trendPath.commandCount,
+              segmentCount: trendPath.segmentCount,
+              provenance: trendPathEl.dataset.nativeProvenance
+            });
+          }
+        });
       }
       if(uncertaintyBandLayer && !uncertaintyBandLayer.childNodes.length){
         uncertaintyBandLayer.remove();
@@ -17200,9 +18064,15 @@
       if(!(await checkpoint())){
         return false;
       }
-      console.debug('Debug: line series rendered',{ showErrorBars, showUncertaintyBand, uncertaintyDisplay, uncertaintyBandTransparency, seriesCount: seriesWithData.length });
+      console.debug('Debug: line series rendered',{
+        showErrorBars: showAnyErrorBars,
+        showUncertaintyBand: showAnyUncertaintyBand,
+        uncertaintyDisplay,
+        uncertaintyBandTransparency,
+        seriesCount: seriesWithData.length
+      });
       if(showPlotStats){
-        const statsLines = buildLinePlotStatsLines(seriesWithData, { regressionMode: regressionModeCurrent });
+        const statsLines = buildLinePlotStatsLines(seriesWithData, { regressionMode: regressionModeCurrent, confidenceAlpha: regressionAlpha });
         if(statsLines.length){
           const statsFontMetrics = chartStyle.resolveStatsAnnotationFontMetrics(fs, { styles: lineFontStyles });
           const statsFontSize = statsFontMetrics.fontSizePx;
@@ -17240,9 +18110,14 @@
         const defaultLegendY=margin.top+legendRenderer.baselineOffset;
         const legendPos=lineLabelsState.positions?.legend;
         const plotRight = margin.left + plotW;
+        const importedLegendPosition = Shared.cartesianLayout?.resolveImportedLegendPosition?.(
+          importedFrameLayout,
+          { x: margin.left, y: margin.top, width: plotW, height: plotH },
+          null
+        );
         const legendPosition = chartStyle.resolveLegendPosition(legendPos, {
-          defaultX: W + legendLayout.legendGapPx,
-          defaultY: defaultLegendY,
+          defaultX: importedLegendPosition?.x ?? (W + legendLayout.legendGapPx),
+          defaultY: importedLegendPosition?.y ?? defaultLegendY,
           reserveOriginX: W,
           reserveOriginY: margin.top,
           reserveScaleX: legendLayout.legendGapPx,
@@ -17295,7 +18170,7 @@
         }
       }
 
-      const xText=add('text',{x: absoluteXLabelX, y: absoluteXLabelY,'text-anchor':'middle','font-size':fs,fill:lineThemeTextColor});
+      const xText=add('text',{x: absoluteXLabelX, y: absoluteXLabelY,'text-anchor':'middle','font-size':fs,fill:lineThemeTextColor},axisRoles.x);
       xText.textContent=lineLabelsState.x;
       markFontEditable(xText,'xTitle','xTitle');
       bindLineInlineTextInteraction(xText, invocation.session, 'x', { mode: '2d' });
@@ -17347,7 +18222,7 @@
         }
       }
 
-      const yText=add('text',{x:absoluteYTextX,y:absoluteYTextY,transform:`rotate(-90 ${absoluteYTextX} ${absoluteYTextY})`,'text-anchor':'middle','font-size':fs,fill:lineThemeTextColor});
+      const yText=add('text',{x:absoluteYTextX,y:absoluteYTextY,transform:`rotate(-90 ${absoluteYTextX} ${absoluteYTextY})`,'text-anchor':'middle','font-size':fs,fill:lineThemeTextColor},axisRoles.y);
       yText.textContent=lineLabelsState.y;
       markFontEditable(yText,'yTitle','yTitle');
       bindLineInlineTextInteraction(yText, invocation.session, 'y', { mode: '2d' });
@@ -17573,9 +18448,20 @@
   const bindLineControlHandler = Shared.componentLifecycle.createOwnerControlBinder({
     componentKey: 'line',
     resolveOwner: (event, meta) => getLineSessionForEvent(event, { reason: meta?.reason }, { create: false }),
-    isOwnerActive: session => !session?.tabId || isLineSessionActive(session)
+    isOwnerActive: session => !!session && isLineSessionActive(session)
   });
 
+  function bindLineLogBaseControls(root = refs.root){
+    [['x', root?.querySelector?.('#lineLogBaseX')], ['y', root?.querySelector?.('#lineLogBaseY')]].forEach(([axis, control]) => {
+      bindLineControlHandler(control, 'change', `log-base-${axis}`, (_event, ownerSession) => {
+        if(!ownerSession?.state){ return; }
+        const next = cloneLineRuntimeValue(getLineAxisSettingsState(ownerSession), createLineAxisSettings()) || createLineAxisSettings();
+        next[axis].logBase = chartStyle.normalizeLogBase(control.value);
+        applyLineAxisSettings(next, ownerSession, { reason: `line-log-base-${axis}` });
+        scheduleLineViewRefresh(`line-log-base-${axis}`, { tabId: ownerSession.tabId, renderImpact: 'analysis' });
+      });
+    });
+  }
   // PART: SETUP
   function setup(options = {}){
     const targetTabId = resolveLineOwnedRuntimeTabId(options?.tabId || options?.tab || null, options) || null;
@@ -17602,6 +18488,7 @@
       || getLineNodeById('linePage')
       || document;
     bindLineDomRefs(activeRoot, targetTabId);
+    bindLineLogBaseControls(activeRoot);
     Shared.checkboxDropdown?.attach?.(
       activeRoot.querySelector?.('#lineRegressionOverlayButton'),
       activeRoot.querySelector?.('#lineRegressionOverlayMenu')
@@ -17627,9 +18514,29 @@
     });
     clearLineStatsOutputs(lineStatsEmptyPlaceholder);
     setLineStatsStatus('');
-    updateLineStatsButtonState({ disabled: true, label: 'Calculate statistics' });
+    updateLineStatsButtonState({ disabled: true });
     updateLineRegressionOverlayControlState(false);
     bindLineControlHandler(refs.statsButton, 'click', 'compute-stats', handleLineStatsComputeClick);
+    for(const [id,key] of [['lineComparisonIntent','comparisonIntent'],['lineConfidenceLevel','confidenceLevel'],['lineParameterConfidenceMethod','parameterConfidenceMethod']]){
+      bindLineControlHandler(getLineNodeById(id),'change',key,(event,owner)=>{
+        const previous=getLineRuntimeControlsForSession(owner);
+        setLineRuntimeControlsForSession(owner,{...previous,[key]:event.currentTarget.value},{reason:'line-analysis-plan-change'});
+        Shared.componentLifecycle?.statsCalculation?.settingsChanged('line', owner);
+        reconcileLineStatsContextFromOwnerData(owner,{reason:'line-analysis-plan-change'});
+        Shared.componentLifecycle.persistOwnedUserState('line',owner,{reason:'line-analysis-plan-change'});
+        scheduleLineDrawForSession(owner,{reason:'line-analysis-plan-change',renderImpact:'analysis'});
+      });
+    }
+    bindLineControlHandler(refs.observationUnit, 'change', 'observation-unit', (event, owner) => {
+      const previous = getLineRuntimeControlsForSession(owner);
+      const key=getLineSessionHotManager(owner)?.getSummarySourceSchema?.()?'summaryObservationUnit':'regressionObservationUnit';
+      setLineRuntimeControlsForSession(owner, { ...previous, [key]:event.currentTarget.value },
+        { reason: 'line-observation-unit-change' });
+      Shared.componentLifecycle?.statsCalculation?.settingsChanged('line', owner);
+      reconcileLineStatsContextFromOwnerData(owner, { reason: 'line-observation-unit-change' });
+      Shared.componentLifecycle.persistOwnedUserState('line', owner, { reason: 'line-observation-unit-change' });
+      scheduleLineDrawForSession(owner, { reason: 'line-observation-unit-change', renderImpact: 'analysis' });
+    });
     syncLineUncertaintyToolbarValue();
     if(refs.fontSize && refs.fontSizeVal){
       if(refs.fontSize.dataset){
@@ -17732,11 +18639,15 @@
     }
     updateLineReplicateModeControls();
     if(refs.regressionMode){
-      refs.regressionMode.addEventListener('change',e=>{
-        console.debug('Debug: line regression mode change',{ value: e.target.value });
+      bindLineControlHandler(refs.regressionMode,'change','regression-mode',(event,owner)=>{
+        const previous=getLineRuntimeControlsForSession(owner);
+        setLineRuntimeControlsForSession(owner,{...previous,regressionMode:event.currentTarget.value},{reason:'line-regression-mode-change'});
         updateForecastVisibility();
-        requestLineStatsContextRefresh('regression-mode-change');
-        scheduleLineViewRefresh('line-regression-mode-change', { force: true, skipThresholdEvaluation: true, renderImpact: 'analysis' });
+        Shared.componentLifecycle?.statsCalculation?.settingsChanged('line', owner);
+        reconcileLineStatsContextFromOwnerData(owner,{reason:'line-regression-mode-change'});
+        projectLineAnalysisPlan(owner,getLineStatsState(owner).context);
+        Shared.componentLifecycle.persistOwnedUserState('line',owner,{reason:'line-regression-mode-change'});
+        scheduleLineDrawForSession(owner,{reason:'line-regression-mode-change',renderImpact:'analysis'});
       });
     }
     let lineLogWarningEl=null;
@@ -17752,6 +18663,8 @@
         }
         return null;
       }
+      const existing = host.querySelector('[data-log-domain-warning]');
+      if(existing){ lineLogWarningEl = existing; return existing; }
       const el=global.document.createElement('div');
       el.className='config-panel__warning';
       el.setAttribute('role','alert');
@@ -17901,9 +18814,7 @@
       }
       let hasZeros=false;
       let hasNegatives=false;
-      let firstZeroRow=null;
-      let firstNegativeRow=null;
-      let firstNegativeValue=null;
+      const nonpositiveValues=[];
       for(let r=1;r<rowCount;r+=1){
         if(analysis.isRowExcluded?.(r)){
           continue;
@@ -17914,15 +18825,10 @@
           if(Number.isFinite(value)){
             if(value<0){
               hasNegatives=true;
-              if(firstNegativeRow===null){
-                firstNegativeRow=r;
-                firstNegativeValue=value;
-              }
+              nonpositiveValues.push(value);
             }else if(value===0){
               hasZeros=true;
-              if(firstZeroRow===null){
-                firstZeroRow=r;
-              }
+              nonpositiveValues.push(value);
             }
           }
         }else{
@@ -17938,39 +18844,19 @@
             if(Number.isFinite(value)){
               if(value<0){
                 hasNegatives=true;
-                if(firstNegativeRow===null){
-                  firstNegativeRow=r;
-                  firstNegativeValue=value;
-                }
+                nonpositiveValues.push(value);
               }else if(value===0){
                 hasZeros=true;
-                if(firstZeroRow===null){
-                  firstZeroRow=r;
-                }
+                nonpositiveValues.push(value);
               }
             }
           }
         }
       }
-      if(hasNegatives){
-        const formatted=firstNegativeValue.toPrecision(4);
-        const message=`Cannot enable log scale on the ${axisLabel} axis because data includes ${formatted} at row ${firstNegativeRow+1}.`;
-        if(lineDebugEnabled()){
-          console.debug('Debug: line log axis blocked by negative data',{ axis, row:firstNegativeRow, value:firstNegativeValue });
-        }
-        return{allowed:false,reason:'data',value:firstNegativeValue,message,hasZeros,hasNegatives:true};
-      }
-      if(hasZeros){
-        const message=`Data contains zero values on the ${axisLabel} axis. Would you like to use log(x+1) transform instead?`;
-        if(lineDebugEnabled()){
-          console.debug('Debug: line log axis has zeros',{ axis, row:firstZeroRow });
-        }
-        return{allowed:false,reason:'zeros',value:0,message,hasZeros:true,hasNegatives:false,canUsePlusOne:true};
-      }
       if(lineDebugEnabled()){
         console.debug('Debug: line log axis validation passed',{ axis });
       }
-      return{allowed:true};
+      return{allowed:true,hasZeros,hasNegatives,nonpositiveValues};
     }
     const lineAutoSizeTargets=[
       refs.replicateMode,
@@ -17986,24 +18872,28 @@
     });
     if(refs.forecastHorizon){
       refs.forecastHorizon.addEventListener('change',()=>{
+        Shared.componentLifecycle?.statsCalculation?.settingsChanged('line', getLineActiveSessionForState());
         resolveForecastOptions({ session: getLineActiveSessionForState(), reason: 'line-forecast-horizon-change' });
         scheduleActiveLineDraw({ reason: 'line-forecast-horizon-change', renderImpact: 'analysis' });
       });
     }
     if(refs.forecastSeasonLength){
       refs.forecastSeasonLength.addEventListener('change',()=>{
+        Shared.componentLifecycle?.statsCalculation?.settingsChanged('line', getLineActiveSessionForState());
         resolveForecastOptions({ session: getLineActiveSessionForState(), reason: 'line-forecast-season-change' });
         scheduleActiveLineDraw({ reason: 'line-forecast-season-change', renderImpact: 'analysis' });
       });
     }
     if(refs.forecastAuto){
       refs.forecastAuto.addEventListener('change',()=>{
+        Shared.componentLifecycle?.statsCalculation?.settingsChanged('line', getLineActiveSessionForState());
         resolveForecastOptions({ session: getLineActiveSessionForState(), reason: 'line-forecast-auto-change' });
         scheduleActiveLineDraw({ reason: 'line-forecast-auto-change', renderImpact: 'analysis' });
       });
     }
     if(refs.forecastCriterion){
       refs.forecastCriterion.addEventListener('change',()=>{
+        Shared.componentLifecycle?.statsCalculation?.settingsChanged('line', getLineActiveSessionForState());
         resolveForecastOptions({ session: getLineActiveSessionForState(), reason: 'line-forecast-criterion-change' });
         scheduleActiveLineDraw({ reason: 'line-forecast-criterion-change', renderImpact: 'analysis' });
       });
@@ -18120,18 +19010,20 @@
       });
     };
 
-    const createLineTable = (container) => {
+    const createLineTable = (container, owner = {}) => {
+      const summaryOptions = Shared.hot.resolveOwnerSummaryTableOptions('line', owner.tabId);
       let instance = null;
-      instance = Shared.hot.createStandardTable(container, { rows: DEFAULT_ROWS, cols: LINE_DEFAULT_COLS }, scheduleLineDrawProxy, {
+      instance = Shared.hot.createStandardTable(container, summaryOptions ? { rows: summaryOptions.data.length, cols: summaryOptions.data[0].length } : { rows: DEFAULT_ROWS, cols: LINE_DEFAULT_COLS }, scheduleLineDrawProxy, {
         debugLabel: 'line',
         ariaLabel: 'Line data table',
         data,
-        // Line owns first-column pinning because 3D X/Y/Z dataset blocks must scroll as
-        // complete, unpinned triplets. The shared table factory's static pinFirstColumn
-        // option cannot vary by tab/table-format during same-component reuse.
+        ...(summaryOptions || {}),
+        // The format projection updates pinFirstColumn through shared table
+        // settings: 2D pins X; 3D scrolls complete X/Y/Z triplets.
         pinFirstColumn: false,
         pinFirstRow: true,
         colDefEnhancer(def, meta){
+          if(summaryOptions) return def;
           const colIndex = Number(meta?.colIndex);
           if(!Number.isInteger(colIndex) || !def || typeof def !== 'object'){
             return def;
@@ -18335,8 +19227,16 @@
           def.cellClassRules = existingRules;
           return def;
         },
-        hotOptions: {
+        hotOptions: summaryOptions ? {
+          afterSelectionEnd(){ activateLineDataToolbar('table-selection'); }
+        } : {
           stretchH: 'all',
+          captureSourceStructureState(){
+            return captureLineSourceStructureState(getLineSessionForHot(instance,{reason:'line-source-structure-capture'},{create:false,fallbackActive:false}));
+          },
+          restoreSourceStructureState(snapshot){
+            return restoreLineSourceStructureState(getLineSessionForHot(instance,{reason:'line-source-structure-restore'},{create:false,fallbackActive:false}),snapshot);
+          },
           afterChange(changes, source){
             if(changes && source !== 'loadData'){
               const affectsAnalysis = instance?.changesAffectAnalysis?.(changes) !== false;
@@ -18404,14 +19304,13 @@
             syncLineActiveDataViewFromHot(instance, 'afterChange');
           },
           afterCreateCol(index, amount, source){
+            remapLineSeriesStructureForColumnSplice(instance, index, 0, amount, source);
             if(isLine3dTableActive(instance)){
               normalizeLine3dDatasetHeaderRows(instance, { source: 'line-3d-header-normalize' });
               updateLineNestedHeaders(instance);
             }else if(isLineGroupedModeActive(instance)){
               normalizeLineGroupedHeaderRow(instance, { source: 'line-grouped-header-normalize' });
               updateLineNestedHeaders(instance);
-            }else{
-              remapLineSingleSeriesStructureForColumnSplice(instance, index, 0, amount, source || 'line-column-insert');
             }
             syncLineActiveDataViewFromHot(instance, 'afterChange');
           },
@@ -18426,20 +19325,19 @@
             syncLineActiveDataViewFromHot(instance, 'afterChange');
           },
           afterRemoveCol(index, amount, _removedCols, source){
+            remapLineSeriesStructureForColumnSplice(instance, index, amount, 0, source);
             if(isLine3dTableActive(instance)){
               normalizeLine3dDatasetHeaderRows(instance, { source: 'line-3d-header-normalize' });
               updateLineNestedHeaders(instance);
             }else if(isLineGroupedModeActive(instance)){
               normalizeLineGroupedHeaderRow(instance, { source: 'line-grouped-header-normalize' });
               updateLineNestedHeaders(instance);
-            }else{
-              remapLineSingleSeriesStructureForColumnSplice(instance, index, amount, 0, source || 'line-column-remove');
             }
             syncLineActiveDataViewFromHot(instance, 'afterChange');
           },
           afterColumnMove(_moved, _finalIndex, _dropIndex, _possible, orderChanged, permutationOldByNew, source){
             if(orderChanged && Array.isArray(permutationOldByNew)){
-              remapLineSingleSeriesStructureForColumnPermutation(instance, permutationOldByNew, source || 'line-column-reorder');
+              remapLineSeriesStructureForColumnPermutation(instance, permutationOldByNew, source || 'line-column-reorder');
               syncLineActiveDataViewFromHot(instance, 'afterChange');
             }
           },
@@ -18453,7 +19351,7 @@
         instance.__lineHostContainer = container || null;
         refs.hot = instance;
       }
-      if(instance && typeof instance.addHook === 'function'){
+      if(!summaryOptions && instance && typeof instance.addHook === 'function'){
         instance.addHook('afterRender', () => {
           if(lineReplicates > 1){
             applyLineNestedHeaderEditors();
@@ -18478,7 +19376,7 @@
           : null;
         let hot = getActiveLineHotManager({ allowFallback: false }) || fallbackHot;
         if(!hot){
-          hot = createLineTable(baseContainer);
+          hot = createLineTable(baseContainer, { tabId: tableTabId });
         }
         refs.hotContainer = baseContainer;
         if(hot){
@@ -18594,6 +19492,8 @@
 
     const loadExampleData = async () => {
       const ownerTabId = String(getLineProjectionTabId() || '').trim();
+      if(getActiveLineHotManager()?.getSummarySourceSchema?.()) return global.Main.tabs.loadSummaryExample(ownerTabId);
+      if(global.Main?.session?.canLoadExampleForTab?.(ownerTabId) === false) return;
       const is3dMode = getLineViewState().viewMode === '3d' || refs.replicateMode?.value === '3d' || refs.viewMode?.value === '3d';
       if(is3dMode){
         const example = Shared.exampleDatasets?.get?.('line', 'threeD');
@@ -18696,6 +19596,205 @@
         : { status: 'skipped', reason: 'component-command-unavailable' }
     };
     bindLineControlHandler(refs.importBtn, 'click', 'import-table', openImportPicker);
+    line.applyPrismPresentation = (style, meta = {}) => {
+      const tableImport = Shared.tableImport;
+      if(!style || typeof style !== 'object'){
+        return false;
+      }
+      const tabId = String(meta.tabId || '').trim();
+      const ownerSession = tabId
+        ? getLineSession(tabId, { tabId, reason: 'line-prism-style-owner' }, { create: false })
+        : null;
+      if(!ownerSession?.state){
+        return false;
+      }
+      const ownerActive = isLineSessionActive(ownerSession);
+      const summaryReader = meta.summarySource ? Shared.summaryData.createSourceReader(meta.summarySource) : null;
+      if(summaryReader && JSON.stringify(summaryReader.schema) !== JSON.stringify(ownerSession.managers?.hot?.getSummarySourceSchema?.())) return false;
+      const importedGridStyle = style.gridStyle && typeof style.gridStyle === 'object'
+        ? style.gridStyle : null;
+      if(importedGridStyle){
+        const currentGrid = getLineGridStyleState(ownerSession, getLineAxisStrokeWidth(ownerSession));
+        setLineGridStyle({ ...currentGrid, ...importedGridStyle }, getLineAxisStrokeWidth(ownerSession), ownerSession);
+      }
+      const title = style.title != null ? String(style.title).trim() : '';
+      const xLabel = style.xLabel != null ? String(style.xLabel).trim() : '';
+      const yLabel = style.yLabel != null ? String(style.yLabel).trim() : '';
+      const zLabel = style.zLabel != null ? String(style.zLabel).trim() : '';
+      const fontFamily = style.fontFamily != null ? String(style.fontFamily).trim() : '';
+      const fontColor = style.fontColor != null ? String(style.fontColor).trim() : '';
+      const prismAxisStyle = tableImport.resolvePrismAxisStyle(style, meta.prismMeta?.prismXCoordinate);
+      const axisSettings = Shared.prismSemanticProjection.projectXYAxisSettings({
+        component: 'line',
+        currentSettings: getLineAxisSettingsState(ownerSession) || createLineAxisSettings(),
+        axisStyle: prismAxisStyle,
+        normalizeLogBase: chartStyle.normalizeLogBase,
+        normalizeAutoRangeHint: chartStyle.axisTicks.normalizeAutoRangeHint
+      });
+      applyLineAxisSettings(axisSettings, ownerSession, { reason: 'line-prism-axis-settings' });
+      const controls = getLineRuntimeControlsForSession(ownerSession);
+      if(style.lineDisplayMode === 'area') controls.displayMode = 'area';
+      const errorBarWidth = Shared.prismSemanticProjection.projectXYErrorBarWidth(style);
+      if(errorBarWidth !== null) controls.errorBarWidth = errorBarWidth;
+      Object.assign(controls, Shared.prismSemanticProjection.projectXYOriginControls(prismAxisStyle));
+      const graphVisibility = Shared.prismSemanticProjection.projectXYGraphVisibility({
+        style, axisStyle: prismAxisStyle
+      });
+      if(Object.hasOwn(graphVisibility, 'showGrid')) controls.showGrid = graphVisibility.showGrid;
+      Object.assign(controls, prismAxisStyle.presentationControls);
+      if(Object.hasOwn(graphVisibility, 'showLegend')) controls.showLegend = graphVisibility.showLegend;
+      Object.assign(controls, Shared.prismSemanticProjection.projectXYRangeControls('line', prismAxisStyle));
+      setLineRuntimeControlsForSession(ownerSession, controls, { reason: 'line-prism-axis-ranges' });
+      if(ownerActive && (errorBarWidth !== null || style.lineDisplayMode === 'area' || Object.keys(prismAxisStyle.ranges || {}).length
+        || Object.keys(prismAxisStyle.autoRanges || {}).length
+        || prismAxisStyle.showGrid != null || prismAxisStyle.showFrame != null || prismAxisStyle.scales
+        || typeof style.legendVisible === 'boolean')){
+        syncLineRuntimeControlsFromState(controls, ownerSession.tabId);
+      }
+
+      const importedLabelsState = getLineLabelsState(ownerSession);
+      const axisLabelInference = { ...importedLabelsState.axisLabelInference };
+      const hasVerifiedTextVisibility = role => {
+        const matches = (Array.isArray(style.textObjects) ? style.textObjects : [])
+          .filter(item => item?.role === role);
+        return matches.length === 1 && typeof matches[0].visible === 'boolean';
+      };
+      if((summaryReader && Object.hasOwn(style, 'xLabel')) || hasVerifiedTextVisibility('xLabel')){ axisLabelInference.x = false; }
+      if((summaryReader && Object.hasOwn(style, 'yLabel')) || hasVerifiedTextVisibility('yLabel')){ axisLabelInference.y = false; }
+      if(hasVerifiedTextVisibility('zLabel')){ axisLabelInference.z = false; }
+      if(['title', 'xLabel', 'yLabel', 'zLabel'].some(key => Object.hasOwn(style, key))){
+        setLineLabelsState(ownerSession, {
+          ...importedLabelsState,
+          ...(Object.hasOwn(style, 'title') ? { title } : {}),
+          ...(Object.hasOwn(style, 'xLabel') ? { x: xLabel } : {}),
+          ...(Object.hasOwn(style, 'yLabel') ? { y: yLabel } : {}),
+          ...(Object.hasOwn(style, 'zLabel') ? { z: zLabel } : {}),
+          axisLabelInference
+        }, { reason: 'line-prism-style-labels' });
+      }
+      const grouped = getLineGroupedState(ownerSession);
+      const groupLabels = Array.isArray(grouped.labels) ? grouped.labels : [];
+      const nextShapes = Array.isArray(grouped.shapes) ? grouped.shapes.slice() : [];
+      const currentLabels = getLineLabelsState(ownerSession);
+      const nextColors = cloneLineRuntimeValue(currentLabels.colors, {}) || {};
+      const currentStyles = getLineStylesState(ownerSession);
+      const nextSeriesStyles = cloneLineRuntimeValue(currentStyles.series, {}) || {};
+      (Array.isArray(style.seriesStyles) ? style.seriesStyles : []).forEach(series => {
+        const key = String(series?.dataSetTitle || '').trim();
+        const plotKey = series?.plotObjectId != null
+          ? Shared.datasetPresentation?.keyFor?.({ plotObjectId: series.plotObjectId })
+          : null;
+        if(summaryReader ? !summaryReader.blocks[series.dataSetIndex] : (!key && !plotKey)){ return; }
+        const styleKey = summaryReader ? `group:${series.dataSetIndex}` : (plotKey || key);
+        const appearance = Shared.prismSemanticProjection.projectXYSeriesAppearance({
+          series, normalizeMarkerShape: tableImport.normalizePrismMarkerShape
+        });
+        const patch = {};
+        if(series.fitCurveVisible===false) patch.fitCurveVisible=false;
+        if(appearance.legendLabel) patch.legendLabel = appearance.legendLabel;
+        if(appearance.symbolSize !== null) patch.dotSize = appearance.symbolSize;
+        if(appearance.lineStroke) patch.lineStroke = appearance.lineStroke;
+        if(appearance.lineAlpha !== null) patch.lineAlpha = appearance.lineAlpha;
+        if(appearance.markerFill) patch.markerFill = appearance.markerFill;
+        if(appearance.markerAlpha !== null) patch.markerFillAlpha = appearance.markerAlpha;
+        if(appearance.markerOutlineAlpha !== null) patch.markerOutlineAlpha = appearance.markerOutlineAlpha;
+        if(appearance.markerStroke) patch.markerStroke = appearance.markerStroke;
+        if(appearance.markerStrokeWidth !== null) patch.markerStrokeWidth = appearance.markerStrokeWidth;
+        const seriesColor = appearance.lineStroke || appearance.markerFill;
+        if(seriesColor && key) nextColors[summaryReader ? styleKey : key] = seriesColor;
+        if(appearance.lineStrokeWidth > 0) patch.lineStrokeWidth = appearance.lineStrokeWidth;
+        const shape = appearance.shape;
+        const groupIndex = summaryReader ? series.dataSetIndex : key
+          ? groupLabels.findIndex(label => String(label || '').trim() === key)
+          : (Number.isInteger(series.dataSetIndex) ? series.dataSetIndex : -1);
+        if(groupIndex >= 0 && groupIndex < (summaryReader?.blocks.length ?? groupLabels.length) && LINE_GROUP_SHAPE_VALUES.has(shape)){
+          nextShapes[groupIndex] = shape;
+        }
+        nextSeriesStyles[styleKey] = Object.assign({}, nextSeriesStyles[styleKey] || {}, patch);
+      });
+      setLineLabelsState(ownerSession, { ...getLineLabelsState(ownerSession), colors: nextColors }, {
+        reason: 'line-prism-series-colors'
+      });
+      if((summaryReader?.blocks.length ?? groupLabels.length) && nextShapes.length){
+        setLineGroupShapesState(ownerSession, nextShapes, { reason: 'line-prism-series-shapes' });
+      }
+      const ownerStyles=getLineStylesState(ownerSession);
+      const commonFitThickness=tableImport.resolvePrismCommonFitThickness(style.seriesStyles);
+      const overlays=sanitizeLineOverlayStylesMap(ownerStyles.overlays);
+      if(commonFitThickness!==null){
+        overlays.trend=sanitizeLineOverlayStyleEntry({...overlays.trend,thickness:commonFitThickness},'trend');
+      }
+      setLineStylesState(ownerSession, { ...ownerStyles, series: nextSeriesStyles,
+        ...(commonFitThickness!==null?{overlays}:{}) }, {
+        reason: 'line-prism-series-styles'
+      });
+
+      const fontStyles = tableImport.resolvePrismFontStyles(style);
+      if(Object.keys(fontStyles).length){
+        importFontStyles('line', fontStyles, {
+          tabId: ownerSession.tabId,
+          prune: false,
+          broadcast: ownerActive
+        });
+      }
+      if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
+        console.debug('Debug: line prism style applied', { tabId: ownerSession.tabId, title, xLabel, yLabel, fontFamily, fontColor, axisColor: prismAxisStyle.color });
+      }
+      const axisOwnerReceipt = Shared.prismSemanticProjection.readXYAxisOwner({
+        component: 'line', style, axisStyle: prismAxisStyle,
+        axisSettings: getLineAxisSettingsState(ownerSession),
+        controls: getLineRuntimeControlsForSession(ownerSession)
+      });
+      const visibilityOwnerReceipt = Shared.prismSemanticProjection.readXYGraphVisibilityOwner({
+        style, axisStyle: prismAxisStyle,
+        ownerControls: getLineRuntimeControlsForSession(ownerSession),
+        axisSettings: getLineAxisSettingsState(ownerSession)
+      });
+      // A native import is a normal Line owner regardless of activation.
+      // The same payload/readback receipt is used for either state.
+      const importedLabels = getLineLabelsState(ownerSession);
+      const importedGrouped = getLineGroupedState(ownerSession);
+      const importedControls = getLineRuntimeControlsForSession(ownerSession);
+      const importedAxis = getLineAxisSettingsState(ownerSession);
+      const configPatch = {
+        showLegend: importedControls.showLegend,
+        ...(errorBarWidth !== null ? { errorBarWidth: importedControls.errorBarWidth } : {}),
+        ...(style.lineDisplayMode === 'area' ? { displayMode: importedControls.displayMode } : {}),
+        labelColors: cloneLineRuntimeValue(importedLabels.colors, {}) || {},
+        groupShapes: Array.isArray(importedGrouped.shapes) ? importedGrouped.shapes.slice() : [],
+        seriesStyles: cloneLineRuntimeValue(getLineStylesState(ownerSession).series, {}) || {},
+        ...(importedGridStyle ? { gridStyle: cloneLineRuntimeValue(getLineGridStyleState(ownerSession), null) } : {}),
+        xMin: importedControls.xMin,
+        xMax: importedControls.xMax,
+        yMin: importedControls.yMin,
+        yMax: importedControls.yMax,
+        logX: importedControls.logX,
+        logY: importedControls.logY,
+        fontStyles: exportFontStyles('line', { tabId: ownerSession.tabId }) || {},
+        axis: Shared.prismSemanticProjection.serializeXYAxisSettings('line', importedAxis)
+      };
+      if(Object.hasOwn(graphVisibility, 'showGrid')) configPatch.showGrid = importedControls.showGrid;
+      if(prismAxisStyle.presentationControls.axisPresentation2d){
+        configPatch.showFrame = importedControls.showFrame;
+        configPatch.axisPresentation2d = importedControls.axisPresentation2d;
+      }
+      configPatch.title = importedLabels.title ?? '';
+      configPatch.xLabel = importedLabels.x ?? '';
+      configPatch.yLabel = importedLabels.y ?? '';
+      configPatch.axisLabelInference = importedLabels.axisLabelInference;
+      return tableImport.createPrismImportReceipt({ ownerTabId: ownerSession.tabId,
+        ambiguous: [...axisOwnerReceipt.ambiguous, ...visibilityOwnerReceipt.ambiguous],
+        applied: [
+          ...axisOwnerReceipt.applied,
+          ...(style.lineDisplayMode === 'area' ? [{ sourcePath: 'graph.lineDisplayMode', targetPath: 'config.displayMode', value: importedControls.displayMode }] : []),
+          ...(Object.hasOwn(style, 'title') ? [{ sourcePath: 'graph.title', targetPath: 'config.title', value: configPatch.title }] : []),
+          ...(Object.hasOwn(style, 'xLabel') ? [{ sourcePath: 'graph.axes.xLabel', targetPath: 'config.xLabel', value: configPatch.xLabel }] : []),
+          ...(Object.hasOwn(style, 'yLabel') ? [{ sourcePath: 'graph.axes.yLabel', targetPath: 'config.yLabel', value: configPatch.yLabel }] : []),
+          ...(importedGridStyle ? [{ sourcePath: 'graph.presentation.gridStyle', targetPath: 'config.gridStyle', value: configPatch.gridStyle }] : []),
+          ...(Object.hasOwn(style, 'zLabel') ? [{ sourcePath: 'graph.axes.zLabel', targetPath: 'config.zLabel', value: configPatch.zLabel }] : [])
+        ],
+        payloadPatch: { config: configPatch } });
+    };
     bindLineControlHandler(refs.fileInput, 'change', 'import-file', async e=>{
       const tableImport = Shared.tableImport;
       if(!tableImport || typeof tableImport.openFile !== 'function'){
@@ -18703,196 +19802,10 @@
         return;
       }
       const fileName = e.target.files?.[0]?.name || '';
-      const hasFile = !!(e.target.files && e.target.files[0]);
       const importHot = getActiveLineHotManager();
       const importOwnerTabId = String(importHot?.__lineTabId || getLineProjectionTabId() || '').trim() || null;
-      let forcedOverlay = false;
-      if(hasFile){
-        forcedOverlay = !!forceLineOverlay({ reason: 'file-import', tabId: importOwnerTabId }, { message: 'Importing table data...' });
-        markLineOverlayPending({ reason: 'file-import', tabId: importOwnerTabId });
-      }
       console.debug('Debug: line import start',{fileName}); // Debug: import start trace
       try{
-        const applyLinePrismStyle = (style, meta = {}) => {
-          if(!style || typeof style !== 'object'){
-            return false;
-          }
-          const tabId = String(meta.tabId || importOwnerTabId || '').trim();
-          const ownerSession = tabId
-            ? getLineSession(tabId, { tabId, reason: 'line-prism-style-owner' }, { create: false })
-            : null;
-          if(!ownerSession?.state){
-            return false;
-          }
-          const ownerActive = isLineSessionActive(ownerSession);
-          const title = style.title != null ? String(style.title).trim() : '';
-          const xLabel = style.xLabel != null ? String(style.xLabel).trim() : '';
-          const yLabel = style.yLabel != null ? String(style.yLabel).trim() : '';
-          const fontFamily = style.fontFamily != null ? String(style.fontFamily).trim() : '';
-          const fontColor = style.fontColor != null ? String(style.fontColor).trim() : '';
-          const axisSettings = cloneLineRuntimeValue(getLineAxisSettingsState(ownerSession), createLineAxisSettings())
-            || createLineAxisSettings();
-          const prismAxisStyle = tableImport.resolvePrismAxisStyle(style);
-          ['x', 'y'].forEach(axis => {
-            axisSettings[axis].autoRangeHint = chartStyle.axisTicks?.normalizeAutoRangeHint?.(prismAxisStyle.autoRanges?.[axis]) || null;
-            const savedRange = prismAxisStyle.ranges?.[axis] || prismAxisStyle.autoRanges?.[axis];
-            axisSettings[axis].tickStart = Number.isFinite(Number(savedRange?.tickStart)) ? Number(savedRange.tickStart) : null;
-          });
-          if(prismAxisStyle.color){ axisSettings.color = prismAxisStyle.color; }
-          if(prismAxisStyle.strokeWidth != null){ axisSettings.strokeWidth = prismAxisStyle.strokeWidth; }
-          Object.entries(prismAxisStyle.tickLengths).forEach(([axis, length]) => {
-            axisSettings[axis].majorTickLength = length;
-          });
-          Object.entries(prismAxisStyle.tickIntervals || {}).forEach(([axis, interval]) => {
-            axisSettings[axis].tickInterval = interval;
-          });
-          Object.entries(prismAxisStyle.ranges || {}).forEach(([axis, range]) => {
-            axisSettings[axis].tickStart = range.tickStart;
-          });
-          if(prismAxisStyle.axisTargetPx){
-            axisSettings.prismAxisTargetPx = prismAxisStyle.axisTargetPx;
-          }
-          applyLineAxisSettings(axisSettings, ownerSession, { reason: 'line-prism-axis-settings' });
-          const controls = getLineRuntimeControlsForSession(ownerSession);
-          Object.entries(prismAxisStyle.ranges || {}).forEach(([axis, range]) => {
-            controls[`${axis}Min`] = String(range.min);
-            controls[`${axis}Max`] = String(range.max);
-          });
-          ['x', 'y'].forEach(axis => {
-            if(!prismAxisStyle.ranges?.[axis]){
-              controls[`${axis}Min`] = '';
-              controls[`${axis}Max`] = '';
-            }
-          });
-          if(prismAxisStyle.showGrid != null){ controls.showGrid = prismAxisStyle.showGrid; }
-          if(prismAxisStyle.showFrame != null){ controls.showFrame = prismAxisStyle.showFrame; }
-          setLineRuntimeControlsForSession(ownerSession, controls, { reason: 'line-prism-axis-ranges' });
-          if(ownerActive && (Object.keys(prismAxisStyle.ranges || {}).length
-            || Object.keys(prismAxisStyle.autoRanges || {}).length
-            || prismAxisStyle.showGrid != null || prismAxisStyle.showFrame != null)){
-            syncLineRuntimeControlsFromState(controls, ownerSession.tabId);
-          }
-
-          if(title || xLabel || yLabel){
-            setLineLabelsState(ownerSession, {
-              ...getLineLabelsState(ownerSession),
-              ...(title ? { title } : {}),
-              ...(xLabel ? { x: xLabel } : {}),
-              ...(yLabel ? { y: yLabel } : {})
-            }, { reason: 'line-prism-style-labels' });
-          }
-          const grouped = getLineGroupedState(ownerSession);
-          const groupLabels = Array.isArray(grouped.labels) ? grouped.labels : [];
-          const nextShapes = Array.isArray(grouped.shapes) ? grouped.shapes.slice() : [];
-          const currentLabels = getLineLabelsState(ownerSession);
-          const nextColors = cloneLineRuntimeValue(currentLabels.colors, {}) || {};
-          const currentStyles = getLineStylesState(ownerSession);
-          const nextSeriesStyles = cloneLineRuntimeValue(currentStyles.series, {}) || {};
-          (Array.isArray(style.seriesStyles) ? style.seriesStyles : []).forEach(series => {
-            const key = String(series?.dataSetTitle || '').trim();
-            if(!key){ return; }
-            const patch = {};
-            const size = Number(series.symbolSize);
-            if(Number.isFinite(size) && size > 0){ patch.dotSize = size; }
-            const lineColor = series.lineColor;
-            if(typeof lineColor?.hex === 'string' && lineColor.hex){
-              patch.lineStroke = lineColor.hex;
-              const opacity = Number(lineColor.opacity);
-              if(Number.isFinite(opacity)){
-                const alpha = Math.max(0, Math.min(100, (1 - opacity) * 100));
-                patch.lineAlpha = alpha;
-              }
-            }
-            const symbolColor = series.symbolColor;
-            if(typeof symbolColor?.hex === 'string' && symbolColor.hex){
-              patch.markerFill = symbolColor.hex;
-              patch.markerStroke = symbolColor.hex;
-              const opacity = Number(symbolColor.opacity);
-              if(Number.isFinite(opacity)){
-                const alpha = Math.max(0, Math.min(100, (1 - opacity) * 100));
-                patch.markerAlpha = alpha;
-              }
-            }
-            const seriesColor = (typeof lineColor?.hex === 'string' && lineColor.hex)
-              || (typeof symbolColor?.hex === 'string' && symbolColor.hex);
-            if(seriesColor){
-              nextColors[key] = seriesColor;
-            }
-            const lineWidth = Number(series.lineThickness?.cssPixels);
-            if(Number.isFinite(lineWidth) && lineWidth > 0){
-              patch.lineStrokeWidth = lineWidth;
-            }
-            const prismShape = String(series.shape || '').toLowerCase();
-            const shape = prismShape === 'triangle-up' ? 'triangle'
-              : (prismShape === 'triangle-down' ? 'triangle-down' : prismShape);
-            const groupIndex = groupLabels.findIndex(label => String(label || '').trim() === key);
-            if(groupIndex >= 0 && LINE_GROUP_SHAPE_VALUES.has(shape)){
-              nextShapes[groupIndex] = shape;
-            }
-            nextSeriesStyles[key] = Object.assign({}, nextSeriesStyles[key] || {}, patch);
-          });
-          setLineLabelsState(ownerSession, { ...getLineLabelsState(ownerSession), colors: nextColors }, {
-            reason: 'line-prism-series-colors'
-          });
-          if(groupLabels.length && nextShapes.length){
-            setLineGroupShapesState(ownerSession, nextShapes, { reason: 'line-prism-series-shapes' });
-          }
-          setLineStylesState(ownerSession, { ...getLineStylesState(ownerSession), series: nextSeriesStyles }, {
-            reason: 'line-prism-series-styles'
-          });
-
-          const fontStyles = tableImport.resolvePrismFontStyles(style);
-          if(Object.keys(fontStyles).length){
-            importFontStyles('line', fontStyles, {
-              tabId: ownerSession.tabId,
-              prune: false,
-              broadcast: ownerActive
-            });
-          }
-          Shared.componentLifecycle?.persistOwnedUserState?.('line', ownerSession, {
-            tabId: ownerSession.tabId,
-            reason: 'line-prism-style-import'
-          });
-          if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
-            console.debug('Debug: line prism style applied', { tabId: ownerSession.tabId, title, xLabel, yLabel, fontFamily, fontColor, axisColor: prismAxisStyle.color });
-          }
-          if(ownerActive){
-            return true;
-          }
-          const importedLabels = getLineLabelsState(ownerSession);
-          const importedGrouped = getLineGroupedState(ownerSession);
-          const importedControls = getLineRuntimeControlsForSession(ownerSession);
-          const importedAxis = getLineAxisSettingsState(ownerSession);
-          const configPatch = {
-            labelColors: cloneLineRuntimeValue(importedLabels.colors, {}) || {},
-            groupShapes: Array.isArray(importedGrouped.shapes) ? importedGrouped.shapes.slice() : [],
-            seriesStyles: cloneLineRuntimeValue(getLineStylesState(ownerSession).series, {}) || {},
-            xMin: importedControls.xMin,
-            xMax: importedControls.xMax,
-            yMin: importedControls.yMin,
-            yMax: importedControls.yMax,
-            fontStyles: exportFontStyles('line', { tabId: ownerSession.tabId }) || {},
-            axis: {
-              strokeWidth: importedAxis.strokeWidth,
-              color: importedAxis.color,
-              prismAxisTargetPx: importedAxis.prismAxisTargetPx || null,
-              tickIntervalX: importedAxis.x?.tickInterval ?? null,
-              tickIntervalY: importedAxis.y?.tickInterval ?? null,
-              tickStartX: importedAxis.x?.tickStart ?? null,
-              tickStartY: importedAxis.y?.tickStart ?? null,
-              autoRangeHintX: importedAxis.x?.autoRangeHint ?? null,
-              autoRangeHintY: importedAxis.y?.autoRangeHint ?? null,
-              majorTickLengthX: importedAxis.x?.majorTickLength ?? null,
-              majorTickLengthY: importedAxis.y?.majorTickLength ?? null
-            }
-          };
-          if(prismAxisStyle.showGrid != null){ configPatch.showGrid = importedControls.showGrid; }
-          if(prismAxisStyle.showFrame != null){ configPatch.showFrame = importedControls.showFrame; }
-          if(importedLabels.title){ configPatch.title = importedLabels.title; }
-          if(importedLabels.x){ configPatch.xLabel = importedLabels.x; }
-          if(importedLabels.y){ configPatch.yLabel = importedLabels.y; }
-          return { payloadPatch: { config: configPatch } };
-        };
         const result = await tableImport.openFile(refs.fileInput,{
           componentKey: 'line',
           hot: importHot,
@@ -18904,15 +19817,12 @@
             scheduleActiveLineDraw({ ...meta, tabId, force: true, reason: 'import-load', skipThresholdEvaluation: true, renderImpact: 'structural' });
           },
           debugLabel: 'line',
-          onPrismStyle: applyLinePrismStyle,
+          onPrismStyle: line.applyPrismPresentation,
           onProcessed: info => {
             console.debug('Debug: line tableImport processed', info || {}); // Debug: processed callback
           },
           onBeforeCompleted: (result, importMeta = {}) => {
             const prismMeta = result?.prismMeta;
-            if(prismMeta?.kind !== 'line'){
-              return;
-            }
             const ownerTabId = importMeta.tabId || importOwnerTabId || null;
             const ownerSession = ownerTabId
               ? getLineSession(ownerTabId, {
@@ -18921,6 +19831,10 @@
               }, { create: false })
               : null;
             if(!ownerSession){
+              return;
+            }
+            attachLinePrismAnalyses(result, ownerSession, importHot?.getData?.() || null);
+            if(prismMeta?.kind !== 'line'){
               return;
             }
             const replicateCount = clampLineReplicateCount(prismMeta.replicatesCount || LINE_MIN_REPLICATES);
@@ -18937,17 +19851,35 @@
               lastGroupedReplicateCount,
               labels: groupLabels?.length ? groupLabels : currentGrouped.labels
             }, { reason: 'line-prism-import-grouped-state' });
+            const prismXYPresentation = normalizeLineXYPresentationArray(prismMeta.prismXYPresentation);
+            const prismXYUncertaintyVisible = normalizeLineXYUncertaintyVisibleArray(prismMeta.prismXYUncertaintyVisible);
+            ownerSession.state.prismDatasetPresentation = normalizeLinePrismDatasetPresentation(prismMeta.prismDatasetPresentation)
+              || linePrismDatasetPresentationFromLegacy(prismXYPresentation, prismXYUncertaintyVisible);
+            const importedDatasetIds = normalizeLinePrismDatasetIds(
+              result?.prismSourceBinding?.viewDatasetIds || result?.prismSourceBinding?.datasetIds
+            );
+            ownerSession.state.prismDatasetIds = importedDatasetIds?.length
+              ? importedDatasetIds : deriveLinePrismDatasetIds(ownerSession.state.prismDatasetPresentation);
+            ownerSession.state.prismXYPresentation = prismXYPresentation;
+            ownerSession.state.prismXYSourcePresentation = prismXYPresentation?.slice() || null;
+            ownerSession.state.prismXYUncertaintyVisible = prismXYUncertaintyVisible;
+            ownerSession.state.xColumnFormat = Shared.columnFormats.fromPrism(prismMeta.prismXCoordinate);
             const currentControls = getLineRuntimeControlsForSession(ownerSession, lineFallbackRuntimeControls);
             setLineRuntimeControlsForSession(ownerSession, {
               ...currentControls,
               tableFormat: replicateCount > LINE_MIN_REPLICATES ? 'grouped' : 'single',
-              viewMode: '2d'
+              viewMode: '2d',
+              ...(prismXYPresentation ? Shared.datasetPresentation.xyUncertaintyFromRecords(ownerSession.state) : {})
             }, { reason: 'line-prism-import-table-format' });
             if(groupLabels?.length){
               lineLegendLayoutInfo.entryCount = groupLabels.length;
             }
             if(refs.replicatesInput){
               refs.replicatesInput.value = String(lineReplicates);
+            }
+            if(prismXYPresentation && refs.uncertaintyDisplay){
+              refs.uncertaintyDisplay.value = getLineRuntimeControlsForSession(ownerSession).uncertaintyDisplay;
+              syncLineUncertaintyToolbarValue();
             }
             updateLineReplicateModeControls();
             if(getActiveLineHotManager()){
@@ -18957,21 +19889,27 @@
           onCompleted: (_result, meta = {}) => {
             const renderReason = 'import-load';
             const tabId = meta.tabId || importOwnerTabId;
+            if(global.Main?.session?.getActiveTab?.()?.id === tabId){
+              Shared.hot.refreshColumnFormat(importHot, tabId);
+              Shared.workspaceToolbar?.refreshXColumnFormat?.('line', tabId);
+            }
             markLineOverlayPending({ reason: renderReason, tabId });
             forceLineOverlay({ reason: renderReason, tabId }, { message: 'Rendering line graph...' });
           },
           onOwnerInactive: (inactiveResult, meta) => {
-            let stylePatch = null;
-            if(inactiveResult?.prismStyle){
-              const styleResult = applyLinePrismStyle(inactiveResult.prismStyle, { tabId: meta?.tabId || importOwnerTabId });
-              stylePatch = styleResult?.payloadPatch || null;
-            }
             const ownerTabId = String(meta?.tabId || importOwnerTabId || '').trim();
             const ownerSession = ownerTabId
               ? getLineSession(ownerTabId, { tabId: ownerTabId, reason: 'line-inactive-prism-metadata' }, { create: false })
               : null;
             const prismMeta = inactiveResult?.prismMeta;
-            const configPatch = { ...(stylePatch?.config || {}) };
+            const configPatch = {
+              prismAnalysisSource: null,
+              prismAnalysisBridges: attachLinePrismAnalyses(inactiveResult, ownerSession),
+              nativeCurveOverlays: normalizeLineNativeCurveOverlays(inactiveResult?.prismNativeCurveOverlays),
+              ...(ownerSession?.state?.last2d ? {
+                showTrendLine: ownerSession.state.last2d.showTrendLine === true
+              } : {})
+            };
             if(prismMeta?.kind === 'line' && ownerSession?.state){
               const replicates = clampLineReplicateCount(prismMeta.replicatesCount || LINE_MIN_REPLICATES);
               const groupLabels = Array.isArray(prismMeta.groupLabels) ? prismMeta.groupLabels : [];
@@ -18983,32 +19921,52 @@
                   : grouped.lastGroupedReplicateCount,
                 labels: groupLabels.length ? groupLabels : grouped.labels
               }, { reason: 'line-prism-import-grouped-state' });
+              const prismXYPresentation = normalizeLineXYPresentationArray(prismMeta.prismXYPresentation);
+              const prismXYUncertaintyVisible = normalizeLineXYUncertaintyVisibleArray(prismMeta.prismXYUncertaintyVisible);
+              ownerSession.state.prismDatasetPresentation = normalizeLinePrismDatasetPresentation(prismMeta.prismDatasetPresentation)
+                || linePrismDatasetPresentationFromLegacy(prismXYPresentation, prismXYUncertaintyVisible);
+              const importedDatasetIds = normalizeLinePrismDatasetIds(
+                inactiveResult?.prismSourceBinding?.viewDatasetIds || inactiveResult?.prismSourceBinding?.datasetIds
+              );
+              ownerSession.state.prismDatasetIds = importedDatasetIds?.length
+                ? importedDatasetIds : deriveLinePrismDatasetIds(ownerSession.state.prismDatasetPresentation);
+              ownerSession.state.prismXYPresentation = prismXYPresentation;
+              ownerSession.state.prismXYSourcePresentation = prismXYPresentation?.slice() || null;
+              ownerSession.state.prismXYUncertaintyVisible = prismXYUncertaintyVisible;
+              ownerSession.state.xColumnFormat = Shared.columnFormats.fromPrism(prismMeta.prismXCoordinate);
               const controls = getLineRuntimeControlsForSession(ownerSession);
               setLineRuntimeControlsForSession(ownerSession, {
                 ...controls,
                 tableFormat: replicates > LINE_MIN_REPLICATES ? 'grouped' : 'single',
-                viewMode: '2d'
+                viewMode: '2d',
+                ...(prismXYPresentation ? Shared.datasetPresentation.xyUncertaintyFromRecords(ownerSession.state) : {})
               }, { reason: 'line-prism-import-table-format' });
               Object.assign(configPatch, {
                 tableFormat: replicates > LINE_MIN_REPLICATES ? 'grouped' : 'single',
                 replicates,
                 groupLabels: ownerSession.state.grouped.labels.slice(),
                 groupShapes: ownerSession.state.grouped.shapes.slice(),
-                viewMode: '2d'
+                viewMode: '2d',
+                xColumnFormat: ownerSession.state.xColumnFormat,
+                ...(ownerSession.state.prismDatasetPresentation ? {
+                  prismDatasetPresentation: normalizeLinePrismDatasetPresentation(ownerSession.state.prismDatasetPresentation)
+                } : {}),
+                ...(ownerSession.state.prismDatasetIds ? {
+                  prismDatasetIds: normalizeLinePrismDatasetIds(ownerSession.state.prismDatasetIds)
+                } : {}),
+                ...(prismXYPresentation ? {
+                  prismXYPresentation: prismXYPresentation.slice(),
+                  prismXYSourcePresentation: prismXYPresentation.slice(),
+                  ...(prismXYUncertaintyVisible ? { prismXYUncertaintyVisible: prismXYUncertaintyVisible.slice() } : {}),
+                  ...Shared.datasetPresentation.xyUncertaintyFromRecords(ownerSession.state)
+                } : {})
               });
             }
-            resolveLineOverlay({ reason: 'file-import-owner-inactive', tabId: meta?.tabId || importOwnerTabId || null });
             return Object.keys(configPatch).length ? { payloadPatch: { config: configPatch } } : null;
           }
         });
-        if(!result && forcedOverlay){
-          resolveLineOverlay({ reason: 'file-import-empty', tabId: importOwnerTabId || null });
-        }
         console.debug('Debug: line import finished',{rows: result?.rows || 0, cols: result?.cols || 0}); // Debug: import finish trace
       }catch(err){
-        if(forcedOverlay){
-          resolveLineOverlay({ reason: 'file-import-error', tabId: importOwnerTabId || null });
-        }
         console.error('line import failed',err);
       }
     });
@@ -19041,11 +19999,13 @@
       console.debug('Debug: line errorBarWidth change',{ value: refs.errorBarWidth.value });
       scheduleLineViewRefresh('line-errorbar-width-change', { renderImpact: 'paint' });
     });
-    refs.uncertaintyDisplay?.addEventListener('change',()=>{
-      refs.uncertaintyDisplay.value = sanitizeLineUncertaintyDisplay(refs.uncertaintyDisplay.value);
-      syncLineUncertaintyToolbarValue();
-      lineDebug('Debug: line uncertainty display changed', { value: refs.uncertaintyDisplay.value });
-      scheduleLineViewRefresh('line-uncertainty-display-change', { renderImpact: 'paint' });
+    refs.uncertaintyDisplay?.addEventListener('change',event=>{
+      const tabId = Shared.componentLifecycle.resolveControlEventTabId(event);
+      if(!tabId) return;
+      const owner = getLineSession(tabId,{reason:'line-uncertainty-control'},{create:false});
+      if(!owner || !isLineSessionActive(owner)) return;
+      const enteredSummary = !!owner.managers?.hot?.getSummarySourceSchema?.();
+      changeLineUncertaintySettings(owner,{ uncertaintyDisplay: sanitizeLineUncertaintyDisplay(event.currentTarget.value, enteredSummary) });
     });
     refs.uncertaintyBandTransparency?.addEventListener('input',()=>{
       refs.uncertaintyBandTransparency.value = formatLineUncertaintyBandTransparency(refs.uncertaintyBandTransparency.value);
@@ -19065,59 +20025,59 @@
       }
       scheduleLineViewRefresh('line-font-size-change', { renderImpact: 'layout' });
     });
-    refs.showGrid?.addEventListener('change',()=>{ console.debug('Debug: line showGrid change',{checked:refs.showGrid.checked}); scheduleLineViewRefresh('line-grid-toggle', { renderImpact: 'paint' }); });
+    refs.showGrid?.addEventListener('change',()=>{
+      // A user toggle explicitly replaces any imported asymmetric grid mode.
+      const owner = getLineActiveSessionForState();
+      if(owner){
+        const settings = cloneLineRuntimeValue(getLineAxisSettingsState(owner), createLineAxisSettings());
+        settings.gridAxes = null;
+        setLineAxisSettingsState(owner, settings, { reason: 'line-grid-user-override' });
+      }
+      console.debug('Debug: line showGrid change',{checked:refs.showGrid.checked});
+      scheduleLineViewRefresh('line-grid-toggle', { renderImpact: 'paint' });
+    });
+    const lineAxisPresentationHost = getLineAxisPresentationHost();
+    Shared.cartesianAxisPresentationControls.mount(lineAxisPresentationHost);
+    Shared.cartesianAxisPresentationControls.getInputs(lineAxisPresentationHost).forEach(input => {
+      bindLineControlHandler(input, 'change', 'axis-presentation', (_event, owner) => {
+        if(!owner?.state) return;
+        const prior = getLineRuntimeControlsForSession(owner, lineFallbackRuntimeControls);
+        const axisPresentation2d = Shared.cartesianAxisPresentationControls.read(lineAxisPresentationHost, prior.axisPresentation2d, { showFrame: prior.showFrame });
+        const showFrame = Shared.cartesianAxisPresentation.toLegacyShowFrame(axisPresentation2d);
+        const controls = setLineRuntimeControlsForSession(owner, { ...prior, axisPresentation2d, showFrame },
+          { reason: 'line-axis-presentation' });
+        if(refs.showFrame) refs.showFrame.checked = showFrame;
+        projectLineAxisPresentation(controls, controls.viewMode);
+        scheduleLineViewRefresh('line-axis-presentation', { tabId: owner.tabId, renderImpact: 'layout' });
+      });
+    });
     refs.showFrame?.addEventListener('change',()=>{ console.debug('Debug: line showFrame change',{checked:refs.showFrame.checked}); scheduleLineViewRefresh('line-frame-toggle', { renderImpact: 'paint' }); });
     const handleLineLogToggle=(axis,checkbox)=>{
-      checkbox?.addEventListener('change',()=>{
+      checkbox?.addEventListener('change',async ()=>{
         const enabling=!!checkbox.checked;
+        const owner = getLineActiveSessionForState();
         if(enabling){
           const validation=validateLineLogAxis(axis);
+          if(validation.allowed && validation.nonpositiveValues?.length && owner?.state?.logDisplayPolicy?.[axis] == null){
+            const policy = await chartStyle.requestLogDisplayPolicy({ tabId: owner.tabId, axis, currentPolicy: getLineLogDisplayPolicy(axis, owner), values: validation.nonpositiveValues });
+            if(!policy){ if(getLineActiveSessionForState()?.tabId === owner?.tabId) checkbox.checked = false; return; }
+            setLineLogDisplayPolicy(axis, policy, owner);
+          }
           if(!validation.allowed){
-            if(validation.canUsePlusOne && validation.hasZeros && !validation.hasNegatives){
-              const axisLabel=axis==='x'?'X':'Y';
-              const useLogPlusOne = global.confirm(`Your data contains zero values on the ${axisLabel} axis. Would you like to add +1 to all values before log transform?\n\nThis will plot log(x+1) instead of log(x).`);
-              if(useLogPlusOne){
-                if(axis==='x'){
-                  lineLogPlusOneX = true;
-                }else{
-                  lineLogPlusOneY = true;
-                }
-                clearLineLogWarning();
-                console.debug('Debug: line log+1 enabled by user confirmation',{ axis });
-                syncLineAxisControlAvailability();
-                scheduleLineViewRefresh(`line-log-${axis}-toggle`, { renderImpact: 'analysis' });
-                return;
-              }else{
-                checkbox.checked = false;
-                if(axis==='x'){
-                  lineLogPlusOneX = false;
-                }else{
-                  lineLogPlusOneY = false;
-                }
-                console.debug('Debug: line log scale cancelled by user',{ axis });
-                return;
-              }
-            }
             checkbox.checked=false;
             const warningMessage=validation.message||`Cannot enable log scale on the ${axis==='x'?'X':'Y'} axis while non-positive values are present.`;
             showLineLogWarning(warningMessage);
             console.warn('line log axis blocked',{ axis, reason: validation.reason, value: validation.value });
             return;
           }
-          if(axis==='x'){
-            lineLogPlusOneX = false;
-          }else{
-            lineLogPlusOneY = false;
-          }
           clearLineLogWarning();
         }else{
-          if(axis==='x'){
-            lineLogPlusOneX = false;
-          }else{
-            lineLogPlusOneY = false;
-          }
           clearLineLogWarning();
         }
+        setLineRuntimeControlsForSession(owner, { ...getLineRuntimeControlsForSession(owner),
+          [axis === 'x' ? 'logX' : 'logY']: enabling }, { reason: `line-log-${axis}-toggle` });
+        checkbox.checked = enabling;
+        setLineLogDisplayPolicy(axis, owner?.state?.logDisplayPolicy?.[axis], owner);
         syncLineAxisControlAvailability();
         console.debug('Debug: line log toggle change',{ id: checkbox.id, checked: checkbox.checked });
         scheduleLineViewRefresh(`line-log-${axis}-toggle`, { renderImpact: 'analysis' });
@@ -19125,6 +20085,22 @@
     };
     handleLineLogToggle('x',refs.logX);
     handleLineLogToggle('y',refs.logY);
+    [[refs.logDisplayPolicyX, 'x'], [refs.logDisplayPolicyY, 'y']].forEach(([button, axis]) => {
+      button?.addEventListener('change', event => {
+        const policy = event.currentTarget.value;
+        const owner = getLineActiveSessionForState();
+        const validation = validateLineLogAxis(axis);
+        if(policy === 'offset' && validation.nonpositiveValues?.some(value => value <= -1)){
+          setLineLogDisplayPolicy(axis, getLineLogDisplayPolicy(axis, owner), owner);
+          return;
+        }
+        if(!owner) return;
+        setLineLogDisplayPolicy(axis, policy, owner);
+        captureLineCanonicalSnapshot(owner, { reason: `line-log-policy-${axis}` });
+        Shared.componentLifecycle?.persistOwnedUserState?.('line', owner, { tabId: owner.tabId, reason: `line-log-policy-${axis}` });
+        if((axis === 'x' ? refs.logX : refs.logY)?.checked){ scheduleLineViewRefresh(`line-log-policy-${axis}`, { renderImpact: 'analysis' }); }
+      });
+    });
     [refs.includeZeroX, refs.includeZeroY].forEach((checkbox, index)=>{
       checkbox?.addEventListener('change',()=>{
         const reason = index === 0 ? 'line-include-zero-x' : 'line-include-zero-y';
@@ -19189,10 +20165,14 @@
         scheduleLineViewRefresh('line-origin-mode-change', { renderImpact: 'layout' });
       });
     }
-    refs.statType?.addEventListener('change',()=>{
-      requestLineStatsContextRefresh('stat-type-change');
-      if(refs.showPlotStats?.checked){
-        scheduleLineViewRefresh('line-stat-type-change', { force: true, skipThresholdEvaluation: true, renderImpact: 'analysis' });
+    bindLineControlHandler(refs.statType,'change','stat-type',(event,owner)=>{
+      const previous=getLineRuntimeControlsForSession(owner);
+      setLineRuntimeControlsForSession(owner,{...previous,statType:event.currentTarget.value},{reason:'line-stat-type-change'});
+      Shared.componentLifecycle?.statsCalculation?.settingsChanged('line', owner);
+      reconcileLineStatsContextFromOwnerData(owner,{reason:'line-stat-type-change'});
+      Shared.componentLifecycle.persistOwnedUserState('line',owner,{reason:'line-stat-type-change'});
+      if(previous.showPlotStats){
+        scheduleLineDrawForSession(owner,{reason:'line-stat-type-change',renderImpact:'analysis'});
       }
     });
     refs.showPlotStats?.addEventListener('change', event => {
@@ -19210,8 +20190,10 @@
     });
 
     refs.showTrendLine?.addEventListener('change',e=>{
+      const activeSession = getLineActiveSessionForState();
+      const nativeTrendAvailable = normalizeLineNativeCurveOverlays(activeSession?.state?.nativeCurveOverlays).length > 0;
       const statsReady = lineHasComputedStats();
-      if(!statsReady){
+      if(!statsReady && !nativeTrendAvailable){
         e.target.checked = false;
         syncLineLast2dControlStateFromRefs(getLineProjectionTabId() || null);
         rememberLineOwnedRuntimeRecord(getLineProjectionTabId() || null, { reason: 'line-show-trend-blocked' });
@@ -19230,7 +20212,7 @@
       }
       syncLineLast2dControlStateFromRefs(getLineProjectionTabId() || null);
       rememberLineOwnedRuntimeRecord(getLineProjectionTabId() || null, { reason: 'line-show-trend-change' });
-      updateLineRegressionOverlayControlState(true);
+      updateLineRegressionOverlayControlState(statsReady, { allowNativeTrend: nativeTrendAvailable });
       scheduleLineViewRefresh('line-show-trend-change', { force: true, skipThresholdEvaluation: true, renderImpact: 'analysis' });
     });
     refs.showIntervals?.addEventListener('change',e=>{
@@ -19462,6 +20444,7 @@
       preserveCurrent: true
     }) || getLineActiveSessionForState();
     const snapshot = bindLineDomRefs(targetRoot, targetTabId);
+    bindLineLogBaseControls(targetRoot);
     if(session){
       session.root = targetRoot;
       session.refs = snapshot;
@@ -19618,6 +20601,7 @@
         return;
       }
       syncLineActivationState(tabLike, meta || {});
+      Shared.workspaceToolbar?.refreshXColumnFormat?.('line', meta.tabId || tabLike?.id || tabLike);
     },
     getSentinel: () => refs.hotContainer || refs.root?.querySelector?.('#lineHot') || getLineNodeById('lineHot') || null
   }) || function activateTab(tab, meta = {}){
@@ -19697,12 +20681,19 @@
     return true;
   }
 
+  const LINE_UNCERTAINTY_BOUNDS_VERSION = 4;
+
   function captureLineRenderCacheMetadata(meta = {}, sourceSvg = null){
     const tabId = resolveLineOwnedRuntimeTabId(meta?.tabId || null, meta);
     const svg = sourceSvg || (refs.plot || refs.root?.querySelector?.('#linePlot') || getLineNodeById('linePlot'))?.querySelector?.('#lineSvg') || null;
     const ownerTabId = getLineProjectionTabId() || getLineActiveSessionForState()?.tabId || tabId || null;
     const extra = {
       symbolGeometryVersion: symbolGeometry.RENDER_GEOMETRY_VERSION,
+      lineUncertaintyBoundsVersion: LINE_UNCERTAINTY_BOUNDS_VERSION,
+      lineForecastBoundsVersion: 1,
+      linePresentationIdentity: 1,
+      // Computed overlays are valid only for the analysis which rendered them.
+      regressionSignature: svg?.__lineRegressionSignature || null,
       viewMode: svg?.dataset?.viewMode || null,
       width: svg?.getAttribute?.('width') || '',
       height: svg?.getAttribute?.('height') || '',
@@ -19718,7 +20709,10 @@
     const meta = getLineRenderCacheMetadata(cache);
     return !!meta
       && meta.type === 'line'
-      && symbolGeometry.isRenderCacheCurrent(cache);
+      && !hasObsoleteLineResultContract(meta.regressionSignature)
+      && (!['arima','holtWinters'].some(mode=>meta.regressionSignature?.includes(regressionTools.resultContractVersion(mode))) || meta.lineForecastBoundsVersion===1)
+      && symbolGeometry.isRenderCacheCurrent(cache)
+      && (meta.viewMode === '3d' || meta.lineUncertaintyBoundsVersion === LINE_UNCERTAINTY_BOUNDS_VERSION);
   }
 
   function canRestoreLineRenderCache(cache, meta = {}){
@@ -19731,6 +20725,9 @@
       return false;
     }
     const cacheMeta = getLineRenderCacheMetadata(cache);
+    // Old graph caches may embed a fit produced under the lossy signature.
+    // Rebuild them once, rather than adopt unverifiable computed overlays.
+    if(cacheMeta.linePresentationIdentity !== 1 || !Object.prototype.hasOwnProperty.call(cacheMeta, 'regressionSignature')) return false;
     if(cacheMeta?.tabId && meta?.tabId && String(cacheMeta.tabId) !== String(meta.tabId)){
       lineDebug('Debug: line render cache restore rejected', {
         reason: 'cache-tab-mismatch',
@@ -19757,7 +20754,7 @@
     const tabId = tab?.id || null;
     const activeTabId = global.Main?.session?.workspaceState?.activeTabId || null;
     const renderCache = tab?.renderCache?.cache || tab?.archiveRenderCache?.cache || null;
-    const cachePayload = symbolGeometry.isRenderCacheCurrent(renderCache)
+    const cachePayload = isCompleteLineRenderCache(renderCache)
       ? resolveLineGraphCachePayload(renderCache)
       : null;
     if(tabId && tabId !== activeTabId && cachePayload?.fragment && typeof cachePayload.fragment.querySelector === 'function'){
@@ -20136,6 +21133,17 @@
     if(!canRestoreLineRenderCache(cache, meta)){
       return false;
     }
+    const renderCacheSession = resolveLineRenderCacheSession(meta);
+    const regressionSignature = getLineRenderCacheMetadata(cache).regressionSignature;
+    const statsReady = reconcileLineStatsContextFromOwnerData(renderCacheSession, {
+      reason: 'line-render-cache-restore-stats-context'
+    });
+    const statsState = getLineStatsState(renderCacheSession);
+    const computed = lineHasComputedStats(renderCacheSession);
+    const forecastRequiresSignature = regressionTools.isForecastModel(getLineRuntimeControlsForSession(renderCacheSession).regressionMode)
+      && (computed || statsState.recomputeRequested);
+    if((regressionSignature || forecastRequiresSignature) && (!statsReady || !computed
+      || !Shared.componentLifecycle.matchesComputedResultSignature(regressionSignature, statsState.signature))) return false;
     const graphCachePayload = resolveLineGraphCachePayload(cache);
     const plot = refs.plot || refs.root?.querySelector?.('#linePlot') || getLineNodeById('linePlot');
     const restoredPlot = restoreChildren(plot, graphCachePayload);
@@ -20166,16 +21174,13 @@
       });
       return false;
     }
-    const renderCacheSession = resolveLineRenderCacheSession(meta);
+    if(svg) svg.__lineRegressionSignature = regressionSignature;
     (chartStyle.rehydrateContentViewports || chartStyle.rehydrateLegendViewports)?.(plot);
     bindLineLegendInteractions(
       svg?.querySelector?.('[data-legend-viewport-content="true"]') || null,
       svg,
       renderCacheSession
     );
-    reconcileLineStatsContextFromOwnerData(renderCacheSession, {
-      reason: 'line-render-cache-restore-stats-context'
-    });
     const renderCacheViewState = getLineViewState(renderCacheSession);
     renderCacheViewState.rotationPending = false;
     renderCacheViewState.rotationPendingLogged = false;
@@ -20199,6 +21204,15 @@
     }
     return true;
   };
+  Shared.workspaceToolbar.bindSummaryDisplayOwner(line, tabId => getLineSession(tabId, {}, { create: false }));
+  Shared.workspaceToolbar.bindXYUncertaintyOwner(line,'line',{
+    resolveSession:tabId=>getLineSession(tabId,{},{create:false}),
+    available:(session,schema)=>!!schema || getLineTableFormatForSession(session) === 'grouped',
+    allowIndividual:()=>true,
+    capture:captureLineUncertaintySettings,
+    change:changeLineUncertaintySettings
+  });
+
   line.draw = function draw(options = {}){
     const nextReason = options?.reason || 'component-draw';
     const targetSession = getLineSession(options?.tab || options?.tabId || getLineProjectionTabId() || null, {
@@ -20253,6 +21267,15 @@
   line.save = () => global.Main?.fileActions?.save?.() || { status: 'error', reason: 'workspace-file-action-unavailable' };
   line.saveAs = () => global.Main?.fileActions?.saveAs?.() || { status: 'error', reason: 'workspace-file-action-unavailable' };
   line.open = () => global.Main?.fileActions?.open?.() || { status: 'error', reason: 'workspace-file-action-unavailable' };
+  line.detachInputEditor = function detachLineInputEditor(tabId, table){
+    const owner = getLineSession(tabId, {reason:'input-editor-replacement'}, {create:false});
+    if(!owner || !isLineSessionActive(owner) || owner.managers?.hot !== table) return false;
+    owner.timers.drawGeneration = (Number(owner.timers.drawGeneration) || 0) + 1;
+    setLineSessionDataViewsManager(owner,null);
+    setLineSessionHotManager(owner,null);
+    return true;
+  };
+
   line.loadFromPayload = function loadLineGraphFromPayload(payload, options = {}){
     if(!applyLineGraphPayload(payload, { source: 'payload', ...options })){
       console.warn('line payload application failed', { source: 'payload' });
@@ -20268,17 +21291,59 @@
     });
   };
   line.getPayload = getLineGraphPayload;
+  line.getXColumnFormat = tabId => Shared.columnFormats?.normalizeDurationFormat(
+    lineSessionsByTabId.get(tabId)?.state?.xColumnFormat
+  );
+  line.getDurationColumns = tabId => {
+    const format = line.getXColumnFormat(tabId);
+    return format ? { 0: format } : null;
+  };
+  line.setXColumnFormat = (tabId, format) => {
+    const owner = lineSessionsByTabId.get(tabId);
+    if(!isLineSessionActive(owner)) return;
+    const previous = owner.state.xColumnFormat;
+    const next = Shared.columnFormats.normalizeDurationFormat(format);
+    const controls = getLineRuntimeControlsForSession(owner);
+    const axes = getLineAxisSettingsState(owner);
+    const coordinates = { ...axes.x, manualMin: controls.xMin, manualMax: controls.xMax };
+    const rebased = Shared.columnFormats.rebaseDurationAxis(previous, next, coordinates, { logarithmic: controls.logX });
+    owner.state.xColumnFormat = next;
+    if(rebased !== coordinates){
+      const { manualMin, manualMax, ...x } = rebased;
+      const nextControls = { ...controls, xMin: manualMin, xMax: manualMax };
+      setLineRuntimeControlsForSession(owner, nextControls);
+      setLineAxisSettingsState(owner, { ...axes, x }, { reason: 'line-x-column-format' });
+      syncLineRuntimeControlsFromState(nextControls, tabId);
+    }
+    Shared.hot.refreshColumnFormat(getLineSessionHotManager(owner), tabId);
+    Shared.componentLifecycle.persistOwnedUserState('line', owner, { tabId, reason: 'line-x-column-format' });
+    scheduleLineDrawForSession(owner, { tabId, force: true, reason: 'line-x-column-format' });
+  };
   line.getColorSchemePayload = getLineColorSchemePayload;
   {
     const tableUiHooks = Shared.hot?.makeTableUiStateHooks?.(() => getActiveLineHotManager(), 'line');
     line.captureUiState = tableUiHooks ? tableUiHooks.capture : () => null;
     line.applyUiState = tableUiHooks ? tableUiHooks.apply : () => false;
   }
+  function getLineAxisPresentationHost(){
+    return refs.showFrame?.closest('fieldset')?.querySelector('[data-cartesian-axis-presentation-host="line"]') || null;
+  }
+  function projectLineAxisPresentation(controls, viewMode){
+    const is3d = viewMode === '3d';
+    const old = refs.showFrame?.closest('[data-axis-presentation-legacy]');
+    if(old) old.hidden = !is3d;
+    Shared.cartesianAxisPresentationControls.project(getLineAxisPresentationHost(), controls.axisPresentation2d,
+      { showFrame: controls.showFrame, visible: !is3d });
+  }
+
   function syncLineRuntimeControlsFromState(controlSnapshot = {}, tabLike = null){
     const targetSession = tabLike
       ? getLineSession(tabLike, { tabId: typeof tabLike === 'string' ? tabLike : tabLike?.id, reason: 'line-controls-state-sync-session' }, { create: false })
       : getLineActiveSessionForState();
     const controls = setLineRuntimeControlsForSession(targetSession, controlSnapshot || getLineRuntimeControlsForSession(targetSession, lineFallbackRuntimeControls), { reason: 'line-controls-state-sync' });
+    const axisSettings = getLineAxisSettingsState(targetSession);
+    if(refs.logBaseX){ refs.logBaseX.value = String(axisSettings.x.logBase); }
+    if(refs.logBaseY){ refs.logBaseY.value = String(axisSettings.y.logBase); }
     const hasControl = key => Object.prototype.hasOwnProperty.call(controls, key);
     const setValue = (control, key) => {
       if(control && hasControl(key) && controls[key] != null){
@@ -20322,6 +21387,7 @@
       refs.alphaVal.textContent = refs.alpha.value;
     }
     setChecked(refs.showGrid, 'showGrid');
+    projectLineAxisPresentation(controls, viewMode);
     if(refs.showLegend && hasControl('showLegend')){
       refs.showLegend.checked = controls.showLegend !== false;
       ensureLineLegendControlPlacement();
@@ -20393,23 +21459,25 @@
 
     updateLineReplicateModeControls(tableFormat);
     updateForecastVisibility();
-    updateLineRegressionOverlayControlState(lineHasComputedStats());
+    updateLineRegressionOverlayControlState(lineHasComputedStats(), {
+      preserveCheckedState: !!getLineStatsState(targetSession).restorePending
+    });
     syncLineAspectControls('runtime-controls');
   }
 
   line.captureRuntimeState = function captureLineRuntimeState(meta = {}){
-    const targetTabId = resolveLineOwnedRuntimeTabId(meta?.tab || meta?.tabId || meta?.workspaceTabId || getLineProjectionTabId() || null, meta) || getLineProjectionTabId() || null;
-    const isActive = !!(targetTabId && String(targetTabId) === String(getLineProjectionTabId() || '') && line.ready === true);
-    let snapshot = null;
-    if(isActive){
-      snapshot = captureLineCanonicalSnapshot(targetTabId, meta, { readActiveControls: true });
-    }else if(targetTabId){
-      snapshot = captureLineCanonicalSnapshot(targetTabId, meta, { readActiveControls: false });
-    }
-    if(!snapshot){
-      snapshot = buildLineCanonicalStateFromGlobals(targetTabId || getLineProjectionTabId() || null, meta, { readControls: isActive });
-    }
-    snapshot = ensureLineCanonicalState(snapshot, targetTabId || snapshot.tabId || '');
+    const captureOwner = Shared.componentLifecycle.resolveComponentRuntimeOwner('line', meta);
+    if(!captureOwner){ return null; }
+    meta = captureOwner;
+    const targetTabId = meta.tabId;
+    const owner = getLineSession(targetTabId, meta, { create: false });
+    if(!owner){ return null; }
+    const isActive = isLineSessionActive(owner);
+    // An unopened owner is payload-led. A capture must not manufacture a
+    // runtime record from the mounted sibling's transient projection.
+    let snapshot = captureLineCanonicalSnapshot(targetTabId, meta, { readActiveControls: isActive });
+    if(!snapshot){ return null; }
+    snapshot = ensureLineCanonicalState(snapshot, targetTabId);
     snapshot.reason = meta?.reason || 'line-runtime-capture';
     const effectiveMeta = {
       ...(meta || {}),
@@ -20423,11 +21491,13 @@
       source: isActive ? 'active-session-state' : 'stored-session-state',
       reason: snapshot.reason
     });
-    const remembered = Shared.componentLifecycle?.rememberComponentRuntimeSnapshot?.(line, snapshot, effectiveMeta);
-    return remembered || snapshot;
+    return Shared.componentLifecycle.rememberComponentRuntimeSnapshot(line, snapshot, effectiveMeta);
   };
 
   line.applyRuntimeState = function applyLineRuntimeState(snapshot, meta = {}){
+    const restore = Shared.componentLifecycle.prepareComponentRuntimeRestore('line', snapshot, meta);
+    if(!restore){ return false; }
+    ({ snapshot, meta } = restore);
     const effectiveMeta = {
       ...(meta || {}),
       tabId: meta.tabId || meta.workspaceTabId || meta.tab?.id || getLineProjectionTabId() || null,
@@ -20469,7 +21539,17 @@
       console.debug('Debug: line runtime snapshot apply skipped', { tabId: effectiveMeta.tabId || null, reason: 'missing-snapshot' });
       return false;
     }
-    const canonical = ensureLineCanonicalState(snapshot, effectiveMeta.tabId || snapshot.tabId || '');
+    const snapshotTabId = effectiveMeta.tabId || snapshot.tabId || '';
+    const live = lineSessionsByTabId.get(snapshotTabId)?.state;
+    const restored = ensureLineCanonicalState(snapshot, snapshotTabId);
+    // A live or payload-hydrated format, including Number, outranks runtime.
+    const canonical = live?.xColumnFormat === undefined ? restored : { ...restored, xColumnFormat: live.xColumnFormat };
+    if(Shared.columnFormats?.matchesOwnerCoordinateBasis(live?.xColumnFormat, restored.xColumnFormat) === false){
+      canonical.axisSettings = { ...canonical.axisSettings, x: live.axisSettings.x };
+      canonical.controls = { ...canonical.controls, xMin: live.controls.xMin, xMax: live.controls.xMax };
+      canonical.statsState = live.statsState;
+      canonical.stats = normalizeLineCanonicalStats(live.statsState);
+    }
     storeLineCanonicalStateForTab(canonical, effectiveMeta.tab || effectiveMeta.tabId || canonical.tabId || null, effectiveMeta);
     const targetTabId = canonical.tabId || effectiveMeta.tabId || null;
     const isActiveTarget = !!(targetTabId && String(targetTabId) === String(getLineProjectionTabId() || '') && line.ready === true);
@@ -20580,7 +21660,7 @@
       ready: !!line.ready,
       boundTabId: getLineProjectionTabId() || null
     });
-    const payload = { type: 'line', config: {} };
+    const payload = { type: 'line', config: { axis: { minorTickSpacingX: 'auto', minorTickSpacingY: 'auto' } } };
     payload.type = 'line';
     const createEmpty = Shared.createEmptyData;
     const emptyData = typeof createEmpty === 'function'
@@ -20597,6 +21677,7 @@
     }
     if(payload.config){
       payload.config.series = Array.isArray(payload.config.series) ? [] : [];
+      payload.config.regression = {mode:'linear',parameterConfidenceMethod:'auto'};
       payload.config.showPlotStats = false;
       payload.config.logX = false;
       payload.config.logY = false;
@@ -20666,6 +21747,8 @@
 
   line.__testHooks = Object.assign({}, line.__testHooks, {
     getAdvisorRecommendation:computeLineAdvisorRecommendation,
+    resolveSeriesConnection:resolveLineSeriesConnection,
+    createSeriesPresentation:createLineSeriesPresentation,
     getSession: tabLike => getLineSession(tabLike || getLineProjectionTabId() || null, { reason: 'line-test-session' }, { create: false }),
     hasRegularAdvisorSpacing:hasRegularLineAdvisorSpacing,
     computeLineCorrelationStats: (method, x, y, jStatLib, alpha = 0.05) => computeLineCorrelationStats(
@@ -20686,7 +21769,22 @@
     buildFigureSummary: (seriesEntries, options = {}) => buildLineFigureSummary(seriesEntries, options),
     buildRegressionTrendPath: (samples, options = {}) => buildLineRegressionTrendPath(samples, options),
     build2dSeriesDataModel: (matrix, options = {}) => buildLine2dSeriesDataModel(matrix, options),
+    buildResidualsMatrix: (matrix, series, replicates) => buildLineResidualsMatrix(matrix, series, replicates),
+    extendForecastBounds: extendLineForecastBounds,
+    projectIndividualDisplayPoints: (points, replicateCount, range, options = {}) =>
+      projectLineIndividualDisplayPoints(points, replicateCount, range, options),
+    resolveIndividualConnection: (display, presentation, nativeMode) =>
+      resolveLineIndividualConnection(display, presentation, nativeMode),
+    setPrismPresentationForDisplay: (display, session) => setLinePrismPresentationForDisplay(display, session),
+    normalizeUncertaintySettings: normalizeLineUncertaintySettings,
+    planUncertaintySettings: planLineUncertaintySettings,
+    projectMeanConnectionPoints: (points, range, options = {}) =>
+      projectLineMeanConnectionPoints(points, range, options),
+    projectStatisticalSeries: (series, unit) => projectLineStatisticalSeries(series, unit),
+    buildStatsSignature: (payload, session) => buildLineStatsSignature(payload, session),
     buildProjectedUncertaintyBandPath: points => buildLineProjectedUncertaintyBandPath(points),
+    clampReplicateCount: clampLineReplicateCount,
+    inferSeriesBaseName,
     sanitizeUncertaintyDisplay: value => sanitizeLineUncertaintyDisplay(value),
     reconcileStatsContextFromOwnerData: (session, options = {}) => reconcileLineStatsContextFromOwnerData(session, options),
     resolveDrawableFrame: plot => resolveLineDrawableFrame(plot),
@@ -20694,6 +21792,9 @@
     applyLine3dHeaderRow,
     inferLine3dSeriesCount,
     isLine3dDatasetHeaderMatrix,
+    normalizeGroupedHeaderLabel: normalizeLineGroupedHeaderLabel,
+    normalizeGroupedHeaderRow: normalizeLineGroupedHeaderRow,
+    resolve2dSeriesLabelsFromHeader: resolveLine2dSeriesLabelsFromHeader,
     resolveRenderImpact: (options = {}, fallback = 'analysis') => resolveLineRenderImpact(options, fallback),
     sanitizeDrawOptions: (options = {}, tabId = null) => sanitizeLineDrawOptions(options, tabId ? { tabId } : null, 'line-test-draw'),
     getActiveSession: () => projectedLineSession,
@@ -20708,16 +21809,6 @@
 
 
 
-  Shared.componentLifecycle?.installInternalStateBridge?.(line, {
-    componentKey: 'line',
-    targets: [
-      { key: 'getLineAutoDrawState()', get: () => getLineAutoDrawState(), excludeKeys: ['drawPending'] },
-      { key: 'getLineViewState()', get: () => getLineViewState(), excludeKeys: ['rotationPending', 'rotationPendingLogged'] },
-      { key: 'getLineStatsState()', get: () => getLineStatsState(), excludeKeys: ['context', 'computationPending', 'restorePending'] },
-      { key: 'lineAdvisorState', get: () => lineAdvisorState },
-      { key: 'notesState', get: () => notesState, excludeKeys: ['control'] }
-    ]
-  });
 
   line.executeDesktopCommand = function executeDesktopCommand(command){
     const action = line.__desktopCommandActions?.[command];

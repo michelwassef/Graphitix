@@ -1,0 +1,7 @@
+capability,before,after,evidence,certification
+Failure on later Prism graph,partial owner tabs remain,newly created owners rolled back,test-prism-import-batch-rollback.cjs,unit contract only
+Batch cancellation,returned as nonthrowing status,propagated as failure,code inspection and rollback test,source contract
+Missing derived canonical source,warning and apparent success,error before derived projection,test-prism-import-batch-rollback.cjs,unit contract
+Native derived styling,Histogram and response existing import,unchanged,test-prism-derived-presentation-contract.cjs,PASS metadata
+Drug response full browser lifecycle,not certified,not certified,Chromium attempt timed out,OPEN
+Native Prism saveback,not certified,not certified,no native Prism roundtrip,OPEN

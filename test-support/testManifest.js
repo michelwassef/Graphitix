@@ -53,7 +53,10 @@ const REQUIRED_PYTHON_ORACLE_FILES = new Set([
   '__tests__/statistical-oracle/stats.component.differential.edges.test.js',
   '__tests__/statistical-oracle/stats.matrix.box.test.js',
   '__tests__/statistical-oracle/stats.matrix.line.test.js',
-  '__tests__/statistical-oracle/stats.matrix.scatter.test.js'
+  '__tests__/statistical-oracle/stats.matrix.scatter.test.js',
+  '__tests__/statistical-oracle/stats.namedMethods.test.js',
+  '__tests__/statistical-oracle/stats.survival.cox-delayed-entry.test.js',
+  '__tests__/statistical-oracle/stats.numeric-stress.test.js'
 ]);
 
 const {
@@ -91,7 +94,7 @@ function getScenarioTransition(scenario = {}) {
   return 'unclassified-transition';
 }
 
-const SETUP_CLASSIFICATIONS = new Set(['ui', 'api', 'mixed', 'declared-in-suite']);
+const SETUP_CLASSIFICATIONS = new Set(['ui', 'api', 'mixed', 'payload', 'declared-in-suite']);
 
 function getSetupClassification(scenarios = [], { file, framework, layer, rootDir = DEFAULT_ROOT_DIR } = {}) {
   const declared = new Set((scenarios || [])

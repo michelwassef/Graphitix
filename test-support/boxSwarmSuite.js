@@ -19,6 +19,27 @@ function createBoxSwarmTestContext() {
     }
   }
   
+  function createInactiveBoxTab(id, fragment, renderGeometryVersion = hooks.getBoxRenderGeometryVersion()){
+    const svg = fragment.querySelector('svg');
+    svg?.setAttribute('id', 'boxSvg');
+    svg?.setAttribute('data-box-tab-id', id);
+    const metadata = window.Shared.renderCacheSchema.createMetadata({
+      component: 'box',
+      tabId: id,
+      complete: true,
+      extra: { symbolGeometryVersion: window.Shared.symbolGeometry.RENDER_GEOMETRY_VERSION, renderGeometryVersion }
+    });
+    return {
+      id,
+      renderCache: {
+        cache: {
+          plot: { fragment },
+          __graphitixRenderCache: metadata
+        }
+      }
+    };
+  }
+
   function hasOverlap(result, coordsInput, minDistanceFactor = 2){
     const offsets = Array.isArray(result?.offsets) ? result.offsets : [];
     const coords = (Array.isArray(coordsInput) || ArrayBuffer.isView(coordsInput)) ? coordsInput : [];
@@ -59,6 +80,7 @@ function createBoxSwarmTestContext() {
       return hooks;
     },
     bindBoxWorkspaceRoot,
+    createInactiveBoxTab,
     hasOverlap
   };
 }

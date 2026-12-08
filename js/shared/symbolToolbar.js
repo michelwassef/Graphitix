@@ -290,6 +290,7 @@
 
   function hideHost(host){
     if(!host){ return; }
+    host.__fillPatternPickerClose?.();
     const toolbarApi = Shared.getWorkspaceToolbarApi();
     if(typeof toolbarApi.hideHost === 'function'){
       toolbarApi.hideHost(host);
@@ -321,6 +322,8 @@
     const hostOverride = cfg.host && cfg.host.nodeType === 1 ? cfg.host : null;
     const host = hostOverride || ensureToolbarHost(anchor, cfg.scopeId, doc);
     if(!host){ return null; }
+    host.__fillPatternPickerClose?.();
+    host.__fillPatternPickerClose = null;
     const appendToHost = cfg.appendToHost === true;
     const shouldClearHost = cfg.clearHost === true || (!appendToHost && cfg.clearHost !== false);
     if(!appendToHost){
@@ -398,31 +401,44 @@
       if(option.scopeKind != null){
         opt.dataset.scopeKind = String(option.scopeKind);
       }
+      if(option.scopeKey != null){
+        opt.dataset.scopeKey = String(option.scopeKey);
+      }
       scopeSelect.appendChild(opt);
     });
     if(scopeSelect.options.length){
       const desiredRaw = typeof scopeCfg.value === 'string' ? scopeCfg.value : scopeSelect.options[0].value;
-      const desired = Array.from(scopeSelect.options).some(opt => opt.value === desiredRaw && !opt.disabled)
-        ? desiredRaw
-        : (Array.from(scopeSelect.options).find(opt => !opt.disabled)?.value || scopeSelect.options[0].value);
-      scopeSelect.value = desired;
+      const desiredKey = String(scopeCfg.scopeKey == null ? '' : scopeCfg.scopeKey).trim();
+      const desiredKeyIndex = desiredKey
+        ? Array.from(scopeSelect.options).findIndex(opt => !opt.disabled && opt.value === desiredRaw && String(opt.dataset?.scopeKey || '').trim() === desiredKey)
+        : -1;
+      if(desiredKeyIndex >= 0){
+        scopeSelect.selectedIndex = desiredKeyIndex;
+      }else{
+        const desired = Array.from(scopeSelect.options).some(opt => opt.value === desiredRaw && !opt.disabled)
+          ? desiredRaw
+          : (Array.from(scopeSelect.options).find(opt => !opt.disabled)?.value || scopeSelect.options[0].value);
+        scopeSelect.value = desired;
+      }
     }
     wrap.appendChild(makeInput(scopeCfg.label || 'Scope', scopeSelect, 'additional-line-controls-panel__field--scope'));
 
     const getContext = () => {
       const rawScopeValue = String(scopeSelect.value == null ? '' : scopeSelect.value).trim();
       const parsedScope = Shared.decodeScopeValue(rawScopeValue);
-      const selectedOption = scopeSelect.selectedOptions && scopeSelect.selectedOptions.length
-        ? scopeSelect.selectedOptions[0]
+      const selectedOption = Number.isInteger(scopeSelect.selectedIndex) && scopeSelect.selectedIndex >= 0
+        ? scopeSelect.options[scopeSelect.selectedIndex]
         : null;
       const optionDataset = String(selectedOption?.dataset?.scopeDataset || '').trim();
       const optionKind = String(selectedOption?.dataset?.scopeKind || '').trim();
+      const optionKey = String(selectedOption?.dataset?.scopeKey || '').trim();
       const scopeKind = String(parsedScope.kind || optionKind || rawScopeValue || '').trim();
       const scopeDataset = String(parsedScope.dataset || optionDataset || '').trim();
       return {
         scope: scopeKind || null,
         scopeValue: parsedScope.raw || rawScopeValue || null,
         scopeDataset: scopeDataset || null,
+        scopeKey: optionKey || null,
         target: cfg.target || null
       };
     };
@@ -452,6 +468,7 @@
         scope: ctx.scope || null,
         scopeValue: ctx.scopeValue || null,
         scopeDataset: ctx.scopeDataset || null,
+        scopeKey: ctx.scopeKey || null,
         target: ctx.target || cfg.target || null
       };
     };
@@ -462,6 +479,7 @@
       && String(a.scope || '') === String(b.scope || '')
       && String(a.scopeValue || '') === String(b.scopeValue || '')
       && String(a.scopeDataset || '') === String(b.scopeDataset || '')
+      && String(a.scopeKey || '') === String(b.scopeKey || '')
     );
     const buildContextFromSnapshot = snapshot => {
       const fallback = getContext();
@@ -476,6 +494,7 @@
         scope: scope || null,
         scopeValue: scopeValue || null,
         scopeDataset: scopeDataset || null,
+        scopeKey: String(snapshot.scopeKey || '').trim() || fallback.scopeKey || null,
         target: snapshot.target || cfg.target || fallback.target || null
       };
     };
@@ -488,6 +507,7 @@
         scope: scopeKind || null,
         scopeValue: parsedScope.raw || rawScopeValue || null,
         scopeDataset: scopeDataset || null,
+        scopeKey: String(option?.scopeKey || '').trim() || null,
         target: cfg.target || null
       };
     };
@@ -513,7 +533,15 @@
       const options = Array.from(scopeSelect.options || []);
       const scope = String(snapshot?.scope || '').trim();
       const scopeDataset = String(snapshot?.scopeDataset || '').trim();
+      const scopeKey = String(snapshot?.scopeKey || '').trim();
       const scopeValue = String(snapshot?.scopeValue || '').trim();
+      if(scopeKey){
+        const keyIndex = options.findIndex(opt => !opt.disabled && (!scope || decodeScopeValueInternal(opt.value).kind === scope)
+          && String(opt?.dataset?.scopeKey || '').trim() === scopeKey);
+        if(keyIndex >= 0){
+          return keyIndex;
+        }
+      }
       if(scope && scopeDataset){
         const encodedScope = encodeScopeValueInternal(scope, scopeDataset);
         if(encodedScope){
@@ -605,6 +633,7 @@
       parts.push(fieldType);
       return parts.filter(Boolean).join(':');
     };
+    let syncPatternUi = () => {};
     const recordSymbolStateChange = (fieldType, previousValue, nextValue, applyFn, options) => {
       if(!undoManager || applyingFromUndo){
         return;
@@ -623,6 +652,7 @@
         manager: undoManager,
         label: buildUndoLabel(fieldType, contextSnapshot),
         scope: getUndoScope(),
+        tabId: ownerTabId || undefined,
         from: previousValue,
         to: nextValue,
         equals,
@@ -640,6 +670,7 @@
         sync(){
           syncFillChipUi();
           syncBorderChipUi();
+          syncPatternUi();
           try{
             syncTransparency();
           }catch(err){}
@@ -648,9 +679,15 @@
     };
 
     const fillCfg = cfg.fillShape || {};
+    const patternCfg = cfg.fillPattern || null;
     const borderCfg = cfg.border || {};
     const sizeCfg = cfg.size || {};
     const transparencyCfg = cfg.transparency || {};
+    const outlineTransparencyCfg = cfg.outlineTransparency;
+    const transparencyFields = [
+      ['transparency', transparencyCfg],
+      ...(outlineTransparencyCfg ? [['outlineTransparency', outlineTransparencyCfg]] : [])
+    ].filter(([,field]) => field.enabled !== false);
     const aggregateUndoCfg = cfg.aggregateUndo && typeof cfg.aggregateUndo === 'object'
       ? cfg.aggregateUndo
       : null;
@@ -666,7 +703,6 @@
     };
     const sizeEnabled = sizeCfg.enabled !== false;
     const shapePickerEnabled = fillCfg.showShapePicker !== false;
-    const transparencyEnabled = transparencyCfg.enabled !== false;
 
     let currentSize = clampNumeric(typeof sizeCfg.get === 'function' ? sizeCfg.get(getContext()) : 0, 0, 0);
     let currentBorderWidth = clampNumeric(typeof borderCfg.getWidth === 'function' ? borderCfg.getWidth(getContext()) : 0, 0, 0);
@@ -699,6 +735,12 @@
       aggregateScopedBaselines.fillShape = typeof fillCfg.getShape === 'function'
         ? captureScopedValues(context, ctx => fillCfg.getShape(ctx))
         : null;
+      aggregateScopedBaselines.fillPattern = patternCfg?.get && Shared.fillPatterns
+        ? captureScopedValues(context, ctx => Shared.fillPatterns.normalize(patternCfg.get(ctx)))
+        : null;
+      aggregateScopedBaselines.fillPatternColor = patternCfg?.getColor
+        ? captureScopedValues(context, ctx => patternCfg.getColor(ctx))
+        : null;
       aggregateScopedBaselines.borderColor = typeof borderCfg.getColor === 'function'
         ? captureScopedValues(context, ctx => borderCfg.getColor(ctx))
         : null;
@@ -708,9 +750,10 @@
       aggregateScopedBaselines.size = typeof sizeCfg.get === 'function'
         ? captureScopedValues(context, ctx => clampNumeric(sizeCfg.get(ctx), 0, currentSize))
         : null;
-      aggregateScopedBaselines.transparency = typeof transparencyCfg.get === 'function'
-        ? captureScopedValues(context, ctx => transparencyCfg.get(ctx))
-        : null;
+      for(const [key,field] of transparencyFields){
+        aggregateScopedBaselines[key] = typeof field.get === 'function'
+          ? captureScopedValues(context, ctx => field.get(ctx)) : null;
+      }
     };
     refreshAggregateScopedBaselines(getContext());
 
@@ -907,7 +950,8 @@
       return [
         String(snapshot.scope || '').trim(),
         String(snapshot.scopeDataset || '').trim(),
-        String(snapshot.scopeValue || '').trim()
+        String(snapshot.scopeValue || '').trim(),
+        String(snapshot.scopeKey || '').trim()
       ].join('::');
     };
     let pendingFillColorChange = null;
@@ -926,7 +970,9 @@
         ? opts.scopedPrevious
         : (hasPreviousOverride ? null : readAggregateBaseline('fillColor', context, ctx => fillCfg.getColor(ctx)));
       fillCfg.onColorChange(value, context);
-      const next = typeof fillCfg.getColor === 'function' ? fillCfg.getColor(context) : value;
+      syncPatternUi();
+      const readCommittedColor = fillCfg.getCommittedColor || fillCfg.getColor;
+      const next = typeof readCommittedColor === 'function' ? readCommittedColor(context) : value;
       if(opts.record !== false){
         const contextSnapshot = snapshotContext(opts.contextSnapshot || context);
         recordSymbolStateChange('fill-color', previous, next, (resolvedValue, applyContext) => {
@@ -1140,6 +1186,212 @@
     const fillLabel = makeInput(fillCfg.label || 'Fill/Shape', fillControlElement, 'additional-line-controls-panel__field--style additional-line-controls-panel__field--symbol-fill');
     wrap.appendChild(fillLabel);
 
+    // Optional fill overlay; only enabled by components with fillable trace bodies.
+    // This control shares Scope and the existing undo transaction machinery.
+    if(patternCfg && Shared.fillPatterns){
+      const patterns = Shared.fillPatterns;
+      // A native <select> cannot display SVG swatches in its option rows across
+      // browsers. Use one accessible, single-selection popup instead of a
+      // duplicated preview chip + textual selector.
+      const picker = doc.createElement('button');
+      picker.type = 'button';
+      picker.className = 'shared-fill-pattern-picker';
+      picker.setAttribute('data-undo-ignore', '1');
+      // Opening the list is navigation, not an edit. A selection is committed
+      // by the owning component through fillPattern.onChange.
+      picker.setAttribute('data-session-ignore-dirty', '1');
+      picker.setAttribute('aria-label', 'Fill pattern');
+      picker.setAttribute('aria-haspopup', 'listbox');
+      picker.setAttribute('aria-expanded', 'false');
+      const selectedSwatch = doc.createElement('span');
+      selectedSwatch.className = 'shared-fill-pattern-picker__swatch';
+      selectedSwatch.setAttribute('aria-hidden', 'true');
+      const chevron = doc.createElement('span');
+      chevron.className = 'shared-fill-pattern-picker__chevron';
+      chevron.setAttribute('aria-hidden', 'true');
+      chevron.textContent = '▾';
+      picker.append(selectedSwatch, chevron);
+      const inkInput = patternCfg.getColor && patternCfg.onColorChange
+        ? doc.createElement('input') : null;
+      if(inkInput){
+        inkInput.type = 'color';
+        inkInput.className = 'shared-fill-pattern-ink';
+        inkInput.title = 'Pattern ink color (overlays the trace fill color)';
+        inkInput.setAttribute('aria-label', 'Pattern ink color');
+        inkInput.setAttribute('data-undo-ignore','1');
+      }
+      const body = doc.createElement('span');
+      body.className = 'shared-fill-pattern-control';
+      body.appendChild(picker);
+      if(inkInput){body.appendChild(inkInput);}
+      wrap.appendChild(makeInput('Fill pattern', body, 'additional-line-controls-panel__field--fill-pattern'));
+
+      // The toolbar lives in a horizontal overflow viewport. The menu is
+      // attached to the document, so all Prism SVG swatches remain unclipped.
+      const menu = doc.createElement('div');
+      menu.className = 'shared-fill-pattern-menu';
+      menu.setAttribute('role', 'listbox');
+      menu.setAttribute('aria-label', 'Fill pattern choices');
+      menu.setAttribute('data-undo-ignore','1');
+      menu.hidden = true;
+      const options = patterns.catalog.map((item, index) => {
+        const option = doc.createElement('button');
+        option.type = 'button';
+        option.className = 'shared-fill-pattern-menu__option';
+        option.setAttribute('role', 'option');
+        option.setAttribute('aria-selected', 'false');
+        option.setAttribute('aria-label', item.label);
+        option.setAttribute('data-pattern', item.value);
+        option.setAttribute('data-undo-ignore','1');
+        option.title = item.label;
+        option.tabIndex = -1;
+        const swatch = doc.createElement('span');
+        swatch.className = 'shared-fill-pattern-menu__swatch';
+        swatch.setAttribute('aria-hidden','true');
+        swatch.style.backgroundImage = patterns.preview(item.value,'#ffffff','#000000');
+        option.appendChild(swatch);
+        menu.appendChild(option);
+        return option;
+      });
+      let menuOpen = false;
+      let activeIndex = 0;
+      const positionMenu = () => {
+        const rect = picker.getBoundingClientRect();
+        const viewportWidth = doc.documentElement.clientWidth || global.innerWidth || 800;
+        const viewportHeight = doc.documentElement.clientHeight || global.innerHeight || 600;
+        const width = menu.getBoundingClientRect().width;
+        menu.style.left = `${Math.max(4, Math.min(rect.left, viewportWidth - width - 4))}px`;
+        const below = viewportHeight - rect.bottom;
+        const above = rect.top;
+        menu.style.maxHeight = `${Math.max(92, Math.min(360, (below >= 140 || below >= above ? below : above) - 10))}px`;
+        if(below < 140 && above > below){
+          menu.style.top = 'auto';
+          menu.style.bottom = `${Math.max(4, viewportHeight - rect.top + 4)}px`;
+        }else{
+          menu.style.bottom = 'auto';
+          menu.style.top = `${rect.bottom + 4}px`;
+        }
+      };
+      const closeMenu = ({restoreFocus=false}={}) => {
+        if(!menuOpen){return;}
+        menuOpen = false;
+        menu.hidden = true;
+        picker.setAttribute('aria-expanded','false');
+        doc.removeEventListener('pointerdown', onOutsidePointerDown, true);
+        global.removeEventListener?.('resize', onViewportChange);
+        global.removeEventListener?.('scroll', onViewportChange, true);
+        if(restoreFocus){picker.focus();}
+      };
+      const onOutsidePointerDown = evt => {
+        if(!picker.contains(evt.target) && !menu.contains(evt.target)){closeMenu();}
+      };
+      const onViewportChange = evt => {
+        // Window captures descendant scroll events. Scrolling this list must
+        // never dismiss it; external scrolling repositions the popup.
+        if(evt.type === 'scroll' && evt.composedPath().includes(menu)){return;}
+        if(!menuOpen || !picker.isConnected){closeMenu();return;}
+        positionMenu();
+      };
+      host.__fillPatternPickerClose = () => {closeMenu();menu.remove();};
+      const focusOption = index => {
+        activeIndex = (index + options.length) % options.length;
+        options[activeIndex].focus();
+        options[activeIndex].scrollIntoView?.({block:'nearest'});
+      };
+      const openMenu = () => {
+        if(menuOpen){return;}
+        // Nothing is stored globally: the menu is owned by this toolbar host.
+        doc.body.appendChild(menu);
+        menu.hidden = false;
+        positionMenu(); // Measure the styled width after making it visible.
+        menuOpen = true;
+        picker.setAttribute('aria-expanded','true');
+        const current=patterns.normalize(patternCfg.get?.(getContext()));
+        activeIndex = Math.max(0,patterns.catalog.findIndex(item => item.value===current));
+        doc.addEventListener('pointerdown',onOutsidePointerDown,true);
+        global.addEventListener?.('resize',onViewportChange);
+        global.addEventListener?.('scroll',onViewportChange,true);
+        focusOption(activeIndex);
+      };
+      const applyPattern = next => {
+        const ctx = getContext();
+        const previous = patterns.normalize(patternCfg.get?.(ctx));
+        const scopedPrevious = readAggregateBaseline('fillPattern', ctx, scopedCtx => patterns.normalize(patternCfg.get?.(scopedCtx)));
+        if(next !== previous){
+          patternCfg.onChange?.(next,ctx);
+          if(patternCfg.recordUndo !== false){
+            recordSymbolStateChange('fill-pattern',previous,next,(value,applyContext) => {
+              patternCfg.onChange?.(patterns.normalize(value),applyContext || ctx);
+              syncPatternUi();
+            },{contextSnapshot:snapshotContext(ctx),scopedPrevious});
+          }
+        }
+        syncPatternUi();
+        closeMenu({restoreFocus:true});
+      };
+      syncPatternUi = () => {
+        const ctx = getContext();
+        const value = patterns.normalize(patternCfg.get?.(ctx));
+        const ink = patternCfg.getColor?.(ctx) || '#000000';
+        const fill = fillCfg.getColor?.(ctx) || '#aaaaaa';
+        if(inkInput){
+          inkInput.value = /^#[0-9a-f]{6}$/i.test(ink) ? ink : '#000000';
+          inkInput.hidden = value === 'solid';
+        }
+        selectedSwatch.style.backgroundImage = patterns.preview(value,fill,ink);
+        picker.title = patterns.catalog.find(item => item.value === value)?.label || 'Solid';
+        picker.setAttribute('aria-label', `Fill pattern: ${picker.title}`);
+        options.forEach((option,i) => {
+          const item=patterns.catalog[i];
+          const selected=item.value===value;
+          option.setAttribute('aria-selected',String(selected));
+          option.classList.toggle('shared-fill-pattern-menu__option--selected',selected);
+        });
+      };
+      picker.addEventListener('click', () => {if(menuOpen){closeMenu();}else{openMenu();}});
+      picker.addEventListener('keydown', evt => {
+        if(evt.key==='ArrowDown' || evt.key==='ArrowUp' || evt.key==='Enter' || evt.key===' '){
+          evt.preventDefault();openMenu();
+        }
+      });
+      menu.addEventListener('click', evt => {
+        // Portal clicks are still toolbar interactions, not outside clicks.
+        evt.stopPropagation();
+        const option=evt.target.closest?.('[data-pattern]');
+        if(option && menu.contains(option)){applyPattern(patterns.normalize(option.dataset.pattern));}
+      });
+      menu.addEventListener('keydown', evt => {
+        if(evt.key==='Escape'){evt.preventDefault();closeMenu({restoreFocus:true});return;}
+        if(evt.key==='ArrowDown' || evt.key==='ArrowUp' || evt.key==='Home' || evt.key==='End'){
+          evt.preventDefault();
+          if(evt.key==='Home'){focusOption(0);}
+          else if(evt.key==='End'){focusOption(options.length-1);}
+          else{focusOption(activeIndex+(evt.key==='ArrowDown'?1:-1));}
+        }else if(evt.key==='Enter' || evt.key===' '){
+          evt.preventDefault();applyPattern(patterns.normalize(options[activeIndex].dataset.pattern));
+        }
+      });
+      if(inkInput){
+        inkInput.addEventListener('change', () => {
+          const ctx=getContext();
+          const previous=patternCfg.getColor?.(ctx) || '#000000';
+          const scopedPrevious=readAggregateBaseline('fillPatternColor',ctx,scopedCtx => patternCfg.getColor?.(scopedCtx) || '#000000');
+          const next=inkInput.value;
+          if(previous.toLowerCase()===next.toLowerCase()){return;}
+          patternCfg.onColorChange(next,ctx);
+          syncPatternUi();
+          if(patternCfg.recordUndo !== false){
+            recordSymbolStateChange('fill-pattern-color', previous, next, (value,applyContext) => {
+              patternCfg.onColorChange(value,applyContext || ctx);
+              syncPatternUi();
+            },{contextSnapshot:snapshotContext(ctx),scopedPrevious,equals:colorEquals});
+          }
+        });
+      }
+      syncPatternUi();
+    }
+
+
     const borderControlParts = toolbarApi.createBorderStyleControl({
       chipTitle: 'Click to edit border color. Wheel or Alt+drag to adjust border thickness.',
       colorInputClass: 'shared-border-style-input',
@@ -1255,11 +1507,12 @@
     const borderLabel = makeInput(borderCfg.label || 'Border', borderControl, 'additional-line-controls-panel__field--style additional-line-controls-panel__field--symbol-border');
     wrap.appendChild(borderLabel);
 
-    let syncTransparency = () => {};
-    if(transparencyEnabled){
+    const transparencySyncs = [];
+    const syncTransparency = () => transparencySyncs.forEach(sync => sync());
+    for(const [fieldKey,transparencyCfg] of transparencyFields){
       const transparencyField = doc.createElement('label');
       transparencyField.className = 'additional-line-controls-panel__field additional-line-controls-panel__field--transparency';
-      transparencyField.dataset.symbolTransparencyControl = '1';
+      transparencyField.dataset.symbolTransparencyControl = fieldKey === 'transparency' ? '1' : 'outline';
       const transparencyLabel = doc.createElement('span');
       transparencyLabel.className = 'additional-line-controls-panel__field-label';
       transparencyLabel.textContent = transparencyCfg.label || 'Transparency';
@@ -1276,6 +1529,7 @@
       });
       const transparencyWrap = transparencyParts.wrap;
       const transparencyInput = transparencyParts.input;
+      transparencyInput.setAttribute('aria-label',transparencyLabel.textContent);
       const transparencyValue = transparencyParts.value;
       const resolveTransparencyPercent = () => {
         const raw = typeof transparencyCfg.get === 'function' ? transparencyCfg.get(getContext()) : 0;
@@ -1299,17 +1553,22 @@
         }
         return display;
       };
-      syncTransparency = () => {
+      const syncField = () => {
         const display = quantizeTransparencyPercent(resolveTransparencyPercent());
         transparencyInput.value = String(display);
         transparencyValue.textContent = `${display}%`;
       };
-      syncTransparency();
+      transparencySyncs.push(syncField);
+      syncField();
       transparencyInput.addEventListener('input', () => {
+        const ownerTransaction = cfg.markerPaintTransaction;
+        if(ownerTransaction && (!wrap.isConnected || !ownerTransaction.isActive()
+          || ownerTabId !== String(global.Main?.session?.getActiveTab?.()?.id || ''))) return;
         const context = getContext();
-        const previous = typeof transparencyCfg.get === 'function' ? transparencyCfg.get(context) : 0;
-        const scopedPrevious = typeof transparencyCfg.get === 'function'
-          ? readAggregateBaseline('transparency', context, ctx => transparencyCfg.get(ctx))
+        const before = ownerTransaction?.capture();
+        const previous = !ownerTransaction && typeof transparencyCfg.get === 'function' ? transparencyCfg.get(context) : 0;
+        const scopedPrevious = !ownerTransaction && typeof transparencyCfg.get === 'function'
+          ? readAggregateBaseline(fieldKey, context, ctx => transparencyCfg.get(ctx))
           : null;
         const pct = Number(transparencyInput.value);
         const bounded = Number.isFinite(pct) ? Math.min(100, Math.max(0, pct)) : 0;
@@ -1318,8 +1577,24 @@
         if(typeof transparencyCfg.onChange === 'function'){
           transparencyCfg.onChange(outgoing, context);
         }
+        if(ownerTransaction){
+          const after = ownerTransaction.capture();
+          if(JSON.stringify(before) !== JSON.stringify(after)){
+            undoManager?.recordStateChange({
+              tabId: ownerTabId, scope: getUndoScope(), label: buildUndoLabel(fieldKey,snapshotContext(context)),
+              from: before, to: after,
+              apply(value,phase){
+                const result = ownerTransaction.restore(value,phase);
+                if(ownerTransaction.isActive() && wrap.isConnected) syncTransparency();
+                return result;
+              }
+            });
+          }
+          transparencyValue.textContent = `${quantizeTransparencyPercent(bounded)}%`;
+          return;
+        }
         const next = typeof transparencyCfg.get === 'function' ? transparencyCfg.get(context) : outgoing;
-        recordSymbolStateChange('transparency', previous, next, (value, applyContext) => {
+        recordSymbolStateChange(fieldKey, previous, next, (value, applyContext) => {
           if(typeof transparencyCfg.onChange !== 'function'){
             return;
           }
@@ -1354,6 +1629,7 @@
       currentBorderWidth = clampNumeric(typeof borderCfg.getWidth === 'function' ? borderCfg.getWidth(getContext()) : currentBorderWidth, 0, currentBorderWidth);
       currentBorderColor = typeof borderCfg.getColor === 'function' ? (borderCfg.getColor(getContext()) || currentBorderColor) : currentBorderColor;
       syncFillChipUi();
+      syncPatternUi();
       borderInput.value = currentBorderColor || borderInput.value;
       syncBorderChipUi();
       syncTransparency();

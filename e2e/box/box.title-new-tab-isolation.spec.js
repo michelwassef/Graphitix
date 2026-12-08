@@ -85,12 +85,12 @@ test('box custom graph title does not become the default for new Box tabs', asyn
   expect(secondTabId).not.toBe(firstTabId);
 
   const secondTitle = await readBoxTitleState(page);
-  expect(secondTitle.graphType).toBe('strip');
+  expect(secondTitle.graphType).toBe('bar');
   expect(secondTitle.flipAxes).toBe(false);
   expect(secondTitle.payloadFlipAxes).toBe(false);
   expect(secondTitle.controlFlipAxes).toBe(false);
-  expect(secondTitle.stateTitle).toBe('Individual values');
-  expect(secondTitle.payloadTitle).toBe('Individual values');
+  expect(secondTitle.stateTitle).toBe('Bar plot');
+  expect(secondTitle.payloadTitle).toBe('Bar plot');
   expect(secondTitle.stateTitle).not.toBe(customTitle);
 
   await page.locator('#boxLoadExample').click();

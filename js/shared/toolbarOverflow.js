@@ -82,6 +82,12 @@
     return section ? sectionStates.get(section) || null : null;
   }
 
+  // Dynamic toolbar panels must enter the same horizontal layout as the
+  // initial controls, rather than become siblings of the overflow shell.
+  function getSectionContent(section){
+    return sectionStates.get(section)?.track || section;
+  }
+
   function getToolbarOwnerId(toolbar){
     if(!toolbar){ return null; }
     let cursor = toolbar;
@@ -179,9 +185,8 @@
 
   function setDirectionAvailability(button, available){
     if(!button){ return; }
+    button.hidden = !available;
     button.disabled = !available;
-    button.setAttribute('aria-hidden', available ? 'false' : 'true');
-    button.classList.toggle('workspace-toolbar__overflow-button--visible', available);
   }
 
   function updateDirectionalState(state){
@@ -190,9 +195,6 @@
     const hasOverflow = measureNaturalOverflow(state);
 
     state.shell.dataset.toolbarOverflow = hasOverflow ? '1' : '0';
-    state.previousButton.hidden = !hasOverflow;
-    state.nextButton.hidden = !hasOverflow;
-
     if(!hasOverflow){
       if(viewport.scrollLeft !== 0){ viewport.scrollLeft = 0; }
       setDirectionAvailability(state.previousButton, false);
@@ -200,9 +202,9 @@
       return;
     }
 
-    // Reading the scroll range after exposing the arrow slots is intentional:
-    // their grid columns reduce the viewport width and therefore define the
-    // actual owner-visible range that the controls must traverse.
+    // Measure the live scroll range. Only available directions occupy space;
+    // the viewport resize observer reconciles the range when a button appears
+    // or disappears.
     const maxScroll = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
     const canScrollPrevious = viewport.scrollLeft > EDGE_EPSILON;
     const canScrollNext = viewport.scrollLeft < maxScroll - EDGE_EPSILON;
@@ -584,6 +586,13 @@
     popup.style.right = 'auto';
     popup.style.bottom = 'auto';
     popup.style.zIndex = String(Number.isFinite(options.zIndex) ? options.zIndex : getDefaultPopupZIndex());
+    // Manual popovers retain their owner DOM ancestry while escaping ancestor
+    // stacking contexts and clipping. Only explicitly opted-in popups use
+    // the native top layer; existing toolbar menus retain their positioning.
+    if(popup.getAttribute('popover') === 'manual' && typeof popup.showPopover === 'function'
+      && !popup.matches(':popover-open')){
+      popup.showPopover();
+    }
     const viewportWidth = Math.max(0, Number(global.innerWidth) || doc?.documentElement?.clientWidth || 0);
     const viewportHeight = Math.max(0, Number(global.innerHeight) || doc?.documentElement?.clientHeight || 0);
     const margin = Math.max(0, Number.isFinite(options.margin) ? options.margin : DEFAULT_POPUP_MARGIN);
@@ -662,6 +671,10 @@
     if(!popup){ return false; }
     const record = floatingRecords.get(popup);
     if(record){
+      if(popup.getAttribute('popover') === 'manual' && typeof popup.hidePopover === 'function'
+        && popup.matches(':popover-open')){
+        popup.hidePopover();
+      }
       restoreInlineStyle(popup, record.inlineStyle);
       floatingRecords.delete(popup);
     }
@@ -680,6 +693,7 @@
   Shared.toolbarOverflow = Object.freeze({
     attach,
     detach,
+    getSectionContent,
     refresh,
     reset,
     activateSection,

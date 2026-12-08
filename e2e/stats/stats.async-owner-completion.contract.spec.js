@@ -99,6 +99,25 @@ test('Scatter worker completion patches its inactive owner and not the active si
   await page.locator('#scatterComputeStats').click();
   await waitForWorkerIntercept(page, 'scatter-owner-A');
 
+  // An equivalent draw must not replace the exact context owned by the worker.
+  // Wait for the draw only, not the snapshot barrier (which awaits this worker).
+  const previousCycle = await page.evaluate(id => {
+    const scatter = Components.scatter;
+    const owner = scatter.__testHooks.getSession(id);
+    window.__scatterInFlightStatsContext = owner.cache.statsRuntime.context;
+    const cycle = owner.timers.drawRuntime.cycleId;
+    scatter.draw({ tabId: id, force: true, reason: 'manual-equivalent-stats-owner-redraw', renderImpact: 'analysis' });
+    return cycle;
+  }, tabA);
+  await page.waitForFunction(({ id, cycle }) => {
+    const runtime = Components.scatter.__testHooks.getSession(id).timers.drawRuntime;
+    return runtime.cycleId > cycle && !runtime.inProgress && !runtime.scheduled;
+  }, { id: tabA, cycle: previousCycle }, { timeout: 15_000 });
+  expect(await page.evaluate(id => {
+    const runtime = Components.scatter.__testHooks.getSession(id).cache.statsRuntime;
+    return runtime.computationPending && runtime.context === window.__scatterInFlightStatsContext;
+  }, tabA)).toBe(true);
+
   const tabB = await openSiblingTab(page, 'scatter', 'scatterPage', 'scatterLoadExample');
   expect(tabB).not.toBe(tabA);
   await page.locator('#scatterRegressionMode').selectOption('exponential');

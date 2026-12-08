@@ -1,4 +1,4 @@
-/* global expect, jest, test */
+/* global jest, test */
 'use strict';
 
 const {
@@ -10,25 +10,7 @@ const {
 const oracleAvailability = detectPythonOracleAvailability();
 const testWithOracle = oracleAvailability.available ? test : test.skip;
 
-function isFiniteNumber(value) {
-  return typeof value === 'number' && Number.isFinite(value);
-}
-
-function expectClose(actual, expected, label, tolerance = {}) {
-  const abs = isFiniteNumber(tolerance.abs) ? tolerance.abs : 1e-8;
-  const rel = isFiniteNumber(tolerance.rel) ? tolerance.rel : 1e-6;
-  if (expected == null) {
-    expect(actual == null || !Number.isFinite(actual)).toBe(true);
-    return;
-  }
-  expect(isFiniteNumber(actual)).toBe(true);
-  expect(isFiniteNumber(expected)).toBe(true);
-  const diff = Math.abs(actual - expected);
-  const limit = Math.max(abs, rel * Math.max(1, Math.abs(expected)));
-  if (diff > limit) {
-    throw new Error(`${label} mismatch: actual=${actual}, expected=${expected}, diff=${diff}, limit=${limit}`);
-  }
-}
+const { isFiniteNumber, expectClose } = require('./oracleComparison');
 
 function createRng(seed = 123456789) {
   let state = seed >>> 0;

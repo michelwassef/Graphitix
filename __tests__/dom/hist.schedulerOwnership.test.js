@@ -1,7 +1,8 @@
+const { loadComponentTestBootstrap } = require('../../test-support/componentTestBootstrap');
+
 describe('hist owner draw scheduler ownership', () => {
   let hist;
   let hooks;
-  let state;
   let lifecycle;
 
   beforeEach(() => {
@@ -11,14 +12,10 @@ describe('hist owner draw scheduler ownership', () => {
       isDebugEnabled: () => false
     };
     window.Components = {};
-    require('../../js/shared/componentLifecycle.js');
+    loadComponentTestBootstrap('hist');
     lifecycle = window.Shared.componentLifecycle;
-    require('../../js/components/hist.js');
     hist = window.Components.hist;
     hooks = hist.__testHooks;
-    const stateTarget = hist.__internalStateBridge?.targets?.find(target => target.key === 'state');
-    state = stateTarget?.get?.() || null;
-    expect(state).toBeTruthy();
   });
 
   afterEach(() => {
@@ -28,7 +25,7 @@ describe('hist owner draw scheduler ownership', () => {
   test('active owner draw uses the live projection scheduler instead of a stale session mirror', () => {
     const liveScheduler = jest.fn();
     const staleSessionScheduler = jest.fn();
-    state.scheduleDraw = liveScheduler;
+    hooks.setProjectionScheduler(liveScheduler);
 
     const session = {
       componentKey: 'hist',
@@ -66,7 +63,7 @@ describe('hist owner draw scheduler ownership', () => {
 
   test('owner draw preserves an explicit presentation impact through sanitation', () => {
     const liveScheduler = jest.fn();
-    state.scheduleDraw = liveScheduler;
+    hooks.setProjectionScheduler(liveScheduler);
 
     const session = {
       componentKey: 'hist',

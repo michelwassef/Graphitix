@@ -87,4 +87,99 @@ describe('chartStyle.axisTicks.buildScale', () => {
     expect(expanded.max).toBeGreaterThanOrEqual(450);
     expect(manual).toMatchObject({ min: 220, max: 380, step: 40 });
   });
+
+  test.each([2, 10])('log%s cached automatic limits never replace current data extrema', base => {
+    const { chartStyle } = window.Shared;
+    const transform = value => Math.log(value) / Math.log(base);
+    const hint = { min: 1, max: base ** 2, tickStart: 1, tickInterval: 1 };
+    const valid = { min: 0, max: 3, ticks: [], step: 1 };
+    expect(chartStyle.axisTicks.applyLogTicks(valid, { fallbackMin: 0.1, fallbackMax: 1.8,
+      autoRangeHint: hint, transformAutoRangeValue: transform })).toBe(true);
+    expect(valid).toMatchObject({ min: 0, max: 2, ticks: [0, 1, 2], step: 1 });
+    const stale = { min: 0, max: 3, ticks: [], step: 1 };
+    expect(chartStyle.axisTicks.applyLogTicks(stale, { fallbackMin: 0.1, fallbackMax: 2.4,
+      autoRangeHint: hint, transformAutoRangeValue: transform })).toBe(true);
+    expect(stale.max).toBeGreaterThanOrEqual(2.4);
+    const manual = { min: 0, max: 3, ticks: [], step: 1 };
+    chartStyle.axisTicks.applyLogTicks(manual, { fallbackMin: 0.1, fallbackMax: 2.4,
+      manualMin: 0.3, manualMax: 1.7, autoRangeHint: hint, transformAutoRangeValue: transform });
+    expect(manual).toMatchObject({ min: 0.3, max: 1.7 });
+  });
+
+  test('rejects invalid projected and excessively dense logarithmic range hints', () => {
+    const { chartStyle } = window.Shared;
+    const transform = value => value > 0 ? Math.log10(value) : null;
+    for(const hint of [{ min: 0, max: 100 }, { min: 1, max: 100, tickInterval: 0.00001 }]){
+      const scale = { min: 0, max: 2, ticks: [], step: 1 };
+      expect(chartStyle.axisTicks.applyLogTicks(scale, { fallbackMin: 0.2, fallbackMax: 1.8,
+        autoRangeHint: hint, transformAutoRangeValue: transform })).toBe(true);
+      expect(scale).toMatchObject({ min: 0, max: 2, ticks: [0, 1, 2], step: 1 });
+    }
+  });
+
+  test('keeps a manual frame whose span is not a multiple of the tick interval', () => {
+    const { chartStyle } = window.Shared;
+    const scale = chartStyle.axisTicks.buildScale({
+      dataMin: 0.4,
+      dataMax: 3.5,
+      manualMin: 0.3,
+      manualMax: 3.7,
+      fixedStep: 1,
+      targetTickCount: 5
+    });
+
+    expect(scale).toMatchObject({ min: 0.3, max: 3.7, step: 1 });
+    expect(scale.ticks).toEqual([0.3, 1.3, 2.3, 3.3]);
+  });
+
+  test('never emits a tick outside the manual frame', () => {
+    const { chartStyle } = window.Shared;
+    const cases = [
+      { manualMin: 0.3, manualMax: 3.7, fixedStep: 1 },
+      { manualMin: 0.1, manualMax: 0.5, fixedStep: 0.3 },
+      { manualMin: 0, manualMax: 100, fixedStep: 30 },
+      { manualMin: -2.5, manualMax: 2.5, fixedStep: 0.7 },
+      { manualMin: 0.3, manualMax: 0.5, fixedStep: 1 }
+    ];
+    cases.forEach(options => {
+      const scale = chartStyle.axisTicks.buildScale({ dataMin: 0, dataMax: 1, ...options });
+      expect(scale.min).toBe(options.manualMin);
+      expect(scale.max).toBe(options.manualMax);
+      expect(scale.ticks.length).toBeGreaterThan(0);
+      expect(Math.min(...scale.ticks)).toBeGreaterThanOrEqual(options.manualMin);
+      expect(Math.max(...scale.ticks)).toBeLessThanOrEqual(options.manualMax);
+    });
+  });
+
+  test('honours a manual maximum exactly and rounds only the automatic minimum', () => {
+    const { chartStyle } = window.Shared;
+    const scale = chartStyle.axisTicks.buildScale({
+      dataMin: 0.35,
+      dataMax: 3.4,
+      manualMax: 3.7,
+      fixedStep: 1,
+      targetTickCount: 5
+    });
+
+    expect(scale.max).toBe(3.7);
+    expect(scale.ticks[scale.ticks.length - 1]).toBe(3.7);
+    expect(scale.min).toBeLessThanOrEqual(0.35);
+    expect(scale.ticks.every(tick => tick <= 3.7 && tick >= scale.min)).toBe(true);
+  });
+
+  test('honours a manual minimum exactly and rounds only the automatic maximum', () => {
+    const { chartStyle } = window.Shared;
+    const scale = chartStyle.axisTicks.buildScale({
+      dataMin: 0.35,
+      dataMax: 3.4,
+      manualMin: 0.5,
+      fixedStep: 1,
+      targetTickCount: 5
+    });
+
+    expect(scale.min).toBe(0.5);
+    expect(scale.ticks[0]).toBe(0.5);
+    expect(scale.max).toBeGreaterThanOrEqual(3.4);
+    expect(scale.max - scale.ticks[scale.ticks.length - 1]).toBeLessThan(1e-9);
+  });
 });

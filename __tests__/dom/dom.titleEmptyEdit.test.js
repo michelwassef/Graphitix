@@ -243,6 +243,16 @@ describe('shared inline title editing', () => {
     editor.dispatchEvent(new Event('input', { bubbles: true }));
     expect(window.Shared.fontControls.areRolesVisible('box', 'graphTitle', { tabId: 'tab-a' })).toBe(true);
     expect(text.style.visibility).toBe('hidden');
+    expect(window.Shared.withVisibleInlineTitleTargetsForCapture('tab-b', () => text.style.visibility)).toBe('hidden');
+    expect(window.Shared.withVisibleInlineTitleTargetsForCapture('tab-a', () => [
+      text.style.visibility, text.style.opacity
+    ])).toEqual(['', '']);
+    expect(text.style.visibility).toBe('hidden');
+    expect(text.style.opacity).toBe('0');
+    expect(window.Shared.finalizeInlineTitleEditForTab('tab-a', 'tab-switch')).toBe(true);
+    expect(text.style.visibility).toBe('');
+    expect(text.style.opacity).toBe('');
+    expect(onChange).toHaveBeenLastCalledWith('Edited after save', text);
   });
 
   test('multiline SVG titles keep explicit empty lines at stable baselines', () => {

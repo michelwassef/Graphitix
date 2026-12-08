@@ -7,6 +7,9 @@ directories:
 files:
   - main.cjs
   - preload.cjs
+  - saveCompletion.cjs
+  - prismFileWriter.cjs
+  - recoveryStore.cjs
   - app/**/*
 
 extraMetadata:

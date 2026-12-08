@@ -58,6 +58,7 @@
   }
 
   function getActiveGraphTab() {
+    if (getTabsManager()?.isGraphInteractionAvailable?.(document.activeElement) === false) return null;
     const tab = getActiveTab();
     if (!tab || tab.isWelcome || !tab.type) {
       return null;
@@ -131,6 +132,9 @@
   }
 
   function invokeUndo(commandName) {
+    if (getTabsManager()?.isGraphInteractionAvailable?.(document.activeElement) === false) {
+      return { status: 'skipped', command: commandName, reason: 'graph-not-displayed' };
+    }
     const tab = getActiveGraphTab();
     const manager = Shared.undoManager || {};
     const methodName = commandName === 'redo' ? 'redo' : 'undo';

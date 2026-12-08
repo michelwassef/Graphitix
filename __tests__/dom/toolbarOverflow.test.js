@@ -81,6 +81,14 @@ describe('Shared.toolbarOverflow', () => {
     window.Shared.toolbarOverflow.attach(fixture.toolbar);
     expect(fixture.section.querySelectorAll('[data-toolbar-overflow-shell="1"]')).toHaveLength(1);
 
+    const firstPanel = document.createElement('div');
+    firstPanel.textContent = 'Input mode';
+    const content = window.Shared.toolbarOverflow.getSectionContent(fixture.section);
+    content.prepend(firstPanel);
+    expect(content.firstElementChild).toBe(firstPanel);
+    expect(fixture.section.children).toHaveLength(1);
+    expect(fixture.section.contains(firstPanel)).toBe(true);
+
     const lateControl = document.createElement('button');
     lateControl.type = 'button';
     lateControl.textContent = 'Late action';
@@ -91,7 +99,9 @@ describe('Shared.toolbarOverflow', () => {
 
     expect(window.Shared.toolbarOverflow.detach(fixture.toolbar)).toBe(true);
     expect(fixture.section.querySelector('[data-toolbar-overflow-shell="1"]')).toBeNull();
-    expect(fixture.section.firstElementChild).toBe(fixture.buttons);
+    expect(window.Shared.toolbarOverflow.getSectionContent(fixture.section)).toBe(fixture.section);
+    expect(fixture.section.firstElementChild).toBe(firstPanel);
+    expect(firstPanel.nextElementSibling).toBe(fixture.buttons);
     expect(fixture.buttons.firstElementChild).toBe(firstControl);
   });
 
@@ -117,7 +127,7 @@ describe('Shared.toolbarOverflow', () => {
     await flushFrames();
 
     expect(shell.dataset.toolbarOverflow).toBe('1');
-    expect(previous.hidden).toBe(false);
+    expect(previous.hidden).toBe(true);
     expect(previous.disabled).toBe(true);
     expect(next.hidden).toBe(false);
     expect(next.disabled).toBe(false);
@@ -188,8 +198,8 @@ describe('Shared.toolbarOverflow', () => {
     expect(shell.dataset.toolbarOverflow).toBe('0');
     expect(previous.hidden).toBe(true);
     expect(next.hidden).toBe(true);
-    expect(previous.classList.contains('workspace-toolbar__overflow-button--visible')).toBe(false);
-    expect(next.classList.contains('workspace-toolbar__overflow-button--visible')).toBe(false);
+    expect(previous.disabled).toBe(true);
+    expect(next.disabled).toBe(true);
     expect(viewport.scrollLeft).toBe(0);
   });
 

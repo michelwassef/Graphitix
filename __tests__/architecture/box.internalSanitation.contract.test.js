@@ -98,7 +98,7 @@ describe('Box internal sanitation contract', () => {
     });
     const resolver=functionSource(box,'resolveBoxPostHocProcedure');
     expect(resolver).toContain("callBoxStatsModel('resolvePostHocProcedure'");
-    expect(resolver).toContain('analysisId:analysis?.id');
+    expect(resolver).toContain('analysisId:pooledOmnibus?.id || analysis?.id || null');
     expect(box).not.toContain('isPostHocSupported');
     expect(box).not.toContain('ensureValidPostHoc');
     expect(box).not.toContain('const POST_HOC_META=');

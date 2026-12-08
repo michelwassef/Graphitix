@@ -17,6 +17,26 @@ async function readAxes(page) {
   });
 }
 
+test('Scatter keeps a manual frame whose span does not divide evenly by the tick interval', async ({ page }) => {
+  test.setTimeout(120_000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'scatter', pageId: 'scatterPage' }, { first: true });
+  await page.evaluate(async () => {
+    const payload = window.Components.scatter.getPayload();
+    payload.data = [['Label', 'X', 'Y'], ['', 1, 1], ['', 2, 2], ['', 3, 3]];
+    Object.assign(payload.config, { xMin: '0.3', xMax: '3.7', yMin: '0.3', yMax: '3.7', equalScaleAxes: false, equalAxes: false });
+    Object.assign(payload.config.axis, { tickIntervalX: 1, tickIntervalY: 1, tickStartX: null, tickStartY: null });
+    const tab = window.Main.session.getActiveTab();
+    window.Main.session.assignTabPayload(tab, payload, { reason: 'e2e-scatter-manual-frame-hydration' });
+    await window.Components.scatter.loadFromPayload(payload, {
+      tabId: window.Main.session.workspaceState.activeTabId, reason: 'e2e-scatter-manual-frame'
+    });
+  });
+  const expected = [0.3, 1.3, 2.3, 3.3];
+  await expect.poll(() => readAxes(page)).toEqual({ x: expected, y: expected, originX: null, originY: null });
+});
+
 test('Scatter preserves automatic and explicit tick origins through redraw and reopen', async ({ page }) => {
   test.setTimeout(120_000);
   await installLocalCdnOverrides(page);

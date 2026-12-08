@@ -30,6 +30,83 @@ describe('Shared.hot AG Grid clipboard + selection behaviors', () => {
     expect(hot.getDataAtCell(0, 0)).toBe('X');
   });
 
+  test('reads a native TSV clipboard once through the shared reader', async () => {
+    const Shared = global.window.Shared;
+    const previousImport = Shared.tableImport;
+    try {
+      require('../../js/shared/tableImport.js');
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const hot = fixture.createTable(container, { rows: 3, cols: 3 }, () => {}, {
+        debugLabel: 'ag-single-clipboard-read',
+        data: Shared.createEmptyData(3, 3)
+      });
+      hot.selectCell(0, 0);
+      const getData = jest.fn(type => type === 'text/plain' ? 'A\tB\n1\t2' : '');
+      const event = new global.window.Event('paste', { bubbles: true, cancelable: true });
+      event.clipboardData = { getData };
+      container.dispatchEvent(event);
+      await Promise.resolve();
+
+      expect(event.defaultPrevented).toBe(true);
+      expect(getData.mock.calls).toEqual([['text/plain']]);
+      expect(hot.getDataAtCell(1, 1)).toBe('2');
+    } finally {
+      Shared.tableImport = previousImport;
+    }
+  });
+
+  test.each(['edit', 'newer paste', 'closed owner', 'shared source changed'])(
+    'delayed native paste cannot publish after %s', async invalidation => {
+      const Shared = window.Shared;
+      const owner = { id: 'workspace-pending-paste', type: 'box' };
+      const tabs = [owner];
+      window.Main = { session: { workspaceState: { tabs }, getActiveTab: () => tabs[0] } };
+      if (invalidation === 'shared source changed') {
+        owner.datasetId = 'shared-source';
+        owner.linkedDatasetRevision = 1;
+      }
+      const container = document.createElement('div');
+      container.dataset.workspaceTabId = owner.id;
+      document.body.appendChild(container);
+      const hot = fixture.createTable(container, { rows: 3, cols: 3 }, () => {}, {
+        data: Shared.createEmptyData(3, 3)
+      });
+      hot.selectCell(0, 0);
+      const previousImport = Shared.tableImport;
+      let complete;
+      Shared.tableImport = {
+        ...previousImport,
+        getClipboardPayloadFromEvent: () => new Promise(resolve => { complete = resolve; })
+      };
+      const dispatch = () => {
+        const event = new window.Event('paste', { bubbles: true, cancelable: true });
+        event.clipboardData = { getData: () => 'clipboard' };
+        container.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(true);
+      };
+      try {
+        dispatch();
+        expect(typeof complete).toBe('function');
+        if (invalidation === 'edit') hot.setDataAtCell(0, 0, 'new edit', 'edit');
+        if (invalidation === 'newer paste') {
+          Shared.tableImport.getClipboardPayloadFromEvent = async () => ({ text: 'new paste' });
+          dispatch();
+          await Promise.resolve();
+          expect(hot.getDataAtCell(0, 0)).toBe('new paste');
+        }
+        if (invalidation === 'closed owner') tabs.splice(0, 1);
+        if (invalidation === 'shared source changed') owner.linkedDatasetRevision += 1;
+        const expected = hot.getDataAtCell(0, 0);
+        complete({ text: 'obsolete paste' });
+        await Promise.resolve();
+        expect(hot.getDataAtCell(0, 0)).toBe(expected);
+      } finally {
+        Shared.tableImport = previousImport;
+      }
+    }
+  );
+
   test('paste within existing dimensions updates cells without replacing grid rows or columns', () => {
     const Shared = global.window.Shared;
     const container = document.createElement('div');
@@ -49,7 +126,7 @@ describe('Shared.hot AG Grid clipboard + selection behaviors', () => {
     expect(hot.getSourceData().slice(0, 2).map(row => row.slice(0, 2))).toEqual([
       ['A', 'B'], ['C', 'D']
     ]);
-    expect(hot.getSourceData()[3]).toBe(untouchedRow);
+    expect(hot.getSourceData()[3]).toEqual(untouchedRow);
     expect(fixture.capturedApi.setRowData).not.toHaveBeenCalled();
     expect(fixture.capturedApi.setColumnDefs).not.toHaveBeenCalled();
   });
@@ -73,6 +150,87 @@ describe('Shared.hot AG Grid clipboard + selection behaviors', () => {
     expect(hot.getDataAtCell(2, lastExistingCol + 1)).toBe('D');
     expect(fixture.capturedApi.setRowData).toHaveBeenCalled();
     expect(fixture.capturedApi.setColumnDefs).toHaveBeenCalled();
+  });
+
+  test('append-only paste uses a single AG Grid transaction without replacing existing row nodes', () => {
+    const Shared = global.window.Shared;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const hot = fixture.createTable(container, { rows: 3, cols: 3 }, () => {}, {
+      debugLabel: 'ag-transactional-paste',
+      data: Shared.createEmptyData(3, 3)
+    });
+    const untouchedRow = hot.getSourceData()[0];
+    fixture.capturedApi.applyTransaction = jest.fn(({ add }) => ({ add }));
+    fixture.capturedApi.setRowData.mockClear();
+    hot.selectCell(2, 0);
+    const event = new global.window.Event('paste', { bubbles: true, cancelable: true });
+    event.clipboardData = { getData: () => 'A\tB\nC\tD' };
+    container.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(hot.getDataAtCell(2, 0)).toBe('A');
+    expect(hot.getDataAtCell(3, 1)).toBe('D');
+    expect(hot.getSourceData()[0]).toEqual(untouchedRow);
+    expect(fixture.capturedApi.applyTransaction).toHaveBeenCalledTimes(1);
+    expect(fixture.capturedApi.applyTransaction).toHaveBeenCalledWith({
+      add: [{ __rowIndex: 3 }]
+    });
+    expect(fixture.capturedApi.setRowData).not.toHaveBeenCalled();
+  });
+
+  test('append-only paste respects pinned header rows and falls back safely on transaction failure', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const hot = fixture.createTable(container, { rows: 3, cols: 3 }, () => {}, {
+      debugLabel: 'ag-pinned-transaction-fallback',
+      pinFirstRow: 1,
+      data: [['header', 'X', 'Y'], ['old', 1, 2], ['last', 3, 4]]
+    });
+    fixture.capturedApi.applyTransaction = jest.fn(() => { throw new Error('failed transaction'); });
+    fixture.capturedApi.setRowData.mockClear();
+    hot.selectCell(2, 0);
+    const event = new global.window.Event('paste', { bubbles: true, cancelable: true });
+    event.clipboardData = { getData: () => 'new\t5\t6\nnewer\t7\t8' };
+    container.dispatchEvent(event);
+
+    expect(hot.getDataAtCell(3, 0)).toBe('newer');
+    expect(fixture.capturedApi.applyTransaction).toHaveBeenCalledWith({
+      add: [{ __rowIndex: 3 }]
+    });
+    expect(fixture.capturedApi.setRowData).toHaveBeenCalledTimes(1);
+    const bodyRows = fixture.capturedApi.setRowData.mock.calls[0][0];
+    expect(bodyRows.map(row => row.__rowIndex)).toEqual([1, 2, 3]);
+    expect(hot.getSourceData()[0].slice(0, 3)).toEqual(['header', 'X', 'Y']);
+  });
+
+  test('7,300-by-3 paste replaces the matrix in one update and preserves all observations', () => {
+    const Shared = global.window.Shared;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const hot = fixture.createTable(container, { rows: 2, cols: 3 }, () => {}, {
+      debugLabel: 'ag-large-transactional-paste',
+      data: Shared.createEmptyData(2, 3)
+    });
+    fixture.capturedApi.applyTransaction = jest.fn(({ add }) => ({ add }));
+    fixture.capturedApi.setRowData.mockClear();
+    const rows = 7300;
+    const text = Array.from({ length: rows }, (_, row) =>
+      `${row}\t${row + 1}\t${row + 2}`).join('\n');
+    hot.selectCell(0, 0);
+    const event = new global.window.Event('paste', { bubbles: true, cancelable: true });
+    event.clipboardData = { getData: () => text };
+    container.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(hot.countRows()).toBe(rows);
+    for (const row of [0, 1, 1023, 3649, 7299]) {
+      expect(hot.getSourceData()[row].slice(0, 3)).toEqual([
+        String(row), String(row + 1), String(row + 2)
+      ]);
+    }
+    expect(fixture.capturedApi.applyTransaction).not.toHaveBeenCalled();
+    expect(fixture.capturedApi.setRowData).toHaveBeenCalledTimes(1);
   });
 
   test('new active tab pastes into its highlighted cell without grid focus', () => {
@@ -112,6 +270,92 @@ describe('Shared.hot AG Grid clipboard + selection behaviors', () => {
       ['A', 'B'],
       ['1', '2']
     ]);
+  });
+
+  test.each(['body', 'workspace-tab'])('Ctrl+V reads text once for the active owner with focus on %s', async focusTarget => {
+    const Shared = global.window.Shared;
+    const tabA = { id: 'workspace-shortcut-a', type: 'box' };
+    const tabB = { id: 'workspace-shortcut-b', type: 'box' };
+    let activeTab = tabB;
+    global.window.Main = {
+      session: {
+        workspaceState: { tabs: [tabA, tabB] },
+        getActiveTab: () => activeTab
+      }
+    };
+    const readText = jest.fn().mockResolvedValueOnce('B1\tB2').mockResolvedValueOnce('A1\tA2');
+    global.window.navigator.clipboard = { readText };
+    const containerA = document.createElement('div');
+    containerA.dataset.workspaceTabId = tabA.id;
+    const containerB = document.createElement('div');
+    containerB.dataset.workspaceTabId = tabB.id;
+    const button = document.createElement('button');
+    document.body.append(containerA, containerB, button);
+    const hotA = fixture.createTable(containerA, { rows: 4, cols: 3 }, () => {}, {
+      data: Shared.createEmptyData(4, 3)
+    });
+    const hotB = fixture.createTable(containerB, { rows: 4, cols: 3 }, () => {}, {
+      data: Shared.createEmptyData(4, 3)
+    });
+    hotA.selectCell(1, 1);
+    hotB.selectCell(2, 0);
+    const paste = async () => {
+      // Clearing the router's active entry is essential to this regression.
+      button.focus();
+      if(focusTarget === 'body') button.blur();
+      const event = new global.window.KeyboardEvent('keydown', {
+        key: 'v', ctrlKey: true, bubbles: true, cancelable: true
+      });
+      document.activeElement.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      await Promise.resolve();
+    };
+    await paste();
+    expect(readText).toHaveBeenCalledTimes(1);
+    expect(hotB.getDataAtCell(2, 0)).toBe('B1');
+    expect(hotB.getDataAtCell(2, 1)).toBe('B2');
+    expect(hotA.getDataAtCell(1, 1)).toBe('');
+    activeTab = tabA;
+    await paste();
+    expect(readText).toHaveBeenCalledTimes(2);
+    expect(hotA.getDataAtCell(1, 1)).toBe('A1');
+    expect(hotA.getDataAtCell(1, 2)).toBe('A2');
+    expect(hotB.getDataAtCell(2, 0)).toBe('B1');
+  });
+
+  test('Ctrl+V discards a delayed clipboard result after its owner tab changes', async () => {
+    const Shared = global.window.Shared;
+    const tabA = { id: 'workspace-shortcut-pending-a', type: 'box' };
+    const tabB = { id: 'workspace-shortcut-pending-b', type: 'box' };
+    let activeTab = tabA;
+    global.window.Main = {
+      session: {
+        workspaceState: { tabs: [tabA, tabB] },
+        getActiveTab: () => activeTab
+      }
+    };
+    let resolveClipboard;
+    const readText = jest.fn(() => new Promise(resolve => { resolveClipboard = resolve; }));
+    global.window.navigator.clipboard = { readText };
+    const container = document.createElement('div');
+    container.dataset.workspaceTabId = tabA.id;
+    const button = document.createElement('button');
+    document.body.append(container, button);
+    const hot = fixture.createTable(container, { rows: 2, cols: 2 }, () => {}, {
+      data: Shared.createEmptyData(2, 2)
+    });
+    hot.selectCell(0, 0);
+    button.focus();
+    const event = new global.window.KeyboardEvent('keydown', {
+      key: 'v', ctrlKey: true, bubbles: true, cancelable: true
+    });
+    button.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(readText).toHaveBeenCalledTimes(1);
+    activeTab = tabB;
+    resolveClipboard('STALE');
+    await Promise.resolve();
+    expect(hot.getDataAtCell(0, 0)).toBe('');
   });
 
   test('tab switch routes unfocused paste only to the active tab selection', () => {
@@ -190,6 +434,15 @@ describe('Shared.hot AG Grid clipboard + selection behaviors', () => {
     hot.selectCell(0, 0);
     input.focus();
 
+    const readText = jest.fn();
+    global.window.navigator.clipboard = { readText };
+    const keydown = new global.window.KeyboardEvent('keydown', {
+      key: 'v', ctrlKey: true, bubbles: true, cancelable: true
+    });
+    input.dispatchEvent(keydown);
+    expect(keydown.defaultPrevented).toBe(false);
+    expect(readText).not.toHaveBeenCalled();
+
     const event = new global.window.Event('paste', { bubbles: true, cancelable: true });
     event.clipboardData = { getData: () => 'input text' };
     input.dispatchEvent(event);
@@ -198,7 +451,7 @@ describe('Shared.hot AG Grid clipboard + selection behaviors', () => {
     expect(hot.getDataAtCell(0, 0)).toBe('');
   });
 
-  test('first custom paste supersedes a pending projection and writes through to the owner payload', () => {
+  test('first custom paste supersedes a pending projection and writes through to the owner payload', async () => {
     const Shared = global.window.Shared;
     const clone = value => JSON.parse(JSON.stringify(value));
     const tab = {
@@ -247,6 +500,8 @@ describe('Shared.hot AG Grid clipboard + selection behaviors', () => {
       }
     );
     hot.selectCell(0, 0);
+    const redrawRows = jest.fn();
+    fixture.capturedApi.redrawRows = redrawRows;
     const transaction = Shared.hot.beginOwnerProjectionTransaction({
       hotInstance: hot,
       reason: 'table-import'
@@ -273,6 +528,9 @@ describe('Shared.hot AG Grid clipboard + selection behaviors', () => {
     expect(tab.userDirty).toBe(true);
     expect(updateTabPayload).not.toHaveBeenCalled();
     expect(global.window.Main.session.commitTabPayload).toHaveBeenCalledTimes(1);
+    await fixture.waitForNextFrame();
+    await fixture.waitForNextFrame();
+    expect(redrawRows).not.toHaveBeenCalled();
     expect(scheduleDraw).toHaveBeenCalledTimes(1);
     expect(scheduleDraw).toHaveBeenCalledWith(expect.objectContaining({
       reason: 'afterPaste',
@@ -306,7 +564,11 @@ describe('Shared.hot AG Grid clipboard + selection behaviors', () => {
       ['1', '2']
     ]);
     expect(hot.getSourceData()).not.toBe(source);
-    expect(hot.getSourceData()[0]).toBe(source[0]);
+    // Mutable caller rows are detached when adopted. The public getter is a
+    // cached read-only snapshot, never the caller's writable row.
+    expect(hot.getSourceData()[0]).not.toBe(source[0]);
+    expect(hot.getSourceData()[0]).toEqual(source[0]);
+    expect(Object.isFrozen(hot.getSourceData()[0])).toBe(true);
 
     hot.setDataAtCell(1, 1, 'changed', 'test-edit');
 
@@ -503,12 +765,41 @@ describe('Shared.hot AG Grid clipboard + selection behaviors', () => {
     expect(col1.width).toBe(222);
   });
 
+  test('width snapshots omit spare default columns and restore omitted widths to defaults', () => {
+    const Shared = global.window.Shared;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const hot = fixture.createTable(container, { rows: 3, cols: 3 }, () => {}, {
+      debugLabel: 'sparse-width-snapshot', data: Shared.createEmptyData(3, 3), fixedColumnWidth: 80
+    });
+    let columns = [{ colId: 'c0', width: 80 }, { colId: 'c1', width: 222 }, { colId: 'c2', width: 80 }];
+    const api = {
+      getColumnState: () => columns,
+      applyColumnState: jest.fn(({ state }) => {
+        columns = columns.map(column => ({ ...column, width: state.find(item => item.colId === column.colId)?.width ?? column.width }));
+      })
+    };
+    hot.columnApi = api;
+    hot.gridApi.columnApi = api;
+    expect(hot.getColumnWidths()).toEqual({ c1: 222 });
+    columns.push({ colId: 'c3', width: 80 });
+    expect(hot.getColumnWidths()).toEqual({ c1: 222 });
+    columns.pop();
+    expect(hot.applyColumnWidths({})).toBe(true);
+    expect(hot.getColumnWidths()).toEqual({});
+    expect(Shared.hot.captureHotUiState(hot).columnWidths).toEqual({});
+    expect(hot.applyColumnWidths({ c0: 80, c1: 180, c2: 80 })).toBe(true);
+    expect(hot.getColumnWidths()).toEqual({ c1: 180 });
+  });
+
   test('user column resize writes widths to the owning tab UI state and marks it dirty', () => {
     const Shared = global.window.Shared;
     const container = document.createElement('div');
     container.id = 'agColumnResizeOwnerStateHot';
     document.body.appendChild(container);
     const tab = { id: 'width-owner', type: 'box', uiState: null };
+    container.dataset.workspaceTabId = tab.id;
+    container.dataset.componentType = tab.type;
     const markTabUserModified = jest.fn(() => true);
     global.window.Main = {
       session: {

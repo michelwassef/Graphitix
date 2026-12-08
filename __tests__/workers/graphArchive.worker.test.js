@@ -3,39 +3,18 @@
 // We drive it via fake postMessage calls for pure utility paths
 // and separately test CSV / archive helpers via the message protocol.
 //
-// JSZip and graphArchiveSchema are provided as minimal stubs so
-// build-archive can run end-to-end in Node.
+// Use the real archive dependencies and ZIP implementation in Node.
 
 const JSZip = require('jszip');
-
-// Minimal archiveSchema stub — mirrors the real API surface used by the worker.
-const archiveSchemaStub = {
-  buildTabFileMap(folderPath, flags = {}) {
-    const base = `${folderPath}/`;
-    return {
-      tab: `${base}tab.json`,
-      payload: `${base}payload.json`,
-      rawCsv: `${base}data.csv`,
-      config: `${base}config.json`,
-      layout: `${base}layout.json`,
-      exclusions: `${base}exclusions.json`,
-      preview: flags.preview ? `${base}preview.json` : null,
-      renderCache: flags.renderCache ? `${base}renderCache.json` : null,
-      uiState: flags.uiState ? `${base}uiState.json` : null
-    };
-  },
-  buildArchiveReadme(manifest) {
-    return `Graphitix archive — ${manifest.tabCount} tab(s)`;
-  }
-};
+const path = require('path');
 
 function loadWorker() {
   const ctx = {
     onmessage: null,
     postMessage: jest.fn(),
-    importScripts: jest.fn(),
+    importScripts: jest.fn(scriptPath => require(path.resolve(__dirname, '../../js/workers', scriptPath))),
     JSZip,
-    Shared: { graphArchiveSchema: archiveSchemaStub }
+    Shared: {}
   };
   const savedSelf = global.self;
   global.self = ctx;

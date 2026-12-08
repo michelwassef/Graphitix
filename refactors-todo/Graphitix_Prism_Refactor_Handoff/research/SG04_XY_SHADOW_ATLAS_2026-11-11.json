@@ -1,0 +1,2862 @@
+{
+  "schemaVersion": 1,
+  "evidenceStage": "E1-vs-legacy-projection-only",
+  "physicalFileCount": 142,
+  "statuses": {
+    "unsupported-family": 120,
+    "partial-agreement": 21,
+    "unavailable": 1
+  },
+  "components": {
+    "box": 102,
+    "line": 10,
+    "scatter": 11,
+    "pie": 13,
+    "survival": 6
+  },
+  "totals": {
+    "examined": 993,
+    "equal": 831,
+    "divergent": 0,
+    "missing": 0,
+    "unverified": 162,
+    "outOfScope": 3,
+    "unresolvedPlotOccurrences": 0,
+    "applied": 0,
+    "rendered": 0,
+    "writable": 0
+  },
+  "divergentFields": {},
+  "missingFields": {},
+  "entries": [
+    {
+      "fixture": "controlled/axis-height-6cm.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/axis-thickness-2pt.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/axis-thickness-3pt.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/axis-width-4cm.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/C&RwKingFisher_Fig2-individual-bar-upper-only.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6A2A0444-F57E-4C05-8434-1BA6F8FC00E6",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/C&RwKingFisher_Fig2-individual.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6A2A0444-F57E-4C05-8434-1BA6F8FC00E6",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/C&RwKingFisher_Fig2.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6A2A0444-F57E-4C05-8434-1BA6F8FC00E6",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/grouped-bar-flipped.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "AE28FC59-51C1-4108-96A8-0D2C45A89928",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/grouped-bar.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "AE28FC59-51C1-4108-96A8-0D2C45A89928",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/grouped-individual-2-bar-bidirectional.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "3B7C484A-DF87-46BF-BADB-54A68EE7181A",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/grouped-individual-2-bar-upper.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "3B7C484A-DF87-46BF-BADB-54A68EE7181A",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/grouped-individual-2-boxplot.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "3B7C484A-DF87-46BF-BADB-54A68EE7181A",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/grouped-individual-2-no-summary.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "3B7C484A-DF87-46BF-BADB-54A68EE7181A",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/grouped-individual-2-violinplot.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "3B7C484A-DF87-46BF-BADB-54A68EE7181A",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/grouped-individual-2.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "3B7C484A-DF87-46BF-BADB-54A68EE7181A",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/grouped-individual.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "AE28FC59-51C1-4108-96A8-0D2C45A89928",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-axis-invisible.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-bar-20261027.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-bar-flipped.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-bar-no-border.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-bar-plus-individual-value-overlay.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-bar-treated-errorbar-5pt-20261027.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-bar-treated-errorbar-5pt-red-20261027.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-bar.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-box-flipped.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-boxplot-1px-border.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-boxplot-20261027.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-boxplot-log10-yaxis-20261027.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-boxplot-log2-yaxis-20261027.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-boxplot-log2-yaxis-scientific-20261027.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-boxplot-treated-border-red-20261027.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-boxplot-treated-border-red.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-boxplot-Treated-red-filled.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-boxplot.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-flipped.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-frame-grid-20261026.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-frame-only-20261026.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-grid-only-20261026.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-nochange-20261026.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-violin-flipped.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-violin.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-xaxis-invisible.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-xaxis-labels-fontsize-14.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-xaxis-labels-nonbold.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-yaxis-labels-fontsize-14.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-yaxis-labels-nonbold.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-yaxis-ticklength-short.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline-yaxis-ticks-right-20261026.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-baseline.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/individual-red-square.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/line-graph-axis-range-probe.prism",
+      "component": "line",
+      "status": "partial-agreement",
+      "graphUid": "6F17C452-2A15-4927-A826-2FA3DABF89EB",
+      "reason": null,
+      "coverage": {
+        "equal": 40,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 9,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 49,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/line-graph-mean-reaction-time-line-1pt-thickness.prism",
+      "component": "line",
+      "status": "partial-agreement",
+      "graphUid": "6F17C452-2A15-4927-A826-2FA3DABF89EB",
+      "reason": null,
+      "coverage": {
+        "equal": 40,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 9,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 49,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/line-graph-mean-reaction-time-line-4pt-thickness.prism",
+      "component": "line",
+      "status": "partial-agreement",
+      "graphUid": "6F17C452-2A15-4927-A826-2FA3DABF89EB",
+      "reason": null,
+      "coverage": {
+        "equal": 40,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 9,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 49,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/line-graph-mean-reaction-time-line-red.prism",
+      "component": "line",
+      "status": "partial-agreement",
+      "graphUid": "6F17C452-2A15-4927-A826-2FA3DABF89EB",
+      "reason": null,
+      "coverage": {
+        "equal": 40,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 9,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 49,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/line-graph-yaxis-range-probe.prism",
+      "component": "line",
+      "status": "partial-agreement",
+      "graphUid": "6F17C452-2A15-4927-A826-2FA3DABF89EB",
+      "reason": null,
+      "coverage": {
+        "equal": 40,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 9,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 49,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/line-graph.prism",
+      "component": "line",
+      "status": "partial-agreement",
+      "graphUid": "6F17C452-2A15-4927-A826-2FA3DABF89EB",
+      "reason": null,
+      "coverage": {
+        "equal": 40,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 9,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 49,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/linear-replicates-individual-1715.prism",
+      "component": "scatter",
+      "status": "partial-agreement",
+      "graphUid": "A1ECF6E5-64DF-4C08-9E54-086F098C15F1",
+      "reason": null,
+      "coverage": {
+        "equal": 38,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 3,
+        "outOfScope": 1,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 41,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/pie-chart-import-baseline.prism",
+      "component": "pie",
+      "status": "unsupported-family",
+      "graphUid": "9212C3B6-0BC3-4C07-8833-1FBA7A75570A",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/pie-chart-import-slice-B-red.prism",
+      "component": "pie",
+      "status": "unsupported-family",
+      "graphUid": "9212C3B6-0BC3-4C07-8833-1FBA7A75570A",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/pie-outer-border-1pt.prism",
+      "component": "pie",
+      "status": "unsupported-family",
+      "graphUid": "9212C3B6-0BC3-4C07-8833-1FBA7A75570A",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/pie-outer-border-3pt.prism",
+      "component": "pie",
+      "status": "unsupported-family",
+      "graphUid": "9212C3B6-0BC3-4C07-8833-1FBA7A75570A",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/pie-outer-border-6pt.prism",
+      "component": "pie",
+      "status": "unsupported-family",
+      "graphUid": "9212C3B6-0BC3-4C07-8833-1FBA7A75570A",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/pie-outer-border-off.prism",
+      "component": "pie",
+      "status": "unsupported-family",
+      "graphUid": "9212C3B6-0BC3-4C07-8833-1FBA7A75570A",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/scatter-graph.prism",
+      "component": "scatter",
+      "status": "partial-agreement",
+      "graphUid": "6F17C452-2A15-4927-A826-2FA3DABF89EB",
+      "reason": null,
+      "coverage": {
+        "equal": 40,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 9,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 49,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/subclones-Foxa1-washout-linear-mean-SEM.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "DBAD7DAD-9E29-4AE2-9A16-906A47AAA780",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/subclones-Foxa1-washout-linear-mean.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "DBAD7DAD-9E29-4AE2-9A16-906A47AAA780",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/subclones-Foxa1-washout-linear.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "91D7C9B4-C15B-42FC-809F-DDE3A625FA8A",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/subclones-Foxa1-washout-linear2.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "91D7C9B4-C15B-42FC-809F-DDE3A625FA8A",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/subclones-Foxa1-washout-no-error-bar.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "DBAD7DAD-9E29-4AE2-9A16-906A47AAA780",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/subclones-Foxa1-washout-scalechange.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "91D7C9B4-C15B-42FC-809F-DDE3A625FA8A",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/subclones-Foxa1-washout-title.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "DBAD7DAD-9E29-4AE2-9A16-906A47AAA780",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/subclones-Foxa1-washout-XTitle.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "DBAD7DAD-9E29-4AE2-9A16-906A47AAA780",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/subclones-Foxa1-washout.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "DBAD7DAD-9E29-4AE2-9A16-906A47AAA780",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/survival-baseline-20261026.prism",
+      "component": "survival",
+      "status": "unsupported-family",
+      "graphUid": "1F1E3DE6-AB0C-4E76-BC8B-BC12D6DB5E7E",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/survival-line-1pt-20261026.prism",
+      "component": "survival",
+      "status": "unsupported-family",
+      "graphUid": "1F1E3DE6-AB0C-4E76-BC8B-BC12D6DB5E7E",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/survival-three-groups-tick-normal.prism",
+      "component": "survival",
+      "status": "unsupported-family",
+      "graphUid": "1F1E3DE6-AB0C-4E76-BC8B-BC12D6DB5E7E",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/survival-yaxis-tick-normal-20261026.prism",
+      "component": "survival",
+      "status": "unsupported-family",
+      "graphUid": "1F1E3DE6-AB0C-4E76-BC8B-BC12D6DB5E7E",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/testfile-multigraph.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7B04EC7C-D71C-44B9-B0F3-EB57BB6E71A0",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/treated-blue.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/treated-red-25pct.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/treated-red-50pct.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/treated-red.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/treated-size-2.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/treated-size-6.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/treated-triangle-down.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/treated-triangle-up.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/two-dataset-baseline.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/xy-boxplot-baseline.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "controlled/xy-individual-values-baseline.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "linked/one-table-2-box.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "3FC6CF16-9A5C-4378-AB66-0A148CB3B39A",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "linked/testline.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "B0149275-6ADB-4002-96DB-4F7D01C393B8",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "matched-pzfx/individual-baseline-axes-thickness-3pt.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "matched-pzfx/individual-baseline-bar.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "matched-pzfx/individual-baseline-boxplot-treated-border-red.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "matched-pzfx/individual-baseline-boxplot.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "matched-pzfx/individual-baseline-violin.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "matched-pzfx/individual-baseline.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "matched-pzfx/line-graph-mean-reaction-time-line-red.prism",
+      "component": "line",
+      "status": "partial-agreement",
+      "graphUid": "6F17C452-2A15-4927-A826-2FA3DABF89EB",
+      "reason": null,
+      "coverage": {
+        "equal": 40,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 9,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 49,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "matched-pzfx/pie-chart-import-outer-border-off-20261026.prism",
+      "component": "pie",
+      "status": "unsupported-family",
+      "graphUid": "9212C3B6-0BC3-4C07-8833-1FBA7A75570A",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "matched-pzfx/survival-line-1pt-20261026.prism",
+      "component": "survival",
+      "status": "unsupported-family",
+      "graphUid": "1F1E3DE6-AB0C-4E76-BC8B-BC12D6DB5E7E",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "matched-pzfx/testfile.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7B04EC7C-D71C-44B9-B0F3-EB57BB6E71A0",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "matched-pzfx/testnew.prism",
+      "component": "scatter",
+      "status": "partial-agreement",
+      "graphUid": "A127EB19-7B33-449C-B679-454FEE6E0D9C",
+      "reason": null,
+      "coverage": {
+        "equal": 39,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 6,
+        "outOfScope": 2,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 45,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "notes/individual-baseline-notes.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "paired/figure-PNAS.prism",
+      "component": "scatter",
+      "status": "partial-agreement",
+      "graphUid": "463C209C-B9D6-4943-B2F3-A180F14689E8",
+      "reason": null,
+      "coverage": {
+        "equal": 41,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 12,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 53,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "parts-of-whole/donut-big.prism",
+      "component": "pie",
+      "status": "unsupported-family",
+      "graphUid": "119B197E-FE15-41DE-AD5C-2EC56A69CDDD",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "parts-of-whole/donut.prism",
+      "component": "pie",
+      "status": "unsupported-family",
+      "graphUid": "37300C3D-BF02-4FD4-918D-4992CD62E384",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "parts-of-whole/pie.prism",
+      "component": "pie",
+      "status": "unsupported-family",
+      "graphUid": "37300C3D-BF02-4FD4-918D-4992CD62E384",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "parts-of-whole/stacked.prism",
+      "component": "pie",
+      "status": "unsupported-family",
+      "graphUid": "37300C3D-BF02-4FD4-918D-4992CD62E384",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "prism-linked.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "G1",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "prism-unlinked.prism",
+      "component": "box",
+      "status": "unavailable",
+      "graphUid": null,
+      "reason": "no-matched-native-graph",
+      "coverage": null,
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/axis-thickness-explicit2-accepted.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/axis-thickness-explicit3-accepted.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/axis-thickness-prism-edited3.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/axis-thickness-strokes3-prism-ui1.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/box-fill-red-prism.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/graph-title-test-failed-graphitix.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/graph-title-test-prism.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/line-exchange-native.prism",
+      "component": "line",
+      "status": "partial-agreement",
+      "graphUid": "6F17C452-2A15-4927-A826-2FA3DABF89EB",
+      "reason": null,
+      "coverage": {
+        "equal": 40,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 9,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 49,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/line-native-saveas.prism",
+      "component": "line",
+      "status": "partial-agreement",
+      "graphUid": "6F17C452-2A15-4927-A826-2FA3DABF89EB",
+      "reason": null,
+      "coverage": {
+        "equal": 40,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 9,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 49,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/line-replicates-exchange-native.prism",
+      "component": "line",
+      "status": "partial-agreement",
+      "graphUid": "5CA79A02-3387-4FA8-BB27-CBE7DA99D21D",
+      "reason": null,
+      "coverage": {
+        "equal": 39,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 6,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 45,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/pie-native-saveas.prism",
+      "component": "pie",
+      "status": "unsupported-family",
+      "graphUid": "9212C3B6-0BC3-4C07-8833-1FBA7A75570A",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/pie-title-visible-native.prism",
+      "component": "pie",
+      "status": "unsupported-family",
+      "graphUid": "9212C3B6-0BC3-4C07-8833-1FBA7A75570A",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/scatter-exchange-native.prism",
+      "component": "scatter",
+      "status": "partial-agreement",
+      "graphUid": "6F17C452-2A15-4927-A826-2FA3DABF89EB",
+      "reason": null,
+      "coverage": {
+        "equal": 40,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 9,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 49,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/scatter-mixed-ci-native.prism",
+      "component": "scatter",
+      "status": "partial-agreement",
+      "graphUid": "FC089BE6-C317-4E82-A227-2B942760D207",
+      "reason": null,
+      "coverage": {
+        "equal": 39,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 6,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 45,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/scatter-mixed-individual-native.prism",
+      "component": "scatter",
+      "status": "partial-agreement",
+      "graphUid": "FC089BE6-C317-4E82-A227-2B942760D207",
+      "reason": null,
+      "coverage": {
+        "equal": 39,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 6,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 45,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/scatter-mixed-mean-native.prism",
+      "component": "scatter",
+      "status": "partial-agreement",
+      "graphUid": "FC089BE6-C317-4E82-A227-2B942760D207",
+      "reason": null,
+      "coverage": {
+        "equal": 39,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 6,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 45,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/scatter-mixed-range-native.prism",
+      "component": "scatter",
+      "status": "partial-agreement",
+      "graphUid": "FC089BE6-C317-4E82-A227-2B942760D207",
+      "reason": null,
+      "coverage": {
+        "equal": 39,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 6,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 45,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/scatter-mixed-sem-native.prism",
+      "component": "scatter",
+      "status": "partial-agreement",
+      "graphUid": "FC089BE6-C317-4E82-A227-2B942760D207",
+      "reason": null,
+      "coverage": {
+        "equal": 39,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 6,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 45,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/scatter-native-saveas.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/survival-native-saveas.prism",
+      "component": "survival",
+      "status": "unsupported-family",
+      "graphUid": "1F1E3DE6-AB0C-4E76-BC8B-BC12D6DB5E7E",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/xy-individual-exchange-native.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/xy-marker-size7-native.prism",
+      "component": "scatter",
+      "status": "partial-agreement",
+      "graphUid": "FC089BE6-C317-4E82-A227-2B942760D207",
+      "reason": null,
+      "coverage": {
+        "equal": 39,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 6,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 45,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/xy-strip-outline-baseline-native.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/xy-strip-outline-green-1pt-native.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/xy-strip-outline-green-3pt-native.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/xy-strip-outline-green-half-native.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/xy-strip-outline-green-native.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/xy-strip-outline-square-native.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/xy-strip-outline-triangle-down-native.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/xy-strip-outline-triangle-native.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/xy-strip-summary-red-native.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "6862DD70-0039-4AB2-A491-CFA61F9A8415",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    },
+    {
+      "fixture": "saveback/yaxis-title-test-prism.prism",
+      "component": "box",
+      "status": "unsupported-family",
+      "graphUid": "7092CC33-3024-4C80-A6A5-A3C702137AC3",
+      "reason": null,
+      "coverage": {
+        "equal": 0,
+        "divergent": 0,
+        "missing": 0,
+        "unverified": 0,
+        "outOfScope": 0,
+        "unresolvedPlotOccurrences": 0,
+        "examined": 0,
+        "applied": 0,
+        "rendered": 0,
+        "writable": 0
+      },
+      "disagreements": []
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
-const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
+const { openComponentFromWelcome, waitForDocumentOpenComplete } = require('../helpers/workspaceDriver');
+const { saveWorkspaceArchive, openWorkspaceArchive } = require('../helpers/archiveDriver');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
 const { observeStableValue, waitForComponentOwnerReady } = require('../helpers/contractWaits');
 
@@ -365,6 +366,106 @@ test('two-group statistics apply significance reserve on the first annotated dra
   expect(Math.abs(after.svgBoxHeightPx - before.svgBoxHeightPx)).toBeLessThanOrEqual(2);
   expect(after.cartesianTopExtensionPx).toBeGreaterThan(0);
   expect(Math.abs(after.yAxisSpan - before.yAxisSpan)).toBeLessThanOrEqual(7);
+  expect(issues.critical).toEqual([]);
+});
+
+
+for (const overallOnly of [false, true]) {
+  test(`two-group comparisons survive a previously enabled overall test (${overallOnly ? 'overall only' : 'overall and comparisons'})`, async ({ page }, testInfo) => {
+    test.setTimeout(120_000);
+    const issues = registerIssueCollectors(page);
+    await installLocalCdnOverrides(page);
+    await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+    await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
+    const rows = [
+      ['VC 0.5 mg', 'VC 1.0 mg', 'Group 3'],
+      [4.2, 16.5, 2], [11.5, 16.5, 3], [7.3, 15.2, 4], [5.8, 17.3, 5],
+      [6.4, 22.5, 6], [10, 17.3, 7], [11.2, 13.6, 8], [11.2, 14.5, 9],
+      [5.2, 18.8, 10], [7, 15.5, 11]
+    ];
+    const load = async count => {
+      await page.evaluate(({ rows, count }) => window.Components.box.__getState().hot.loadData(
+        rows.map(row => row.slice(0, count)), { source: 'e2e:box-inference-scope', recordUndo: false }
+      ), { rows, count });
+      await expect.poll(() => page.evaluate(() => window.Components.box.__getState().selectedCols.size)).toBe(count);
+      await waitForComponentOwnerReady(page, 'box', { requireMountedRoot: true, requireIdle: true });
+    };
+    await load(3);
+    const overall = page.locator('[data-box-stats-control="run-omnibus"]');
+    const pairwise = page.locator('[data-box-stats-control="run-pairwise"]');
+    // The default is automatic; explicitly enable the stored preference.
+    await overall.uncheck();
+    await overall.check();
+    if (overallOnly) await pairwise.uncheck();
+    await load(2);
+    await expect(overall).toHaveCount(0);
+    await expect(pairwise).toHaveCount(0);
+    await page.locator('#boxComputeStats').click();
+    await expect(page.locator('#boxStatsStatus')).toHaveText('Statistics up to date.');
+    await expect(page.locator('#boxPlot path.box-significance-annotation')).toHaveCount(1);
+    await expect(page.locator('#boxPlot text.box-significance-annotation')).toHaveCount(1);
+    const stats = await page.evaluate(() => window.Components.box.getPayload().config.stats);
+    expect(stats.runOmnibus).toBe(true);
+    expect(stats.runPairwise).toBe(overallOnly ? false : null);
+    expect(stats.lastRunVersion).toBeGreaterThan(0);
+    expect(stats.annotationModel.pairs).toHaveLength(1);
+    if (overallOnly) {
+      const firstOwner = await page.evaluate(() => window.Main.session.workspaceState.activeTabId);
+      await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' });
+      await load(2);
+      const secondStats = await page.evaluate(() => window.Components.box.getPayload().config.stats);
+      expect(secondStats.runOmnibus).toBeNull();
+      expect(secondStats.runPairwise).toBeNull();
+      expect(secondStats.annotationModel).toBeNull();
+      await page.locator('#boxComputeStats').click();
+      await expect(page.locator('#boxPlot path.box-significance-annotation')).toHaveCount(1);
+      await page.evaluate(id => window.Main.tabs.activateTab(id, { reason: 'box-inference-scope-owner-return' }), firstOwner);
+      await waitForComponentOwnerReady(page, 'box', { requireMountedRoot: true, requireIdle: true });
+      await expect(page.locator('#boxPlot path.box-significance-annotation')).toHaveCount(1);
+      const archive = testInfo.outputPath('box-inference-scope.graph');
+      await saveWorkspaceArchive(page, archive, {
+        scope: 'workspace', captureActive: true, payloadMode: 'adaptive', awaitPreviews: true,
+        reason: 'box-inference-scope-reopen'
+      });
+      await openWorkspaceArchive(page, archive, { componentType: 'box', timeout: 45_000 });
+      await waitForDocumentOpenComplete(page);
+      await waitForComponentOwnerReady(page, 'box', { requireMountedRoot: true, requireIdle: true });
+      await expect(page.locator('#boxStatsStatus')).toHaveText('Statistics up to date.');
+      await expect(page.locator('#boxPlot path.box-significance-annotation')).toHaveCount(1);
+      const restored = await page.evaluate(() => window.Components.box.getPayload().config.stats);
+      expect(restored.runOmnibus).toBe(true);
+      expect(restored.runPairwise).toBe(false);
+      expect(restored.annotationModel.pairs).toEqual(stats.annotationModel.pairs);
+    }
+    // Returning to three datasets reactivates the saved preference.
+    await load(3);
+    await expect(overall).toBeChecked();
+    if (overallOnly) await expect(pairwise).not.toBeChecked();
+    else await expect(pairwise).toBeChecked();
+    expect(issues.critical).toEqual([]);
+  });
+}
+
+test('an unavailable raw Box inference is not published as a successful calculation', async ({ page }) => {
+  test.setTimeout(120_000);
+  const issues = registerIssueCollectors(page);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
+  await loadTwoGroupBoxData(page);
+  await page.locator('#statCol1').uncheck();
+  await page.locator('#boxComputeStats').click();
+  await expect(page.locator('#boxStatsStatus')).toHaveText('Select at least two columns for statistical analysis.');
+  await expect(page.locator('#boxShowSignificance')).toBeDisabled();
+  await expect(page.locator('#boxShowSignificance')).not.toBeChecked();
+  await expect(page.locator('#boxPlot path.box-significance-annotation')).toHaveCount(0);
+  const stats = await page.evaluate(() => window.Components.box.getPayload().config.stats);
+  expect(stats.lastRunVersion).toBe(0);
+  expect(stats.annotationModel).toBeNull();
+  await page.locator('#statCol1').check();
+  await page.locator('#boxComputeStats').click();
+  await expect(page.locator('#boxStatsStatus')).toHaveText('Statistics up to date.');
+  await expect(page.locator('#boxPlot path.box-significance-annotation')).toHaveCount(1);
   expect(issues.critical).toEqual([]);
 });
 
@@ -1177,4 +1278,55 @@ test('changing Y log scale after Box statistics reapplies significance geometry'
     expect(pair.storesDisplayGeometry).toBe(false);
   });
   expect(issues.critical).toEqual([]);
+});
+
+test('cell clearing resolves selected source identities before presenting or computing inference', async ({ page }, testInfo) => {
+  test.setTimeout(120_000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
+  const rows = [['A','B','C','D','E','F'], ...Array.from({ length: 10 }, (_, i) =>
+    [i + 1, i + 2, i + 20 + i % 2, i + 4, i + 5, i + 6])];
+  await page.evaluate(rows => Components.box.__getState().hot.loadData(rows, { source: 'e2e:selection', recordUndo: false }), rows);
+  const selected = () => page.evaluate(() => [...Components.box.__getState().selectedCols].sort((a,b) => a-b));
+  await expect.poll(selected).toEqual([0,1,2,3,4,5]);
+  await page.locator('#boxStatsDesign').selectOption('paired');
+  const choice = page.locator('[data-box-stats-control="test-choice"]');
+  await expect(choice).toContainText('Repeated-measures ANOVA');
+  // Use the ordinary edit path, not loadData (which is source replacement).
+  await page.evaluate(rows => Components.box.__getState().hot.setDataAtCell(
+    rows.flatMap((_,r) => [1,3,4,5].map(c => [r,c,''])), 'edit'), rows);
+  await expect.poll(selected).toEqual([0,2]);
+  await expect(choice).toContainText('Paired t-test');
+  await expect(choice).not.toContainText('Repeated-measures ANOVA');
+  await expect(page.locator('[data-box-stats-control="run-omnibus"]')).toHaveCount(0);
+  await page.locator('#boxComputeStats').click();
+  await expect(page.locator('#boxStatsStatus')).toHaveText('Statistics up to date.');
+  await expect(page.locator('#boxPlot path.box-significance-annotation')).toHaveCount(1);
+  const requested = () => page.evaluate(() => Components.box.getPayload().config.stats.selectedColumns);
+  expect(await requested()).toEqual([0,1,2,3,4,5]);
+  const archive = testInfo.outputPath('box-selection.graph');
+  await saveWorkspaceArchive(page, archive, { scope:'workspace', captureActive:true, payloadMode:'adaptive', awaitPreviews:true });
+  await openWorkspaceArchive(page, archive, { componentType:'box', timeout:45_000 });
+  await waitForDocumentOpenComplete(page);
+  await expect.poll(selected).toEqual([0,2]);
+  await expect(page.locator('#boxPlot path.box-significance-annotation')).toHaveCount(1);
+  expect(await requested()).toEqual([0,1,2,3,4,5]);
+  await page.evaluate(rows => Components.box.__getState().hot.setDataAtCell(
+    rows.flatMap((row,r) => [1,3,4,5].map(c => [r,c,row[c]])), 'edit'), rows);
+  await expect.poll(selected).toEqual([0,1,2,3,4,5]);
+  await expect(choice).toContainText('Repeated-measures ANOVA');
+  await page.evaluate(() => Components.box.__getState().hot.applyExclusions(
+    { rows:[], cols:[1,3,4,5], cells:[] }, { silent:false, source:'e2e-selection-exclusion' }));
+  await expect.poll(selected).toEqual([0,2]);
+  expect(await requested()).toEqual([0,1,2,3,4,5]);
+  await page.evaluate(() => Components.box.__getState().hot.applyExclusions(
+    { rows:[], cols:[], cells:[] }, { silent:false, source:'e2e-selection-include' }));
+  await expect.poll(selected).toEqual([0,1,2,3,4,5]);
+  for(let i=0;i<6;i++) await page.locator(`#statCol${i}`).uncheck();
+  await expect.poll(selected).toEqual([]);
+  expect(await requested()).toEqual([]);
+  await page.locator('#boxComputeStats').click();
+  await expect(page.locator('#boxStatsStatus')).toHaveText('Select at least two columns for statistical analysis.');
+  await expect(page.locator('#boxPlot path.box-significance-annotation')).toHaveCount(0);
 });

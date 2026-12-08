@@ -1,0 +1,2 @@
+project,graph_uuid,before_E1,after_E1,after_unsupported_reason
+seeds/user-frequency-distribution/baseline.prism,74552692-38E7-41B6-B478-F6E5D9F401FB,true,false,"This native Column graph has an unresolved one-series presentation. Box would substitute a summary for the native marks; Histogram requires individual observations rather than precomputed bin counts. The source table is preserved, but this graph cannot yet be rendered faithfully."

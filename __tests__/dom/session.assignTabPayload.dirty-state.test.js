@@ -10,6 +10,83 @@ describe('session.assignTabPayload: dirty state', () => {
 
   const createTabWithPayload = () => createPayloadTabForSession(session);
 
+  test('derived publication preserves user edits and rejects stale or replaced owners', () => {
+    const first = createTabWithPayload();
+    const sibling = createTabWithPayload();
+    const receipt = session.captureDerivedPublicationOwner(first);
+    const revision = first.userRevision;
+    const sessionRevision = session.workspaceState.sessionRevision;
+    session.workspaceState.activeTabId = sibling.id;
+    const value = { rows: [1, 2] };
+    expect(session.publishDerivedTabPayload(receipt, {'config.stats.deferredModel': value})).toBe(true);
+    value.rows.push(3);
+    expect(first.payload.config.stats.deferredModel.rows).toEqual([1, 2]);
+    expect(sibling.payload.config.stats).toBeUndefined();
+    expect(first.userRevision).toBe(revision);
+    expect(first.userModified).toBe(false);
+    expect(session.workspaceState.sessionUserDirty).toBe(false);
+    expect(session.workspaceState.sessionRevision).toBeGreaterThan(sessionRevision);
+    expect(session.publishDerivedTabPayload(receipt, {'config.stats.test': 'parametric'})).toBe(false);
+    const unchangedRevision = session.workspaceState.sessionRevision;
+    expect(session.publishDerivedTabPayload(receipt, {'config.stats.deferredModel': {rows:[1,2]}})).toBe(false);
+    expect(session.workspaceState.sessionRevision).toBe(unchangedRevision);
+    expect(session.publishDerivedTabPayload(receipt, {'config.stats.deferredModel': null,
+      'config.stats.test': 'parametric'})).toBe(false);
+    expect(first.payload.config.stats.deferredModel.rows).toEqual([1,2]);
+    session.markTabUserModified(first, 'actual-edit', {origin:'user',captureCanonical:false});
+    expect(session.publishDerivedTabPayload(receipt, {'config.stats.deferredModel': null})).toBe(false);
+    const updated = session.captureDerivedPublicationOwner(first);
+    const dirtyRevision = first.userRevision;
+    expect(session.publishDerivedTabPayload(updated, {'config.stats.deferredModel': null})).toBe(true);
+    expect(first.userRevision).toBe(dirtyRevision);
+    expect(first.payloadDirty).toBe(true);
+    expect(first.userModified).toBe(true);
+    expect(first.lastUserModifiedReason).toBe('actual-edit');
+    const index = session.workspaceState.tabs.indexOf(first);
+    session.workspaceState.tabs[index] = {...first};
+    expect(session.publishDerivedTabPayload(updated, {'config.stats.deferredModel': value})).toBe(false);
+  });
+
+  test('canonical lifecycle projections preserve pending result receipts and existing user-edit identity', () => {
+    const owner = createTabWithPayload();
+    const sibling = createTabWithPayload();
+    const receipt = session.captureDerivedPublicationOwner(owner);
+    const revision = session.workspaceState.sessionRevision;
+    const siblingPayload = JSON.stringify(sibling.payload);
+    session.workspaceState.activeTabId = sibling.id;
+
+    expect(session.updateTabPayload(owner, payload => {
+      payload.config.showLegend = false;
+      return payload;
+    }, { reason: 'automatic-legend-default', origin: 'lifecycle' })).toBe(true);
+    expect(owner.payload.config.showLegend).toBe(false);
+    expect(owner.userRevision).toBe(receipt.userRevision);
+    expect(owner.userModified).toBe(false);
+    expect(session.workspaceState.sessionUserDirty).toBe(false);
+    expect(session.workspaceState.sessionRevision).toBeGreaterThan(revision);
+    expect(session.isDerivedPublicationCurrent(receipt)).toBe(true);
+    expect(session.publishDerivedTabPayload(receipt, {'config.stats.deferredModel': {rows:[1,2]}})).toBe(true);
+    expect(JSON.stringify(sibling.payload)).toBe(siblingPayload);
+
+    expect(session.updateTabPayload(owner, payload => {
+      payload.data[1][0] = 123;
+      return payload;
+    }, { reason: 'actual-source-edit', origin: 'user' })).toBe(true);
+    expect(session.isDerivedPublicationCurrent(receipt)).toBe(false);
+    const editedReceipt = session.captureDerivedPublicationOwner(owner);
+    const modifiedAt = owner.lastUserModifiedAt;
+    expect(session.updateTabPayload(owner, payload => {
+      payload.config.showLegend = true;
+      return payload;
+    }, { reason: 'automatic-legend-default', origin: 'lifecycle' })).toBe(true);
+    expect(owner.userModified).toBe(true);
+    expect(owner.lastUserModifiedReason).toBe('actual-source-edit');
+    expect(owner.lastUserModifiedAt).toBe(modifiedAt);
+    expect(session.isDerivedPublicationCurrent(editedReceipt)).toBe(true);
+    expect(session.publishDerivedTabPayload(receipt, {'config.stats.deferredModel': null})).toBe(false);
+    expect(JSON.stringify(sibling.payload)).toBe(siblingPayload);
+  });
+
   test('export background writes only the owning tab and survives workspace capture', () => {
     const first = createTabWithPayload();
     const second = createTabWithPayload();
@@ -169,6 +246,39 @@ describe('session.assignTabPayload: dirty state', () => {
     expect(session.workspaceState.sessionUserDirty).toBe(true);
     expect(tab.userModified).toBe(true);
     expect(tab.payloadDirty).toBe(true);
+  });
+
+  test('tab-scoped save clears only the captured tab and keeps sibling edits dirty', () => {
+    const savedTab = createTabWithPayload();
+    const siblingTab = createTabWithPayload();
+    session.markTabUserModified(savedTab, 'axis-thickness', { origin: 'user' });
+    session.markTabUserModified(siblingTab, 'title-edit', { origin: 'user' });
+    const expectedRevision = session.workspaceState.sessionRevision;
+    const coverage = [{ tab: savedTab, userRevision: savedTab.userRevision }];
+
+    const result = session.markTabCoverageSaved(coverage, expectedRevision);
+
+    expect(result).toMatchObject({ status: 'saved', savedTabIds: [savedTab.id], remainingUserEdits: true });
+    expect(savedTab.userModified).toBe(false);
+    expect(savedTab.payloadDirty).toBe(false);
+    expect(siblingTab.userModified).toBe(true);
+    expect(session.workspaceState.sessionDirty).toBe(true);
+    expect(session.workspaceState.sessionUserDirty).toBe(true);
+  });
+
+  test('tab-scoped save leaves a tab dirty when it changes after capture', () => {
+    const tab = createTabWithPayload();
+    session.markTabUserModified(tab, 'axis-thickness', { origin: 'user' });
+    const coverage = [{ tab, userRevision: tab.userRevision }];
+    const expectedRevision = session.workspaceState.sessionRevision;
+    session.markTabUserModified(tab, 'font-size', { origin: 'user' });
+
+    const result = session.markTabCoverageSaved(coverage, expectedRevision);
+
+    expect(result).toMatchObject({ status: 'stale', savedTabIds: [], remainingUserEdits: true, sessionRevisionMatches: false });
+    expect(tab.userModified).toBe(true);
+    expect(tab.payloadDirty).toBe(true);
+    expect(session.workspaceState.sessionUserDirty).toBe(true);
   });
 
   test('clean tab on lifecycle activate-switch never reads live payload state', () => {

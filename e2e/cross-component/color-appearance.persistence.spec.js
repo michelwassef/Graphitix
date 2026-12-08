@@ -1,7 +1,7 @@
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
-const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
-const { buildWorkspaceArchive, openWorkspaceArchiveBuffer } = require('../helpers/archiveDriver');
+const { openComponentFromWelcome, waitForDocumentOpenComplete } = require('../helpers/workspaceDriver');
+const { buildWorkspaceArchive, openWorkspaceArchiveBuffer, parseWorkspaceArchive } = require('../helpers/archiveDriver');
 const { COMPONENT_CATALOG } = require('../../test-support/componentCatalog');
 
 async function waitForExample(page, type) {
@@ -69,8 +69,15 @@ async function snapshot(page, type) {
   }, type);
 }
 
-for (const component of COMPONENT_CATALOG) {
-  test(`${component.type} appearance preserves palette identity through same-type switching and archive reopen`, async ({ page }) => {
+const NEW_PALETTES = ['tol-bright', 'tol-muted', 'tol-high-contrast', 'jco', 'jama', 'npg', 'aaas'];
+const categorical = component => !['surface', 'heatmap'].includes(component.type);
+const scenarios = COMPONENT_CATALOG.flatMap(component => [
+  { component, additional: false },
+  ...(categorical(component) ? [{ component, additional: true }] : [])
+]);
+
+for (const { component, additional } of scenarios) {
+  test(`${component.type} appearance preserves ${additional ? 'new' : 'legacy'} palette identity through same-type switching and archive reopen`, async ({ page }) => {
     test.setTimeout(180_000);
     await installLocalCdnOverrides(page);
     await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
@@ -80,7 +87,17 @@ for (const component of COMPONENT_CATALOG) {
       await page.locator('#boxGraphType').selectOption('strip');
       await page.locator('#boxColorIndividual').check();
     }
-    const palette = component.type === 'surface'
+    const root = page.locator(`#${component.pageId}:not([hidden])`);
+    if(additional){
+      for(const id of NEW_PALETTES){
+        await root.locator('[data-color-scheme-toggle="1"]').click();
+        await root.locator(`[data-scheme-id="${id}"]`).click();
+        const replace = root.getByRole('button', { name: /replace/i });
+        if(await replace.isVisible()) await replace.click();
+        await settle(page, component, id);
+      }
+    }
+    const palette = additional ? 'aaas' : component.type === 'surface'
       ? 'surface-plasma'
       : (component.type === 'line' || component.type === 'roc' ? 'scientific' : 'normal');
     expect(await page.evaluate(({ type, palette }) =>
@@ -125,12 +142,77 @@ for (const component of COMPONENT_CATALOG) {
     const archive = await buildWorkspaceArchive(page, {
       scope: 'workspace', snapshotKind: 'save', policyMode: 'manual-save', compression: 'STORE', useWorker: false
     });
+    const { session: saved } = await parseWorkspaceArchive(page, archive.base64);
+    const savedOwner = saved.tabs[saved.activeIndex];
+    expect(savedOwner.archiveRuntimeTabId).toBe(before.tabId);
+    expect((component.type === 'venn' ? savedOwner.payload.style : savedOwner.payload.config).colorScheme).toBe(`${palette}-dark`);
     await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: component.type });
+    await waitForDocumentOpenComplete(page);
     await settle(page, component, `${palette}-dark`);
+    expect(await page.evaluate(() => {
+      const state = window.Main.session.workspaceState;
+      return state.tabs.filter(tab => tab.type && !tab.isWelcome).findIndex(tab => tab.id === state.activeTabId);
+    })).toBe(saved.activeIndex);
     await expect(appearance).toHaveValue('dark');
     await expect(paletteSelect).toHaveValue(`${palette}-dark`);
     const reopened = await snapshot(page, component.type);
     expect(reopened.colors).toEqual(dark.colors);
     expect(reopened.data).toBe(before.data);
+  });
+}
+
+
+for (const component of COMPONENT_CATALOG.filter(c => ['pca', 'pie'].includes(c.type))) {
+  test(`${component.type} palette comparison is read-only and local journal restores the active owner in a fresh context`, async ({ page, browser }) => {
+    test.setTimeout(180_000);
+    await installLocalCdnOverrides(page);
+    await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+    await openComponentFromWelcome(page, component, { first: true, loadExample: true });
+    await waitForExample(page, component.type);
+    const apply = id => page.evaluate(({type, id}) => Shared.colorSchemes.applyToActiveTab(type, id, {colorMode:'replace'}), {type: component.type, id});
+    expect(await apply('normal-dark')).toBe(true);
+    await settle(page, component, 'normal-dark');
+    const first = await snapshot(page, component.type);
+    await openComponentFromWelcome(page, component, { loadExample: true });
+    await waitForExample(page, component.type);
+    expect(await apply('normal')).toBe(true);
+    await settle(page, component, 'normal');
+    const second = await snapshot(page, component.type);
+    await page.evaluate(id => Main.tabs.activateTab(id, {reason:'e2e-journal-palette-return'}), first.tabId);
+    await settle(page, component, 'normal-dark');
+    expect(await snapshot(page, component.type)).toEqual(first);
+    const comparison = await page.evaluate(() => {
+      const state = Main.session.workspaceState;
+      const capture = () => JSON.stringify({revision:state.sessionRevision, tabs:state.tabs.map(t=>({id:t.id,payload:t.payload}))});
+      const before = capture();
+      Shared.colorSchemes.refreshActiveTabVisuals('e2e-read-only-color-comparison', {captureLive:true});
+      return {unchanged:before === capture()};
+    });
+    expect(comparison.unchanged).toBe(true);
+    const journal = await page.evaluate(() => {
+      if (!Main.documentState.persistCanonicalJournalNow()) throw new Error('Local journal write failed');
+      return localStorage.getItem(window.Main.documentState.getRecoveryStorageKeys().local);
+    });
+    const context = await browser.newContext({baseURL: new URL(page.url()).origin, storageState:{cookies:[],origins:[{origin:new URL(page.url()).origin,localStorage:[{name:'graphitix.canonical-journal.v1',value:journal}]}]}});
+    try {
+      const recovered = await context.newPage();
+      await installLocalCdnOverrides(recovered);
+      let accepted = false;
+      recovered.on('dialog', async dialog => { if (/recover|restore/i.test(dialog.message())) accepted = true; await dialog.accept(); });
+      await recovered.goto('/index.html', {waitUntil:'domcontentloaded'});
+      await expect.poll(() => accepted, {timeout:20_000}).toBe(true);
+      await settle(recovered, component, 'normal-dark');
+      await waitForDocumentOpenComplete(recovered);
+      // Archive hydration allocates new runtime IDs. Compare logical owner
+      // positions and their complete appearance/data snapshots instead.
+      const restored = await snapshot(recovered, component.type);
+      const owners = await recovered.evaluate(type => Main.session.workspaceState.tabs.filter(t => t.type === type).map(t => t.id), component.type);
+      expect(owners).toHaveLength(2);
+      expect(restored.tabId).toBe(owners[0]);
+      expect(restored).toEqual({...first, tabId:owners[0]});
+      await recovered.evaluate(id => Main.tabs.activateTab(id, {reason:'e2e-recovered-sibling'}), owners[1]);
+      await settle(recovered, component, 'normal');
+      expect(await snapshot(recovered, component.type)).toEqual({...second, tabId:owners[1]});
+    } finally { await context.close(); }
   });
 }

@@ -27,6 +27,7 @@ describe('componentLifecycle owner payload persistence', () => {
       components: { registry: { pca: {} } }
     };
     window.Shared.workspaceTabs = { captureRuntimeState: jest.fn(() => ({})) };
+    require('../../js/shared/tableImport.js');
     require('../../js/shared/componentLifecycle.js');
   });
 
@@ -79,10 +80,29 @@ describe('componentLifecycle owner payload persistence', () => {
       owner,
       'pca',
       window.Main.components.registry.pca,
-      { reason: 'pca-import-style', source: 'owner-session-write-through' }
+      { reason: 'pca-import-style', source: 'prism-import-owner-projection' }
     );
     expect(session.persistUserModifiedTabState).not.toHaveBeenCalled();
     expect(session.persistActiveTabState).not.toHaveBeenCalled();
+  });
+
+  test('replaces inactive owner style maps exactly without discarding other configuration', () => {
+    const { componentLifecycle } = window.Shared;
+    const session = window.Main.session;
+    const [active, owner] = session.workspaceState.tabs;
+    active.payload.config.labelStyles = { A: { markerFillAlpha: 0.3 } };
+    owner.payload.config = { axis: { title: 'Y', equationLines: [{ slope: 1 }] },
+      labelStyles: { B: { markerOutlineAlpha: 0.7 }, C: { markerFillAlpha: 0.4 } } };
+    const before = JSON.stringify(active.payload);
+    expect(componentLifecycle.persistOwnedUserState('pca', {tabId:owner.id}, {
+      reason: 'marker-history',
+      payloadPatch: { config: { labelStyles: {}, axis: { equationLines: [] } } },
+      replaceConfigFields: ['labelStyles']
+    })).toBe(true);
+    expect(owner.payload.config).toEqual({ labelStyles: {}, axis: { title: 'Y', equationLines: [] } });
+    expect(JSON.stringify(active.payload)).toBe(before);
+    expect(session.persistActiveTabState).not.toHaveBeenCalled();
+    expect(session.persistUserModifiedTabState).not.toHaveBeenCalled();
   });
 
   test('refuses an unindexed owner instead of allowing Main.session to fall back to the active tab', () => {

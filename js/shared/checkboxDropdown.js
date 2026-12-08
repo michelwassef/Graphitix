@@ -111,16 +111,20 @@
         closeController(controller);
       }
     };
+    const onEscape = event => {
+      if(event.key === 'Escape' && !menu.hidden){
+        event.preventDefault();
+        event.stopPropagation();
+        closeController(controller, { restoreFocus: true });
+        return true;
+      }
+      return false;
+    };
     const onTriggerKeyDown = event => {
+      if(onEscape(event)) return;
       if(event.key === 'ArrowDown' || event.key === 'ArrowUp'){
         event.preventDefault();
         openControllerMenu(controller, { focus: event.key === 'ArrowUp' ? 'last' : 'first' });
-      }
-    };
-    const onMenuKeyDown = event => {
-      if(event.key === 'Escape'){
-        event.preventDefault();
-        closeController(controller, { restoreFocus: true });
       }
     };
     const onMenuPointerDown = event => {
@@ -135,7 +139,7 @@
 
     trigger.addEventListener('click', onTriggerClick);
     trigger.addEventListener('keydown', onTriggerKeyDown);
-    menu.addEventListener('keydown', onMenuKeyDown);
+    menu.addEventListener('keydown', onEscape);
     menu.addEventListener('pointerdown', onMenuPointerDown);
     menu.addEventListener('change', onMenuChange);
     attachDocumentListeners(trigger.ownerDocument || global.document);
@@ -158,5 +162,69 @@
     return closeController(openController, options);
   }
 
-  Shared.checkboxDropdown = Object.freeze({ attach, sync, closeAll });
+  // Project dataset-specific fit visibility into the existing overlay menu.
+  // These checkboxes are projections of owner state, not independent settings.
+  function syncFitCurveOptions(menu, options){
+    if(!menu) return;
+    let group = menu.querySelector('[data-fit-curve-options]');
+    const entries = options.entries.filter(entry => entry.key);
+    const hasHiddenFit = entries.some(entry => !Shared.datasetPresentation.isFitCurveVisible(options.readStyles(),entry.key));
+    if((entries.length < 2 && !hasHiddenFit) || new Set(entries.map(entry => entry.key)).size !== entries.length){
+      group?.remove();
+      return;
+    }
+    if(!group){
+      group = menu.ownerDocument.createElement('div');
+      group.dataset.fitCurveOptions = '1';
+      menu.appendChild(group);
+    }
+    const doc = menu.ownerDocument;
+    const signature = JSON.stringify(entries.map(entry => [entry.key,entry.label]));
+    if(group.dataset.signature !== signature){
+      group.replaceChildren();
+      group.dataset.signature = signature;
+      const heading = doc.createElement('div');
+      heading.className = 'graph-overlay-picker__heading';
+      heading.textContent = 'Fitted curves';
+      group.appendChild(heading);
+      const counts = new Map();
+      entries.forEach(entry=>counts.set(entry.label,(counts.get(entry.label)||0)+1));
+      for(const [index,entry] of entries.entries()){
+        const label = doc.createElement('label');
+        label.className = 'config-panel__checkbox graph-overlay-picker__option';
+        const input = doc.createElement('input');
+        input.type = 'checkbox';
+        input.dataset.fitCurveKey = entry.key;
+        input.dataset.undoIgnore = '1';
+        input.dataset.sessionIgnoreDirty = '1';
+        const title = doc.createElement('span');
+        title.textContent = counts.get(entry.label)>1 ? `${entry.label} (dataset ${index+1})` : entry.label;
+        label.append(input,title);
+        group.appendChild(label);
+      }
+    }
+    for(const input of group.querySelectorAll('input')){
+      const key = input.dataset.fitCurveKey;
+      input.checked = Shared.datasetPresentation.isFitCurveVisible(options.readStyles(),key);
+      input.disabled = !options.enabled;
+      input.onchange = () => {
+        if(!options.isActive()) return;
+        const previous = Shared.datasetPresentation.isFitCurveVisible(options.readStyles(),key);
+        const next = input.checked;
+        if(previous === next) return;
+        const apply = visible => {
+          if(!options.isLive()) return false;
+          return options.writeStyles(Shared.datasetPresentation.withFitCurveVisibility(
+            options.readStyles(),key,visible));
+        };
+        if(!apply(next)){input.checked=previous;return;}
+        Shared.undoManager.recordStateChange({
+          label:'Fit curve visibility',tabId:options.tabId,scope:options.scope,
+          from:previous,to:next,apply
+        });
+      };
+    }
+  }
+
+  Shared.checkboxDropdown = Object.freeze({ attach, sync, closeAll, syncFitCurveOptions });
 })(typeof window !== 'undefined' ? window : globalThis);

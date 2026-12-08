@@ -92,115 +92,34 @@ async function ensureActiveBoxBinding(){
 function createBoxDimensionController(initialWidth, initialHeight){
   const plot = getBoxNodeById('boxPlot');
   const svgBox = queryBox('#boxGraphPanel .svgbox');
-  const viewport = svgBox?.querySelector?.('.resizer-zoom-viewport') || null;
+  const viewport = svgBox?.querySelector('.resizer-zoom-viewport');
+  const api = svgBox?.__sharedResizableBoxApi;
   expect(plot).toBeTruthy();
-  expect(svgBox).toBeTruthy();
+  expect(api?.applySize).toBeInstanceOf(Function);
 
-  let width = Math.max(120, Number(initialWidth) || 640);
-  let height = Math.max(120, Number(initialHeight) || 520);
-
-  const parseStylePx = value => {
-    const numeric = Number.parseFloat(String(value || '').replace('px', '').trim());
-    return Number.isFinite(numeric) ? numeric : NaN;
+  // JSDOM cannot measure CSS layout. Emulate the screen rectangle from the
+  // resizer's projected CSS dimensions, but never write its owner state.
+  const readRect = () => {
+    const width = Number.parseFloat(svgBox.style.width);
+    const height = Number.parseFloat(svgBox.style.height);
+    return { width, height, top: 0, left: 0, right: width, bottom: height };
   };
-  const readWidth = () => {
-    const liveStyleWidth = parseStylePx(svgBox.style?.width);
-    if(Number.isFinite(liveStyleWidth) && liveStyleWidth > 0){
-      width = Math.max(120, liveStyleWidth);
-    }
-    return width;
-  };
-  const readHeight = () => {
-    const liveStyleHeight = parseStylePx(svgBox.style?.height);
-    if(Number.isFinite(liveStyleHeight) && liveStyleHeight > 0){
-      height = Math.max(120, liveStyleHeight);
-    }
-    return height;
-  };
-  const readRect = () => ({
-    width: readWidth(),
-    height: readHeight(),
-    top: 0,
-    left: 0,
-    right: readWidth(),
-    bottom: readHeight()
-  });
-
-  const apply = () => {
-    svgBox.style.width = `${width}px`;
-    svgBox.style.height = `${height}px`;
-    svgBox.style.flex = '0 0 auto';
-    svgBox.style.maxWidth = 'none';
-    svgBox.style.maxHeight = 'none';
-    svgBox.style.aspectRatio = `${width} / ${height}`;
-    const ratio = height > 0 ? width / height : 1;
-    svgBox.dataset.resizerWidth = `${width}px`;
-    svgBox.dataset.resizerHeight = `${height}px`;
-    svgBox.dataset.resizerBaseWidth = String(width);
-    svgBox.dataset.resizerBaseHeight = String(height);
-    svgBox.dataset.resizerDefaultWidth = String(width);
-    svgBox.dataset.resizerDefaultHeight = String(height);
-    svgBox.dataset.resizerAspectRatio = String(ratio);
-    svgBox.dataset.resizerAspectLocked = 'false';
-    svgBox.dataset.resizerResized = 'true';
-    svgBox.dataset.resizerLastAxis = 'both';
-    svgBox.dataset.svgWidth = String(width);
-    svgBox.dataset.svgHeight = String(height);
-    svgBox.dataset.defaultWidth = String(width);
-    svgBox.dataset.defaultHeight = String(height);
-    svgBox.dataset.graphWidthPx = String(width);
-    svgBox.dataset.graphHeightPx = String(height);
-    svgBox.dataset.graphAspectRatio = String(ratio);
-    svgBox.dataset.graphAspectLocked = 'false';
-    svgBox.dataset.aspectLocked = 'false';
-    if(typeof window.Shared?.applyResizableBoxSize === 'function'){
-      window.Shared.applyResizableBoxSize(svgBox, {
-        width,
-        height,
-        lockAspect: false,
-        source: 'box-layout-test-controller'
-      });
-    }
-    if(viewport?.style){
-      viewport.style.width = `${width}px`;
-      viewport.style.height = `${height}px`;
-    }
-  };
-  apply();
-
-  Object.defineProperty(plot, 'clientWidth', {
-    configurable: true,
-    get: readWidth
-  });
-  Object.defineProperty(plot, 'clientHeight', {
-    configurable: true,
-    get: readHeight
-  });
-  plot.getBoundingClientRect = readRect;
-  svgBox.getBoundingClientRect = readRect;
-  if(viewport){
-    Object.defineProperty(viewport, 'clientWidth', {
-      configurable: true,
-      get: readWidth
-    });
-    Object.defineProperty(viewport, 'clientHeight', {
-      configurable: true,
-      get: readHeight
-    });
-    viewport.getBoundingClientRect = readRect;
+  for(const node of [plot, svgBox, viewport].filter(Boolean)){
+    Object.defineProperty(node, 'clientWidth', { configurable: true, get: () => readRect().width });
+    Object.defineProperty(node, 'clientHeight', { configurable: true, get: () => readRect().height });
+    node.getBoundingClientRect = readRect;
   }
-
-  return {
-    set(nextWidth, nextHeight){
-      width = Math.max(120, Number(nextWidth) || width);
-      height = Math.max(120, Number(nextHeight) || height);
-      apply();
-      return { width, height };
-    },
-    get(){
-      return { width, height };
-    }
+  const get = () => {
+    const rect = readRect();
+    const zoom = api.getZoomLevel();
+    return { width: Math.round(rect.width / zoom), height: Math.round(rect.height / zoom) };
   };
+  const set = (width, height) => {
+    api.applySize({ width, height, preserveAspectLock: false, reason: 'box-layout-test-controller' });
+    return get();
+  };
+  set(initialWidth, initialHeight);
+  return { set, get };
 }
 
 function readBoxAxisMetrics(){
@@ -271,7 +190,9 @@ function readBoxAxisMetrics(){
   const firstRotatedLabelLeftPx = Number.isFinite(firstRotatedLabelX) && Number.isFinite(firstRotatedLabelWidth)
     ? firstRotatedLabelX - Math.SQRT1_2 * (firstRotatedLabelWidth + firstRotatedLabelFontSize)
     : null;
-  const svgBoxRect = svgBox.getBoundingClientRect();
+  const screenRect = svgBox.getBoundingClientRect();
+  const zoom = svgBox.__sharedResizableBoxApi.getZoomLevel();
+  const svgBoxRect = { width: screenRect.width / zoom, height: screenRect.height / zoom };
   const ratio = Number.isFinite(Number(svgBoxRect?.width)) && Number.isFinite(Number(svgBoxRect?.height)) && Number(svgBoxRect.height) > 0
     ? Number(svgBoxRect.width) / Number(svgBoxRect.height)
     : null;

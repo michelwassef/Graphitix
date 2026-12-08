@@ -88,8 +88,8 @@ describe('shared major tick length axis contract', () => {
   });
 
   test.each([
-    ['scatter', 'js/components/scatter.js', 'applyScatterAxisSettings(c.axis)'],
-    ['line', 'js/components/line.js', 'applyLineAxisSettings(c.axis, payloadStateSession'],
+    ['scatter', 'js/components/scatter.js', 'applyScatterAxisSettings(payloadAxisSettings, targetSession)'],
+    ['line', 'js/components/line.js', 'applyLineAxisSettings({ ...(c.axis || {}), logBaseX: c.logBaseX ?? c.axis?.logBaseX, logBaseY: c.logBaseY ?? c.axis?.logBaseY }, payloadStateSession'],
     ['hist', 'js/components/hist.js', 'applyAxisSettings(axisConfig)'],
     ['venn', 'js/components/venn.js', 'state.analysis.upsetAxis = normalizeUpSetAxisStyle(upset)']
   ])('%s reopen uses its complete canonical axis normalizer', (_name, relativePath, expectedCall) => {

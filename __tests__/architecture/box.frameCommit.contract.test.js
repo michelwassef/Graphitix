@@ -6,7 +6,7 @@ const boxSource = () => fs.readFileSync(path.join(__dirname, '../../js/component
 describe('box frame/layout commit contract', () => {
   test('logical graph geometry updates do not write physical frame state directly', () => {
     const source = boxSource();
-    const match = source.match(/function updateBoxGraphGeometry\(partial = \{\}, options = \{\}\)\{([\s\S]*?)\n  \}\n\n  function parseBoxPositivePx/);
+    const match = source.match(/function updateBoxGraphGeometry\(partial = \{\}, options = \{\}\)\{([\s\S]*?)\n  \}\n(?:[ \t]*\n)+  function normalizeBoxViewportExtensionPx/);
     expect(match).toBeTruthy();
     expect(match[1]).not.toMatch(/commitBoxGraphFrame|applyBoxGraphFrameAuthority|setBoxGraphDatasetFrameAuthority|applyResizableBoxSize/);
   });
@@ -80,7 +80,7 @@ describe('box frame/layout commit contract', () => {
     const source = boxSource();
     expect(source).toMatch(/function scheduleBoxDrawForSession[\s\S]*runtime\.scheduled = true/);
     expect(source).toMatch(/async function runBoxDrawCycle[\s\S]*runtime\.scheduled = false/);
-    expect(source).toMatch(/box\.isIdleForSnapshot[\s\S]*!runtime\.scheduled/);
+    expect(source).toMatch(/box\.isIdleForSnapshot[\s\S]*?if\(runtime\.scheduled \|\| runtime\.inProgress \|\| runtime\.pendingOptions \|\| runtime\.cooldownTimer\)\{\s*return false;/);
     expect(source).toMatch(/box\.draw = function[\s\S]*return scheduleBoxDrawForSession\(boundSession, guardedOptions\)/);
   });
 

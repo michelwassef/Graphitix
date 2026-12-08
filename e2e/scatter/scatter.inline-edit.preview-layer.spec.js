@@ -194,6 +194,26 @@ test('scatter inline edit plain mode hides source text with a single editable la
   expect(state.sourceVisibility).toBe('hidden');
   expect(state.sourceOpacity).toBe('0');
   expect(state.visibleSourceTextOverlays).toBe(0);
+
+  const editor = page.locator('.inline-edit-overlay');
+  const palette = page.locator('.shared-color-picker');
+  await page.getByLabel('Font color', { exact: true }).click();
+  await expect(palette).toBeVisible();
+  const overlap = () => palette.evaluate(menu => {
+    const paletteRect = menu.getBoundingClientRect();
+    const editorRect = document.querySelector('.inline-edit-overlay').getBoundingClientRect();
+    const left = Math.max(paletteRect.left, editorRect.left);
+    const right = Math.min(paletteRect.right, editorRect.right);
+    const top = Math.max(paletteRect.top, editorRect.top);
+    const bottom = Math.min(paletteRect.bottom, editorRect.bottom);
+    if (left >= right || top >= bottom) { return 'no overlap'; }
+    const front = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+    return menu.contains(front) ? 'palette' : 'editor';
+  });
+  await expect.poll(overlap).toBe('palette');
+  await palette.getByRole('button', { name: 'Show more' }).click();
+  await expect.poll(overlap).toBe('palette');
+  await expect(editor).toBeVisible();
   expect(issues.critical).toEqual([]);
 });
 

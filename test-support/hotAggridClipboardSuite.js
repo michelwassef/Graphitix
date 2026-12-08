@@ -78,7 +78,43 @@ function setupHotAggridClipboardFixture() {
     await new Promise(resolve => setTimeout(resolve, 20));
   };
 
+  let fixtureSession = null;
+  let fixtureActiveTab = null;
+  let fixtureOwnerSequence = 0;
   const createTable = (...args) => {
+    const [container, dimensions, , options] = args;
+    if (!container.dataset.workspaceTabId &&
+        (!global.window.Main?.session || global.window.Main.session === fixtureSession)) {
+      if (!fixtureSession || global.window.Main?.session !== fixtureSession) {
+        fixtureSession = {
+          workspaceState: { tabs: [] },
+          getActiveTab: () => fixtureActiveTab,
+          updateTabPayload: (owner, update) => {
+            if (!fixtureSession.workspaceState.tabs.includes(owner)) throw new Error('Unregistered fixture owner');
+            owner.payload = update(owner.payload) || owner.payload;
+            return true;
+          },
+          commitTabPayload: (owner, payload) => {
+            if (!fixtureSession.workspaceState.tabs.includes(owner)) throw new Error('Unregistered fixture owner');
+            owner.payload = payload;
+            return true;
+          },
+          markTabUserModified: () => true
+        };
+        global.window.Main = { session: fixtureSession, components: { registry: { box: {} } } };
+        fixtureOwnerSequence = 0;
+      }
+      const owner = {
+        id: 'clipboard-fixture-' + (++fixtureOwnerSequence), type: 'box',
+        payload: { type: 'box', data: Array.isArray(options?.data)
+          ? options.data.map(row => row.slice())
+          : global.window.Shared.createEmptyData(dimensions.rows, dimensions.cols) }
+      };
+      fixtureSession.workspaceState.tabs.push(owner);
+      fixtureActiveTab = owner;
+      container.dataset.workspaceTabId = owner.id;
+      container.dataset.componentType = owner.type;
+    }
     const table = global.window.Shared.hot.createStandardTable(...args);
     createdTables.push(table);
     return table;

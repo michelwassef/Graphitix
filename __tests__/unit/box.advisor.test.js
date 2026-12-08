@@ -116,10 +116,10 @@ describe('Box plot statistics advisor', () => {
       .toMatchObject({ ready: true, analysis: 'nestedRepeatedTwoWay' });
     expect(box.getAdvisorRecommendation({ groupedGoal: 'interaction', groupedRepeated: 'withinGroups' }, {
       ...context, conditionCount: 3
-    })).toMatchObject({ ready: false, message: expect.stringContaining('exactly two conditions') });
+    })).toMatchObject({ ready: true, analysis: 'mixedEffectsREML' });
     expect(box.getAdvisorRecommendation({ groupedGoal: 'interaction', groupedRepeated: 'withinGroups' }, {
       ...context, partialRowsSkipped: 1
-    })).toMatchObject({ ready: false, message: expect.stringContaining('complete data') });
+    })).toMatchObject({ ready: true, analysis: 'mixedEffectsREML' });
   });
 
   test('requires matching subject rows for paired guidance',()=>{

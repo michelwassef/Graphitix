@@ -84,6 +84,32 @@ describe('Shared.hot AG Grid binding', () => {
     expect(scheduleCalls.some(call => call && call.reason === 'afterChange')).toBe(true);
   });
 
+  test('starter matrices are isolated between table instances', () => {
+    const Shared = global.window.Shared;
+    const starter = [['A', 'B']];
+    const first = Shared.hot.createStandardTable(
+      document.createElement('div'),
+      { rows: 2, cols: 2 },
+      () => {},
+      { debugLabel: 'first-owner-table', data: starter }
+    );
+
+    first.setDataAtCell(4, 0, 'first-owner', 'edit');
+    expect(first.countRows()).toBe(5);
+
+    const second = Shared.hot.createStandardTable(
+      document.createElement('div'),
+      { rows: 2, cols: 2 },
+      () => {},
+      { debugLabel: 'second-owner-table', data: starter }
+    );
+
+    expect(second.countRows()).toBe(2);
+    expect(second.getDataAtCell(0, 0)).toBe('A');
+    expect(second.getDataAtCell(1, 0)).toBe('');
+    expect(starter).toEqual([['A', 'B']]);
+  });
+
   test('destroy retires the grid API before stale table callbacks can refresh it', () => {
     const Shared = global.window.Shared;
     const container = document.createElement('div');
@@ -211,67 +237,50 @@ describe('Shared.hot AG Grid binding', () => {
     expect(afterSelectionEnd).not.toHaveBeenCalled();
   });
 
-  test('derived-view edits keep top-level payload.data Raw while updating the active DataView', () => {
+  test('derived views reject user edits without mutating their source or owner payload', () => {
+    require('../../js/shared/dataTransforms.js');
+    require('../../js/shared/dataViewPersistence.js');
+    require('../../js/shared/dataViews.js');
     require('../../js/main/session.js');
-    const session = global.window.Main.session;
-    const tab = session.createTab({
-      title: 'Shared Matrix',
-      type: 'box',
-      payload: {
-        type: 'box',
-        data: [
-          ['A', 'B'],
-          ['C', 'D']
-        ],
-        config: {}
-      }
-    });
+    const Shared = window.Shared;
+    const session = window.Main.session;
+    const raw = [['A', 'B'], [2, 4]];
+    const tab = session.createTab({ type: 'box', title: 'Source',
+      payload: { type: 'box', data: raw, config: {} } });
     session.workspaceState.tabs.push(tab);
     session.workspaceState.activeTabId = tab.id;
-
-    const Shared = global.window.Shared;
     const container = document.createElement('div');
     document.body.appendChild(container);
-    const hot = Shared.hot.createStandardTable(
-      container,
-      { rows: 2, cols: 2 },
-      () => {},
-      {
-        debugLabel: 'payload-sync-table',
-        data: [
-          ['A', 'B'],
-          ['C', 'D']
-        ]
-      }
-    );
-    let activeViewData = [['A', 'B'], ['C', 'D']];
-    hot.__dataViewsManager = {
-      updateActiveData: jest.fn(next => {
-        activeViewData = next.map(row => Array.isArray(row) ? row.slice() : []);
-      }),
-      serialize: jest.fn(() => ({
-        activeViewId: 'filtered',
-        views: [
-          { id: 'raw', kind: 'raw', data: [['A', 'B'], ['C', 'D']] },
-          { id: 'filtered', kind: 'derived', sourceViewId: 'raw', data: activeViewData }
-        ]
-      }))
-    };
-
-    hot.setDataAtCell(1, 1, 'D2', 'edit');
-
-    expect(hot.__dataViewsManager.updateActiveData).toHaveBeenCalledWith(
-      expect.any(Array),
-      { userMutation: true }
-    );
-    expect(tab.payload.data[1][1]).toBe('D');
-    expect(tab.payload.dataViews.views[0].data[1][1]).toBe('D');
-    expect(tab.payload.dataViews.views[1].data[1][1]).toBe('D2');
-    expect(tab.payload.dataViews?.activeViewId).toBe('filtered');
-    expect(tab.payload.activeDataViewId).toBe('filtered');
-    expect(tab.userModified).toBe(true);
-    expect(tab.payloadDirty).toBe(false);
-    expect(session.workspaceState.sessionUserDirty).toBe(true);
+    const hot = Shared.hot.createStandardTable(container, { rows: 2, cols: 2 }, () => {}, {
+      debugLabel: 'box', data: raw
+    });
+    const manager = Shared.dataViews.createManager({ componentKey: 'box', initialData: raw, ownerTable: hot });
+    hot.__boxDataViewsManager = manager;
+    try {
+      const derived = manager.applyTransform({ type: 'add', value: 3 }, {
+        transformOptions: { headerRows: 1, startCol: 0 }, userMutation: false
+      });
+      expect(derived.ok).toBe(true);
+      expect(Shared.dataViews.applyViewToTable(hot, derived.view)).toBe(true);
+      expect(hot.__dataViewsReadOnly).toBe(true);
+      expect(hot.getDataAtCell(1, 1)).toBe(7);
+      const viewsBefore = manager.serialize({ includeData: true });
+      const payloadBefore = JSON.parse(JSON.stringify(tab.payload));
+      const revisionBefore = session.workspaceState.sessionUserDirty;
+      expect(hot.setDataAtCell(1, 1, 99, 'edit')).toBe(false);
+      expect(hot.getDataAtCell(1, 1)).toBe(7);
+      expect(manager.serialize({ includeData: true })).toEqual(viewsBefore);
+      expect(tab.payload).toEqual(payloadBefore);
+      expect(session.workspaceState.sessionUserDirty).toBe(revisionBefore);
+      expect(manager.activateView('raw')).toBeTruthy();
+      expect(Shared.dataViews.applyViewToTable(hot, manager.getActiveView())).toBe(true);
+      expect(hot.__dataViewsReadOnly).toBe(false);
+      expect(hot.getDataAtCell(1, 1)).toBe(4);
+    } finally {
+      manager.destroy();
+      hot.destroy();
+      container.remove();
+    }
   });
 
   test('a user cell edit lifts the owner tab restore suppression so the graph redraws after reopen', () => {

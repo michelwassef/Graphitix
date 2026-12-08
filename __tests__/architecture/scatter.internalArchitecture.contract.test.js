@@ -172,11 +172,22 @@ describe('Scatter internal architecture contract', () => {
     expect(stats).toContain('function correlationConfidenceInterval(');
     expect(stats).toContain('stats.correlationConfidenceInterval = correlationConfidenceInterval;');
     expect(regression).toContain('regressionTools.computeRunsTestFromResiduals = computeRunsTestFromResiduals;');
-    expect(regression).toContain('regressionTools.computeInformationCriteria = computeInformationCriteria;');
+    expect(regression).toMatch(/regressionTools\.computeInformationCriteria\s*=\s*computeInformationCriteria\s*;/);
     expect(scatter).toContain('Shared.stats?.correlationConfidenceInterval');
-    expect(scatter).toContain('regressionTools.computeRunsTestFromResiduals');
+    // Diagnostics are produced by the shared fit, never reconstructed in Scatter.
+    expect(regression).toContain('attachResidualContract(model,cleanPoints,fitSpec.range);');
+    expect(regression).toContain('diagnostics.runsTest=computeRunsTestFromResiduals(');
+    expect(scatter).toContain('regressionModel.diagnostics.runsTest');
+    expect(scatter).not.toContain('regressionTools.computeRunsTestFromResiduals');
+    // The full runtime serializer is the authority for residual diagnostics.
+    // The worker parity suite exercises the actual contract and its JSON replay.
+    expect(worker).toContain('regressionTools?.createSummary(regression,{runtime:true})');
+    expect(worker).not.toContain('residualContract:model.residualContract');
     expect(scatter).toContain('regressionTools.computeInformationCriteria');
-    expect(worker).toContain('stats?.correlationConfidenceInterval');
+    expect(stats).toContain('ci:correlationConfidenceInterval(r,n,options.alpha,code)');
+    expect(scatter).toContain('Shared.stats.computeAssociation(');
+    expect(worker).toContain('ensureStats().computeAssociation(');
+    expect(worker).not.toContain('stats?.correlationConfidenceInterval');
   });
 
   test('confirmed dead helpers and old local statistical formulas are absent', () => {

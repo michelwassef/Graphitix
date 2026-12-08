@@ -83,6 +83,48 @@ describe('tableImport Firefox Excel clipboard handling', () => {
     });
   });
 
+  test('returns direct clipboard text without waiting for item readers', async () => {
+    let itemReadStarted = false;
+    const event = {
+      clipboardData: {
+        items: [{
+          kind: 'string',
+          type: 'text/plain',
+          getAsString: () => { itemReadStarted = true; }
+        }],
+        getData: type => type === 'text/plain' ? '1\t2' : ''
+      }
+    };
+
+    await expect(window.Shared.tableImport.getClipboardPayloadFromEvent(event)).resolves.toEqual({
+      text: '1\t2',
+      delimiter: null,
+      source: 'plain-text'
+    });
+    expect(itemReadStarted).toBe(false);
+  });
+
+  test('prefers direct TSV over the parallel HTML table', async () => {
+    const html = '<table><tr><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr></table>';
+    let htmlRead = false;
+    const event = {
+      clipboardData: {
+        getData: type => {
+          if(type === 'text/html') htmlRead = true;
+          return type === 'text/plain' ? '1\t2\n3\t4' : (type === 'text/html' ? html : '');
+        },
+        items: [{ kind: 'string', type: 'text/html' }]
+      }
+    };
+
+    await expect(window.Shared.tableImport.getClipboardPayloadFromEvent(event)).resolves.toEqual({
+      text: '1\t2\n3\t4',
+      delimiter: null,
+      source: 'plain-text'
+    });
+    expect(htmlRead).toBe(false);
+  });
+
   test('starts every Excel clipboard format read before the paste event expires', async () => {
     let eventActive = true;
     const html = '<table><tr><td>1,2</td></tr><tr><td>3,4</td></tr></table>';

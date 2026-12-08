@@ -44,8 +44,12 @@ for (const type of ['box', 'line', 'scatter']) {
         if (!await trigger.isVisible()) continue;
         await trigger.click();
         await expectCustomMenuPointers(page);
+        const expanded = await trigger.getAttribute('aria-expanded');
         await page.keyboard.press('Escape');
+        if(expanded === 'true'){
+          await expect(trigger).toHaveAttribute('aria-expanded', 'false');
         }
+      }
     }
   });
 }
@@ -71,11 +75,12 @@ for (const component of COMPONENT_CATALOG) {
     expect(failures).toEqual([]);
 
     // Exercise the actual popup, rather than only checking closed controls.
-    const dropdown = root.locator('select:visible:enabled:not(.export-select):not([aria-hidden="true"])').filter({ has: page.locator('option:nth-child(2)') }).first();
+    const dropdowns = root.locator('select:visible:enabled:not(.export-select):not([aria-hidden="true"])').filter({ has: page.locator('option:nth-of-type(2)') });
+    const customizable = dropdowns.and(root.locator('select:has(> button > selectedcontent)'));
+    const dropdown = await customizable.count() ? customizable.first() : dropdowns.first();
     await expect(dropdown).toBeVisible();
     const initial = await dropdown.inputValue();
-    const supportsPicker = await page.evaluate(() => CSS.supports('appearance', 'base-select'));
-    if (supportsPicker) {
+    if (await dropdown.evaluate(node => getComputedStyle(node).appearance === 'base-select')) {
       await dropdown.click();
       const option = dropdown.locator('option:enabled').first();
       await option.hover();
@@ -84,6 +89,9 @@ for (const component of COMPONENT_CATALOG) {
       await page.keyboard.press('ArrowDown');
       await page.keyboard.press('Escape');
       await expect(dropdown).toHaveValue(initial);
+    } else {
+      await dropdown.focus();
+      await expect(dropdown).toBeFocused();
     }
     // Editing fields inside menus must remain editable/selectable.
     const editableStyles = await root.locator('input[type="text"], textarea').evaluateAll(nodes =>

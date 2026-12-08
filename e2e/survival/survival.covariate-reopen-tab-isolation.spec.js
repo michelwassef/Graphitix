@@ -92,9 +92,11 @@ async function ensureSurvivalReady(page) {
 
 async function loadSurvivalPayload(page, payload) {
   await ensureSurvivalReady(page);
-  await page.evaluate((nextPayload) => {
-    window.Components.survival.loadFromPayload(nextPayload, { source: 'e2e-survival-covariate-isolation' });
-    window.Components.survival.draw({ reason: 'e2e-survival-covariate-isolation' });
+  await page.evaluate(async (nextPayload) => {
+    const tab = Main.session.workspaceState.tabs.find(entry => entry.id === Main.session.workspaceState.activeTabId);
+    Main.session.assignTabPayload(tab, nextPayload, { reason: 'e2e-survival-covariate-isolation' });
+    await Components.survival.loadFromPayload(nextPayload, { tab, tabId: tab.id, source: 'e2e-survival-covariate-isolation' });
+    await Components.survival.draw({ tabId: tab.id, reason: 'e2e-survival-covariate-isolation' });
   }, payload);
   await waitForSurvivalCovariates(page, payload);
 }
@@ -208,11 +210,15 @@ test('survival covariate controls stay isolated across same-component tabs and r
   await loadSurvivalPayload(page, FIRST_PAYLOAD);
   const firstTabId = await currentTabId(page);
   expect(firstTabId).toBeTruthy();
+  await page.locator('#survivalComputeStats').click();
+  await expect.poll(() => page.evaluate(() => Components.survival.getPayload().stats?.flags?.statisticsCalculated)).toBe(true);
 
   await openComponentFromWelcome(page, { type: 'survival', pageId: 'survivalPage' });
   await loadSurvivalPayload(page, SECOND_PAYLOAD);
   const secondTabId = await currentTabId(page);
   expect(secondTabId).toBeTruthy();
+  await page.locator('#survivalComputeStats').click();
+  await expect.poll(() => page.evaluate(() => Components.survival.getPayload().stats?.flags?.statisticsCalculated)).toBe(true);
   expect(secondTabId).not.toBe(firstTabId);
 
   await activateTab(page, firstTabId);
@@ -236,4 +242,105 @@ test('survival covariate controls stay isolated across same-component tabs and r
   expectCovariates(await readCovariateSnapshot(page), SECOND_PAYLOAD);
 
   expect(issues.critical.filter(entry => entry.kind !== 'requestfailed')).toEqual([]);
+});
+
+// GTX-069: a temporary loss of model inputs must never change the hypothesis.
+test('survival preserves requested Cox covariates through unavailable inputs and archive recovery', async ({ page }, testInfo) => {
+  test.setTimeout(240_000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'survival', pageId: 'survivalPage' }, { first: true });
+  const data = Array.from({ length: 24 }, (_, i) => [
+    i % 2 ? 'Treatment' : 'Control', i + 2, i % 5 ? 1 : 0, i % 3 ? 0 : 1,
+    [5, 8, 3, 9, 6, 4, 7, 1, 10, 2, 11, 6][i % 12]
+  ]);
+  const settings = { 4: { enabled: true, type: 'time' } };
+  const payload = survivalPayload({ label: 'Interval model', data, covariateSettings: settings, xLabel: 'Interval time' });
+  await loadSurvivalPayload(page, payload);
+  const firstTabId = await currentTabId(page);
+  const checkbox = page.locator('#survivalCovariateToggle-4');
+  const select = page.locator('#survivalCovariateControls select[data-column-index="4"]');
+  const hint = page.locator('#survivalCovariateControls .survival-covariate-hint-text');
+  const readSettings = () => page.evaluate(() => Components.survival.getPayload().config.covariateSettings);
+  const readStats = () => page.evaluate(() => Components.survival.getPayload().stats);
+  const edit = (column, restore) => page.evaluate(({ data, column, restore }) => {
+    Components.survival.__getState().hot.setDataAtCell(data.map((row, i) => [i, column, restore ? row[column] : '']), 'edit');
+  }, { data, column, restore });
+  const expectRequested = async () => {
+    await expect.poll(readSettings).toEqual(settings);
+    await expect(checkbox).toBeChecked();
+    await expect(select).toHaveValue('time');
+  };
+  const calculate = async () => {
+    await page.locator('#survivalComputeStats').click();
+    await expect.poll(async () => (await readStats())?.flags?.statisticsCalculated).toBe(true);
+    return readStats();
+  };
+  const expectBlocked = async (reason) => {
+    await expectRequested();
+    await expect(hint).toContainText(reason);
+    await expect.poll(readStats).toBeNull();
+    const result = await calculate();
+    expect(result.coxModel).toMatchObject({ available: false, message: expect.stringContaining(reason) });
+    expect(result.hazardRatios.available).toBe(false);
+    expect(result.logRank.available).toBe(true);
+  };
+  const expectValid = async () => {
+    await expectRequested();
+    await expect.poll(readStats).toBeNull();
+    const result = await calculate();
+    expect(result.coxModel).toMatchObject({ available: true, design: {
+      covariateSelections: [{ columnIndex: 4, type: 'time' }]
+    } });
+  };
+
+  await expectValid();
+  await edit(3, false);
+  await expectBlocked('require interval starts');
+  await page.evaluate(() => Components.survival.__getState().hot.undo());
+  await expectValid();
+  await page.evaluate(() => Components.survival.__getState().hot.redo());
+  await expectBlocked('require interval starts');
+  await edit(3, true);
+  await expectValid();
+  await edit(4, false);
+  await expectBlocked('Selected Cox covariates unavailable');
+  const clearedData = await page.evaluate(() => Components.survival.getPayload().data);
+
+  // A second Survival owner has its own independent baseline model.
+  await openComponentFromWelcome(page, { type: 'survival', pageId: 'survivalPage' });
+  await loadSurvivalPayload(page, SECOND_PAYLOAD);
+  const secondTabId = await currentTabId(page);
+  expect(secondTabId).not.toBe(firstTabId);
+  await activateTab(page, firstTabId);
+  await expectRequested();
+  await expect.poll(() => page.evaluate(() => Components.survival.getPayload().data)).toEqual(clearedData);
+  await expect(hint).toContainText('Selected Cox covariates unavailable');
+  await expect.poll(async () => (await readStats())?.coxModel?.available).toBe(false);
+
+  const archive = await captureWorkspaceArchive(page, testInfo.outputPath('survival-unavailable-covariates.graph'));
+  await reopenArchive(page, archive);
+  const [reopenedFirstId, reopenedSecondId] = await reopenedSurvivalTabIds(page);
+  await activateTab(page, reopenedSecondId);
+  await waitForSurvivalCovariates(page, SECOND_PAYLOAD);
+  await activateTab(page, reopenedFirstId);
+  await expectRequested();
+  await expect.poll(async () => (await readStats())?.coxModel?.available).toBe(false);
+  await edit(4, true);
+  await expectValid();
+
+  for (const column of [4, 3]) {
+    await page.evaluate(column => Components.survival.__getState().hot.applyExclusions(
+      { rows: [], cols: [column], cells: [] }, { silent: false, source: 'e2e-cox-exclude' }), column);
+    await expectBlocked(column === 4 ? 'Selected Cox covariates unavailable' : 'require interval starts');
+    await page.evaluate(() => Components.survival.__getState().hot.applyExclusions(
+      { rows: [], cols: [], cells: [] }, { silent: false, source: 'e2e-cox-include' }));
+    await expectValid();
+  }
+  await edit(4, false);
+  await expectBlocked('Selected Cox covariates unavailable');
+  await checkbox.click(); // The unavailable row disappears after explicit deselection.
+  await expect.poll(async () => (await readSettings())[4]?.enabled).toBe(false);
+  await expect.poll(readStats).toBeNull();
+  expect((await calculate()).coxModel.design.covariateSelections).toEqual([]);
 });

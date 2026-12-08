@@ -59,6 +59,13 @@
   }
 
   Shared.withVisibleInlineTitleTargetsForCapture = withVisibleInlineTitleTargetsForCapture;
+  // Font projection must respect the transient editor overlay without storing
+  // its suppression as the user's durable title-visibility preference.
+  Shared.isInlineTitleTargetSuppressed = function isInlineTitleTargetSuppressed(target){
+    const state = activeTitleEditRecord?.state;
+    return !!state && !state.finished
+      && state.hiddenTargets.some(entry => entry.target === target);
+  };
 
   Shared.checkpointInlineTitleEditForTab = function checkpointInlineTitleEditForTab(tabId, reason = 'snapshot'){
     const ownerTabId = String(tabId || '').trim();
@@ -1845,7 +1852,7 @@
           }
           refreshInlineRendering(false);
           notifyFontControlsInlineChange('inline-style-patch', {
-            patchKeys: keys.slice(),
+            baseStylePatch: info.isFullRange ? patch : null,
             range: { start: info.start, end: info.end },
             entire: info.isFullRange
           });
@@ -2423,11 +2430,14 @@
               const undoManager = Shared.undoManager || ownerWindow?.Shared?.undoManager || null;
               const historyMethod = normalizedCommand === 'redo' ? undoManager?.redo : undoManager?.undo;
               if(typeof historyMethod !== 'function') return 'native';
-              const handled = historyMethod.call(undoManager, {
+              const result = historyMethod.call(undoManager, {
                 tabId: state.ownerTabId,
                 target: state.input
-              }) === true;
-              if(!handled) return 'native';
+              });
+              // A topology replay can deactivate or retire this editor. Its
+              // completion owns activation; never restore a stale inline node.
+              if(result && typeof result.then === 'function') return true;
+              if(result !== true) return 'native';
 
               const target = state.renderTarget || state.target || el;
               const restoredRaw = safeCall(getInitialValue, [target], 'Shared.makeEditable title history restore read error');
@@ -3413,7 +3423,23 @@
       }
     };
 
-    if(shouldConstrainToSvg && !deferInitialConstraint){
+    // The shared graph viewport measures graph titles after the renderer has
+    // placed them. Clamping a title against the pre-expansion SVG here moves
+    // its canonical anchor before that measurement and persists the wrong
+    // position. Keep drag-time constraints, but let viewport sizing contain
+    // the initial graph-title bounds.
+    // Managed Cartesian axis titles also belong to the final axis/content
+    // envelope, even without an offset transform. Binding drag handlers must
+    // not turn a provisional viewport clamp into an authored owner position.
+    // The final viewport contains the rendered labels; actual drag/keyboard
+    // edits still use the ordinary boundary constraint and history.
+    const axisRole = el.closest?.('[data-axis-presentation-role]');
+    const axisKey = axisRole?.getAttribute?.('data-axis-presentation-role');
+    const hasManagedAxisTitle = (axisKey === 'x' && fontRole === 'xTitle')
+      || (axisKey === 'y' && fontRole === 'yTitle');
+    const hasOffsetAxisRole = !!axisRole?.hasAttribute?.('transform');
+    if(shouldConstrainToSvg && !deferInitialConstraint && !hasManagedAxisTitle
+      && !hasOffsetAxisRole && fontRole !== 'graphTitle'){
       const initial = {
         x: parseFloat(el.getAttribute('x') || '0'),
         y: parseFloat(el.getAttribute('y') || '0')

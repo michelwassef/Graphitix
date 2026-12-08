@@ -3,7 +3,7 @@
 
   const Main = window.Main = window.Main || {};
   const namespace = Main.tabDrag = Main.tabDrag || {};
-  const isDocumentInteractionLocked = workspaceState => workspaceState?.documentOperation?.active === true;
+  const isDocumentInteractionLocked = workspaceState => (workspaceState?.documentOperation?.active === true || workspaceState?.prismImportOperation?.active === true);
   const debug = (...args) => {
     if (window.Shared?.isDebugEnabled?.()) {
       console.debug(...args);
@@ -68,36 +68,32 @@
   };
 
   namespace.moveWorkspaceTab = function moveWorkspaceTab(context, tabId, targetIndex) {
-    const { workspaceState } = context || {};
-    if (isDocumentInteractionLocked(workspaceState)) {
-      return { moved: false, fromIndex: -1, toIndex: -1, reason: 'document-operation' };
-    }
-    const tabs = workspaceState?.tabs;
-    if (!Array.isArray(tabs)) {
+    const tabs = context?.workspaceState?.tabs;
+    if (!Array.isArray(tabs) || isDocumentInteractionLocked(context.workspaceState))
       return { moved: false, fromIndex: -1, toIndex: -1 };
-    }
     const fromIndex = tabs.findIndex(item => item.id === tabId);
-    if (fromIndex === -1) {
-      debug('Debug: moveWorkspaceTab skipped', { tabId, targetIndex, reason: 'missing-source' });
-      return { moved: false, fromIndex: -1, toIndex: -1 };
+    if (fromIndex < 0 || tabs[fromIndex].isWelcome) return { moved: false, fromIndex, toIndex: fromIndex };
+    const groupId = tabs[fromIndex].linkGroupId;
+    const members = groupId ? tabs.filter(tab => tab.linkGroupId === groupId) : [tabs[fromIndex]];
+    const first = tabs.indexOf(members[0]);
+    const last = tabs.indexOf(members[members.length - 1]);
+    if (last - first + 1 !== members.length) throw new Error('Linked tab group is not contiguous.');
+    const desired = Math.max(1, Math.min(tabs.length, Number.isFinite(targetIndex) ? targetIndex : tabs.length));
+    if (desired >= first && desired <= last + 1) return { moved: false, fromIndex, toIndex: first };
+    // Do not insert inside another linked group: snap to its closest edge.
+    let insert = desired;
+    if (insert > 0 && insert < tabs.length) {
+      const before = tabs[insert - 1], after = tabs[insert];
+      if (before?.linkGroupId && before.linkGroupId === after?.linkGroupId) {
+        insert = desired < first ? tabs.findIndex(tab => tab.linkGroupId === after.linkGroupId)
+          : tabs.reduce((i, tab, j) => tab.linkGroupId === before.linkGroupId ? j + 1 : i, insert);
+      }
     }
-    let desiredIndex = Number.isFinite(targetIndex) ? targetIndex : tabs.length;
-    desiredIndex = Math.max(0, Math.min(desiredIndex, tabs.length));
-    const [movedTab] = tabs.splice(fromIndex, 1);
-    let finalIndex = desiredIndex;
-    if (finalIndex > fromIndex) {
-      finalIndex -= 1;
-    }
-    tabs.splice(finalIndex, 0, movedTab);
-    const moved = fromIndex !== finalIndex;
-    debug('Debug: moveWorkspaceTab executed', {
-      tabId,
-      fromIndex,
-      requestedIndex: targetIndex,
-      finalIndex,
-      moved
-    });
-    return { moved, fromIndex, toIndex: finalIndex };
+    const block = tabs.splice(first, members.length);
+    const finalIndex = insert > last ? insert - members.length : insert;
+    tabs.splice(finalIndex, 0, ...block);
+    const moved = finalIndex !== first;
+    return { moved, fromIndex: first, toIndex: finalIndex };
   };
 
   function recordWorkspaceTabMove(context, moveResult, reason) {
@@ -140,7 +136,12 @@
       return true;
     }
     const direction = event.key === 'ArrowLeft' ? -1 : 1;
-    const targetIndex = fromIndex + (direction < 0 ? -1 : 2);
+    const groupId = tab.linkGroupId;
+    const groupIndices = groupId ? workspaceState.tabs.map((item, index) =>
+      item.linkGroupId === groupId ? index : -1).filter(index => index >= 0) : [fromIndex];
+    const targetIndex = direction < 0
+      ? Math.max(1, groupIndices[0] - 1)
+      : Math.min(workspaceState.tabs.length, groupIndices[groupIndices.length - 1] + 2);
     const moveResult = namespace.moveWorkspaceTab(context, tab.id, targetIndex);
     if (moveResult.moved) {
       renderTabs?.();

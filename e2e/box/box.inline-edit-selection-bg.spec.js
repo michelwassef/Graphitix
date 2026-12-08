@@ -2,53 +2,38 @@ const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 
+async function sampleCellBackground(page, cell) {
+  const png = await cell.screenshot({ scale: 'css' });
+  return page.evaluate(async encoded => {
+    const bytes = Uint8Array.from(atob(encoded), character => character.charCodeAt(0));
+    const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+    const context = new OffscreenCanvas(image.width, image.height).getContext('2d');
+    context.drawImage(image, 0, 0);
+    const pixels = context.getImageData(Math.floor(image.width / 2), 4, 3, 3).data;
+    image.close();
+    return Array.from(pixels);
+  }, png.toString('base64'));
+}
+
 test('box keeps selected-cell background color during inline edit', async ({ page }) => {
-  test.setTimeout(120_000);
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
   await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
 
-  await page.waitForFunction(() => {
-    const box = window.Components?.box;
-    if (!box || typeof box.__getState !== 'function') {
-      return false;
-    }
-    const state = box.__getState();
-    const hot = state?.ensureHotForActiveTab?.() || state?.hot;
-    return !!(hot && hot.gridApi && typeof hot.setDataAtCell === 'function');
-  });
+  const grid = page.locator('#boxPage:not([hidden]) #hot');
+  const cell = grid.locator('.ag-center-cols-container .ag-row[row-index="0"] .ag-cell[col-id="c1"]');
+  const outline = grid.locator('.hot-selection-outline-edge[data-edge="top"]').first();
+  await cell.click();
+  await expect(cell).toHaveClass(/ag-cell-focus/);
+  await expect(outline).toBeVisible();
+  const selectedBackground = await sampleCellBackground(page, cell);
+  const selectedOutline = await outline.boundingBox();
 
-  const colors = await page.evaluate(() => {
-    const box = window.Components.box;
-    const state = box.__getState();
-    const hot = state.ensureHotForActiveTab?.() || state.hot;
-    let rowIndex = 0;
-    if (typeof hot.toPhysicalRow === 'function') {
-      for (let candidate = 0; candidate < 40; candidate += 1) {
-        if (hot.toPhysicalRow(candidate) === 1) {
-          rowIndex = candidate;
-          break;
-        }
-      }
-    }
-    const colIndex = 1;
-    const bodyRowIndex = rowIndex - (Number(hot.getSettings?.().fixedRowsTop) || 0);
-    hot.setDataAtCell([[rowIndex, colIndex, '42']], 'e2e-seed-inline-bg');
-    hot.selectCell?.(rowIndex, colIndex);
-    hot.gridApi?.refreshCells?.({ force: true, suppressFlash: true });
-
-    const getCell = () => document.querySelector(`#hot .ag-center-cols-container .ag-row[row-index="${bodyRowIndex}"] .ag-cell[col-id="c${colIndex}"]`);
-    const selectedCell = getCell();
-    const selectedColor = selectedCell ? getComputedStyle(selectedCell).backgroundColor : '';
-
-    hot.gridApi?.startEditingCell?.({ rowIndex: bodyRowIndex, colKey: `c${colIndex}` });
-    const editingCell = getCell();
-    const editingColor = editingCell ? getComputedStyle(editingCell).backgroundColor : '';
-
-    return { selectedColor, editingColor };
-  });
-
-  expect(colors.selectedColor).toBeTruthy();
-  expect(colors.editingColor).toBeTruthy();
-  expect(colors.editingColor).toBe(colors.selectedColor);
+  await cell.dblclick();
+  const editor = cell.locator('input');
+  await expect(editor).toBeFocused();
+  await editor.fill('42');
+  await expect(outline).toBeVisible();
+  expect(await sampleCellBackground(page, cell)).toEqual(selectedBackground);
+  expect(await outline.boundingBox()).toEqual(selectedOutline);
 });

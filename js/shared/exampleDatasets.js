@@ -13792,7 +13792,7 @@
         ["3.19 µM", 0.504280, 0.677306, 0.673697, 0.744144, 0.113573, 0.051256, 0.131653, 0.046090, 0.022326, 0.026750, 0.255854, 0.159581, 0.224459],
         ["9.98 µM", 0.999131, 0.435814, 0.410995, 0.579905, -0.151140, -0.165039, -0.110628, 0.056127, 0.039921, 0.022421, 0.061404, 0.035341, 0.027672]
       ],
-      "notes": "Example dataset: MCF 10A drug responses (NIH LINCS Common Project, Scientist A 2019)\n\nWhat is loaded: Growth-rate inhibition (GR) values for four drugs across eight shared concentrations. Each plotted replicate is the mean of nine technical measurements from one of three biological replicates. Row labels show the original concentration; X uses log10 concentration in µM.\n\nReference: Niepel et al. Cell Systems (2019), 9(1):35–48.e5. doi:10.1016/j.cels.2019.06.005.\nSource: HMS LINCS dataset 20358, MCF10A Scientist A 2019 GR values.",
+      "notes": "Example dataset: MCF 10A drug responses (NIH LINCS Common Project, Scientist A 2019)\n\nWhat is loaded: Growth-rate inhibition (GR) values for four drugs across eight shared concentrations. Each plotted replicate is the mean of nine technical measurements from one of three biological replicates. Row labels show the original concentration; X uses log10 concentration in µM.\n\nReference: Niepel et al. Cell Systems (2019), 9(1):35–48.e5. doi:10.1016/j.cels.2019.06.005.\nPublished figure/panel: Figure 5 (center-level drug-response reproducibility; Graphitix displays the Scientist A 2019 GR subset).\nSource: HMS LINCS dataset 20358, MCF10A Scientist A 2019 GR values.",
       "meta": {
         "replicates": 3,
         "groupLabels": [
@@ -13816,7 +13816,7 @@
         ["3.19 µM", 0.504280, 0.504280, 0.504280, 0.677306, 0.673697, 0.744144, 0.113573, 0.051256, 0.131653, 0.046090, 0.022326, 0.026750, 0.255854, 0.159581, 0.224459],
         ["9.98 µM", 0.999131, 0.999131, 0.999131, 0.435814, 0.410995, 0.579905, -0.151140, -0.165039, -0.110628, 0.056127, 0.039921, 0.022421, 0.061404, 0.035341, 0.027672]
       ],
-      "notes": "Example dataset: MCF 10A drug responses (NIH LINCS Common Project, Scientist A 2019)\n\nWhat is loaded: Growth-rate inhibition (GR) values for four drugs across eight shared concentrations. Each plotted replicate is the mean of nine technical measurements from one of three biological replicates. Row labels show the original concentration; X uses log10 concentration in µM.\n\nReference: Niepel et al. Cell Systems (2019), 9(1):35–48.e5. doi:10.1016/j.cels.2019.06.005.\nSource: HMS LINCS dataset 20358, MCF10A Scientist A 2019 GR values.",
+      "notes": "Example dataset: MCF 10A drug responses (NIH LINCS Common Project, Scientist A 2019)\n\nWhat is loaded: Growth-rate inhibition (GR) values for four drugs across eight shared concentrations. Each plotted replicate is the mean of nine technical measurements from one of three biological replicates. Row labels show the original concentration; X uses log10 concentration in µM.\n\nReference: Niepel et al. Cell Systems (2019), 9(1):35–48.e5. doi:10.1016/j.cels.2019.06.005.\nPublished figure/panel: Figure 5 (center-level drug-response reproducibility; Graphitix displays the Scientist A 2019 GR subset).\nSource: HMS LINCS dataset 20358, MCF10A Scientist A 2019 GR values.",
       "meta": {
         "replicates": 3,
         "groupLabels": [
@@ -28911,6 +28911,27 @@
     return record ? clone(record) : null;
   }
 
+  function getSummary(component, source){
+    const key = component === 'box' ? (source.layout === 'grouped' ? 'grouped' : 'single')
+      : component === 'scatter' ? 'grouped' : component === 'line' ? 'groupedDoseResponse' : null;
+    if(!key) return null;
+    const record = get(component,key);
+    const result = Shared.summaryData.projectExample(component,source,record);
+    const {center,uncertainty,sampleSize} = result.schema.format;
+    const estimate = center === 'estimate' ? 'arithmetic mean (example estimate)' : center;
+    const error = {
+      sd:'sample standard deviation (N - 1 denominator)',
+      sem:'standard error of the mean (SD/sqrt(N))',
+      se:'standard error of the example mean (SD/sqrt(N))',
+      'se-median':'bootstrap standard error of the median (4,096 resamples, fixed seed)',
+      limits:'observed minimum and maximum (range, not a confidence interval)'
+    }[uncertainty];
+    const notes = record.notes.replace(/What is loaded: ([^\n]*)/,
+      (_match,description) => 'What is loaded: Entered summary statistics derived from the following observations: '+description)
+      + '\n\nSummary calculation: '+estimate+'; '+error+(sampleSize?'; N = number of included observations':'')+'. Individual observations are not retained.';
+    return {...result,notes};
+  }
+
   function applyNotesState(notesState, source, options){
     if(!notesState || typeof notesState !== 'object'){
       return false;
@@ -28920,7 +28941,7 @@
     if(typeof text !== 'string'){
       return false;
     }
-    notesState.text = text;
+    notesState.text = Shared.notes.fromPlainText(text);
     notesState.open = opts.open === true;
     const control = notesState.control;
     if(control && typeof control.setValue === 'function'){
@@ -28936,6 +28957,7 @@
   Shared.exampleDatasets = Object.freeze({
     __installed: true,
     get,
+    getSummary,
     applyNotesState,
     has(component, key){
       const componentKey = component == null ? '' : String(component);

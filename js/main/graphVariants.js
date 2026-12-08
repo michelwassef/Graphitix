@@ -129,6 +129,14 @@
       keywords: ['strip', 'points', 'swarm']
     }),
     createVariant({
+      id: 'box:point',
+      type: 'box',
+      label: 'Point plot',
+      description: 'Summary statistics as symbols or lines, with optional uncertainty intervals.',
+      groupLabel: 'Distribution Charts',
+      keywords: ['point', 'mean', 'median', 'error']
+    }),
+    createVariant({
       id: 'box:violin',
       type: 'box',
       label: 'Violin plot',
@@ -355,6 +363,7 @@
     'box:notched': () => applyBoxVariant('notched'),
     'box:bar': () => applyBoxVariant('bar'),
     'box:strip': () => applyBoxVariant('strip'),
+    'box:point': () => applyBoxVariant('point'),
     'box:violin': () => applyBoxVariant('violin'),
     'scatter:scatter-2d': () => applyScatterVariant('scatter', '2d'),
     'scatter:scatter-bubble': () => applyScatterVariant('scatter', 'bubble'),

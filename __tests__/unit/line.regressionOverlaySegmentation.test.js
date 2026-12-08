@@ -1,10 +1,12 @@
+const { loadComponentTestBootstrap } = require('../../test-support/componentTestBootstrap');
+
 describe('Line regression overlay segmentation', () => {
   beforeEach(() => {
     jest.resetModules();
     global.Main = {};
     global.Components = {};
     global.Shared = {};
-    require('../../js/components/line.js');
+    loadComponentTestBootstrap('line');
   });
 
   test('manual axis bounds reject hidden trend samples before the clamping projector runs', () => {
@@ -80,5 +82,20 @@ describe('Line regression overlay segmentation', () => {
       commandCount: 4,
       segmentCount: 2
     });
+  });
+
+  test('connection controls and rendering resolve the same source identity, even with missing plot IDs', () => {
+    const hooks = window.Components.line.__testHooks;
+    const options = {prismDatasetPresentation:[
+      {sourceId:'A',index:0,connectLines:false},
+      {sourceId:'B',index:1,connectLines:true}
+    ],prismDatasetIds:['A','B'],seriesStyles:{}};
+    expect(hooks.resolveSeriesConnection(options,{sourceId:'B',index:1,name:'same'},false)).toBe(true);
+    expect(hooks.resolveSeriesConnection(options,{sourceId:'A',index:0,name:'same'},false)).toBe(false);
+    expect(hooks.resolveSeriesConnection(options,{sourceId:'missing',index:0,name:'same'},false)).toBe(true);
+    expect(hooks.createSeriesPresentation(['same','same'],options).map(entry=>entry.connectLines)).toEqual([false,true]);
+    const override = {...options,seriesStyles:{'plot:20':{connectLines:false}},
+      prismDatasetPresentation:[{sourceId:'B',plotObjectId:20,index:1,connectLines:true}]};
+    expect(hooks.resolveSeriesConnection(override,{plotObjectId:20,sourceId:'B',index:1,name:'same'},false)).toBe(false);
   });
 });

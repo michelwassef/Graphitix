@@ -45,6 +45,14 @@ test('single-replicate Line keeps the grouped uncertainty toolbar hidden', async
   );
   await clickSeriesPath(page);
   await expect(toolbarPanel).toBeHidden();
+  await expect(page.locator('[data-xy-uncertainty-controls]:visible')).toHaveCount(0);
+  const connect = page.getByRole('checkbox', { name: /^Connect points for / });
+  const disconnected = page.locator('#linePlot path[data-line-connection="disconnected"]');
+  await expect(connect).toBeChecked();
+  await connect.uncheck();
+  await expect(disconnected).toHaveCount(1);
+  expect(await page.evaluate(() => window.Shared?.undoManager?.undo?.() === true)).toBe(true);
+  await expect(disconnected).toHaveCount(0);
   expect(issues.critical).toEqual([]);
 });
 
@@ -77,9 +85,12 @@ test('grouped Line uncertainty toolbar switches between identical-SD error bars 
     inlineDisplay: node.style.display,
     display: getComputedStyle(node).display
   }))).toEqual({ hidden: false, inlineDisplay: '', display: 'grid' });
-  await expect(toolbarPanel.locator('.additional-line-controls-panel__title')).toHaveText('Uncertainty (±SD)');
+  await expect(toolbarPanel.locator('.additional-line-controls-panel__title')).toHaveText('Uncertainty style');
+  await expect(toolbarPanel.getByRole('combobox',{name:'Uncertainty type'})).toHaveCount(0);
+  const graphPanel = page.locator('[data-xy-uncertainty-controls]:visible');
+  await expect(graphPanel).toBeVisible();
 
-  const modeSelect = toolbarPanel.locator('select[aria-label="Uncertainty display"]');
+  const modeSelect = graphPanel.locator('select[aria-label="Uncertainty display"]');
   const thicknessInput = toolbarPanel.locator('input[aria-label="Error bar thickness"]');
   const thicknessField = thicknessInput.locator('xpath=ancestor::*[contains(@class,"additional-line-controls-panel__field")][1]');
   const transparencyField = toolbarPanel.locator('.additional-line-controls-panel__field--transparency');
@@ -91,6 +102,18 @@ test('grouped Line uncertainty toolbar switches between identical-SD error bars 
 
   await expect(modeSelect).toHaveValue('bars');
   await expect(backingMode).toHaveValue('bars');
+  const metric = graphPanel.getByRole('combobox', { name: 'Uncertainty type' });
+  await expect(metric).toHaveValue('sd');
+  await metric.selectOption('sem');
+  await expect.poll(() => page.evaluate(() => Components.line.getPayload().config.uncertaintyMetric)).toBe('sem');
+  await expect(page.locator('#linePlot svg')).toHaveAttribute('data-line-uncertainty-metric', 'sem');
+  expect(await page.evaluate(() => Shared.undoManager.undo())).toBe(true);
+  await expect(metric).toHaveValue('sd');
+  await expect(page.locator('#linePlot svg')).toHaveAttribute('data-line-uncertainty-metric', 'sd');
+  expect(await page.evaluate(() => Shared.undoManager.redo())).toBe(true);
+  await expect(metric).toHaveValue('sem');
+  expect(await page.evaluate(() => Shared.undoManager.undo())).toBe(true);
+  await expect(metric).toHaveValue('sd');
   await expect(thicknessField).toBeVisible();
   await expect(transparencyField).toBeHidden();
   await expect(page.locator('#linePlot [data-line-error-bar="1"]')).not.toHaveCount(0);
@@ -125,6 +148,8 @@ test('grouped Line uncertainty toolbar switches between identical-SD error bars 
   expect(await page.evaluate(() => window.Shared?.undoManager?.redo?.() === true)).toBe(true);
   await expect(backingMode).toHaveValue('band');
   await expect(modeSelect).toHaveValue('band');
+  await expect(metric).toBeVisible();
+  await expect(metric).toHaveValue('sd');
   await expect(thicknessField).toBeHidden();
   await expect(transparencyField).toBeVisible();
   await expect(transparencyInput).toHaveValue('80');

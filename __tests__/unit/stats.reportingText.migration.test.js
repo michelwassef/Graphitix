@@ -27,7 +27,7 @@ describe('Box reporting text corrections', () => {
       ]
     }).report;
 
-    expect(report.analysisSpec.schemaVersion).toBe('box-stats-spec-v8');
+    expect(report.analysisSpec.schemaVersion).toBe('box-stats-spec-v9');
     expect(report.methodsText).toContain('The analysis used an independent design.');
   });
 

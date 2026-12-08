@@ -6,6 +6,7 @@
   const JSTAT_URL = '../../libs/jstat.min.js';
   const STATS_URL = '../shared/stats.js';
   const REGRESSION_URL = '../shared/regression.js';
+  const CHART_STYLE_URL = '../shared/chartStyle.js';
   const SCATTER_DENSITY_MODEL_URL = '../shared/scatterDensityModel.js';
   const debugState = { enabled: false };
 
@@ -58,19 +59,6 @@
     return ctx.Shared?.stats || null;
   }
 
-  function workerStudentTTwoSidedPValue(t, df){
-    const stats = ensureStats();
-    if(typeof stats?.studentTTwoSidedPValue === 'function'){
-      const value = stats.studentTTwoSidedPValue(t, df);
-      return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : NaN;
-    }
-    if(t === Infinity || t === -Infinity) return 0;
-    const jStat = ensureJStat();
-    return jStat.studentt && typeof jStat.studentt.cdf === 'function' && Number.isFinite(t)
-      ? Math.max(0, Math.min(1, 2 * (1 - jStat.studentt.cdf(Math.abs(t), df))))
-      : NaN;
-  }
-
   function ensureRegressionTools(){
     if(ctx.Shared && ctx.Shared.regressionTools && typeof ctx.Shared.regressionTools.fitRegression === 'function'){
       return ctx.Shared.regressionTools;
@@ -84,117 +72,19 @@
     throw new Error('Regression tools unavailable in worker');
   }
 
-  function serializeIntervals(intervals){
-    if(!intervals){
-      return null;
-    }
-    const summary = intervals.summary ? {
-      ciMin: intervals.summary.ciMin,
-      ciMax: intervals.summary.ciMax,
-      piMin: intervals.summary.piMin,
-      piMax: intervals.summary.piMax
-    } : null;
-    const samples = Array.isArray(intervals.samples)
-      ? intervals.samples.map(sample => ({
-        x: sample?.x,
-        y: sample?.y,
-        ciLow: sample?.ciLow,
-        ciHigh: sample?.ciHigh,
-        piLow: sample?.piLow,
-        piHigh: sample?.piHigh
-      }))
-      : [];
-    return {
-      alpha: intervals.alpha,
-      tCritical: intervals.tCritical ?? intervals.zCritical,
-      degreesOfFreedom: intervals.degreesOfFreedom,
-      summary,
-      samples
-    };
-  }
-
-  function serializeRegression(model){
-    if(!model || typeof model !== 'object'){
-      return null;
-    }
-    const summary = model.summary ? {
-      intercept: model.summary.intercept,
-      slope: model.summary.slope,
-      equation: model.summary.equation || null,
-      parameters: model.summary.parameters && typeof model.summary.parameters === 'object'
-        ? { ...model.summary.parameters }
-        : null,
-      primaryParameter: model.summary.primaryParameter && typeof model.summary.primaryParameter === 'object'
-        ? { label: model.summary.primaryParameter.label || null, value: model.summary.primaryParameter.value }
-        : null
-    } : null;
-    const coefficientStats = Array.isArray(model.coefficientStats)
-      ? model.coefficientStats.map(stat => ({
-        term: stat.term,
-        estimate: stat.estimate,
-        standardError: stat.standardError,
-        tStatistic: stat.tStatistic,
-        pValue: stat.pValue,
-        ciLow: stat.ciLow,
-        ciHigh: stat.ciHigh
-      }))
-      : [];
-    const coefficientCovariance = Array.isArray(model.coefficientCovariance)
-      ? model.coefficientCovariance.map(row => (Array.isArray(row) ? row.slice() : []))
-      : null;
-    const forecastPoints = Array.isArray(model.forecast?.points)
-      ? model.forecast.points.map(point => ({
-        x: point?.x,
-        y: point?.y,
-        lower: point?.lower ?? point?.ciLow ?? point?.piLow,
-        upper: point?.upper ?? point?.ciHigh ?? point?.piHigh
-      }))
-      : [];
-    const forecast = model.forecast ? {
-      horizon: model.forecast.horizon,
-      seasonLength: model.forecast.seasonLength ?? model.forecast.parameters?.seasonLength,
-      step: model.forecast.step,
-      parameters: model.forecast.parameters && typeof model.forecast.parameters === 'object'
-        ? { ...model.forecast.parameters }
-        : null,
-      points: forecastPoints
-    } : null;
-    return {
-      mode: model.mode || null,
-      fitMethod: model.fitMethod || 'ols',
-      coefficients: Array.isArray(model.coefficients) ? model.coefficients.slice() : [],
-      metrics: model.metrics ? { ...model.metrics } : null,
-      residuals: model.residuals ? { ...model.residuals } : null,
-      diagnostics: model.diagnostics ? { ...model.diagnostics } : null,
-      coefficientStats,
-      coefficientCovariance,
-      intervals: serializeIntervals(model.intervals),
-      summary,
-      domain: model.domain ? { ...model.domain } : null,
-      warnings: Array.isArray(model.warnings) ? model.warnings.slice() : [],
-      forecast,
-      fitSpec: model.fitSpec && typeof model.fitSpec === 'object' ? { ...model.fitSpec } : null
-    };
-  }
-
-  function computeCorrelationConfidenceInterval(r, n, alpha){
-    const stats = ensureStats();
-    return typeof stats?.correlationConfidenceInterval === 'function'
-      ? stats.correlationConfidenceInterval(r, n, alpha)
-      : null;
-  }
-
-
   function computeScatterStats(payload){
     debugState.enabled = !!payload?.debug;
+    ensureJStat();
+    ensureStats();
+    ensureRegressionTools();
     const rawPoints = Array.isArray(payload.points) ? payload.points : [];
     const points = [];
     const x = [];
     const y = [];
     for(let i = 0; i < rawPoints.length; i += 1){
       const pt = rawPoints[i] || {};
-      const xVal = Number(pt.x);
-      const yVal = Number(pt.y);
+      const xVal = ctx.Shared.numericMoments.observation(pt.x);
+      const yVal = ctx.Shared.numericMoments.observation(pt.y);
       if(!Number.isFinite(xVal) || !Number.isFinite(yVal)){
         continue;
       }
@@ -202,38 +92,29 @@
       x.push(xVal);
       y.push(yVal);
     }
-    const method = payload.method === 'spearman' ? 'spearman' : 'pearson';
+    const method = payload.method === 'spearman' ? 'spearman' : payload.method === 'none' ? 'none' : 'pearson';
     const regressionMode = payload.regressionMode || 'linear';
     const fitMethod = payload.fitMethod || 'ols';
     const fitSpec = payload.fitSpec && typeof payload.fitSpec === 'object' ? payload.fitSpec : {};
     const domainOption = payload.domain || null;
     const sampleCount = Number(payload.sampleCount) || (regressionMode === 'linear' ? 60 : 160);
     const n = points.length;
-    const label = method === 'pearson' ? 'Pearson' : 'Spearman';
-    if(n < 3){
-      return { method: label, r: NaN, p: NaN, r2: NaN, m: NaN, b: NaN, regression: null, curveSamples: [], pointCount: n };
+    const confidence=Number.isFinite(fitSpec.associationConfidenceLevel)?fitSpec.associationConfidenceLevel:fitSpec.confidenceLevel;
+    const alpha=1-Math.max(1,Math.min(99.9,Number.isFinite(confidence)?confidence:95))/100;
+    const association=ensureStats().computeAssociation(method,x,y,{alpha,inference:fitSpec.correlationInference});
+    const {methodLabel:label,r,p,pMethod}=association;
+    if(n<3){
+      return {method:label,r:NaN,p:NaN,r2:NaN,m:NaN,b:NaN,regression:null,curveSamples:[],pointCount:n};
     }
-    const jStat = ensureJStat();
-    ensureStats();
-    const pearson = jStat.corrcoeff(x, y);
-    const r = method === 'pearson' ? pearson : jStat.spearmancoeff(x, y);
-    const tDen = 1 - r * r;
-    const t = tDen <= 0 ? (r >= 0 ? Infinity : -Infinity) : r * Math.sqrt((n - 2) / tDen);
-    const p = (Number.isFinite(t) || t === Infinity || t === -Infinity)
-      ? workerStudentTTwoSidedPValue(t, n - 2)
-      : NaN;
-    const pMethod = method === 'spearman' ? 't approximation' : 'Student t approximation';
-    const xMean = jStat.mean(x);
-    const yMean = jStat.mean(y);
-    let num = 0;
-    let den = 0;
-    for(let i = 0; i < n; i += 1){
-      const dx = x[i] - xMean;
-      num += dx * (y[i] - yMean);
-      den += dx * dx;
+    if(String(regressionMode).trim().toLowerCase() === 'none'){
+      return {
+        method: label, r, p, pMethod,
+        correlationCI: association.ci,
+        correlationCiApproximate: association.ciApproximate,
+        r2: NaN, m: NaN, b: NaN, pointCount: n,
+        regression: null, curveSamples: []
+      };
     }
-    const linearSlope = den !== 0 ? num / den : NaN;
-    const linearIntercept = yMean - linearSlope * xMean;
     let regression = null;
     let regressionTools = null;
     try{
@@ -261,14 +142,8 @@
       logDebug('Debug: scatter worker regression failed', { message: err?.message || String(err) });
       regression = null;
     }
-    const summary = regression?.summary;
-    let resolvedSlope = Number.isFinite(summary?.slope) ? summary.slope : linearSlope;
-    if(summary?.primaryParameter && Number.isFinite(summary.primaryParameter.value)){
-      resolvedSlope = summary.primaryParameter.value;
-    }
-    const resolvedIntercept = Number.isFinite(summary?.intercept) ? summary.intercept : linearIntercept;
-    const regressionR2 = regression?.metrics?.r2;
-    const r2 = Number.isFinite(regressionR2) ? regressionR2 : pearson * pearson;
+    if(!regressionTools?.modelMatchesRequest(regression,regressionMode)) regression=null;
+    const projected=regressionTools?.projectRegressionMetrics(regression)||{r2:NaN,m:NaN,b:NaN};
     let curveSamples = [];
     if(regression && regressionTools && typeof regressionTools.sampleCurve === 'function'){
       const domain = domainOption || regression.domain || null;
@@ -278,7 +153,7 @@
         curveSamples = regressionTools.sampleCurve(regression, { minX, maxX, sampleCount });
       }
     }
-    const serializedRegression = serializeRegression(regression);
+    const serializedRegression = regressionTools?.createSummary(regression,{runtime:true}) || null;
     if(serializedRegression && curveSamples.length){
       serializedRegression.curveSamples = curveSamples;
     }
@@ -287,11 +162,9 @@
       r,
       p,
       pMethod,
-      correlationCI: computeCorrelationConfidenceInterval(r, n, 0.05),
-      correlationCiApproximate: method === 'spearman',
-      r2,
-      m: resolvedSlope,
-      b: resolvedIntercept,
+      correlationCI: association.ci,
+        correlationCiApproximate: association.ciApproximate,
+      ...projected,
       pointCount: n,
       regression: serializedRegression,
       curveSamples
@@ -301,6 +174,10 @@
   }
 
   function computeScatterRender(payload){
+    if(typeof ctx.Shared?.chartStyle?.transformLogValue !== 'function'){
+      ctx.importScripts(CHART_STYLE_URL);
+    }
+    const chartStyle = ctx.Shared.chartStyle;
     debugState.enabled = !!payload?.debug;
     const points = Array.isArray(payload?.points) ? payload.points : [];
     const count = points.length;
@@ -327,8 +204,8 @@
       const pt = points[i] || {};
       const rawX = Number(pt.x);
       const rawY = Number(pt.y);
-      const tx = logX ? Math.log10(rawX) : rawX;
-      const ty = logY ? Math.log10(rawY) : rawY;
+      const tx = logX ? chartStyle.transformLogValue(rawX, payload.logBaseX, payload.logPolicyX === 'offset') : rawX;
+      const ty = logY ? chartStyle.transformLogValue(rawY, payload.logBaseY, payload.logPolicyY === 'offset') : rawY;
       xv[i] = tx;
       yv[i] = ty;
       if(!Number.isFinite(tx) || !Number.isFinite(ty)){

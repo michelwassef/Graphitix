@@ -159,6 +159,60 @@ describe('Shared panel resizer layout persistence', () => {
     expect(window.Main.session.markTabUserModified).not.toHaveBeenCalled();
   });
 
+  test.each(['switch', 'rebind', 'detach', 'unmount'])('an interrupted drag cannot mutate a stale owner (%s)', interruption => {
+    const panelResizer = document.getElementById('panelResizer');
+    const tablePanel = document.getElementById('tablePanel');
+    const graphPanel = document.getElementById('graphPanel');
+    const root = document.getElementById('panelRoot');
+    const tabs = { 'tab-1': { id: 'tab-1', type: 'scatter' }, 'tab-2': { id: 'tab-2', type: 'scatter' } };
+    let activeId = 'tab-1';
+    window.Shared.workspaceTabs.resolveTab = value => tabs[value || activeId] || null;
+    const syncPanels = jest.fn();
+    const api = window.Shared.resizer.attachPanelDragResizer({
+      panelResizer, tablePanel, graphPanel, syncPanels, tabId: 'tab-1',
+      ownsPanels: () => root.dataset.workspaceTabId === 'tab-1'
+    });
+    panelResizer.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 400 }));
+    if(interruption === 'switch'){ activeId = 'tab-2'; }
+    if(interruption === 'rebind'){ root.dataset.workspaceTabId = 'tab-2'; activeId = 'tab-2'; }
+    if(interruption === 'detach'){ api.detach(); }
+    if(interruption === 'unmount'){ root.remove(); }
+    const before = [tablePanel.style.cssText, graphPanel.style.cssText];
+    document.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 560 }));
+    document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 560 }));
+    expect([tablePanel.style.cssText, graphPanel.style.cssText]).toEqual(before);
+    expect(syncPanels).not.toHaveBeenCalled();
+    expect(window.Main.session.markTabUserModified).not.toHaveBeenCalled();
+    expect(window.Main.session.captureUserModifiedTabLayout).not.toHaveBeenCalled();
+    api.detach();
+  });
+
+  test('an old action cannot commit after its panel projection is rebound', () => {
+    const panelResizer = document.getElementById('panelResizer');
+    const tablePanel = document.getElementById('tablePanel');
+    const graphPanel = document.getElementById('graphPanel');
+    const root = document.getElementById('panelRoot');
+    const inputHeader = tablePanel.appendChild(document.createElement('div'));
+    const graphHeader = graphPanel.appendChild(document.createElement('div'));
+    const syncPanels = jest.fn();
+    const api = window.Shared.resizer.attachPanelDragResizer({
+      panelResizer, tablePanel, graphPanel, inputHeader, graphHeader, syncPanels,
+      tabId: 'tab-1',
+      ownsPanels: () => root.dataset.workspaceTabId === 'tab-1',
+      getWorkspaceSplit: () => ({ tableFraction: 0.4, lastExpandedTableFraction: 0.4 })
+    });
+    const button = inputHeader.querySelector('button[data-panel-target="0"]');
+    expect(button).not.toBeNull();
+    root.dataset.workspaceTabId = 'tab-2';
+    button.click();
+    expect(syncPanels).not.toHaveBeenCalled();
+    expect(window.Main.session.markTabUserModified).not.toHaveBeenCalled();
+    api.detach();
+    root.dataset.workspaceTabId = 'tab-1';
+    button.click();
+    expect(syncPanels).not.toHaveBeenCalled();
+  });
+
   test('stacked responsive layout clears panel pixel locks without changing graph size state', () => {
     document.body.innerHTML = `
       <div id="panelRoot" style="display:flex;flex-direction:column;min-width:390px" data-panel-min-width-locked="true">

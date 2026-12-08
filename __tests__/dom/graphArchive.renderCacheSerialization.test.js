@@ -38,11 +38,9 @@ describe('graph archive render cache serialization', () => {
 
     const serialized = session.serializeRenderCacheForArchive({
       plot: { fragment, count: 1 },
-      __graphitixRenderCache: {
-        type: 'scatter',
-        complete: true,
-        tabId: 'workspace-3'
-      }
+      __graphitixRenderCache: window.Shared.renderCacheSchema.createMetadata({
+        component: 'scatter', tabId: 'workspace-3', complete: true
+      })
     });
 
     const markup = serialized.plot.nodes[0].markup;
@@ -71,11 +69,9 @@ describe('graph archive render cache serialization', () => {
     const session = window.Main?.session;
     const serialized = session.serializeRenderCacheForArchive({
       plot: { nodes: [], count: 0 },
-      __graphitixRenderCache: {
-        type: 'scatter',
-        complete: true,
-        tabId: 'workspace-other'
-      }
+      __graphitixRenderCache: window.Shared.renderCacheSchema.createMetadata({
+        component: 'scatter', tabId: 'workspace-other', complete: true
+      })
     });
     const tab = {
       id: 'workspace-target',

@@ -264,6 +264,56 @@ test('every component mounts Download and Copy in the attached graph footer', as
   }
 });
 
+test('open graph options overlay the export footer and retain pointer access', async ({ page }) => {
+  await installLocalCdnOverrides(page);
+  await page.setViewportSize({ width: 1365, height: 768 });
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'line', pageId: 'linePage' }, { first: true, loadExample: true });
+  await waitForComponentOwnerReady(page, { type: 'line', pageId: 'linePage' }, { requireIdle: true });
+
+  const summary = page.locator('#linePage .graph-frame .resizer-options-summary');
+  await summary.click();
+  const menu = page.locator('#linePage .graph-frame .resizer-options-menu');
+  await expect(menu).toBeVisible();
+
+  const overlap = await page.evaluate(() => {
+    const frame = document.querySelector('#linePage .graph-plot-stack > .graph-frame');
+    const footer = document.querySelector('#linePage #lineExportControls');
+    const menuElement = frame?.querySelector('.resizer-options-menu');
+    if (!frame || !footer || !menuElement) {
+      return null;
+    }
+
+    const menuRect = menuElement.getBoundingClientRect();
+    const footerRect = footer.getBoundingClientRect();
+    const header = frame.querySelector(':scope > .graph-controls-header');
+    const left = Math.max(menuRect.left, footerRect.left);
+    const right = Math.min(menuRect.right, footerRect.right);
+    const top = Math.max(menuRect.top, footerRect.top);
+    const bottom = Math.min(menuRect.bottom, footerRect.bottom);
+    const hasOverlap = right > left && bottom > top;
+    const topmost = hasOverlap
+      ? document.elementFromPoint((left + right) / 2, (top + bottom) / 2)
+      : null;
+
+    return {
+      hasOverlap,
+      frameZIndex: Number.parseInt(getComputedStyle(frame).zIndex, 10),
+      frameBorderZIndex: Number.parseInt(getComputedStyle(frame, '::after').zIndex, 10),
+      headerZIndex: Number.parseInt(getComputedStyle(header).zIndex, 10),
+      footerZIndex: Number.parseInt(getComputedStyle(footer).zIndex, 10),
+      menuOwnsHitTarget: !!topmost && menuElement.contains(topmost)
+    };
+  });
+
+  expect(overlap).toMatchObject({
+    hasOverlap: true,
+    menuOwnsHitTarget: true
+  });
+  expect(overlap.frameZIndex).toBeGreaterThan(overlap.footerZIndex);
+  expect(overlap.frameBorderZIndex).toBeLessThan(overlap.headerZIndex);
+});
+
 test('dark graph surfaces continue through the export footer junction', async ({ page }) => {
   test.setTimeout(60_000);
   await installLocalCdnOverrides(page);

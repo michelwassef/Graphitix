@@ -2,7 +2,7 @@ const { selectReplicateMode, clickExampleButton } = require('../helpers/uiDriver
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
-const { waitForObservationWindow } = require('../helpers/contractWaits');
+const { waitForObservationWindow, waitForComponentOwnerReady } = require('../helpers/contractWaits');
 
 async function waitForBoxIdle(page) {
   await page.waitForFunction(() => {
@@ -17,9 +17,33 @@ test('Box live styles avoid exposed full-frame redraws', async ({ page }) => {
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
   await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
+  await expect(page.locator('#boxGraphType')).toHaveValue('bar');
+  await expect(page.locator('#boxPointMode')).toHaveValue('overlay');
   await clickExampleButton(page, 'box');
+  await waitForBoxIdle(page);
+  await expect(page.locator('#boxErrorMode')).toHaveValue('upper');
+  const defaultBody = page.locator('#boxSvg [data-box-shape="body"][data-trace="1"]:not([data-summary-line])').first();
+  await expect(defaultBody).toHaveAttribute('fill', '#D1D1D1');
+  await expect(defaultBody).toHaveAttribute('stroke', '#000000');
+  // Body borders are drawn at twice the requested width and clipped inward.
+  await expect(defaultBody).toHaveAttribute('data-inner-stroke-width', '1');
+  const defaultPoint = page.locator('#boxSvg g[data-export-layer="box-points"][data-trace="1"] circle').first();
+  await expect(defaultPoint).toHaveAttribute('fill', '#000000');
+  await expect(defaultPoint).toHaveAttribute('stroke-width', '0');
+  await expect(defaultPoint).toHaveAttribute('r', '3');
+  for (const graphType of ['notched', 'violin', 'strip']) {
+    await page.locator('#boxGraphType').selectOption(graphType);
+    await waitForBoxIdle(page);
+    await expect(defaultPoint).toHaveCSS('fill', 'rgb(0, 0, 0)');
+    if (graphType !== 'strip') {
+      await expect(defaultBody).toHaveCSS('stroke', 'rgb(0, 0, 0)');
+      await expect(defaultBody).toHaveAttribute('data-inner-stroke-width', '1');
+    }
+  }
   await page.locator('#boxGraphType').selectOption('box');
   await waitForBoxIdle(page);
+  await expect(defaultBody).toHaveCSS('stroke', 'rgb(0, 0, 0)');
+  await expect(defaultBody).toHaveAttribute('data-inner-stroke-width', '1');
 
   await page.evaluate(() => {
     window.__boxTokenBeforeLiveStyle = Number(window.Components?.box?.__getState?.()?.drawToken) || 0;
@@ -117,6 +141,63 @@ test('Box trace border stays independent and meets bar whiskers', async ({ page 
     return Math.abs(visibleBarRight - visibleWhiskerLeft);
   });
   expect(flippedSeamGap).toBeLessThanOrEqual(0.25);
+});
+
+test('Box trace and overlay borders use the same painted thickness', async ({ page }) => {
+  test.setTimeout(60_000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
+  await clickExampleButton(page, 'box');
+  await page.locator('#boxGraphType').selectOption('bar');
+  await page.locator('#boxPointMode').selectOption('none');
+  const settle = () => waitForComponentOwnerReady(page, 'box', { requirePublished: true, requireIdle: true });
+  await settle();
+
+  const setTraceWidth = async width => {
+    await page.locator('#boxSvg [data-box-shape="body"][data-trace="1"]:not([data-summary-line])').click();
+    await page.locator('.box-shape-controls .shared-border-style-chip').click();
+    const input = page.locator('.shared-color-picker[data-visible="1"] input[aria-label="Border thickness"]');
+    await input.fill(String(width));
+    await input.press('Enter');
+    await page.keyboard.press('Escape');
+    await settle();
+  };
+  const setOverlayWidth = async width => {
+    await page.locator('.additional-line-controls-panel .shared-border-style-chip').click();
+    const input = page.locator('.shared-color-picker[data-visible="1"] input[aria-label="Thickness"]');
+    await input.fill(String(width));
+    await input.press('Enter');
+    await page.keyboard.press('Escape');
+    await settle();
+  };
+
+  await setTraceWidth(2.5);
+  await setOverlayWidth(2.5);
+
+  const widths = await page.evaluate(() => {
+    const body = document.querySelector('#boxSvg [data-box-shape="body"][data-trace="1"]:not([data-summary-line])');
+    const overlay = document.querySelector('#boxSvg [data-box-overlay-kind="bar-error"][data-trace="1"]');
+    const innerClipId = body?.getAttribute('data-inner-stroke-clip');
+    const innerClip = innerClipId ? document.getElementById(innerClipId) : null;
+    const railClip = document.querySelector('#boxSvg clipPath[data-box-plot-area="1"]');
+    return {
+      traceSemanticWidth: window.Shared.svgGeometry.getStrokeWidth(body),
+      traceRenderedWidth: Number(body?.getAttribute('stroke-width')),
+      traceClip: body?.getAttribute('clip-path'),
+      innerClipUrl: innerClipId ? `url(#${innerClipId})` : null,
+      innerClipRail: innerClip?.firstElementChild?.getAttribute('clip-path') || null,
+      dataLayerClip: document.querySelector('#boxSvg g[data-layer="box-data"]')?.getAttribute('clip-path') || null,
+      railClipUrl: railClip?.id ? `url(#${railClip.id})` : null,
+      overlayWidth: Number(overlay?.getAttribute('stroke-width'))
+    };
+  });
+
+  expect(widths.traceSemanticWidth).toBe(2.5);
+  expect(widths.traceRenderedWidth).toBe(5);
+  expect(widths.overlayWidth).toBe(2.5);
+  expect(widths.traceClip).toBe(widths.innerClipUrl);
+  expect(widths.innerClipRail || widths.dataLayerClip).toBe(widths.railClipUrl);
 });
 
 test('Box grouped formatting scopes trace styles to the selected series', async ({ page }) => {

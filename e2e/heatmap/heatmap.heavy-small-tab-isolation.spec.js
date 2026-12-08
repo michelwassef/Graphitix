@@ -67,6 +67,9 @@ test('heavy and ordinary Heatmap tabs retain exact owner DOM, fonts, geometry, a
     { first: true, loadExample: true }
   );
   await page.locator('#heatmapView').selectOption('values');
+  // This scenario certifies large-matrix rendering and owner isolation, not
+  // quadratic row clustering. Respect the shared pairwise workload limit.
+  await page.locator('#heatmapClusterGenes').uncheck();
   await page.locator('#heatmapFile').evaluate(input => { input.dataset.importOptionsConfirmed = 'true'; });
   await page.locator('#heatmapFile').setInputFiles(LARGE_VALUES_CSV);
   await page.waitForFunction(() => {

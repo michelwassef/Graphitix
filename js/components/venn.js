@@ -137,23 +137,6 @@
     return Shared.componentLifecycle?.createRuntimeOwner?.(venn, { componentKey: 'venn' }) || null;
   }
 
-  function rememberVennOwnedRuntimeRecord(tabLike = null, snapshot = null, meta = {}){
-    if(!snapshot || typeof snapshot !== 'object'){
-      return null;
-    }
-    setVennSessionStateFromRuntimeRecord(snapshot, {
-      ...(meta || {}),
-      tab: tabLike || meta?.tab || null,
-      reason: meta?.reason || 'venn-owned-runtime-remember-session'
-    });
-    return getVennRuntimeOwner()?.capture(snapshot, {
-      ...(meta || {}),
-      tab: tabLike || meta?.tab || null,
-      componentKey: 'venn',
-      reason: meta?.reason || 'venn-owned-runtime-remember'
-    }) || snapshot;
-  }
-
   function resolveVennOwnedRuntimeSnapshot(snapshot = null, meta = {}){
     return getVennRuntimeOwner()?.bind(snapshot || null, {
       ...(meta || {}),
@@ -402,15 +385,14 @@
     return fallback ?? formatSharedPValue(numeric);
   }
 
-  function markVennSignificanceResultsStale(){
+  function markVennSignificanceResultsStale(reason = 'venn-significance-level-change'){
+    Shared.componentLifecycle?.statsCalculation?.settingsChanged('venn', projectedVennSession || getActiveVennSessionForState());
     state.analysis.lastSignificance = null;
     state.analysis.significancePanelModel = null;
+    Shared.statsReporting.markPanelStale(state.ui.significanceResults);
     syncVennPlotStatsControlAvailability();
-    if(state.ui.significanceResults){
-      state.ui.significanceResults.textContent = 'Significance level changed. Recalculate overlap enrichment statistics.';
-    }
-    if(state.ui.statsStatus){ state.ui.statsStatus.textContent = 'Settings changed. Calculate statistics to update the results.'; }
-    captureVennSessionStateFromActive(projectedVennSession, { reason: 'venn-significance-level-change' });
+    if(state.ui.statsStatus){ state.ui.statsStatus.textContent = Shared.componentLifecycle.statsCalculation.invalidationMessage('venn', projectedVennSession || getActiveVennSessionForState()); }
+    captureVennSessionStateFromActive(projectedVennSession, { reason });
     requestScheduledDraw('venn-significance-stale', null, { renderImpact: 'paint' });
   }
 
@@ -436,7 +418,11 @@
     const canCalculate = totalText !== '' && Number.isSafeInteger(total) && total > 0;
     const calculateButton = state.ui.calcSignificanceBtn;
     if(calculateButton){
-      calculateButton.disabled = !canCalculate;
+      Shared.statsReporting.projectCalculationAction(calculateButton, {
+        disabled: !canCalculate,
+        component: 'venn', owner: projectedVennSession || getActiveVennSessionForState(),
+        phase: hasCurrentVennSignificance() ? 'current' : undefined
+      });
       calculateButton.title = canCalculate ? '' : 'Enter the size of the reference gene universe first.';
     }
     const status = state.ui.statsStatus;
@@ -1487,6 +1473,7 @@
       ? snapshot.ui
       : {};
     return {
+      ...(snapshot.notes ? { notes: createDefaultVennNotesState(snapshot.notes) } : {}),
       persistence: {
         fileName: persistence.fileName || 'venn.graph'
       },
@@ -2601,8 +2588,10 @@
     session.state = createDefaultVennDurableState({
       ...(session.state || {}),
       runtime: record,
-      fileName: record.persistence?.fileName || session.state?.fileName || 'venn.graph'
+      fileName: record.persistence?.fileName || session.state?.fileName || 'venn.graph',
+      notes: record.notes || session.state?.notes || {}
     });
+    if(record.notes){ session.notes = createDefaultVennNotesState(record.notes); }
     const ownerTab = getVennWorkspaceTab(session.tabId);
     const ownerAnalysis = ownerTab?.payload?.analysis && typeof ownerTab.payload.analysis === 'object'
       ? ownerTab.payload.analysis
@@ -3320,10 +3309,10 @@
     const cacheEntries = restoreMapEntries(runtime.analysis.speciesDetection.cacheEntries);
     cacheEntries.set(cacheKey, cloneSimple(entry) || entry);
     runtime.analysis.speciesDetection.cacheEntries = cloneMapEntries(cacheEntries);
-    rememberVennOwnedRuntimeRecord(tabId, runtime, {
-      tabId,
-      reason: 'venn-species-cache-owner-write'
-    });
+    session.state.runtime = runtime;
+    Shared.componentLifecycle.rememberComponentRuntimeSnapshot('venn', {
+      ...runtime, notes: createDefaultVennNotesState(session.notes || session.state?.notes)
+    }, { tabId, reason: 'venn-species-cache-owner-write' });
     return true;
   }
 
@@ -3357,6 +3346,7 @@
   function captureVennRuntimeStateSnapshot(session = null){
     const detection = getSpeciesDetectionState();
     return {
+      notes: captureVennNotesMirror(),
       persistence: {
         fileName: state.persistence.fileName || 'venn.graph'
       },
@@ -3463,7 +3453,8 @@
     let normalized = previous;
     if(context.target && Shared.statsReporting && typeof Shared.statsReporting.capturePanelModel === 'function'){
       const captured = normalizeVennSignificancePanelModel(Shared.statsReporting.capturePanelModel(context.target) || {});
-      normalized = vennSignificancePanelModelHasContent(captured) ? captured : previous;
+      normalized = context.target.getAttribute?.('data-stats-stale') === 'true'
+        ? captured : (vennSignificancePanelModelHasContent(captured) ? captured : previous);
     }
     if(context.owner?.results){
       context.owner.results.significancePanelModel = normalizeVennSignificancePanelModel(normalized);
@@ -7222,7 +7213,7 @@
     return tabs.find(tab => tab && tab.id === tabId && tab.type === 'venn') || null;
   }
 
-  function syncActiveVennPayload(reason) {
+  function syncActiveVennPayload(reason, options = {}) {
     const session = global.Main?.session;
     const active = resolveActiveVennTabId();
     if (!session || !active || typeof getVennGraphPayload !== 'function') return false;
@@ -7234,7 +7225,8 @@
     if (typeof session.updateTabPayload === 'function') {
       changed = session.updateTabPayload(tab, () => payload, {
         reason: resolvedReason,
-        origin: 'user'
+        origin: 'user',
+        statsSourceChanged: options.statsSourceChanged === true
       });
     } else if (typeof session.assignTabPayload === 'function') {
       changed = session.assignTabPayload(tab, payload, { reason: resolvedReason });
@@ -7249,8 +7241,8 @@
     return changed;
   }
 
-  function persistActiveVennUserChange(reason) {
-    return syncActiveVennPayload(reason || 'venn-user-change');
+  function persistActiveVennUserChange(reason, options) {
+    return syncActiveVennPayload(reason || 'venn-user-change', options);
   }
 
   function updateTabAnalysisPayload(tabId, analysisPatch, meta = {}) {
@@ -8879,7 +8871,7 @@
         '; Holm-adjusted p = ', createVennPValueToken(entry.adjustedPValue, createVennAdjustedInferenceSpec(), probabilityDisplayFromLog(entry.adjustedLogPValue)),
         `; ${entry.significant ? 'significant' : 'not significant'}`
       ];
-      return { label:String(entry.name || 'Overlap'), valueParts:parts };
+      return { label:String(entry.name || 'Overlap'), valueParts:parts, figureRole:'comparison' };
     });
     return {
       schemaVersion:1,
@@ -8922,25 +8914,54 @@
     const { validation, total, counts, results, alpha } = significance;
     const alphaLabel = Shared.statsInference?.formatLevel?.(alpha) || String(alpha);
     const adjustedSpec = createVennAdjustedInferenceSpec();
-    const rows = results.map(entry => ({
-      overlap: entry.name,
-      rawPValue: createVennPValueToken(entry.rawPValue, null, probabilityDisplayFromLog(entry.rawLogPValue)),
-      adjustedPValue: createVennPValueToken(entry.adjustedPValue, adjustedSpec, probabilityDisplayFromLog(entry.adjustedLogPValue)),
-      significant: entry.significant ? 'yes' : 'no'
-    }));
+    // The printed table must carry the same estimand information as the
+    // figure summary: observed and expected overlap, and fold enrichment.
+    const enrichmentValue = entry => {
+      const observed = Number(entry.observed);
+      const successes = Number(entry.successes);
+      const draws = Number(entry.draws);
+      const expected = Number.isFinite(total) && total > 0 && Number.isFinite(successes) && Number.isFinite(draws)
+        ? (successes * draws) / total
+        : NaN;
+      return {
+        observed: Number.isFinite(observed) ? observed : NaN,
+        expected,
+        fold: Number.isFinite(observed) && Number.isFinite(expected) && expected > 0 ? observed / expected : NaN
+      };
+    };
+    const rows = results.map(entry => {
+      const enrichment = enrichmentValue(entry);
+      return {
+        overlap: entry.name,
+        observed: Number.isFinite(enrichment.observed) ? String(enrichment.observed) : '—',
+        expected: Number.isFinite(enrichment.expected) ? enrichment.expected.toFixed(2) : '—',
+        foldEnrichment: Number.isFinite(enrichment.fold) ? enrichment.fold.toFixed(2) : '—',
+        rawPValue: createVennPValueToken(entry.rawPValue, null, probabilityDisplayFromLog(entry.rawLogPValue)),
+        adjustedPValue: createVennPValueToken(entry.adjustedPValue, adjustedSpec, probabilityDisplayFromLog(entry.adjustedLogPValue)),
+        decision: (() => {
+          const decision = Shared.statsInference?.classifyPValue?.(entry.adjustedPValue, adjustedSpec);
+          return decision?.valid ? decision.token : '—';
+        })()
+      };
+    });
     if (Shared.statsTable && typeof Shared.statsTable.render === 'function') {
       Shared.statsTable.render({
         target: state.ui.significanceResults,
         columns: [
           { key: 'overlap', label: 'Overlap', align: 'left' },
+          { key: 'observed', label: 'Observed', align: 'right' },
+          { key: 'expected', label: 'Expected (null)', align: 'right' },
+          { key: 'foldEnrichment', label: 'Fold enrichment', align: 'right' },
           { key: 'rawPValue', label: 'Raw p-value', align: 'right' },
           { key: 'adjustedPValue', label: 'Holm-adjusted p-value', align: 'right' },
+          { key: 'decision', label: 'Decision', align: 'left' },
         ],
         rows,
         caption: 'Overlap enrichment significance (hypergeometric test)',
         footnotes: [
           `Family-wise significance level: Holm-adjusted p ≤ ${alphaLabel} across the displayed overlap family.`,
-          'Test: One-sided hypergeometric overlap enrichment.'
+          `Decision: * = Holm-adjusted p ≤ ${alphaLabel}; NS = not significant.`,
+          'Test: One-sided hypergeometric overlap enrichment. Expected overlap = (set size × overlap-set size) / universe size; fold enrichment = observed / expected.'
         ],
         options: { fileName: 'venn-significance', contextLabel: 'venn-significance' }
       });
@@ -8950,7 +8971,7 @@
       const caption = table.createCaption();
       caption.textContent = 'Overlap enrichment significance (hypergeometric test)';
       const head = table.createTHead().insertRow();
-      ['Overlap', 'Raw p-value', 'Holm-adjusted p-value'].forEach(label => {
+      ['Overlap', 'Observed', 'Expected (null)', 'Fold enrichment', 'Raw p-value', 'Holm-adjusted p-value', 'Decision'].forEach(label => {
         const cell = document.createElement('th');
         cell.textContent = label;
         head.appendChild(cell);
@@ -8958,7 +8979,15 @@
       const body = table.createTBody();
       rows.forEach(row => {
         const result = results.find(entry => entry.name === row.overlap);
-        const cells = [row.overlap, probabilityDisplayFromLog(result?.rawLogPValue), probabilityDisplayFromLog(result?.adjustedLogPValue)];
+        const cells = [
+          row.overlap,
+          row.observed,
+          row.expected,
+          row.foldEnrichment,
+          probabilityDisplayFromLog(result?.rawLogPValue),
+          probabilityDisplayFromLog(result?.adjustedLogPValue),
+          row.decision
+        ];
         const tableRow = body.insertRow();
         cells.forEach(value => {
           const cell = tableRow.insertCell();
@@ -9026,6 +9055,7 @@
         significant: entry.significant
       }))
     };
+    Shared.statsReporting.markPanelCurrent(state.ui.significanceResults);
     syncVennPlotStatsControlAvailability();
     const significanceSession = owner;
     captureVennSignificancePanelModel(null, significanceSession);
@@ -11586,10 +11616,12 @@
       const lastSig = state.analysis.lastSignificance;
       const shouldClearSignificance = !lastSig || lastSig.countsSignature !== countsSignature;
       if (shouldClearSignificance) {
-        if (state.ui.significanceResults) state.ui.significanceResults.innerHTML = '';
+        if(lastSig) Shared.statsReporting.markPanelStale(state.ui.significanceResults);
+        else if(state.ui.significanceResults) state.ui.significanceResults.textContent = '';
         state.analysis.lastSignificance = null;
         state.analysis.significancePanelModel = null;
-        if(state.ui.statsStatus){ state.ui.statsStatus.textContent = 'Data changed. Calculate statistics to update overlap results.'; }
+        syncVennPlotStatsControlAvailability();
+        if(state.ui.statsStatus){ state.ui.statsStatus.textContent = Shared.componentLifecycle.statsCalculation.invalidationMessage('venn', projectedVennSession || getActiveVennSessionForState()); }
         debugLog('significance invalidated after list draw', { countsSignature, hadPrevious: !!lastSig });
       } else {
         debugLog('significance preserved after list draw', { countsSignature });
@@ -11693,10 +11725,12 @@
       const lastSig = state.analysis.lastSignificance;
       const shouldClearSignificance = !lastSig || lastSig.countsSignature !== countsSignature;
       if (shouldClearSignificance) {
-        if (state.ui.significanceResults) state.ui.significanceResults.innerHTML = '';
+        if(lastSig) Shared.statsReporting.markPanelStale(state.ui.significanceResults);
+        else if(state.ui.significanceResults) state.ui.significanceResults.textContent = '';
         state.analysis.lastSignificance = null;
         state.analysis.significancePanelModel = null;
-        if(state.ui.statsStatus){ state.ui.statsStatus.textContent = 'Data changed. Calculate statistics to update overlap results.'; }
+        syncVennPlotStatsControlAvailability();
+        if(state.ui.statsStatus){ state.ui.statsStatus.textContent = Shared.componentLifecycle.statsCalculation.invalidationMessage('venn', projectedVennSession || getActiveVennSessionForState()); }
         debugLog('significance invalidated after numeric draw', { countsSignature, hadPrevious: !!lastSig });
       } else {
         debugLog('significance preserved after numeric draw', { countsSignature });
@@ -12658,6 +12692,7 @@
   }
 
   function handleCaseSensitiveChange(event) {
+    Shared.componentLifecycle?.statsCalculation?.settingsChanged('venn', getActiveVennSessionForState());
     requestScheduledDraw('case-sensitive-toggle', 'lists', { renderImpact: 'analysis' });
     persistActiveVennUserChange('venn-case-sensitive-change');
     debug('Debug: venn handleCaseSensitiveChange'); // Debug: case sensitivity toggle
@@ -12724,23 +12759,14 @@
   function handleVennTotalGenesInput(event){
     const target = event?.currentTarget || event?.target || state.ui.totalGenesInput;
     const owner = getVennCallbackOwner({ event, target, reason: 'venn-universe-size-change' });
-    runVennOwnedCallback(owner, activeOwner => {
+    runVennOwnedCallback(owner, () => {
       const hadSignificance = !!state.analysis.lastSignificance;
+      Shared.componentLifecycle?.statsCalculation?.settingsChanged('venn', owner.session);
       syncVennPlotStatsControlAvailability();
-      const totalText = String(target?.value || '').trim();
-      const total = Number(totalText);
       if(hadSignificance && !hasCurrentVennSignificance()){
-        if(totalText && Number.isSafeInteger(total) && total > 0 && state.ui.statsStatus){
-          state.ui.statsStatus.textContent = 'Settings changed. Calculate statistics to update the results.';
-        }
-        persistActiveVennUserChange('venn-universe-size-change');
-        if(state.ui.stage?.querySelector?.('[data-venn-plot-stats="1"]')){
-          scheduleVennDrawForSession(activeOwner.session, {
-            reason: 'venn-universe-size-change',
-            renderImpact: 'paint'
-          });
-        }
+        markVennSignificanceResultsStale('venn-universe-size-change');
       }
+      persistActiveVennUserChange('venn-universe-size-change');
     }, { event, target, reason: 'venn-universe-size-change' });
   }
 
@@ -12852,7 +12878,7 @@
       setSpeciesIndicator(null);
       requestScheduledDraw(`list-input-${key}`, 'lists', { renderImpact: 'analysis' });
       scheduleSpeciesRecognition(`list-input-${key}`);
-      persistActiveVennUserChange(`venn-list-${key}-change`);
+      persistActiveVennUserChange(`venn-list-${key}-change`, { statsSourceChanged: true });
       debug('Debug: venn listInputHandler', { key }); // Debug: list input change
       const target = event?.currentTarget || state.ui.inputs[key];
       commitVennUndo(target, `venn:list-${key}`);
@@ -12863,7 +12889,7 @@
     return function numericInputHandler(event) {
       requestScheduledDraw(`numeric-input-${key}`, 'numeric', { renderImpact: 'analysis' });
       cancelPendingSpeciesDetection(`numeric-input-${key}`, { abortActive: true, resetIndicator: true });
-      persistActiveVennUserChange(`venn-numeric-${key}-change`);
+      persistActiveVennUserChange(`venn-numeric-${key}-change`, { statsSourceChanged: true });
       debug('Debug: venn numericInputHandler', { key }); // Debug: numeric input change
       const target = event?.currentTarget || state.ui.inputs.counts[key];
       commitVennUndo(target, `venn:numeric-${key}`);
@@ -13050,17 +13076,33 @@
     });
   }
 
+  Shared.componentLifecycle?.statsCalculation?.register('venn', {
+    buttonId: 'calcSignificance',
+    run(tabId){
+      const owner = getActiveVennSessionForState();
+      if(owner?.tabId !== tabId) return false;
+      return calculateVennStatisticsForOwner(owner);
+    }
+  });
+
+  function calculateVennStatisticsForOwner(session){
+    debug('Debug: venn significance click');
+    Shared.statsReporting.projectCalculationAction(state.ui.calcSignificanceBtn, { component: 'venn', owner: session, disabled: true, phase: 'calculating' });
+    if(state.ui.statsStatus){ state.ui.statsStatus.textContent = 'Calculating statistics…'; }
+    const completed = calculateSignificance(session);
+    syncVennPlotStatsControlAvailability();
+    if(state.ui.statsStatus){
+      state.ui.statsStatus.textContent = completed
+        ? 'Statistics calculated for the current data and settings.'
+        : (state.ui.significanceResults?.textContent || 'Statistics could not be calculated.');
+    }
+    return completed;
+  }
+
   function handleCalcSignificanceClick(event) {
     const owner = getVennCallbackOwner({ event, target: event?.currentTarget || event?.target || null, reason: 'venn-calculate-statistics' });
     runVennOwnedCallback(owner, activeOwner => {
-      debug('Debug: venn significance click');
-      if(state.ui.statsStatus){ state.ui.statsStatus.textContent = 'Calculating statistics…'; }
-      const completed = calculateSignificance(activeOwner.session);
-      if(state.ui.statsStatus){
-        state.ui.statsStatus.textContent = completed
-          ? 'Statistics calculated for the current data and settings.'
-          : (state.ui.significanceResults?.textContent || 'Statistics could not be calculated.');
-      }
+      calculateVennStatisticsForOwner(activeOwner.session);
     }, { event, target: event?.currentTarget || event?.target || null, reason: 'venn-calculate-statistics' });
   }
 
@@ -13858,23 +13900,22 @@
   });
 
   venn.captureRuntimeState = function captureRuntimeState(meta = {}){
+    const captureOwner = Shared.componentLifecycle.resolveComponentRuntimeOwner('venn', meta);
+    if(!captureOwner){ return null; }
+    meta = captureOwner;
     const requestedTabId = normalizeVennSessionTabId(meta?.tab || meta?.tabId || null, meta || {});
     const existingSession = requestedTabId
       ? getVennSession(requestedTabId, { ...(meta || {}), tabId: requestedTabId, reason: meta.reason || 'venn-runtime-capture-existing' }, { create: false })
       : null;
     if(requestedTabId && !canCaptureLiveVennPayloadForTab(requestedTabId)){
       const storedRuntime = cloneVennRuntimeSnapshot(existingSession?.state?.runtime || null);
+      if(storedRuntime){ storedRuntime.notes = createDefaultVennNotesState(existingSession.notes || existingSession.state?.notes); }
       if(storedRuntime){
-        rememberVennOwnedRuntimeRecord(requestedTabId, storedRuntime, {
+        return Shared.componentLifecycle.rememberComponentRuntimeSnapshot('venn', storedRuntime, {
           ...(meta || {}),
           tabId: requestedTabId,
           reason: meta.reason || 'capture-runtime-state-stored'
         });
-        return Shared.componentLifecycle?.rememberComponentRuntimeSnapshot?.(venn, storedRuntime, {
-          ...(meta || {}),
-          tabId: requestedTabId,
-          reason: meta.reason || 'capture-runtime-state-stored'
-        }) || storedRuntime;
       }
       // Inactive/lazy owners without an existing runtime snapshot remain
       // payload-led. Never bind the mounted sibling just to manufacture one.
@@ -13883,18 +13924,15 @@
     const session = bindVennSessionForTab(requestedTabId || meta?.tab || meta?.tabId || getVennProjectionTabId() || null, { ...(meta || {}), reason: meta.reason || 'venn-runtime-capture-bind' }, { apply: false });
     const snapshot = captureVennRuntimeStateSnapshot(session);
     if(session){
-      session.state = createDefaultVennDurableState({ ...(session.state || {}), runtime: snapshot });
+      session.state = createDefaultVennDurableState({ ...(session.state || {}), runtime: snapshot, notes: snapshot.notes });
+      session.notes = createDefaultVennNotesState(snapshot.notes);
       session.results = resolveVennResultsForCapture(session);
       syncVennSessionManagersFromActive(session);
     }
-    rememberVennOwnedRuntimeRecord(meta?.tab || meta?.tabId || null, snapshot, {
+    const ownedSnapshot = Shared.componentLifecycle.rememberComponentRuntimeSnapshot('venn', snapshot, {
       ...(meta || {}),
       reason: meta.reason || 'capture-runtime-state'
     });
-    const ownedSnapshot = Shared.componentLifecycle?.rememberComponentRuntimeSnapshot?.(venn, snapshot, {
-      ...(meta || {}),
-      reason: meta.reason || 'capture-runtime-state'
-    }) || snapshot;
     debugLog('runtime state captured', {
       reason: meta.reason || 'capture-runtime-state',
       hasParsedLists: !!snapshot?.analysis?.lastParsedLists,
@@ -13904,9 +13942,10 @@
   };
 
   venn.applyRuntimeState = function applyRuntimeState(snapshot, meta = {}){
-    const resolvedSnapshot = resolveVennOwnedRuntimeSnapshot(snapshot, meta)
-      || Shared.componentLifecycle?.resolveComponentRuntimeSnapshot?.(venn, snapshot, meta)
-      || snapshot;
+    const restore = Shared.componentLifecycle.prepareComponentRuntimeRestore('venn', snapshot, meta);
+    if(!restore){ return false; }
+    ({ snapshot, meta } = restore);
+    const resolvedSnapshot = resolveVennOwnedRuntimeSnapshot(snapshot, meta);
     if(!resolvedSnapshot || typeof resolvedSnapshot !== 'object'){
       return false;
     }
@@ -13914,11 +13953,6 @@
     const session = setVennSessionStateFromRuntimeRecord(resolvedSnapshot, {
       ...(meta || {}),
       tabId: requestedTabId || meta?.tabId || undefined
-    });
-    rememberVennOwnedRuntimeRecord(meta?.tab || requestedTabId || null, resolvedSnapshot, {
-      ...(meta || {}),
-      tabId: requestedTabId || meta?.tabId || undefined,
-      reason: meta.reason || 'apply-runtime-state'
     });
     Shared.componentLifecycle?.rememberComponentRuntimeSnapshot?.(venn, resolvedSnapshot, {
       ...(meta || {}),
@@ -14637,11 +14671,4 @@
   };
 
 
-  Shared.componentLifecycle?.installInternalStateBridge?.(venn, {
-    componentKey: 'venn',
-    targets: [
-      { key: 'state', get: () => state, excludeKeys: ['hot', 'root', 'ui', 'analysis', 'derivedCache'] },
-      { key: 'notesState', get: () => notesState, excludeKeys: ['control'] }
-    ]
-  });
 })(window);

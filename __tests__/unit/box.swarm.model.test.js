@@ -102,6 +102,28 @@ describe('Box swarm and radius model', () => {
     expect(grownBoth).toBeGreaterThan(unit);
   });
 
+  test('smaller initial frames scale automatic points independently of configurable defaults', () => {
+    const sizing = global.Shared.boxPointSizing;
+    const base = hooks.getBoxDefaultPointRadii();
+    for(const [width, height] of [[360, 360], [300, 300], [300, 360], [360, 300]]){
+      const info = sizing.buildBoxPointFrameScaleInfo({
+        defaultWidth: width, defaultHeight: height, scaleW: 1, scaleH: 1
+      }, { width, height });
+      const expectedScale = Math.min(width, height) / 360;
+      const profile = sizing.resolveBoxSemanticPointResizeProfile({
+        categorySpanPx: width, valueSpanPx: height
+      }, null, info);
+      expect(profile.scale).toBeCloseTo(expectedScale, 10);
+      expect(sizing.resolveResponsivePointRadius(base.individual, info)).toBeCloseTo(base.individual * expectedScale, 10);
+      expect(sizing.resolveResponsivePointRadius(base.overlay, info)).toBeCloseTo(base.overlay * expectedScale, 10);
+      // Saved semantic baselines retain their exact established size.
+      const restored = sizing.resolveBoxSemanticPointResizeProfile({
+        categorySpanPx: width, valueSpanPx: height
+      }, { baseCategorySpanPx: width, baseValueSpanPx: height }, info);
+      expect(restored.scale).toBe(1);
+    }
+  });
+
   test('automatic overlay points are only 1.5 times smaller than individual values', () => {
     expect(typeof hooks.getBoxDefaultPointRadii).toBe('function');
     const radii = hooks.getBoxDefaultPointRadii();

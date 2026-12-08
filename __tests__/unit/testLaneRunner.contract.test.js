@@ -7,6 +7,7 @@ const yaml = require('js-yaml');
 const { createCoverageMap } = require('istanbul-lib-coverage');
 const {
   getLaneSpec,
+  getDiagnosticSpecs,
   getDiagnosticSpec,
   buildArtifactPolicy,
   expectedCaseEvidenceFrameworks,
@@ -340,6 +341,8 @@ describe('test lane runner', () => {
       'jest-coverage-sharded', 'coverage-trend'
     ]);
     expect(shouldContinueAfterCommandFailure('coverage')).toBe(true);
+    expect(shouldContinueAfterCommandFailure('full')).toBe(true);
+    expect(getLaneSpec('full').map(command => command.label)).toEqual(['jest-full-bounded', 'playwright-full-chromium']);
     expect(shouldContinueAfterCommandFailure('integration')).toBe(false);
   });
 
@@ -396,6 +399,13 @@ describe('test lane runner', () => {
     ]));
     expect(getDiagnosticSpec('stats').args).toEqual(expect.arrayContaining([
       '--selectProjects', 'statistical-oracle', '--onlyFailures', '--runInBand'
+    ]));
+    expect(getDiagnosticSpecs('stats').map(command => command.label)).toEqual([
+      'jest-statistical-oracle-diagnostic-retry',
+      'jest-shared-statistics-unit-diagnostic-retry'
+    ]);
+    expect(getDiagnosticSpecs('stats')[1].args).toEqual(expect.arrayContaining([
+      '--selectProjects', 'unit-node', '--onlyFailures', '--runInBand'
     ]));
     expect(getDiagnosticSpec('integration').args).toEqual(expect.arrayContaining([
       '--project', 'integration', '--files-per-process', '1', '--onlyFailures', '--runInBand'

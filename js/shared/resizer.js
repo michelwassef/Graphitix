@@ -207,9 +207,8 @@
     }
   }
 
-  function commitResizerPanelLayout(container, opts = {}, reason = 'panel-resizer-change'){
+  function commitResizerPanelLayout(tab, reason){
     try{
-      const tab = resolveResizerTab(container, opts);
       const session = global.Main?.session || null;
       if(!tab || tab.isWelcome || !tab.type || !session){
         return false;
@@ -591,6 +590,11 @@
       syncPanels,
       computeMinSvgWidth,
       onMinSvgWidth,
+      rememberExpandedSplit,
+      getWorkspaceSplit,
+      inputHeader,
+      graphHeader,
+      ownsPanels,
       diagramSelector = '.diagram-area'
     } = opts || {};
     const label = debugLabel || panelResizer?.id || tablePanel?.id || 'panel';
@@ -608,15 +612,25 @@
       debugLog('Debug: Shared.resizer.attachPanelDragResizer skipped (no document)', { label });
       return { detach(){ /* no-op */ } };
     }
+    const layoutOwnerId = normalizeTabId(opts.tabId);
+    let detached = false;
+    let cancelDrag = null;
+    const resolvePanelOwner = () => {
+      if(detached || (ownsPanels && !ownsPanels())){ return null; }
+      const owner = resolveResizerTab(graphPanel, opts);
+      if(!owner?.id || (layoutOwnerId && normalizeTabId(owner.id) !== layoutOwnerId)){ return null; }
+      return owner;
+    };
     const resolveActiveResizeOwner = () => {
-      const ownerTab = resolveResizerTab(graphPanel || panelResizer || tablePanel, opts);
+      const ownerTab = resolvePanelOwner();
       const activeTabId = normalizeTabId(
         Shared.workspaceTabs?.resolveTab?.(null)?.id
         || global.Main?.session?.workspaceState?.activeTabId
         || global.Main?.session?.getActiveTab?.()?.id
       );
       const page = panelResizer.closest?.('.workspace-page') || null;
-      if(!ownerTab?.id || !activeTabId || normalizeTabId(ownerTab.id) !== activeTabId || page?.hidden){
+      if(!ownerTab?.id || !activeTabId || normalizeTabId(ownerTab.id) !== activeTabId
+        || !panelResizer.isConnected || page?.hidden){
         return null;
       }
       return ownerTab;
@@ -667,10 +681,16 @@
       valid: Number.isFinite(Number(capacity)) && Number(capacity) > 0
     });
     const updateSeparatorValue = (tableWidth, graphWidth) => {
-      const total = resolvePanelSplitCapacity(tableWidth, graphWidth);
+      if(detached || (layoutOwnerId && !resolvePanelOwner())){ return; }
+      if(isVerticalPanelSplit()){
+        Shared.componentLayout?.projectWorkspacePanelSplit?.(tablePanel, graphPanel, getWorkspaceSplit?.().tableFraction ?? null);
+        return;
+      }
+      const total = Number(tableWidth) + Number(graphWidth);
       if(!(total > 0)){ return; }
-      const value = Math.max(0, Math.min(100, Math.round(Number(tableWidth) / total * 100)));
-      Shared.componentLayout?.projectWorkspacePanelSplit?.(tablePanel, graphPanel, Number(tableWidth) / total);
+      const fraction = Number(tableWidth) / total;
+      const value = Math.max(0, Math.min(100, Math.round(fraction * 100)));
+      Shared.componentLayout?.projectWorkspacePanelSplit?.(tablePanel, graphPanel, fraction);
       panelResizer.setAttribute('aria-valuemin', '0');
       panelResizer.setAttribute('aria-valuemax', '100');
       panelResizer.setAttribute('aria-valuenow', String(value));
@@ -726,13 +746,19 @@
       return { newTable, newGraph };
     };
     const finishPanelResize = context => {
+      if(normalizeTabId(resolveActiveResizeOwner()?.id) !== context.activeTabId){ return; }
       if(typeof syncPanels === 'function'){
         try{
           syncPanels({
             phase: 'end',
             source: context.source,
             reason: `${label}-${context.source}-end`,
-            minSvgWidth: context.minSvgWidth
+            minSvgWidth: context.minSvgWidth,
+            ...(context.source === 'panel-view' ? {
+              tableFraction: context.tableFraction,
+              skipSchedule: true,
+              preserveSvgBoxPresentation: true
+            } : {})
           });
         }catch(err){
           console.error('Shared.resizer.attachPanelDragResizer syncPanels end error', err);
@@ -742,11 +768,9 @@
         Number(tablePanel.getBoundingClientRect?.()?.width),
         Number(graphPanel.getBoundingClientRect?.()?.width)
       );
-      const layoutCommitted = commitResizerPanelLayout(
-        graphPanel || panelResizer || tablePanel,
-        opts,
-        `${label}-${context.source}`
-      );
+      const ownerTab = resolveActiveResizeOwner();
+      if(normalizeTabId(ownerTab?.id) !== context.activeTabId){ return; }
+      const layoutCommitted = commitResizerPanelLayout(ownerTab, `${label}-${context.source}`);
       if(undoManager && typeof undoManager.captureTabState === 'function' && typeof undoManager.recordTabStateChange === 'function' && context.activeTabId && context.beforeTabState){
         const afterTabState = undoManager.captureTabState(context.activeTabId, {
           reason: `${label}-${context.source}-post`,
@@ -774,7 +798,7 @@
     };
     const handlePointerDown = (event) => {
       const resolvedPanelTab = resolveActiveResizeOwner();
-      if(!resolvedPanelTab){ return; }
+      if(!resolvedPanelTab || isVerticalPanelSplit() || cancelDrag || (event.button != null && event.button !== 0)){ return; }
       try{
         if(event?.preventDefault){ event.preventDefault(); }
       }catch(err){
@@ -792,6 +816,7 @@
         }); // Debug: abort when DOM widths are missing
         return;
       }
+      rememberExpandedSplit?.(startTable / (startTable + startGraph));
       const startX = Number(event?.clientX) || 0;
       const activeTabId = normalizeTabId(resolvedPanelTab?.id) || undoManager?.getActiveTabId?.() || null;
       const beforeTabState = (undoManager && typeof undoManager.captureTabState === 'function' && activeTabId)
@@ -849,7 +874,14 @@
         capacity,
         resizerGap
       });
+      const pointerId = event.pointerId;
+      const isDragPointer = ev => pointerId == null || ev.pointerId === pointerId;
       const onMove = (ev) => {
+        if(!isDragPointer(ev)){ return; }
+        if(normalizeTabId(resolveActiveResizeOwner()?.id) !== activeTabId){
+          cancelDrag();
+          return;
+        }
         const clientX = Number(ev?.clientX) || 0;
         const dx = clientX - startX;
         const growRight = dx >= 0;
@@ -879,13 +911,20 @@
           minSvgWidth
         });
       };
-      const onUp = () => {
+      const onUp = ev => {
+        if(!isDragPointer(ev)){ return; }
+        cancelDrag();
+        finishPanelResize(context);
+      };
+      cancelDrag = () => {
         doc.removeEventListener('pointermove', onMove);
         doc.removeEventListener('pointerup', onUp);
-        finishPanelResize(context);
+        doc.removeEventListener('pointercancel', onUp);
+        cancelDrag = null;
       };
       doc.addEventListener('pointermove', onMove);
       doc.addEventListener('pointerup', onUp);
+      doc.addEventListener('pointercancel', onUp);
     };
     panelResizer.addEventListener('pointerdown', handlePointerDown);
     const handleKeyDown = event => {
@@ -928,6 +967,7 @@
         tableDataset.panelDefaultWidth = String(Math.round(startTable));
       }
       tableDataset.panelMinWidth = '0';
+      rememberExpandedSplit?.(startTable / (startTable + startGraph));
       const beforeTabState = undoManager?.captureTabState?.(currentTabId, {
         reason: `${label}-panel-keyboard-pre`,
         persistActive: true,
@@ -952,6 +992,51 @@
       finishPanelResize(context);
     };
     panelResizer.addEventListener('keydown', handleKeyDown);
+
+    // One action group follows the visible pane's in-flow header.
+    // The splitter transaction remains the sole owner of layout commits.
+    let panelActions = null;
+    if(getWorkspaceSplit && inputHeader && graphHeader){
+      panelActions = doc.createElement('div');
+      panelActions.className = 'workspace-panel-actions';
+      panelActions.setAttribute('role', 'group');
+      panelActions.setAttribute('aria-label', 'Input table layout');
+      panelActions.innerHTML = `
+        <button type="button" data-panel-target="0" aria-label="Hide input table" aria-pressed="false" title="Hide input table">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16 M16 9l-3 3 3 3" class="panel-action-default"/><path d="M9 4v16 M13 9l3 3-3 3" class="panel-action-active"/></svg>
+        </button>
+        <button type="button" data-panel-target="1" aria-label="Expand input table" aria-pressed="false" title="Expand input table">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3H3v6 M15 21h6v-6 M3 3l7 7 M21 21l-7-7" class="panel-action-default"/><path d="M3 9h6V3 M21 15h-6v6 M9 9L3 3 M15 15l6 6" class="panel-action-active"/></svg>
+        </button>`;
+      for(const button of panelActions.querySelectorAll('button')){
+        button.setAttribute('aria-controls', [tablePanel.id, graphPanel.id].filter(Boolean).join(' '));
+      }
+      panelActions.addEventListener('click', event => {
+        const button = event.target.closest('button[data-panel-target]');
+        const ownerTab = resolveActiveResizeOwner();
+        if(!button || !ownerTab){ return; }
+        const target = Number(button.dataset.panelTarget);
+        const state = getWorkspaceSplit();
+        const tableWidth = Number(tablePanel.getBoundingClientRect().width);
+        const graphWidth = Number(graphPanel.getBoundingClientRect().width);
+        const measured = tableWidth / (tableWidth + graphWidth);
+        if(!isVerticalPanelSplit()){ rememberExpandedSplit?.(measured); }
+        const current = state.tableFraction ?? (isVerticalPanelSplit() ? null : measured);
+        const activeTabId = normalizeTabId(ownerTab.id);
+        const beforeTabState = undoManager?.captureTabState?.(activeTabId, {
+          reason: `${label}-panel-view-pre`,
+          persistActive: true,
+          forcePreviewCapture: true
+        }) || null;
+        finishPanelResize({
+          activeTabId,
+          beforeTabState,
+          source: 'panel-view',
+          tableFraction: current === target ? getWorkspaceSplit().lastExpandedTableFraction : target
+        });
+      });
+      inputHeader.appendChild(panelActions);
+    }
     let separatorResizeObserver = null;
     if(typeof global.ResizeObserver === 'function'){
       separatorResizeObserver = new global.ResizeObserver(() => updateSeparatorValue(
@@ -971,8 +1056,11 @@
     }); // Debug: confirm helper wiring
     return {
       detach(){
+        detached = true;
+        cancelDrag?.();
         panelResizer.removeEventListener('pointerdown', handlePointerDown);
         panelResizer.removeEventListener('keydown', handleKeyDown);
+        panelActions?.remove();
         separatorResizeObserver?.disconnect?.();
         debugLog('Debug: Shared.resizer.attachPanelDragResizer detached', { label }); // Debug: helper detach
       }
@@ -1121,11 +1209,25 @@
       graphInput.checked = fontControls.areRolesVisible(scopeId, 'graphTitle', { tabId });
     }
     if(axesInput){
-      axesInput.checked = fontControls.areRolesVisible(scopeId, AXIS_TITLE_ROLES, { tabId });
+      const applicableRoles = AXIS_TITLE_ROLES.filter(role => hasTitleRole(svgBox, role));
+      axesInput.checked = fontControls.areRolesVisible(scopeId, applicableRoles, { tabId });
+      const visibleCount = applicableRoles.filter(role => fontControls.areRolesVisible(scopeId, role, { tabId })).length;
+      const applicableCount = applicableRoles.length;
+      axesInput.indeterminate = visibleCount > 0 && visibleCount < applicableCount;
     }
     if(axesControl){
       axesControl.hidden = !hasAxisTitles(svgBox);
     }
+    AXIS_TITLE_ROLES.forEach(role => {
+      const input = menu.querySelector(`.resizer-${role}-checkbox`);
+      if(!input) return;
+      input.checked = fontControls.areRolesVisible(scopeId, role, { tabId });
+      input.closest('.resizer-title-control').hidden = !hasTitleRole(svgBox, role);
+    });
+  }
+
+  function hasTitleRole(svgBox, role){
+    return !!svgBox?.querySelector?.(`text[data-font-role="${role}"]`);
   }
 
   function ensureAxisTitleApplicabilityObserver(svgBox, optionsControl){
@@ -1176,9 +1278,7 @@
         control.className = `resizer-title-control ${className}`;
         const input = doc.createElement('input');
         input.type = 'checkbox';
-        input.className = className === 'resizer-graph-title-control'
-          ? 'resizer-graph-title-checkbox'
-          : 'resizer-axes-title-checkbox';
+        input.className = className.replace(/-control$/, '-checkbox');
         input.setAttribute('aria-label', labelText);
         const text = doc.createElement('span');
         text.textContent = labelText;
@@ -1193,7 +1293,8 @@
       const onChange = () => {
         const tabId = resolveTitleVisibilityTabId(svgBox, opts);
         const next = !!input.checked;
-        fontControls.setRoleVisibility(scopeId, roles, next, {
+        const targets = Array.isArray(roles) ? roles.filter(role => hasTitleRole(svgBox, role)) : roles;
+        fontControls.setRoleVisibility(scopeId, targets, next, {
           tabId,
           recordUndo: true,
           undoLabel: `title-visibility:${className === 'resizer-graph-title-control' ? 'graph' : 'axes'}`,
@@ -1209,6 +1310,8 @@
     };
     ensureControl('resizer-graph-title-control', 'Show graph title', 'graphTitle');
     ensureControl('resizer-axes-title-control', 'Show axes titles', AXIS_TITLE_ROLES);
+    AXIS_TITLE_ROLES.forEach(role => ensureControl(`resizer-${role}-control`,
+      `Show ${role[0].toUpperCase()} axis title`, role));
     normalizeGraphOptionsMenuOrder(setup);
     setup.control.__resizerTitleVisibilitySync = () => syncTitleVisibilityControls(svgBox, opts, setup.menu);
     ensureAxisTitleApplicabilityObserver(svgBox, setup.control);
@@ -1220,6 +1323,9 @@
     ['.resizer-fontresize-control', 20],
     ['.resizer-graph-title-control', 30],
     ['.resizer-axes-title-control', 40],
+    ['.resizer-xTitle-control', 41],
+    ['.resizer-yTitle-control', 42],
+    ['.resizer-zTitle-control', 43],
     ['.resizer-legend-control', 50],
     ['.resizer-axeslength-control', 60]
   ]);
@@ -1660,7 +1766,9 @@
 
   function px(n){ return Math.round(n) + 'px'; }
 
-  const RESIZER_ZOOM_MIN = 0.5;
+  // Share one valid zoom domain for manual editing and automatic Fit.
+  // Large imported native figures can require a display scale below 50%.
+  const RESIZER_ZOOM_MIN = 0.01;
   const RESIZER_ZOOM_MAX = 3;
   const RESIZER_ZOOM_EPSILON = 0.0001;
 
@@ -1929,10 +2037,22 @@
     zoomBounds.max = Math.max(zoomBounds.min, zoomBounds.max);
     const persistedZoomLevel = normalizeZoomLevel(data.resizerZoomLevel || data.resizerZoom, zoomBounds);
     const graphView = () => resizerNamespace.getGraphViewState(resolveResizerTab(container, opts));
-    const getFitZoomLevel = () => normalizeZoomLevel(
-      Math.floor(chartStyle.getDefaultGraphViewScale() * 1000) / 1000,
-      zoomBounds
-    );
+    const getFitZoomLevel = () => {
+      const baseline = typeof chartStyle.getDefaultGraphSize === 'function'
+        ? chartStyle.getDefaultGraphSize() : { width: defaultWidth, height: defaultHeight };
+      const preferredScale = chartStyle.getDefaultGraphViewScale();
+      const width = parsePositive(data.graphWidthPx || data.resizerBaseWidth) || defaultWidth;
+      const height = parsePositive(data.graphHeightPx || data.resizerBaseHeight) || defaultHeight;
+      const panel = opts.graphPanel || container.closest('[id$="GraphPanel"]');
+      const availableWidth = (parsePositive(panel?.clientWidth) || global.innerWidth || baseline.width) - 24;
+      const availableHeight = (parsePositive(panel?.clientHeight) || global.innerHeight || baseline.height) - 24;
+      // Fit is a viewing projection only. Native/imported figure dimensions
+      // remain authoritative; the graph occupies a default-sized footprint.
+      const targetWidth = Math.min(baseline.width * preferredScale, Math.max(1, availableWidth));
+      const targetHeight = Math.min(baseline.height * preferredScale, Math.max(1, availableHeight));
+      return normalizeZoomLevel(Math.floor(Math.min(targetWidth / width,
+        targetHeight / height) * 1000) / 1000, zoomBounds);
+    };
     let zoomLevel = graphView()?.mode === 'fit' ? getFitZoomLevel() : persistedZoomLevel;
     data.resizerZoom = String(zoomLevel);
     data.resizerZoomLevel = String(zoomLevel);
@@ -3268,6 +3388,8 @@
         || toBaseDimension(parsePositive(currentRect.height), previousZoom)
         || defaultHeight;
       const zoomEnvelopeBase = captureZoomEnvelopeBase(previousZoom);
+      // Fit and manual zoom share a domain so users can refine the scale of
+      // a very large imported figure without jumping back to 50%.
       const normalized = normalizeZoomLevel(nextLevel, zoomBounds);
       if(manualChange && view){
         view.mode = 'manual';
@@ -3344,7 +3466,7 @@
       });
     }
 
-    function setViewMode(mode){
+    function setViewMode(mode, options = {}){
       const tab = resolveResizerTab(container, opts);
       if(!tab?.id || global.Main?.session?.workspaceState?.activeTabId !== tab.id) return;
       const view = graphView();
@@ -3358,7 +3480,9 @@
         applyZoomLevel(1, { mode: 'manual', reason: 'actual-size' });
       }
       syncZoomControls();
-      markResizerTabUserModified(container, opts, 'resizer-zoom-change');
+      if(options.markUserModified !== false){
+        markResizerTabUserModified(container, opts, 'resizer-zoom-change');
+      }
     }
 
     function commitZoomFromInput(rawValue, options = {}){
@@ -3643,6 +3767,7 @@
       },
       isCartesianLayoutTransactionEnabled,
       destroy(options = {}){
+        if(destroyed){ return; }
         destroyed = true;
         resizeBoundaryObserver?.disconnect();
         graphFrame?.removeAttribute('data-graph-resize-active');
@@ -4715,7 +4840,8 @@
         delete wrap.dataset.panelMinWidthLocked;
       }
       if(vertical){
-        return false;
+        Shared.componentLayout?.projectWorkspacePanelSplit?.(tablePanel, graphPanel, fraction);
+        return true;
       }
       if(tablePanel?.style){
         setStyleValueIfChanged(tablePanel.style, 'flex', `${fraction} 1 0px`);

@@ -8,6 +8,10 @@
   const ctx = root || (typeof self !== 'undefined' ? self : (typeof window !== 'undefined' ? window : globalThis));
   const global = ctx;
   const Shared = ctx.Shared = ctx.Shared || {};
+  if(!Shared.numericMoments){
+    if(typeof require === 'function') Shared.numericMoments = require('./numericMoments.js');
+    else if(typeof ctx.importScripts === 'function') ctx.importScripts('../shared/numericMoments.js');
+  }
   const JSTAT_URL = '../../libs/jstat.min.js';
   const STATS_URL = '../shared/stats.js';
   const P_VALUE_FORMATTER_URL = '../shared/pValueFormatter.js';
@@ -128,26 +132,24 @@
     return studentTTwoSidedPValue(t,df);
   }
 
+  // Use the shared, regularized-beta-backed t quantile for all Box intervals.
+  // jStat.studentt.inv has a measurable small-sample bias (~1e-8 in t),
+  // which also affects ordinary Graphitix analyses, not just Prism imports.
   function resolveDirectionalTCritical(df, ciLevel, alternative){
-    const inv=global.jStat?.studentt?.inv;
-    if(typeof inv!=='function' || !Number.isFinite(df) || !(df>0)){
-      return NaN;
-    }
+    const quantile=ensureStats()?.studentTQuantile;
+    if(typeof quantile!=='function' || !Number.isFinite(df) || !(df>0)) return NaN;
     const safeLevel=sanitizeStatsCiLevel(ciLevel,0.95);
-    const safeAlternative=sanitizeStatsAlternative(alternative);
-    const probability=safeAlternative==='two-sided'
+    const probability=sanitizeStatsAlternative(alternative)==='two-sided'
       ? 1-((1-safeLevel)/2)
       : safeLevel;
-    try{
-      return inv(probability,df);
-    }catch(err){
-      logDebug('Debug: box stats directional t critical failed',{ df, ciLevel:safeLevel, alternative:safeAlternative, message:err?.message || String(err) });
-      return NaN;
-    }
+    return quantile(probability,df);
   }
 
   function createTInterval(diff,se,df,options={}){
-    const alternative=sanitizeStatsAlternative(options.alternative);
+    // A hypothesis tail and the interval tail are separate choices. For
+    // example, Prism reports a two-sided 95% CI alongside a one-sided t-test.
+    // Legacy Graphitix analyses retain their existing tied default.
+    const alternative=sanitizeStatsAlternative(options.ciAlternative ?? options.alternative);
     const ciLevel=sanitizeStatsCiLevel(options.ciLevel,0.95);
     const critical=resolveDirectionalTCritical(df,ciLevel,alternative);
     if(!Number.isFinite(diff) || !Number.isFinite(se) || !Number.isFinite(critical)){
@@ -824,6 +826,9 @@
       gamesHowell: 'games-howell',
       tamhaneT2: 'tamhane-t2',
       nemenyi: 'nemenyi',
+      pairedDunnett:'dunnett-paired',
+      pairedMaxT:'paired-max-t',
+      dunnettT3Reference:'dunnett-t3-reference',
       dunnettTest:'dunnett-test',
       dunnettT3Test:'dunnett-t3-test',
       dunnett: 'dunnett',
@@ -912,15 +917,13 @@
         ? scientificFormatter(numeric, { fractionalDigits: 5 })
         : formatFallbackScientificNumber(numeric, 5);
     }
-    if(numeric === 0){
-      return '<0.0001';
+    // Reporting policy: three decimals with a documented floor. The report
+    // renderer applies the same policy, so a p-value reads identically in the
+    // statistics table, the figure summary and the exported text.
+    if(numeric < 0.001){
+      return '<0.001';
     }
-    const exponent = Math.floor(Math.log10(numeric));
-    const decimalPlaces = Math.max(4, exponent < 0 ? -exponent + 5 : 5 - exponent);
-    if(decimalPlaces > 20){
-      return '<0.0001';
-    }
-    return numeric.toFixed(decimalPlaces).replace(/0+$/, '').replace(/\.$/, '');
+    return numeric.toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
   }
 
   function createPValueCell(value, options = {}){
@@ -1050,6 +1053,32 @@
   }
 
 
+  // Degrees of freedom are counts for most tests, but approximate for Welch and
+  // rank-based calibrations. Print whole numbers without padding and fractional
+  // values at the same precision the test statistic uses.
+  function formatDegreesOfFreedom(value){
+    if(value === Infinity){
+      return '∞';
+    }
+    if(!Number.isFinite(value)){
+      return '-';
+    }
+    return Math.abs(value - Math.round(value)) < 1e-9
+      ? String(Math.round(value))
+      : value.toFixed(2);
+  }
+
+  function formatAlternativeLabel(value){
+    const alternative = sanitizeStatsAlternative(value);
+    if(alternative === 'greater'){
+      return 'One-sided (A > B)';
+    }
+    if(alternative === 'less'){
+      return 'One-sided (A < B)';
+    }
+    return 'Two-sided';
+  }
+
   function formatIntervalBound(value){
     if(value===Infinity){
       return '∞';
@@ -1064,6 +1093,9 @@
     if((!Number.isFinite(low) && low!==-Infinity) || (!Number.isFinite(high) && high!==Infinity)){
       return '-';
     }
+    // One-sided intervals are bounds, not infinite-valued estimates.
+    if(low === -Infinity && Number.isFinite(high)) return `≤ ${formatIntervalBound(high)}`;
+    if(high === Infinity && Number.isFinite(low)) return `≥ ${formatIntervalBound(low)}`;
     return `${formatIntervalBound(low)} to ${formatIntervalBound(high)}`;
   }
 
@@ -1105,46 +1137,165 @@
       const percent = clamp(value, 0, 1) * 100;
       return `${percent.toFixed(1)}%`;
     }
-    return value.toFixed(3);
+    // Three decimals, trailing zeros trimmed: the statistics table and the
+    // figure summary must print the same token for the same value.
+    const trimmed = typeof Shared.pValueFormatter?.formatFixedTrimmed === 'function'
+      ? Shared.pValueFormatter.formatFixedTrimmed(value, 3)
+      : value.toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
+    return trimmed;
+  }
+
+  // A reported effect size must name its estimand, not just its family. The
+  // same option therefore carries design-specific labels: d_z for paired data,
+  // d_s for independent data, Cliff's delta vs matched-pairs r for rank tests.
+  function resolveEffectVariant(meta, context){
+    if(!meta){
+      return meta;
+    }
+    const variants = meta.variants || {};
+    const key = context?.logScale === true
+      ? 'log'
+      : (context?.oneSample === true ? 'oneSample' : (context?.paired === true ? 'paired' : 'independent'));
+    const variant = variants[key] || variants.independent || null;
+    return variant ? { ...meta, ...variant } : meta;
+  }
+
+  function resolveReportedEffectMetas(payload, context = {}){
+    const family = context.family === 'nonparametric' ? 'nonparametric' : 'parametric';
+    const logScale = context.logScale === true || context.lognormal === true;
+    const effectContext = { paired: context.paired === true, oneSample: context.oneSample === true, logScale };
+    const paramMeta = family === 'parametric' && !logScale
+      ? resolveEffectVariant(resolveEffectOptionMeta('parametric', payload?.statsEffectParametric), effectContext)
+      : null;
+    const nonParamMeta = family === 'nonparametric'
+      ? resolveEffectVariant(resolveEffectOptionMeta('nonparametric', payload?.statsEffectNonParametric), effectContext)
+      : null;
+    return { family, paramMeta, nonParamMeta, primary: paramMeta || nonParamMeta };
+  }
+
+  function statisticsEffectIsRanked(analysisPlan){
+    return !!analysisPlan && analysisPlan.family === 'nonparametric';
+  }
+
+  function effectColumnLabel(meta){
+    if(!meta){
+      return '';
+    }
+    return `Effect (${meta.shortLabel || meta.label})`;
+  }
+
+  function buildEffectColumns(paramMeta, nonParamMeta, startIndex){
+    const columns = [];
+    let index = startIndex;
+    if(paramMeta){
+      columns.push({ key: 'effectParametric', label: effectColumnLabel(paramMeta), align: 'right', index: index++, tooltip: paramMeta.tooltip });
+    }
+    if(nonParamMeta){
+      columns.push({ key: 'effectNonParametric', label: effectColumnLabel(nonParamMeta), align: 'right', index: index++, tooltip: nonParamMeta.tooltip });
+    }
+    return columns;
+  }
+
+  function buildEffectCells(effectMetrics, paramMeta, nonParamMeta){
+    const cells = {};
+    if(paramMeta){
+      cells.effectParametric = formatEffectValue(effectMetrics?.parametric?.[paramMeta.value], paramMeta);
+    }
+    if(nonParamMeta){
+      cells.effectNonParametric = formatEffectValue(effectMetrics?.nonParametric?.[nonParamMeta.value], nonParamMeta);
+    }
+    return cells;
   }
 
   function buildEffectFootnotes(paramMeta, nonParamMeta){
     const notes = [];
     if(paramMeta?.tooltip){
-      notes.push(`Parametric effect (${paramMeta.shortLabel || paramMeta.label}): ${paramMeta.tooltip}`);
+      notes.push(`${effectColumnLabel(paramMeta)}: ${paramMeta.tooltip}`);
     }
     if(nonParamMeta?.tooltip){
-      notes.push(`Non-parametric effect (${nonParamMeta.shortLabel || nonParamMeta.label}): ${nonParamMeta.tooltip}`);
+      notes.push(`${effectColumnLabel(nonParamMeta)}: ${nonParamMeta.tooltip}`);
     }
     return notes;
   }
 
   const EFFECT_SIZE_PARAM_OPTIONS = [
-    { value: 'cohenD', label: "Cohen's d", shortLabel: "Cohen's d", tooltip: 'Difference in means scaled by the pooled standard deviation.', format: 'decimal' },
-    { value: 'hedgesG', label: "Hedges' g", shortLabel: "Hedges' g", tooltip: "Small-sample corrected Cohen's d using a bias adjustment.", format: 'decimal' }
+    {
+      value: 'cohenD',
+      family: 'parametric',
+      label: "Cohen's d",
+      shortLabel: "Cohen's d",
+      tooltip: 'Difference in means divided by the pooled standard deviation; positive when group A > group B.',
+      format: 'decimal',
+      variants: {
+        independent: { shortLabel: "Cohen's d (d_s)", tooltip: 'Mean difference divided by the pooled SD (d_s); positive when group A > group B.' },
+        paired: { shortLabel: "Cohen's d (d_z)", tooltip: 'Mean of the paired differences divided by their SD (d_z); positive when A > B within pairs.' },
+        oneSample: { shortLabel: "Cohen's d (d_z)", tooltip: 'Mean minus H₀ divided by the sample SD (d_z); positive when the mean exceeds H₀.' },
+        log: { shortLabel: "Cohen's d (log scale)", tooltip: 'Standardized difference on the analysis (log) scale; positive when group A has the larger geometric mean.' }
+      }
+    },
+    {
+      value: 'hedgesG',
+      family: 'parametric',
+      label: "Hedges' g",
+      shortLabel: "Hedges' g",
+      tooltip: "Cohen's d with the small-sample bias correction; positive when group A > group B.",
+      format: 'decimal',
+      variants: {
+        independent: { shortLabel: "Hedges' g (g_s)", tooltip: "Bias-corrected pooled-SD standardized difference (g_s); positive when group A > group B." },
+        paired: { shortLabel: "Hedges' g (g_z)", tooltip: "Bias-corrected standardized paired difference (g_z); positive when A > B within pairs." },
+        oneSample: { shortLabel: "Hedges' g (g_z)", tooltip: 'Bias-corrected standardized mean minus H₀ (g_z); positive when the mean exceeds H₀.' },
+        log: { shortLabel: "Hedges' g (log scale)", tooltip: 'Bias-corrected standardized difference on the analysis (log) scale.' }
+      }
+    }
   ];
   const EFFECT_SIZE_NONPARAM_OPTIONS = [
-    { value: 'rankBiserial', label: 'Rank-biserial r', shortLabel: 'Rank-biserial r', tooltip: 'Rank-biserial correlation (-1 to 1) comparing favorable vs. unfavorable pairings.', format: 'decimal' },
-    { value: 'commonLanguage', label: 'Common language (A)', shortLabel: 'Common language A', tooltip: 'Probability that a score from the first sample exceeds the second (expressed as a percentage).', format: 'percent' }
+    {
+      value: 'rankBiserial',
+      family: 'nonparametric',
+      label: 'Cliff’s δ (unpaired) / rank-biserial r (paired)',
+      shortLabel: 'Cliff’s δ / paired rank-biserial r',
+      tooltip: 'Independent ranks use Cliff’s δ; paired signed ranks use matched-pairs rank-biserial r. Both range from −1 to 1; positive means A tends to exceed B.',
+      format: 'decimal',
+      variants: {
+        independent: { shortLabel: "Rank-biserial (Cliff's δ)", tooltip: 'Cliff\'s delta: P(A > B) − P(A < B), ties split equally. Positive when group A tends to exceed group B.' },
+        paired: { shortLabel: 'Rank-biserial (matched pairs)', tooltip: '(W⁺ − W⁻)/(W⁺ + W⁻) from signed-rank sums of the paired differences; positive when A tends to exceed B.' },
+        oneSample: { shortLabel: 'Rank-biserial (signed ranks vs H₀)', tooltip: '(W⁺ − W⁻)/(W⁺ + W⁻) for deviations from H₀; positive when observations tend to exceed H₀.' },
+        log: { shortLabel: 'Rank-biserial (log scale)', tooltip: 'Rank dominance computed on the analysis (log) scale.' }
+      }
+    },
+    {
+      value: 'commonLanguage',
+      family: 'nonparametric',
+      label: 'Common language effect size',
+      shortLabel: 'Common language effect size',
+      tooltip: 'Probability that a randomly chosen value from group A exceeds one from group B (ties count one half).',
+      format: 'percent',
+      variants: {
+        independent: { shortLabel: 'CLES (probability of superiority)', tooltip: 'P(A > B) + ½·P(A = B); 50% means no dominance.' },
+        paired: { shortLabel: 'CLES (paired)', tooltip: 'Share of paired differences above zero, ties counted one half.' },
+        oneSample: { shortLabel: 'CLES (vs H₀)', tooltip: 'Share of observations above H₀, counting ties as one half.' },
+        log: { shortLabel: 'CLES (log scale)', tooltip: 'P(A > B) on the analysis (log) scale, ties counted one half.' }
+      }
+    }
   ];
 
   function listEffectOptions(type){
     return type === 'parametric' ? EFFECT_SIZE_PARAM_OPTIONS.slice() : EFFECT_SIZE_NONPARAM_OPTIONS.slice();
   }
 
-  function resolveEffectOptionMeta(type, value){
+  function resolveEffectOptionMeta(type, value, context){
     const list = listEffectOptions(type);
     const found = list.find(opt => opt.value === value);
     if(found){
-      return found;
+      return resolveEffectVariant(found, context);
     }
     const fallback = list[0];
     logDebug('Debug: box worker resolveEffectOptionMeta fallback', { type, requested: value, fallback: fallback?.value });
-    return fallback;
+    return resolveEffectVariant(fallback, context);
   }
 
   function isWelchStyleParametricVariant(value){
-    return value === 'welch' || value === 'lognormalWelch';
+    return value === 'welch' || value === 'lognormalWelch' || value === 'brownForsythe';
   }
 
   function isEqualVarianceParametricVariant(value){
@@ -1178,7 +1329,7 @@
       label: 'ANOVA-pooled t-tests',
       shortLabel: 'ANOVA-pooled',
       tooltip: 'Two-sided pairwise t-tests using the common residual mean square from an independent classic one-way ANOVA.',
-      applies: context => context?.mode === 'all'
+      applies: context => ['all','reference'].includes(context?.mode)
         && context?.paired !== true
         && context?.groupCount >= 3
         && (context?.analysisId === 'oneWayAnova' || context?.analysisId === 'lognormalAnova'),
@@ -1218,6 +1369,17 @@
       applies: context => context && context.mode !== 'custom' && context.test === 'nonparametric' && !context.paired && context.groupCount >= 3,
       summary: context => `Dunn's rank-based post-hoc across ${context?.groupCount || 0} groups.`
     },
+    friedmanDunn: {
+      value:'friedmanDunn',
+      label:'Dunn after Friedman',shortLabel:'Friedman–Dunn',
+      numericalCacheVersion:'friedman-dunn-v1',
+      tooltip:'Two-sided normal contrasts of paired within-subject mean ranks after Friedman; apply the chosen multiple-comparison correction.',
+      applies:context=>context && context.mode!=='custom'
+        && context.test==='nonparametric' && context.paired
+        && context.groupCount>=3 && (context.analysisId==='friedman'
+          || context.analysisId==='wilcoxonSignedRank'),
+      summary:context=>`Dunn comparisons across ${context?.groupCount||0} matched groups using paired ranks.`
+    },
     nemenyi: {
       value: 'nemenyi',
       label: "Friedman pairwise post-hoc",
@@ -1227,6 +1389,22 @@
       applies: context => context && context.mode !== 'custom' && context.analysisId !== 'oneSampleT' && context.analysisId !== 'oneSampleWilcoxon' && context.test === 'nonparametric' && context.paired && context.groupCount >= 3,
       summary: context => `Nemenyi pairwise mean-rank comparisons across ${context?.groupCount || 0} paired groups after Friedman.`
     },
+    pairedDunnett: {
+      value:'pairedDunnett',label:'Dunnett (matched, fixed-correlation approximation)',shortLabel:'Approx. paired Dunnett',
+      tooltip:'Matched-subject difference SEs with balanced common-control Dunnett family calibration (fixed 0.5 contrast correlation); the covariance model is an approximation when sphericity is not assumed.',
+      numericalCacheVersion:'dunnett-matched-differences-v1',
+      applies:context=>context && context.mode==='reference' && context.test==='parametric'
+        && context.paired && context.groupCount>=3 && context.variant==='classic',
+      summary:context=>`Matched Dunnett comparisons with a shared control across ${Math.max(0,(context?.groupCount||0)-1)} treatments.`
+    },
+    pairedMaxT: {
+      value:'pairedMaxT',label:'Matched control max-T (estimated covariance)',shortLabel:'Matched max-T',
+      tooltip:'Gaussian parametric bootstrap of the joint paired-difference t statistics with estimated contrast correlation and separate random denominators. Approximate family-wise inference.',
+      numericalCacheVersion:'paired-control-max-t-bootstrap-v1',
+      applies:context=>context && context.mode==='reference' && context.test==='parametric'
+        && context.paired && context.groupCount>=3 && context.variant==='classic',
+      summary:context=>`Covariance-aware matched control max-T across ${Math.max(0,(context?.groupCount||0)-1)} treatments (approximate calibration).`
+    },
     dunnettTest: {
       value:'dunnettTest',label:'Dunnett',shortLabel:'Dunnett',
       tooltip:'Two-sided comparisons against one control, using correlated multivariate t calibration and common ANOVA residual variance.',
@@ -1234,10 +1412,18 @@
       applies:context=>context && context.mode==='reference' && context.test==='parametric' && !context.paired && context.groupCount>=3 && isEqualVarianceParametricVariant(context.variant),
       summary:context=>`Dunnett simultaneous comparisons against the reference across ${Math.max(0,(context?.groupCount||0)-1)} treatments.`
     },
+    dunnettT3Reference: {
+      value:'dunnettT3Reference',label:'Dunnett T3 (versus control)',shortLabel:'Control Dunnett T3',
+      tooltip:'Welch t statistics with studentized maximum-modulus calibration (nearest-integer Welch df) across the preselected reference comparisons.',
+      numericalCacheVersion:'dunnett-t3-control-family-v2',
+      applies:context=>context && context.mode==='reference' && context.test==='parametric'
+        && !context.paired && context.groupCount>=3,
+      summary:context=>`Dunnett T3 unequal-variance comparisons against a control across ${Math.max(0,(context?.groupCount||0)-1)} treatments.`
+    },
     dunnettT3Test: {
       value:'dunnettT3Test',label:'Dunnett T3',shortLabel:'Dunnett T3',
-      tooltip:'Two-sided all-pairs unequal-variance comparisons, using the studentized maximum modulus and pair-specific Welch degrees of freedom.',
-      numericalCacheVersion:'dunnett-t3-maximum-modulus-v1',
+      tooltip:'Two-sided all-pairs unequal-variance comparisons using the studentized maximum modulus with nearest-integer Welch df for calibration.',
+      numericalCacheVersion:'dunnett-t3-maximum-modulus-v2',
       applies:context=>context && context.mode==='all' && context.test==='parametric' && !context.paired && context.groupCount>=3,
       summary:context=>`Dunnett T3 unequal-variance simultaneous comparisons across all ${context?.groupCount||0} groups.`
     },
@@ -1258,7 +1444,7 @@
       summary: context => `Welch t comparisons versus the reference with Sidak family-wise adjustment across ${Math.max(0, (context?.groupCount || 0) - 1)} group${(context?.groupCount || 0) === 2 ? '' : 's'}.`
     }
   };
-  const POST_HOC_ORDER = ['auto', 'standard', 'anovaPooled', 'tukey', 'gamesHowell', 'tamhaneT2', 'dunn', 'nemenyi', 'dunnettTest', 'dunnettT3Test', 'dunnett', 'dunnettT3'];
+  const POST_HOC_ORDER = ['auto', 'standard', 'anovaPooled', 'tukey', 'gamesHowell', 'tamhaneT2', 'dunn', 'friedmanDunn', 'nemenyi', 'pairedDunnett', 'pairedMaxT', 'dunnettTest', 'dunnettT3Reference', 'dunnettT3Test', 'dunnett', 'dunnettT3'];
 
   function inferPostHocAnalysisId(context = {}){
     const mode = String(context.mode || context.scope || 'all');
@@ -1288,6 +1474,7 @@
       return variant === 'lognormalClassic' ? 'lognormalRepeatedMeasuresAnova' : 'repeatedMeasuresAnova';
     }
     return variant === 'welch' ? 'welchAnova'
+      : variant === 'brownForsythe' ? 'brownForsytheAnova'
       : variant === 'lognormalClassic' ? 'lognormalAnova'
         : variant === 'lognormalWelch' ? 'lognormalWelchAnova'
           : 'oneWayAnova';
@@ -1324,6 +1511,7 @@
       oneWayAnova: 'tukey',
       lognormalAnova: 'tukey',
       welchAnova: 'gamesHowell',
+      brownForsytheAnova: 'gamesHowell',
       lognormalWelchAnova: 'gamesHowell'
     };
     let candidate = requestedProcedure;
@@ -1349,7 +1537,7 @@
     let reason = null;
     if(!supported){
       if(candidate === 'anovaPooled'){
-        reason = 'ANOVA-pooled t-tests require All pairwise scope, at least three independent groups, and classic one-way ANOVA on the original or log scale.';
+        reason = 'ANOVA-pooled t-tests require all-pairs or reference scope, at least three independent groups, and classic one-way ANOVA on the original or log scale.';
       }else if(candidate === 'auto'){
         reason = 'Automatic post-hoc selection could not resolve a supported procedure.';
       }else if(!meta){
@@ -1374,6 +1562,7 @@
       wilcoxonSignedRank: 'Wilcoxon signed-rank tests',
       oneWayAnova: 'independent pair-specific Student t-tests',
       welchAnova: 'independent pair-specific Welch t-tests',
+      brownForsytheAnova: 'independent pair-specific Welch t-tests',
       lognormalAnova: 'independent pair-specific Student t-tests on log-transformed observations',
       lognormalWelchAnova: 'independent pair-specific Welch t-tests on log-transformed observations',
       repeatedMeasuresAnova: 'paired pairwise t-tests',
@@ -1388,6 +1577,7 @@
       lognormalWelchT: 'pairSpecificWelchVarianceOnLogScale',
       oneWayAnova: 'pairSpecificPooledVariance',
       welchAnova: 'pairSpecificWelchVariance',
+      brownForsytheAnova: 'pairSpecificWelchVariance',
       lognormalAnova: 'pairSpecificPooledVarianceOnLogScale',
       lognormalWelchAnova: 'pairSpecificWelchVarianceOnLogScale',
       lognormalRepeatedMeasuresAnova: 'pairedLogRatioVariance'
@@ -1395,12 +1585,13 @@
     const effectiveLabel = candidate === 'standard'
       ? labels.standard
       : (POST_HOC_META[candidate]?.label || candidate);
-    const alternative = ['tukey', 'gamesHowell', 'anovaPooled','dunnettTest','dunnettT3Test'].includes(candidate) ? 'two-sided' : null;
+    const alternative = ['tukey', 'gamesHowell', 'anovaPooled','dunnettTest','pairedDunnett','pairedMaxT','dunnettT3Test','dunnettT3Reference'].includes(candidate) ? 'two-sided' : null;
     const varianceEstimator = candidate === 'standard'
       ? (standardVarianceEstimators[analysisId] || (context.test === 'parametric' ? 'pairSpecificVariance' : null))
       : candidate === 'anovaPooled' || candidate === 'tukey' || candidate==='dunnettTest'
       ? 'anovaResidualMSE'
-      : candidate === 'gamesHowell' || candidate === 'tamhaneT2' || candidate === 'dunnettT3' || candidate==='dunnettT3Test'
+      : (candidate === 'pairedDunnett' || candidate === 'pairedMaxT') ? 'pairedSubjectDifferenceVariance'
+      : candidate === 'gamesHowell' || candidate === 'tamhaneT2' || candidate === 'dunnettT3' || candidate==='dunnettT3Test' || candidate==='dunnettT3Reference'
         ? 'groupSampleVariances'
         : null;
     return {
@@ -1425,7 +1616,7 @@
               : (POST_HOC_META[candidate]?.label || candidate),
       effectiveAlternative: alternative,
       varianceEstimator,
-      intrinsicCorrection: ['tukey', 'gamesHowell', 'tamhaneT2', 'nemenyi', 'dunnett', 'dunnettT3','dunnettTest','dunnettT3Test'].includes(candidate),
+      intrinsicCorrection: ['tukey', 'gamesHowell', 'tamhaneT2', 'nemenyi', 'dunnett', 'dunnettT3','dunnettTest','dunnettT3Test','pairedDunnett','pairedMaxT','dunnettT3Reference'].includes(candidate),
       numericalCacheVersion: supported ? (meta?.numericalCacheVersion || null) : null
     };
   }
@@ -1461,12 +1652,18 @@
     return summary || meta.tooltip || meta.label || method;
   }
 
-  function percentileFromSorted(sorted, p){
+  function percentilePosition(count, p, method){
+    const fraction = Math.min(Math.max(p, 0), 1);
+    return method === 'prism'
+      ? Math.max(0, Math.min(count - 1, (count + 1) * fraction - 1))
+      : (count - 1) * fraction;
+  }
+
+  function percentileFromSorted(sorted, p, method){
     if(!Array.isArray(sorted) || !sorted.length){
       return NaN;
     }
-    const clamped = Math.min(Math.max(p, 0), 1);
-    const pos = (sorted.length - 1) * clamped;
+    const pos = percentilePosition(sorted.length, p, method);
     const base = Math.floor(pos);
     const rest = pos - base;
     const baseVal = sorted[base];
@@ -1512,11 +1709,11 @@
     return arr[start];
   }
 
-  function selectQuantileInPlace(work, p){
+  function selectQuantileInPlace(work, p, method){
     if(!work.length){
       return NaN;
     }
-    const pos = (work.length - 1) * Math.min(Math.max(p, 0), 1);
+    const pos = percentilePosition(work.length, p, method);
     const lowerIndex = Math.floor(pos);
     const upperIndex = Math.ceil(pos);
     const lowerValue = nthValueInPlace(work, lowerIndex);
@@ -1545,8 +1742,9 @@
 
   function computeTraceSummary(values, options){
     const requireSorted = !!options?.requireSorted;
+    const quartileMethod = options?.quartileMethod === 'prism' ? 'prism' : 'linear';
     const assumeFiniteValues = options?.assumeFiniteValues === true;
-    const precomputed = options?.precomputedMoments && Number.isFinite(options.precomputedMoments.count)
+    const precomputed = options?.precomputedMoments && options.precomputedMoments.moments?.count === values?.length
       ? options.precomputedMoments
       : null;
     if(!Array.isArray(values) || !values.length){
@@ -1564,8 +1762,7 @@
         sortedValues: requireSorted ? [] : null,
         sum: 0,
         sumSquares: 0,
-        sumCubes: 0,
-        sumFourth: 0
+        moments: Shared.numericMoments.create()
       };
     }
     const sourceValues = Array.isArray(values) ? values : [];
@@ -1575,7 +1772,7 @@
     }else{
       numericValues = [];
       for(let idx = 0; idx < sourceValues.length; idx++){
-        const v = Number(sourceValues[idx]);
+        const v = toFiniteObservation(sourceValues[idx]);
         if(Number.isFinite(v)){
           numericValues.push(v);
         }
@@ -1597,46 +1794,46 @@
         sortedValues: requireSorted ? [] : null,
         sum: 0,
         sumSquares: 0,
-        sumCubes: 0,
-        sumFourth: 0
+        moments: Shared.numericMoments.create()
       };
     }
-    let min = Number.isFinite(precomputed?.min) ? precomputed.min : numericValues[0];
-    let max = Number.isFinite(precomputed?.max) ? precomputed.max : numericValues[0];
-    let sum = Number.isFinite(precomputed?.sum) ? precomputed.sum : 0;
-    let sumSquares = Number.isFinite(precomputed?.sumSquares) ? precomputed.sumSquares : 0;
-    let sumCubes = Number.isFinite(precomputed?.sumCubes) ? precomputed.sumCubes : 0;
-    let sumFourth = Number.isFinite(precomputed?.sumFourth) ? precomputed.sumFourth : 0;
+    const moments = precomputed?.moments || Shared.numericMoments.collect(numericValues);
+    const min = moments.min;
+    const max = moments.max;
+    // Raw sums are retained only for historical result-signature compatibility.
+    let sum = precomputed?.sum ?? 0;
+    let sumSquares = precomputed?.sumSquares ?? 0;
     if(!precomputed){
-      for(let idx = 0; idx < numericValues.length; idx++){
-        const value = numericValues[idx];
-        if(value < min) min = value;
-        if(value > max) max = value;
+      for(const value of numericValues){
         sum += value;
-        const square = value * value;
-        sumSquares += square;
-        sumCubes += square * value;
-        sumFourth += square * square;
+        sumSquares += value * value;
       }
     }
-    const mean = sum / count;
-    const variance = count > 1 ? Math.max(0, (sumSquares - (sum * sum) / count) / (count - 1)) : 0;
+    const mean = Shared.numericMoments.mean(moments);
+    const variance = count > 1 ? Shared.numericMoments.variance(moments) : 0;
     const sd = Math.sqrt(variance);
     let q1;
     let median;
     let q3;
+    let percentileWhiskers;
     let sortedValues = null;
     if(requireSorted){
       const sorted = numericValues.slice().sort((a, b) => a - b);
       sortedValues = sorted;
-      q1 = percentileFromSorted(sorted, 0.25);
-      median = percentileFromSorted(sorted, 0.5);
-      q3 = percentileFromSorted(sorted, 0.75);
+      q1 = percentileFromSorted(sorted, 0.25, quartileMethod);
+      median = percentileFromSorted(sorted, 0.5, quartileMethod);
+      q3 = percentileFromSorted(sorted, 0.75, quartileMethod);
+      if(options?.includePercentileWhiskers){
+        percentileWhiskers = [0.1, 0.9].map(p => percentileFromSorted(sorted, p, quartileMethod));
+      }
     }else{
       const working = numericValues;
-      q1 = selectQuantileInPlace(working, 0.25);
-      median = selectQuantileInPlace(working, 0.5);
-      q3 = selectQuantileInPlace(working, 0.75);
+      q1 = selectQuantileInPlace(working, 0.25, quartileMethod);
+      median = selectQuantileInPlace(working, 0.5, quartileMethod);
+      q3 = selectQuantileInPlace(working, 0.75, quartileMethod);
+      if(options?.includePercentileWhiskers){
+        percentileWhiskers = [0.1, 0.9].map(p => selectQuantileInPlace(working, p, quartileMethod));
+      }
     }
     return {
       count,
@@ -1648,14 +1845,152 @@
       q1,
       median,
       q3,
+      ...(percentileWhiskers ? { percentileWhiskers } : {}),
       iqr: Number.isFinite(q3) && Number.isFinite(q1) ? q3 - q1 : 0,
       sortedValues,
       sum,
       sumSquares,
-      sumCubes,
-      sumFourth
+      moments
     };
   }
+  // Exact equal-tailed, distribution-free median interval. Use the
+  // narrowest symmetric rank interval attaining the requested coverage;
+  // when no finite interval can attain it, report the widest finite interval
+  // and its actual coverage (not the requested confidence).
+  function medianOrderStatisticInterval(sorted, level){
+    const n = sorted.length;
+    if(n < 2 || !(level > 0 && level < 1)) return null;
+    // Small samples have exactly representable dyadic probabilities. Keep
+    // equality exact at attainable confidence boundaries, rather than
+    // allowing floating-point beta error to select the wrong rank.
+    const tails = n <= 53 ? [0] : null;
+    if(tails){
+      let coefficient = 1n, cumulative = 0n;
+      for(let k = 0; k < Math.floor(n / 2); k++){
+        cumulative += coefficient;
+        tails.push(Number(cumulative) * 2 ** -n);
+        coefficient = coefficient * BigInt(n - k) / BigInt(k + 1);
+      }
+    }
+    const tail = rank => tails ? tails[rank] : ensureStats().regularizedBeta(0.5, n - rank + 1, rank);
+    const target = (1 - level) / 2;
+    let left = 1, right = Math.floor(n / 2);
+    while(left < right){
+      const middle = Math.ceil((left + right) / 2);
+      if(tail(middle) <= target) left = middle;
+      else right = middle - 1;
+    }
+    const probability = tail(left);
+    if(!Number.isFinite(probability)) return null;
+    const achievedConfidence = 1 - 2 * probability;
+    return { low: sorted[left - 1], high: sorted[n - left],
+      achievedConfidence, meetsConfidence: probability <= target };
+  }
+
+  // One ordinary categorical summary model. A supplied distribution must
+  // describe these same admitted observations, in the chosen quartile mode.
+  // Never read controls, mutate observations/distributions or retain owner state.
+  function resolveTraceSummary(values, options = {}){
+    const mode = options.mode;
+    const confidenceLevel = options.confidenceLevel ?? 0.95;
+    const distribution = options.distribution || computeTraceSummary(values, {
+      quartileMethod: options.quartileMethod, requireSorted: mode === 'median-ci'
+    });
+    const sampleCount = distribution.count;
+    let centerValue = NaN, interval = null, reason = null;
+    let achievedConfidence = null, meetsConfidence = null;
+    const bounds = (low, high) => ({ low, high });
+    if(sampleCount){
+      switch(mode){
+        case 'none': // Historical Bar center-only setting; Strip hides this mode.
+        case 'mean-point':
+        case 'mean-sd':
+        case 'mean-sem':
+        case 'mean-ci':
+        case 'mean-range': {
+          centerValue = distribution.mean;
+          if(mode === 'mean-range') interval = bounds(distribution.min, distribution.max);
+          else if(sampleCount > 1){
+            const sem = distribution.sd / Math.sqrt(sampleCount);
+            if(mode === 'mean-ci') interval = ensureStats().meanConfidenceInterval(centerValue, sem, sampleCount, confidenceLevel);
+            else if(mode === 'mean-sd' || mode === 'mean-sem'){
+              const spread = mode === 'mean-sd' ? distribution.sd : sem;
+              interval = bounds(centerValue - spread, centerValue + spread);
+            }
+          }
+          break;
+        }
+        case 'median-point':
+        case 'median-range':
+        case 'median-iqr':
+        case 'median-ci': {
+          centerValue = distribution.median;
+          if(mode === 'median-range') interval = bounds(distribution.min, distribution.max);
+          if(mode === 'median-iqr') interval = bounds(distribution.q1, distribution.q3);
+          if(mode === 'median-ci'){
+            const sorted = distribution.sortedValues || values.map(toFiniteObservation)
+              .filter(Number.isFinite).sort((a,b) => a-b);
+            interval = medianOrderStatisticInterval(sorted, confidenceLevel);
+            achievedConfidence = interval?.achievedConfidence ?? null;
+            meetsConfidence = interval?.meetsConfidence ?? null;
+          }
+          break;
+        }
+        case 'geo-mean':
+        case 'geo-mean-ci':
+        case 'geo-mean-gsd': {
+          if(!(distribution.min > 0)){
+            reason = 'nonpositive-geometric-observation';
+            break;
+          }
+          const logs = Shared.numericMoments.collect(values, value => Math.log(toFiniteObservation(value)));
+          const center = Shared.numericMoments.mean(logs);
+          centerValue = Math.exp(center);
+          if(sampleCount > 1){
+            const sd = Math.sqrt(Shared.numericMoments.variance(logs));
+            if(mode === 'geo-mean-gsd') interval = bounds(Math.exp(center - sd), Math.exp(center + sd));
+            if(mode === 'geo-mean-ci'){
+              const logCI = ensureStats().meanConfidenceInterval(center, sd / Math.sqrt(sampleCount), sampleCount, confidenceLevel);
+              if(logCI) interval = bounds(Math.exp(logCI.low), Math.exp(logCI.high));
+            }
+          }
+          break;
+        }
+        default: throw new RangeError('Unknown categorical summary: ' + mode);
+      }
+    }
+    const valid = Number.isFinite(centerValue);
+    const hasInterval = valid && Number.isFinite(interval?.low) && Number.isFinite(interval?.high)
+      && interval.low <= centerValue && interval.high >= centerValue;
+    const lowValue = hasInterval ? interval.low : centerValue;
+    const highValue = hasInterval ? interval.high : centerValue;
+    return { mode, sampleCount, centerValue, lowValue, highValue,
+      lowerError: hasInterval ? centerValue - lowValue : 0,
+      upperError: hasInterval ? highValue - centerValue : 0,
+      hasInterval, valid, reason: valid ? null : (reason || 'center-unavailable'),
+      confidenceLevel: mode.endsWith('-ci') ? confidenceLevel : null,
+      achievedConfidence, meetsConfidence };
+  }
+
+  function resolveDisplayedBarErrorInterval(centerValue, lowValue, highValue, mode = 'upper'){
+    const center = Number(centerValue);
+    if(!Number.isFinite(center)){
+      return null;
+    }
+    const low = Number.isFinite(Number(lowValue)) ? Number(lowValue) : center;
+    const high = Number.isFinite(Number(highValue)) ? Number(highValue) : center;
+    if(mode === 'both'){
+      return {
+        startValue: Math.min(low, high),
+        endValue: Math.max(low, high),
+        showStartCap: true
+      };
+    }
+    return center < 0
+      ? { startValue: center, endValue: Math.min(center, low), showStartCap: false }
+      : { startValue: center, endValue: Math.max(center, high), showStartCap: false };
+  }
+
   function normalQuantile(p){
     const clipped = Math.min(Math.max(p, Number.EPSILON), 1 - Number.EPSILON);
     const a = [-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02, 1.38357751867269e+02, -3.066479806614716e+01, 2.506628277459239e+00];
@@ -1723,150 +2058,85 @@
   }
 
   function computeDagostino(values, summary){
-    const series = Array.isArray(values) ? values : [];
-    const readySummary = summary && Number.isFinite(summary.count) && summary.count > 0
-      && Number.isFinite(summary.sum) && Number.isFinite(summary.sumSquares)
-      && Number.isFinite(summary.sumCubes) && Number.isFinite(summary.sumFourth)
-      ? summary
-      : null;
-    let n = readySummary ? readySummary.count : 0;
-    let sum = readySummary ? readySummary.sum : 0;
-    let sumSquares = readySummary ? readySummary.sumSquares : 0;
-    let sumCubes = readySummary ? readySummary.sumCubes : 0;
-    let sumFourth = readySummary ? readySummary.sumFourth : 0;
-    if(!readySummary){
-      for(let idx = 0; idx < series.length; idx++){
-        const value = Number(series[idx]);
-        if(!Number.isFinite(value)){
-          continue;
-        }
-        n += 1;
-        sum += value;
-        const square = value * value;
-        sumSquares += square;
-        sumCubes += square * value;
-        sumFourth += square * square;
-      }
-    }
-    if(n < 8){
-      return { method: 'dagostino', sampleSize: n, statistic: NaN, pValue: NaN, passed: null, reason: 'Sample size < 8' };
-    }
-    const meanVal = sum / n;
-    const m2 = sumSquares - (sum * sum) / n;
-    const meanSquared = meanVal * meanVal;
-    const meanCubed = meanSquared * meanVal;
-    const meanFourth = meanSquared * meanSquared;
-    const m3 = sumCubes - 3 * meanVal * sumSquares + 2 * n * meanCubed;
-    const m4 = sumFourth - 4 * meanVal * sumCubes + 6 * meanSquared * sumSquares - 3 * n * meanFourth;
-    const s2 = m2 / (n - 1 || 1);
-    const s = Math.sqrt(Math.max(s2, 0));
-    if(!Number.isFinite(s) || s === 0){
-      return { method: 'dagostino', sampleSize: n, statistic: 0, pValue: 1, passed: true, reason: 'Zero variance' };
-    }
-    const s3 = Math.pow(s, 3);
-    const s4 = Math.pow(s, 4);
-    const g1 = (n * m3) / ((n - 1) * (n - 2) * s3);
-    const g2 = ((n * (n + 1) * m4) / ((n - 1) * (n - 2) * (n - 3) * s4)) - (3 * Math.pow(n - 1, 2)) / ((n - 2) * (n - 3));
-    const mu2 = 6 * (n - 2) / ((n + 1) * (n + 3));
-    const gamma2 = 36 * (n - 7) * (n * n + 2 * n - 5) / ((n - 2) * (n + 5) * (n + 7) * (n + 9));
-    const w2 = Math.sqrt(2 * gamma2 + 4) - 1;
-    const alpha = Math.sqrt(2 / (w2 - 1));
-    const delta = 1 / Math.sqrt(Math.log(w2));
-    const z1 = delta * Math.asinh(g1 / (alpha * Math.sqrt(mu2)));
-    const mu1g2 = -6 / (n + 1);
-    const mu2g2 = 24 * n * (n - 2) * (n - 3) / (Math.pow(n + 1, 2) * (n + 3) * (n + 5));
-    const gamma1g2 = (6 * (n * n - 5 * n + 2) / ((n + 7) * (n + 9))) * Math.sqrt(6 * (n + 3) * (n + 5) / (n * (n - 2) * (n - 3)));
-    const gamma2g2 = 36 * (15 * Math.pow(n, 6) - 36 * Math.pow(n, 5) - 628 * Math.pow(n, 4) + 982 * Math.pow(n, 3) + 5777 * Math.pow(n, 2) - 6402 * n + 900) /
-      (n * (n - 3) * (n - 2) * (n + 7) * (n + 9) * (n + 11) * (n + 13));
-    const A = 6 + (8 / gamma2g2) * (2 / gamma2g2 + gamma1g2 * gamma1g2);
-    const term = (g2 - mu1g2) / Math.sqrt(mu2g2) * Math.sqrt(2 / (A - 4));
-    const base = Math.pow((1 - 2 / A) / (1 + term), 1 / 3);
-    const z2 = Math.sqrt(9 * A / 2) * (1 - 2 / (9 * A) - base);
-    const statistic = z1 * z1 + z2 * z2;
+    const numeric = normalizeFiniteSample(values);
+    const n = numeric.length;
+    const unavailable = reason => ({ method: 'dagostino', sampleSize: n,
+      statistic: NaN, pValue: NaN, passed: null, reason });
+    if(n < 8) return unavailable('Sample size < 8');
+    const moments = summary?.moments?.count === n ? summary.moments : Shared.numericMoments.collect(numeric);
+    const shape = Shared.numericMoments.shape(numeric, moments);
+    if(!shape) return unavailable('Zero or undefined variance');
+    const {skewness, kurtosis} = shape;
+    // D'Agostino (1970) skewness transform and Anscombe-Glynn (1983)
+    // kurtosis transform, combined using the Pearson K? chi-square calibration.
+    const y = skewness * Math.sqrt((n + 1) * (n + 3) / (6 * (n - 2)));
+    const beta2 = 3 * (n*n + 27*n - 70) * (n + 1) * (n + 3)
+      / ((n - 2) * (n + 5) * (n + 7) * (n + 9));
+    const w2 = -1 + Math.sqrt(2 * (beta2 - 1));
+    const z1 = Math.asinh(y / Math.sqrt(2 / (w2 - 1))) / Math.sqrt(0.5 * Math.log(w2));
+    const expected = 3 * (n - 1) / (n + 1);
+    const variance = 24 * n * (n - 2) * (n - 3) / ((n + 1)**2 * (n + 3) * (n + 5));
+    const x = (kurtosis - expected) / Math.sqrt(variance);
+    const rootBeta = 6 * (n*n - 5*n + 2) / ((n + 7) * (n + 9))
+      * Math.sqrt(6 * (n + 3) * (n + 5) / (n * (n - 2) * (n - 3)));
+    const A = 6 + 8 / rootBeta * (2 / rootBeta + Math.sqrt(1 + 4 / (rootBeta * rootBeta)));
+    const denominator = 1 + x * Math.sqrt(2 / (A - 4));
+    if(denominator === 0) return unavailable('Undefined kurtosis transform');
+    const z2 = (1 - 2 / (9*A) - Math.cbrt((1 - 2/A) / denominator)) / Math.sqrt(2 / (9*A));
+    const statistic = z1*z1 + z2*z2;
+    if(!Number.isFinite(statistic)) return unavailable('Undefined normality statistic');
     const pValue = Math.exp(-statistic / 2);
-    const passed = isValidProbability(pValue) ? pValue >= ASSUMPTION_ALPHA : null;
-    return { method: 'dagostino', sampleSize: n, statistic, pValue, passed, z1, z2, g1, g2 };
+    // Keep the existing reported bias-corrected descriptors; the test uses
+    // unadjusted moments for its sampling-distribution transformations.
+    const g1 = Math.sqrt(n * (n - 1)) / (n - 2) * skewness;
+    const g2 = (n - 1) / ((n - 2) * (n - 3)) * ((n + 1) * (kurtosis - 3) + 6);
+    return { method: 'dagostino', sampleSize: n, statistic, pValue,
+      passed: pValue >= ASSUMPTION_ALPHA, z1, z2, g1, g2,
+      ...(n < 20 ? { warning: 'Kurtosis approximation may be inaccurate for sample sizes below 20.' } : {}) };
   }
 
   function computeVarianceDiagnostics(groups, labels, options){
-    const summaries = [];
-    let totalN = 0;
-    let grandSum = 0;
-    const sparklineValues = [];
-    const summaryList = Array.isArray(options?.summaries) ? options.summaries : null;
-    for(let idx = 0; idx < groups.length; idx++){
-      const group = Array.isArray(groups[idx]) ? groups[idx] : [];
-      const label = labels[idx];
-      if(!group.length){
-        summaries.push({ count: 0, sum: 0, sumSquares: 0, mean: 0, median: NaN });
-        sparklineValues.push({ label, value: 0 });
-        continue;
-      }
-      const summaryRef = summaryList && summaryList[idx];
-      const median = Number.isFinite(summaryRef?.median)
-        ? summaryRef.median
-        : quantileFromUnsorted(group, 0.5);
-      let count = 0;
-      let sum = 0;
-      let sumSquares = 0;
-      for(let j = 0; j < group.length; j++){
-        const value = Number(group[j]);
-        if(!Number.isFinite(value)){
-          continue;
-        }
-        const deviation = Math.abs(value - (Number.isFinite(median) ? median : 0));
-        sum += deviation;
-        sumSquares += deviation * deviation;
-        count++;
-      }
-      totalN += count;
-      grandSum += sum;
-      const mean = count ? sum / count : 0;
-      sparklineValues.push({ label, value: mean });
-      summaries.push({ count, sum, sumSquares, mean, median });
-    }
-    const k = summaries.length;
-    if(k < 2){
-      return { method: 'brown-forsythe', statistic: NaN, pValue: NaN, passed: null, df1: 0, df2: 0, sparkline: [], reason: 'Need ≥2 groups' };
-    }
-    if(totalN <= k){
-      return { method: 'brown-forsythe', statistic: NaN, pValue: NaN, passed: null, df1: k - 1, df2: Math.max(totalN - k, 0), sparkline: [], reason: 'Insufficient observations' };
-    }
-    const grandMean = grandSum / totalN;
-    let ssBetween = 0;
-    let ssWithin = 0;
-    summaries.forEach(summary => {
-      if(!summary.count){
-        return;
-      }
-      const meanVal = summary.mean;
-      ssBetween += summary.count * Math.pow(meanVal - grandMean, 2);
-      const within = summary.sumSquares - (summary.sum * summary.sum) / (summary.count || 1);
-      if(Number.isFinite(within)){
-        ssWithin += within;
-      }
+    const cleaned = (Array.isArray(groups) ? groups : []).map(normalizeFiniteSample);
+    const k = cleaned.length;
+    const counts = cleaned.map(group => group.length);
+    const totalN = counts.reduce((sum,count) => sum + count, 0);
+    const base = {method:'brown-forsythe', df1:Math.max(k-1,0), df2:Math.max(totalN-k,0), sparkline:[]};
+    const unavailable = reason => ({...base, statistic:NaN, pValue:NaN, passed:null, reason});
+    if(k < 2 || counts.some(count => count === 0)) return unavailable('Each of at least two groups needs observations');
+    if(totalN <= k) return unavailable('Insufficient residual degrees of freedom');
+    // Medians of even samples may lie between representable observations.
+    // Subtract a local origin first, rather than rounding the median at the
+    // absolute data magnitude and subsequently subtracting it.
+    const deviations = cleaned.map(group => {
+      const shifted = group.map(value => value - group[0]);
+      const median = quantileFromUnsorted(shifted, 0.5);
+      return shifted.map(value => Math.abs(value - median));
     });
-    const df1 = k - 1;
-    const df2 = totalN - k;
-    const msBetween = ssBetween / (df1 || 1);
-    const msWithin = ssWithin / (df2 || 1);
-    let F = NaN;
-    let pValue = NaN;
-    if(msWithin > 0){
-      F = msBetween / msWithin;
-      pValue = Number.isFinite(F) ? fUpperTailPValue(F, df1, df2) : NaN;
-    }else if(msBetween > 0){
-      F = Infinity;
-      pValue = 0;
-    }else{
-      F = NaN;
-      pValue = NaN;
+    let scale = 0;
+    for(const group of deviations){
+      for(const value of group){
+        if(!Number.isFinite(value)) return unavailable('Absolute deviations outside the representable numerical range');
+        scale = Math.max(scale,value);
+      }
     }
-    const passed = isValidProbability(pValue) ? pValue >= ASSUMPTION_ALPHA : null;
-    return { method: 'brown-forsythe', statistic: F, pValue, passed, df1, df2, sparkline: sparklineValues };
+    if(scale === 0){
+      base.sparkline = counts.map((_,index)=>({label:labels?.[index],value:0}));
+      return unavailable('All absolute deviations are identical; the F statistic is undefined.');
+    }
+    const summaries = deviations.map(group => Shared.numericMoments.collect(group, value => value/scale));
+    base.sparkline = summaries.map((m,index)=>({label:labels?.[index],value:Shared.numericMoments.mean(m)*scale}));
+    const grand = summaries.reduce((sum,m)=>sum + m.count*Shared.numericMoments.mean(m),0)/totalN;
+    let ssBetween=0, ssWithin=0;
+    for(const m of summaries){
+      ssBetween += m.count*(Shared.numericMoments.mean(m)-grand)**2;
+      ssWithin += m.M2;
+    }
+    const msBetween=ssBetween/base.df1, msWithin=ssWithin/base.df2;
+    if(msWithin === 0 && msBetween === 0) return unavailable('All absolute deviations are identical; the F statistic is undefined.');
+    const statistic = msWithin > 0 ? msBetween/msWithin : Infinity;
+    const pValue = statistic === Infinity ? 0 : fUpperTailPValue(statistic,base.df1,base.df2);
+    return {...base, statistic, pValue, passed:isValidProbability(pValue)?pValue>=sanitizeStatsAlpha(options?.alpha,ASSUMPTION_ALPHA):null};
   }
-
-
 
   const SHAPIRO_A_CACHE = new Map();
 
@@ -2029,7 +2299,7 @@
 
     const SMALL = 1e-19;
     const range = x[n-1] - x[0];
-    if(!(range > SMALL)){
+    if(!(range > 0) || !Number.isFinite(range)){
       logDebug('Debug: box shapiro-wilk zero range',{ n, range });
       return {
         method:'shapiro-wilk',
@@ -2040,7 +2310,7 @@
         available:false,
         degenerate:true,
         ifault:6,
-        reason:'All observations are identical; normality cannot be assessed.'
+        reason:range === 0 ? 'All observations are identical; normality cannot be assessed.' : 'Observation range is outside the representable numerical range.'
       };
     }
 
@@ -2049,13 +2319,14 @@
 
 
     // Compute W statistic (uncensored, n1 = n).
-    let xx = x[0] / range;
+    const origin = x[0];
+    let xx = 0;
     let sx = xx;
     let sa = -a[0];
     let j = n - 1;
 
     for(let i=2;i<=n;i++){
-      const xi = x[i-1] / range;
+      const xi = (x[i-1] - origin) / range;
       if(xx - xi > SMALL){
         logDebug('Debug: box shapiro-wilk unexpected sort order',{ n, i, prev: xx, current: xi });
         return { method:'shapiro-wilk', sampleSize:n, statistic:NaN, pValue:NaN, passed:null, ifault:7, reason:'Sort order check failed' };
@@ -2083,7 +2354,7 @@
       }else{
         asa = -sa;
       }
-      const xsx = x[i-1] / range - sx;
+      const xsx = (x[i-1] - origin) / range - sx;
       ssa += asa * asa;
       ssx += xsx * xsx;
       sax += asa * xsx;
@@ -2181,47 +2452,57 @@
 
 
   function computeBartlettVarianceDiagnostics(groups,labels,options={}){
-    const cleaned=(Array.isArray(groups)?groups:[]).map(group=>normalizeFiniteSample(group));
-    const k=cleaned.length;
-    if(k<2 || cleaned.some(group=>group.length<2)){
-      return {method:'bartlett',statistic:NaN,pValue:NaN,passed:null,df1:Math.max(k-1,0),df2:0,sparkline:[],reason:'Each of at least two groups needs two observations'};
+    const cleaned = (Array.isArray(groups) ? groups : []).map(normalizeFiniteSample);
+    const k = cleaned.length;
+    const counts = cleaned.map(group => group.length);
+    const df = counts.reduce((sum, count) => sum + count, 0) - k;
+    const base = {method:'bartlett', df1:Math.max(k-1,0), df2:Math.max(df,0), sparkline:[]};
+    const unavailable = reason => ({...base, statistic:NaN, pValue:NaN, passed:null, reason});
+    if(k < 2 || counts.some(count => count < 2)){
+      return unavailable('Each of at least two groups needs two observations');
     }
-    const counts=cleaned.map(group=>group.length);
-    const variances=cleaned.map(group=>{
-      const center=mean(group);
-      return Math.max(group.reduce((sum,value)=>sum+Math.pow(value-center,2),0)/(group.length-1),Number.EPSILON);
+    // Compute log variances in group-local coordinates. Normalizing before
+    // squaring prevents underflow and avoids a unit-dependent variance floor.
+    const logVariances = cleaned.map(group => {
+      const moments = Shared.numericMoments.collect(group);
+      const range = moments.max - moments.min;
+      if(range === 0) return -Infinity;
+      if(!Number.isFinite(range)) return NaN;
+      const scaled = Shared.numericMoments.collect(group, value => (value - moments.min) / range);
+      const v = Shared.numericMoments.variance(scaled);
+      return v > 0 ? Math.log(v) + 2 * Math.log(range) : NaN;
     });
-    const totalN=counts.reduce((sum,value)=>sum+value,0);
-    const df=totalN-k;
-    const pooled=counts.reduce((sum,count,index)=>sum+((count-1)*variances[index]),0)/df;
-    const numerator=df*Math.log(pooled)-counts.reduce((sum,count,index)=>sum+((count-1)*Math.log(variances[index])),0);
-    const correction=1+(1/(3*(k-1)))*(counts.reduce((sum,count)=>sum+(1/(count-1)),0)-(1/df));
-    const statistic=numerator/Math.max(correction,Number.EPSILON);
-    const pValue=chiSquareUpperTailPValue(statistic,k-1);
-    const alpha=sanitizeStatsAlpha(options.alpha,ASSUMPTION_ALPHA);
-    return {method:'bartlett',statistic,pValue,passed:isValidProbability(pValue)?pValue>=alpha:null,df1:k-1,df2:df,sparkline:(labels||[]).map((label,index)=>({label,value:variances[index]}))};
+    base.sparkline = cleaned.map((_, index) => {
+      const value = Math.exp(logVariances[index]);
+      return {label:labels?.[index], value:Number.isFinite(value) ? value : NaN};
+    });
+    if(logVariances.some(Number.isNaN)) return unavailable('Variance outside the representable numerical range');
+    const largest = Math.max(...logVariances);
+    if(largest === -Infinity) return unavailable('All groups have zero variance; Bartlett test is undefined');
+    // One or more zero variances with positive pooled variance give the
+    // limiting Bartlett statistic +Infinity, not a fabricated finite SD.
+    if(logVariances.some(value => value === -Infinity)){
+      return {...base, statistic:Infinity, pValue:0, passed:false,
+        warning:'At least one group has zero sample variance; interpret the limiting statistic with caution.'};
+    }
+    const relativeLogs = logVariances.map(value => value - largest);
+    const pooled = counts.reduce((sum,count,index) => sum + (count-1)*Math.exp(relativeLogs[index]),0)/df;
+    const numerator = df*Math.log(pooled) - counts.reduce((sum,count,index) => sum + (count-1)*relativeLogs[index],0);
+    const correction = 1 + (counts.reduce((sum,count) => sum + 1/(count-1),0) - 1/df)/(3*(k-1));
+    const statistic = Math.max(0, numerator/correction);
+    const pValue = chiSquareUpperTailPValue(statistic,k-1);
+    const alpha = sanitizeStatsAlpha(options.alpha,ASSUMPTION_ALPHA);
+    return {...base, statistic, pValue, passed:isValidProbability(pValue)?pValue>=alpha:null};
   }
 
   function computeDistributionComparison(values){
     const cleaned=normalizeFiniteSample(values);
-    if(cleaned.length<3 || !Shared.stats || typeof Shared.stats.fitDistribution!=='function'){
-      return null;
-    }
-    const normalFit=Shared.stats.fitDistribution(cleaned,{distribution:'normal'});
-    const lognormalFit=cleaned.every(value=>value>0) ? Shared.stats.fitDistribution(cleaned,{distribution:'lognormal'}) : null;
-    const aicc=(fit,k=2)=>{
-      const ll=Number(fit?.logLikelihood);
-      const n=cleaned.length;
-      if(!Number.isFinite(ll) || n<=k+1) return NaN;
-      return (2*k)-(2*ll)+((2*k*(k+1))/(n-k-1));
-    };
-    const normalAicc=aicc(normalFit);
-    const lognormalAicc=aicc(lognormalFit);
-    return {
-      preferred:Number.isFinite(lognormalAicc)&&(!Number.isFinite(normalAicc)||lognormalAicc<normalAicc)?'lognormal':'normal',
-      normalAicc,lognormalAicc,
-      deltaAicc:Number.isFinite(normalAicc)&&Number.isFinite(lognormalAicc)?Math.abs(normalAicc-lognormalAicc):NaN
-    };
+    if(cleaned.length<3) return null;
+    const comparison=Shared.stats.compareNormalLognormal(cleaned);
+    if(!comparison) return null;
+    // Worker-safe result: fitted density/CDF functions are not report data.
+    const {normalFit,lognormalFit,...report}=comparison;
+    return report;
   }
 
   function computeLinearTrendTest(groups,options={}){
@@ -2389,8 +2670,9 @@
       const cleaned=normalizeFiniteSample(group);const unique=new Set(cleaned).size;
       let method=requestedNormality==='auto'?(cleaned.length<=5000&&unique===cleaned.length?'shapiro-wilk':'dagostino'):requestedNormality;
       let normality=method==='shapiro-wilk'?computeShapiroWilk(cleaned):computeDagostino(cleaned,transformed?null:summaryList?.[index]);
-      if(method==='dagostino'&&(!Number.isFinite(normality?.pValue)||cleaned.length<8)&&cleaned.length<=5000){method='shapiro-wilk';normality=computeShapiroWilk(cleaned);}
+      if(requestedNormality==='auto'&&method==='dagostino'&&(!Number.isFinite(normality?.pValue)||cleaned.length<8)&&cleaned.length<=5000){method='shapiro-wilk';normality=computeShapiroWilk(cleaned);}
       normality={...normality,method,alpha,passed:isValidProbability(normality?.pValue)?normality.pValue>=alpha:normality?.passed??null};
+      if(normality.warning) diagnostics.warnings.push(label + ": " + normality.warning);
       diagnostics.groups.push({label,size:cleaned.length,normality,qqPoints:cleaned.length?computeQQPoints(cleaned,{maxSampleSize:qqSampleLimit}):[]});
       if(normality.passed===false){
         normalityFailures+=1;
@@ -2403,6 +2685,7 @@
     const variance=pairedContrasts
       ? {method:'not-applicable',passed:null,pValue:null,reason:'Between-group variance equality is not a paired-test assumption.'}
       : varianceMethod==='bartlett'?computeBartlettVarianceDiagnostics(diagnosticGroups,labels,{alpha}):computeVarianceDiagnostics(diagnosticGroups,labels,{alpha,summaries:transformed?null:summaryList});
+    if(variance?.warning) diagnostics.warnings.push(variance.warning);
     diagnostics.variance=variance;diagnostics.varianceConcern=variance?.passed===false;diagnostics.normalityFailures=normalityFailures;
     if(diagnostics.varianceConcern) diagnostics.warnings.push(`Variance diagnostic (${varianceMethod}) flagged heterogeneity (${formatPExpression(variance.pValue)}).`);
     diagnostics.recommendWelch=diagnostics.varianceConcern && options.paired!==true;
@@ -2437,28 +2720,41 @@
   }
 
   function resolveTCritical(df, alpha){
-    const jStatLib = global.jStat;
-    const inv = jStatLib && jStatLib.studentt && typeof jStatLib.studentt.inv === 'function'
-      ? jStatLib.studentt.inv
-      : null;
-    const level = Number.isFinite(alpha) ? alpha : 0.05;
-    if(!inv || !Number.isFinite(df) || df <= 0){
-      return NaN;
-    }
-    try{
-      return inv(1 - (level / 2), df);
-    }catch(err){
-      logDebug('Debug: box worker resolveTCritical failed', { df, alpha: level, message: err?.message || String(err) });
-      return NaN;
-    }
+    const quantile=ensureStats()?.studentTQuantile;
+    const level=Number.isFinite(alpha) ? alpha : 0.05;
+    return typeof quantile==='function' && Number.isFinite(df) && df>0
+      ? quantile(1 - (level / 2),df) : NaN;
   }
 
   function normalizeFiniteSample(values){
     return (Array.isArray(values) ? values : []).map(toFiniteObservation).filter(Number.isFinite);
   }
 
+  function validSampleMoments(value, minimumN = 1){
+    return value != null && !Array.isArray(value) && Number.isSafeInteger(value.n)
+      && value.n >= minimumN && Number.isFinite(value.mean) && Number.isFinite(value.M2)
+      && value.M2 >= 0 && (value.n !== 1 || value.M2 === 0);
+  }
+
+  function sampleMoments(values){
+    if(!Array.isArray(values)) return validSampleMoments(values) ? values : { n: 0, mean: NaN, M2: NaN };
+    const sample = normalizeFiniteSample(values);
+    const moments = Shared.numericMoments.collect(sample);
+    return { n: sample.length, mean: Shared.numericMoments.mean(moments), M2: moments.M2 };
+  }
+
+  function numericSampleMoments(values){
+    return sampleMoments(Array.isArray(values) ? values.filter(Number.isFinite) : values);
+  }
+
+  // Independent mean procedures share the same moment domain. Preserve raw
+  // observation-only methods and diagnostics as a separate eligibility class.
+  const SUMMARY_TEST_VARIANTS = Object.freeze(['classic', 'welch']);
+  const SUMMARY_POST_HOC = Object.freeze(['standard', 'auto', 'anovaPooled', 'tukey', 'gamesHowell',
+    'tamhaneT2', 'dunnettTest', 'dunnettT3Test', 'dunnett', 'dunnettT3']);
+
   function toFiniteObservation(value){
-    return value==null || (typeof value==='string' && value.trim()==='') ? NaN : Number(value);
+    return Shared.numericMoments.observation(value);
   }
 
   // Compact renderer samples carry source-row IDs; direct callers use array positions.
@@ -2493,17 +2789,13 @@
   }
 
   function tTest(a, b, options={}){
-    const sampleA=normalizeFiniteSample(a);
-    const sampleB=normalizeFiniteSample(b);
-    const na=sampleA.length;
-    const nb=sampleB.length;
-    if(na<2 || nb<2){
-      return createUnavailableStatResult({ t:NaN,df:NaN,p:NaN,nA:na,nB:nb },'Welch t-test needs at least two values per group.');
+    const aMoments=sampleMoments(a), bMoments=sampleMoments(b);
+    const na=aMoments.n, nb=bMoments.n;
+    if(!validSampleMoments(aMoments,2) || !validSampleMoments(bMoments,2)){
+      return createUnavailableStatResult({ t:NaN,df:NaN,p:NaN,nA:na,nB:nb },'Welch t-test needs at least two values per group and finite sample moments.');
     }
-    const ma=mean(sampleA);
-    const mb=mean(sampleB);
-    const va=sampleA.reduce((sum,value)=>sum+Math.pow(value-ma,2),0)/(na-1);
-    const vb=sampleB.reduce((sum,value)=>sum+Math.pow(value-mb,2),0)/(nb-1);
+    const ma=aMoments.mean, mb=bMoments.mean;
+    const va=aMoments.M2/(na-1), vb=bMoments.M2/(nb-1);
     const seSquared=(va/na)+(vb/nb);
     const se=Math.sqrt(Math.max(seSquared,0));
     const dfDenominator=(Math.pow(va/na,2)/(na-1))+(Math.pow(vb/nb,2)/(nb-1));
@@ -2518,19 +2810,14 @@
   }
 
   function tTestEqualVariance(a,b,options={}){
-    const sampleA=normalizeFiniteSample(a);
-    const sampleB=normalizeFiniteSample(b);
-    const na=sampleA.length;
-    const nb=sampleB.length;
-    if(na<2 || nb<2){
-      return createUnavailableStatResult({ t:NaN,df:NaN,p:NaN,nA:na,nB:nb },'Unpaired t-test needs at least two values per group.');
+    const aMoments=sampleMoments(a), bMoments=sampleMoments(b);
+    const na=aMoments.n, nb=bMoments.n;
+    if(!validSampleMoments(aMoments,2) || !validSampleMoments(bMoments,2)){
+      return createUnavailableStatResult({ t:NaN,df:NaN,p:NaN,nA:na,nB:nb },'Unpaired t-test needs at least two values per group and finite sample moments.');
     }
-    const ma=mean(sampleA);
-    const mb=mean(sampleB);
-    const va=sampleA.reduce((sum,value)=>sum+Math.pow(value-ma,2),0)/(na-1);
-    const vb=sampleB.reduce((sum,value)=>sum+Math.pow(value-mb,2),0)/(nb-1);
+    const ma=aMoments.mean, mb=bMoments.mean;
     const df=na+nb-2;
-    const pooledVariance=df>0 ? (((na-1)*va)+((nb-1)*vb))/df : NaN;
+    const pooledVariance=(aMoments.M2+bMoments.M2)/df;
     const se=Math.sqrt(Math.max(0,pooledVariance*((1/na)+(1/nb))));
     const diff=ma-mb;
     if(se===0){
@@ -2561,13 +2848,13 @@
 
   function tTestOneSample(values, nullValue, options={}){
     const target=sanitizeOneSampleNullValue(nullValue);
-    const cleaned=normalizeFiniteSample(values);
-    const n=cleaned.length;
-    if(n<2){
+    const moments=sampleMoments(values);
+    const n=moments.n;
+    if(!validSampleMoments(moments,2)){
       return createUnavailableStatResult({ t:NaN,df:NaN,p:NaN,n,mean:NaN,sd:NaN },'One-sample t-test needs at least two values.');
     }
-    const meanVal=mean(cleaned);
-    const variance=cleaned.reduce((sum,value)=>sum+Math.pow(value-meanVal,2),0)/(n-1);
+    const meanVal=moments.mean;
+    const variance=moments.M2/(n-1);
     const sd=Math.sqrt(Math.max(variance,0));
     const se=sd/Math.sqrt(n);
     const diff=meanVal-target;
@@ -2773,6 +3060,52 @@
     return { uA,uB,rankSumA,tieCounts:rankInfo.tieCounts };
   }
 
+  // Exact no-tie Mann–Whitney U probabilities can be computed without
+  // enumerating C(nA+nB,nA) individual label assignments.  This dynamic
+  // program counts rank subsets by size and sum, with O(N*k*maxSum) work.
+  // Bound the work before allocating memory; the common small-n exact path
+  // and asymptotic/Monte-Carlo alternatives remain unchanged.
+  function exactMannWhitneyPValue(nA,nB,observedUA,alternative){
+    const total=nA+nB;
+    const k=Math.min(nA,nB);
+    const maxSum=k*(2*total-k+1)/2;
+    if(!Number.isSafeInteger(maxSum) || total*k*(maxSum+1)>15000000
+      || maxSum>15000 || !Number.isInteger(observedUA)){
+      return null;
+    }
+    const dp=Array.from({length:k+1},()=>new Float64Array(maxSum+1));
+    dp[0][0]=1;
+    for(let rank=1;rank<=total;rank++){
+      for(let chosen=Math.min(rank,k);chosen>=1;chosen--){
+        const current=dp[chosen];
+        const previous=dp[chosen-1];
+        const first=chosen*(chosen+1)/2;
+        const last=Math.min(maxSum,chosen*(2*rank-chosen+1)/2);
+        for(let sum=last;sum>=first;sum--){
+          if(sum>=rank) current[sum]+=previous[sum-rank];
+        }
+      }
+    }
+    const minSum=k*(k+1)/2;
+    const totalPairs=nA*nB;
+    const observedForSmaller=nA===k ? observedUA : totalPairs-observedUA;
+    const effectiveAlternative=nA===k ? alternative
+      : (alternative==='greater' ? 'less' : alternative==='less' ? 'greater' : 'two-sided');
+    let lower=0,upper=0,totalCount=0;
+    for(let sum=minSum;sum<=maxSum;sum++){
+      const count=dp[k][sum];
+      const u=sum-minSum;
+      totalCount+=count;
+      if(u<=observedForSmaller) lower+=count;
+      if(u>=observedForSmaller) upper+=count;
+    }
+    if(!Number.isFinite(totalCount) || totalCount<=0) return null;
+    const p=effectiveAlternative==='less' ? lower/totalCount
+      : effectiveAlternative==='greater' ? upper/totalCount
+      : 2*Math.min(lower,upper)/totalCount;
+    return Math.max(0,Math.min(1,p));
+  }
+
   function mannWhitney(a,b,options={}){
     const sampleA=normalizeFiniteSample(a);
     const sampleB=normalizeFiniteSample(b);
@@ -2789,7 +3122,15 @@
     const resamplingMode=resolveRankResamplingMode(options,exactStates,(na+nb)<=40);
     let p=NaN;
     let method='asymptotic';
-    if(resamplingMode==='exact'){
+    // Explicit exact tests from a native analysis definition must not silently
+    // become approximate merely because the combination count is enormous.
+    if(options?.resamplingMode==='exact' && observed.tieCounts.length===0){
+      const exact=exactMannWhitneyPValue(na,nb,observed.uA,alternative);
+      if(exact!==null){ p=exact; method='exact'; }
+    }
+    if(method==='exact'){
+      // Exact probability already computed by dynamic programming.
+    }else if(resamplingMode==='exact'){
       const rankValues=Array.from({length:totalN},(_,index)=>index+1);
       const sampled=[];
       enumerateCombinationSums(rankValues,na,rankSum=>{
@@ -2861,8 +3202,51 @@
     return {nonZero,rankInfo,wPositive,wNegative};
   }
 
+  // Tied absolute differences produce midranks (half-integers). Their exact
+  // random-sign null is still finite and computable: scale each rank by two
+  // and convolve the independent +/- sign choices. This is an exact DP over
+  // rank sums, not a Monte Carlo approximation or a 2^n enumeration.
+  // The work limit is shared with the Prism source gate; above it the normal
+  // resampling policy applies and the result must not be mislabelled exact.
+  function canComputeExactSignedRank(count){
+    return Number.isSafeInteger(count) && count >= 0
+      && count * (count * (count + 1) + 1) <= 200000;
+  }
+
+  function exactSignedRankPValue(ranks,observedPositive,alternative){
+    const n=ranks.length;
+    if(!canComputeExactSignedRank(n)) return null;
+    const scaled=ranks.map(rank=>rank*2);
+    if(scaled.some(rank=>!Number.isSafeInteger(rank) || rank<1)) return null;
+    const total=scaled.reduce((sum,rank)=>sum+rank,0);
+    const observed=observedPositive*2;
+    if(!Number.isSafeInteger(total) || !Number.isSafeInteger(observed)) return null;
+    const probabilities=new Float64Array(total+1);
+    probabilities[0]=1;
+    let used=0;
+    for(const rank of scaled){
+      // Descending order keeps the unmodified lower-sum mass until consumed.
+      for(let sum=used;sum>=0;sum--){
+        const half=probabilities[sum]/2;
+        probabilities[sum]=half;
+        probabilities[sum+rank]+=half;
+      }
+      used+=rank;
+    }
+    const center=total/2;
+    const distance=Math.abs(observed-center);
+    let p=0;
+    for(let sum=0;sum<=total;sum++){
+      const extreme=alternative==='greater' ? sum>=observed
+        : alternative==='less' ? sum<=observed
+          : Math.abs(sum-center)>=distance;
+      if(extreme) p+=probabilities[sum];
+    }
+    return Math.max(0,Math.min(1,p));
+  }
+
   function computeSignedRankFromDifferences(differences,options={}){
-    const cleaned=(Array.isArray(differences)?differences:[]).map(Number).filter(Number.isFinite);
+    const cleaned=normalizeFiniteSample(differences);
     const {nonZero,rankInfo,wPositive,wNegative}=computeSignedRankSums(cleaned);
     const n=cleaned.length;
     const effectiveN=nonZero.length;
@@ -2873,25 +3257,16 @@
     const alternative=sanitizeStatsAlternative(options.alternative);
     const totalRank=wPositive+wNegative;
     const center=totalRank/2;
-    const exactStates=rankInfo.tieCounts.length ? Infinity : Math.pow(2,effectiveN);
-    const resamplingMode=resolveRankResamplingMode(options,exactStates,effectiveN<=40);
+    const exactWork=canComputeExactSignedRank(effectiveN)
+      ? effectiveN*(effectiveN*(effectiveN+1)+1) : Infinity;
+    const resamplingMode=resolveRankResamplingMode(options,exactWork,effectiveN<=40);
     let p=NaN;
     let method='asymptotic';
     if(resamplingMode==='exact'){
-      const sampled=[];
-      const stateCount=Math.pow(2,effectiveN);
-      for(let mask=0;mask<stateCount;mask+=1){
-        let sum=0;
-        for(let index=0;index<effectiveN;index+=1){
-          if((mask&(1<<index))!==0){
-            sum+=rankInfo.ranks[index];
-          }
-        }
-        sampled.push(sum);
-      }
-      p=empiricalRankPValue(wPositive,sampled,alternative,center);
-      method='exact';
-    }else if(resamplingMode==='monte-carlo'){
+      p=exactSignedRankPValue(rankInfo.ranks,wPositive,alternative);
+      if(Number.isFinite(p)) method='exact';
+    }
+    if(method!=='exact' && resamplingMode==='monte-carlo'){
       const iterations=sanitizeMonteCarloIterations(options.iterations,10000);
       const nextRandom=createSeededRandom(sanitizeStatsSeed(options.seed,1337)+effectiveN*307);
       const sampled=[];
@@ -2948,24 +3323,21 @@
 
 
   function anova(groups){
-    const k=groups.length;
-    const n=groups.reduce((s,g)=>s+g.length,0);
-    const counts=groups.map(group=>group.length);
-    const means=groups.map(group=>mean(group));
-    const grand=groups.reduce((s,g)=>s+mean(g)*g.length,0)/n;
-    let ssBetween=0;
-    let ssWithin=0;
-    groups.forEach((g,index)=>{
-      const m=means[index];
-      ssBetween+=g.length*Math.pow(m-grand,2);
-      ssWithin+=g.reduce((s,v)=>s+Math.pow(v-m,2),0);
-    });
-    const dfBetween=k-1;
-    const dfWithin=n-k;
-    const msBetween=ssBetween/dfBetween;
-    const msWithin=ssWithin/dfWithin;
+    const moments=groups.map(sampleMoments);
+    const k=moments.length;
+    const counts=moments.map(group=>group.n);
+    const means=moments.map(group=>group.mean);
+    const n=counts.reduce((sum,count)=>sum+count,0);
+    const dfBetween=k-1, dfWithin=n-k;
+    if(k<2 || !Number.isSafeInteger(n) || dfWithin<=0 || !moments.every(group=>validSampleMoments(group))){
+      return createUnavailableStatResult({F:NaN,p:NaN,dfBetween,dfWithin},'ANOVA requires finite group moments and positive residual degrees of freedom.');
+    }
+    const grand=means.reduce((sum,mu,i)=>sum+mu*(counts[i]/n),0);
+    const ssBetween=means.reduce((sum,mu,i)=>sum+counts[i]*(mu-grand)**2,0);
+    const ssWithin=moments.reduce((sum,group)=>sum+group.M2,0);
+    const msBetween=ssBetween/dfBetween, msWithin=ssWithin/dfWithin;
     const F=msBetween/msWithin;
-    const p=fUpperTailPValue(F, dfBetween, dfWithin);
+    const p=fUpperTailPValue(F,dfBetween,dfWithin);
     return {F,p,dfBetween,dfWithin,ssBetween,ssWithin,ssTotal:ssBetween+ssWithin,msWithin,means,counts,totalN:n};
   }
 
@@ -3327,6 +3699,69 @@
     };
   }
 
+  // The permutation space is (k!)^n, but many permutations have the same
+  // column-rank sums. Collapse equivalent states rather than enumerating the
+  // original permutations. Count with BigInt to preserve rare exact tails.
+  // Bounds apply to projected state transitions, not to the raw permutation
+  // count; exceeding them leaves the existing Monte Carlo/asymptotic paths.
+  const MAX_FRIEDMAN_DP_STATES=100000;
+  const MAX_FRIEDMAN_DP_TRANSITIONS=3000000;
+
+  function exactFriedmanRankSumTail(rowRanks,observedQ,tieCorrection){
+    const n=rowRanks.length;
+    const k=rowRanks[0]?.length || 0;
+    if(!canComputeExactFriedman(n,k) || !rowRanks.every(row=>row.length===k)) return null;
+    const permutationCount=factorialInt(k);
+    const permutations=generatePermutations(Array.from({length:k},(_,i)=>i));
+    let distribution=new Map([[new Array(k-1).fill(0).join(','),1n]]);
+    let work=0;
+    for(const row of rowRanks){
+      const scaledRanks=row.map(rank=>rank*2);
+      if(scaledRanks.some(rank=>!Number.isSafeInteger(rank))) return null;
+      const changes=new Map();
+      for(const permutation of permutations){
+        const key=permutation.slice(0,k-1).map(i=>scaledRanks[i]).join(',');
+        changes.set(key,(changes.get(key)||0n)+1n);
+      }
+      const steps=distribution.size*changes.size;
+      if(work+steps>MAX_FRIEDMAN_DP_TRANSITIONS) return null;
+      work+=steps;
+      const next=new Map();
+      for(const [key,count] of distribution){
+        const base=key.split(',').map(Number);
+        for(const [changeKey,multiplicity] of changes){
+          const changesVector=changeKey.split(',').map(Number);
+          const sumKey=base.map((value,i)=>value+changesVector[i]).join(',');
+          next.set(sumKey,(next.get(sumKey)||0n)+count*multiplicity);
+        }
+      }
+      if(next.size>MAX_FRIEDMAN_DP_STATES) return null;
+      distribution=next;
+    }
+    const total=BigInt(permutationCount)**BigInt(n);
+    const rankTotal=n*k*(k+1)/2;
+    let extreme=0n;
+    for(const [key,count] of distribution){
+      const first=key.split(',').map(value=>Number(value)/2);
+      const final=rankTotal-first.reduce((sum,value)=>sum+value,0);
+      const sums=[...first,final];
+      const statistic=((12/(n*k*(k+1)))*sums.reduce((sum,value)=>sum+value*value,0)
+        -3*n*(k+1))/(tieCorrection>0?tieCorrection:1);
+      if(statistic>=observedQ-1e-10*Math.max(1,Math.abs(observedQ))) extreme+=count;
+    }
+    return {p:Number(extreme)/Number(total),states:distribution.size};
+  }
+
+  function canComputeExactFriedman(subjectCount,groupCount){
+    const n=subjectCount,k=groupCount;
+    if(!Number.isInteger(n) || !Number.isInteger(k) || n<2 || k<3 || k>6) return false;
+    const permutationCount=factorialInt(k);
+    const stateBound=Math.pow(n*(k-1)+1,k-1);
+    return Number.isSafeInteger(permutationCount) && Number.isFinite(stateBound)
+      && stateBound<=MAX_FRIEDMAN_DP_STATES
+      && stateBound*n*permutationCount<=MAX_FRIEDMAN_DP_TRANSITIONS;
+  }
+
   function computeFriedmanTest(groups,options={}){
     const cleaned=alignCompleteRows(groups).groups;
     const k=cleaned.length;
@@ -3362,47 +3797,20 @@
     }
     const df=k-1;
     const requestedResamplingMode=resolveStatsResamplingMode(options);
-    const resamplingMode=resolveRankResamplingMode(options,Math.pow(factorialInt(k),n),n<=12);
     const iterations=resolveStatsMonteCarloIterations(options);
     const seed=resolveStatsSeed(options);
-    if(resamplingMode==='exact'){
-      const perms=generatePermutations(Array.from({ length:k },(_,idx)=>idx));
-      let total=0;
-      let hits=0;
-      function visit(rowIndex,currentSums){
-        if(rowIndex>=n){
-          const simQ=((12/(n*k*(k+1)))*currentSums.reduce((sum,val)=>sum+val*val,0)-3*n*(k+1))/(tieCorrection>0?tieCorrection:1);
-          total+=1;
-          if(simQ>=Q-1e-12){
-            hits+=1;
-          }
-          return;
-        }
-        perms.forEach(perm=>{
-          for(let col=0; col<k; col++){
-            currentSums[col]+=rowRanks[rowIndex][perm[col]];
-          }
-          visit(rowIndex+1,currentSums);
-          for(let col=0; col<k; col++){
-            currentSums[col]-=rowRanks[rowIndex][perm[col]];
-          }
-        });
-      }
-      visit(0,new Array(k).fill(0));
-      const p=hits/Math.max(total,1);
+    const exact=(requestedResamplingMode==='exact' || requestedResamplingMode==='auto')
+      ? exactFriedmanRankSumTail(rowRanks,Q,tieCorrection) : null;
+    if(exact){
       return {
-        ok:true,
-        Q,
-        p,
-        df,
-        tieCorrection,
-        n,
-        k,
+        ok:true,Q,p:exact.p,df,tieCorrection,n,k,
         kendallsW:computeKendallsW(Q,n,k),
         calibrationMethod:'exact',
-        footnote:'Friedman exact permutation distribution over observed within-row rank assignments (ties retained).'
+        footnote:'Friedman exact permutation distribution from bounded rank-sum dynamic programming (within-row ties retained).'
       };
     }
+    const resamplingMode=requestedResamplingMode==='exact' || requestedResamplingMode==='monte-carlo'
+      || (requestedResamplingMode==='auto' && n<=12) ? 'monte-carlo' : 'asymptotic';
     if(resamplingMode==='monte-carlo'){
       const nextRand=createSeededRandom(seed + n*211 + k*19);
       const simulations=[];
@@ -3430,7 +3838,7 @@
         iterations,
         seed,
         calibrationMethod:'monte-carlo',
-        footnote:(requestedResamplingMode==='exact'?'Requested exact calibration exceeded the 200,000-state limit; Monte Carlo was used. ':'')+(tieTermSum>0
+        footnote:(requestedResamplingMode==='exact'?'Requested exact calibration exceeded the bounded rank-sum state/work limits; Monte Carlo was used. ':'')+(tieTermSum>0
           ? `Friedman Monte Carlo calibration (${iterations} iterations; ties retained by rank permutation).`
           : `Friedman Monte Carlo calibration (${iterations} iterations).`)
       };
@@ -3452,23 +3860,64 @@
     };
   }
 
-    function computeWelchAnova(groups){
-    const cleaned=(Array.isArray(groups)?groups:[]).map(group=>group.filter(Number.isFinite));
-    const counts=cleaned.map(group=>group.length);
+  // Brown–Forsythe (1974) one-way mean test for heteroscedastic samples.
+  // Unlike the median-centred Brown–Forsythe *variance diagnostic*, this is
+  // an omnibus test of group means. It is not Welch's weighted-means F test.
+  // Scale the observations first: both the statistic and Satterthwaite df
+  // are invariant to nonzero affine transformations of the input data.
+  function computeBrownForsytheAnova(groups){
+    const cleaned=(Array.isArray(groups)?groups:[]).map(normalizeFiniteSample);
     const k=cleaned.length;
+    const counts=cleaned.map(group=>group.length);
+    if(k<2 || counts.some(n=>n<2)){
+      return {ok:false,message:'Brown–Forsythe ANOVA requires at least two groups with two observations each.'};
+    }
+    const origin=cleaned[0][0];
+    let scale=0;
+    for(const group of cleaned){
+      for(const value of group){
+        const delta=value-origin;
+        if(!Number.isFinite(delta)) return {ok:false,message:'Brown–Forsythe input range is not finite.'};
+        scale=Math.max(scale,Math.abs(delta));
+      }
+    }
+    if(scale===0) return {ok:false,message:'Brown–Forsythe cannot estimate variance from identical observations.'};
+    const normalized=cleaned.map(group=>group.map(value=>(value-origin)/scale));
+    const means=normalized.map(stableFiniteMean);
+    const variances=normalized.map((group,index)=>{
+      const mean=means[index];
+      return group.reduce((sum,value)=>sum+(value-mean)*(value-mean),0)/(counts[index]-1);
+    });
+    const totalN=counts.reduce((sum,n)=>sum+n,0);
+    const grandMean=means.reduce((sum,mean,index)=>sum+counts[index]*mean,0)/totalN;
+    const ssBetween=means.reduce((sum,mean,index)=>sum+counts[index]*(mean-grandMean)**2,0);
+    const components=variances.map((variance,index)=>(1-counts[index]/totalN)*variance);
+    const denominator=components.reduce((sum,value)=>sum+value,0);
+    const df2Den=components.reduce((sum,value,index)=>sum+(value*value)/(counts[index]-1),0);
+    if(!(denominator>0) || !(df2Den>0)){
+      return {ok:false,message:'Brown–Forsythe requires estimable within-group variance.'};
+    }
+    const F=ssBetween/denominator;
+    const df1=k-1;
+    const df2=denominator*denominator/df2Den;
+    const p=fUpperTailPValue(F,df1,df2);
+    return {ok:Number.isFinite(F) && Number.isFinite(df2) && isValidProbability(p),
+      F,df1,df2,p,counts,means:cleaned.map(stableFiniteMean),
+      footnote:'Brown–Forsythe heteroscedastic means test (Satterthwaite denominator degrees of freedom); distinct from Welch ANOVA and the median-centred variance diagnostic.'};
+  }
+
+    function computeWelchAnova(groups){
+    const moments=(Array.isArray(groups)?groups:[]).map(numericSampleMoments);
+    const counts=moments.map(group=>group.n);
+    const k=moments.length;
     if(k<2){
       return { ok:false, message:'Welch ANOVA requires at least two groups.' };
     }
-    if(counts.some(n=>n<2)){
+    if(moments.some(group=>!validSampleMoments(group,2))){
       return { ok:false, message:'Welch ANOVA needs at least two observations per group.' };
     }
-    const means=cleaned.map(group=>group.reduce((sum,val)=>sum+val,0)/group.length);
-    const variances=cleaned.map((group,idx)=>{
-      const m=means[idx];
-      const sumSq=group.reduce((sum,val)=>sum+Math.pow(val-m,2),0);
-      const denom=Math.max(group.length-1,1);
-      return sumSq/denom;
-    });
+    const means=moments.map(group=>group.mean);
+    const variances=moments.map(group=>group.M2/(group.n-1));
     const weights=variances.map((variance,idx)=>counts[idx]/variance);
     const weightSum=weights.reduce((sum,val)=>sum+val,0);
     if(!Number.isFinite(weightSum) || weightSum<=0){
@@ -3496,9 +3945,9 @@
     const grandMean=means.reduce((sum,val,idx)=>sum+(val*counts[idx]),0)/Math.max(totalN,1);
     let ssBetween=0;
     let ssWithin=0;
-    cleaned.forEach((group,idx)=>{
+    moments.forEach((group,idx)=>{
       ssBetween+=counts[idx]*Math.pow(means[idx]-grandMean,2);
-      group.forEach(value=>{ ssWithin+=Math.pow(value-means[idx],2); });
+      ssWithin+=group.M2;
     });
     const ssTotal=ssBetween+ssWithin;
     const msWithin=(totalN-k)>0 ? ssWithin/(totalN-k) : NaN;
@@ -3945,25 +4394,25 @@
   }
 
   function computeAnovaComponents(groups, suppliedComponents = null){
-    const cleaned = (Array.isArray(groups) ? groups : []).map(group => group.filter(Number.isFinite));
-    const counts = cleaned.map(group => group.length);
-    const validCounts = counts.every(n => n > 0);
+    const moments = (Array.isArray(groups) ? groups : []).map(numericSampleMoments);
+    const counts = moments.map(group => group.n);
+    const validCounts = moments.every(group => validSampleMoments(group));
     if(!validCounts){
       return { ok: false, reason: 'Each group needs at least one observation for one-way ANOVA pairwise comparisons.' };
     }
-    const k = cleaned.length;
+    const k = moments.length;
     const totalN = counts.reduce((sum, val) => sum + val, 0);
     if(totalN <= k){
       return { ok: false, reason: 'One-way ANOVA pairwise comparisons require positive residual degrees of freedom.' };
     }
     const components = suppliedComponents && Number.isFinite(suppliedComponents.ssWithin)
       ? suppliedComponents
-      : anova(cleaned);
+      : anova(moments);
     const dfWithin = totalN - k;
     const mse = Number.isFinite(components.msWithin) ? components.msWithin : NaN;
     const means = Array.isArray(components.means) && components.means.length === k
       ? components.means
-      : cleaned.map(group => mean(group));
+      : moments.map(group => group.mean);
     const sse = Number.isFinite(components.ssWithin) ? components.ssWithin : NaN;
     return {
       ok: Number.isFinite(mse) && mse > 0 && dfWithin > 0,
@@ -4060,6 +4509,34 @@
     };
   }
 
+  function pooledIntervalPolicy(df,ciLevel,correction,familySize){
+    const familyAlpha=1-ciLevel;
+    const marginalAlpha=correction==='bonferroni' ? familyAlpha/familySize
+      : correction==='sidak' ? -Math.expm1(Math.log1p(-familyAlpha)/familySize)
+        : familyAlpha;
+    const marginalLevel=1-marginalAlpha;
+    const ciType=correction==='bonferroni' ? 'bonferroni-adjusted-marginal'
+      : correction==='sidak' ? 'sidak-adjusted-marginal' : 'nominal';
+    const critical=resolveDirectionalTCritical(df,marginalLevel,'two-sided');
+    return {critical,ciType,ciLevel};
+  }
+
+  function pooledMeanContrast(a,b,mse,df){
+    const se=Math.sqrt(mse*(1/a.n+1/b.n));
+    const diff=a.mean-b.mean;
+    const t=diff/se;
+    const p=studentTTwoSidedPValue(t,df);
+    if(!(se>0)||![se,diff,t].every(Number.isFinite)||!isValidProbability(p))return null;
+    return {diff,se,t,p,df,mse,ni:a.n,nj:b.n};
+  }
+
+  function pooledContrastInterval(diff,se,interval){
+    const half=interval.critical*se;
+    const ciLow=diff-half,ciHigh=diff+half;
+    return Number.isFinite(ciLow)&&Number.isFinite(ciHigh)
+      ? {ciLow,ciHigh,ciType:interval.ciType,ciLevel:interval.ciLevel} : null;
+  }
+
   function computeAnovaPooledComparisons(groups,labels,options={}){
     const base=computeAnovaComponents(groups, options?.anovaComponents);
     if(!base.ok){
@@ -4069,46 +4546,29 @@
       };
     }
     const ciLevel=sanitizeStatsCiLevel(options?.ciLevel,0.95);
-    const critical=resolveDirectionalTCritical(base.dfWithin,ciLevel,'two-sided');
-    if(!Number.isFinite(critical)){
-      return { ok:false, message:'ANOVA-pooled confidence intervals could not be computed from the Student t distribution.' };
+    const correction=String(options?.correction || 'none');
+    const familySize=options?.referenceIndex == null
+      ? base.groupCount*(base.groupCount-1)/2 : base.groupCount-1;
+    // The pooled-ANOVA variance and the multiplicity-adjusted interval belong
+    // to the same comparison family. Use the family error rate for Bonferroni
+    // and Šidák simultaneous marginal intervals, not a nominal 95% t critical.
+    const interval=pooledIntervalPolicy(base.dfWithin,ciLevel,correction,familySize);
+    const {ciType,critical}=interval;
+    if(!Number.isFinite(critical))return {ok:false,message:'ANOVA-pooled confidence intervals could not be computed from the Student t distribution.'};
+    if(!hasValidReferenceIndex(base.groupCount,options?.referenceIndex)){
+      return { ok:false, message:'ANOVA-pooled reference group is invalid.' };
     }
     const pairs=[];
-    for(let i=0;i<base.groupCount;i+=1){
-      for(let j=i+1;j<base.groupCount;j+=1){
-        const ni=base.counts[i];
-        const nj=base.counts[j];
-        const se=Math.sqrt(base.mse*(1/ni+1/nj));
-        const diff=base.means[i]-base.means[j];
-        if(!(Number.isFinite(se) && se>0 && Number.isFinite(diff))){
-          return { ok:false, message:'ANOVA-pooled t-tests require finite pairwise standard errors and mean differences.' };
-        }
-        const t=diff/se;
-        const p=studentTTwoSidedPValue(t,base.dfWithin);
-        if(!Number.isFinite(p) || p<0 || p>1){
-          return { ok:false, message:'ANOVA-pooled t-test p-values could not be computed.' };
-        }
-        const ciHalf=critical*se;
-        pairs.push({
-          i,
-          j,
-          diff,
-          se,
-          t,
-          p,
-          df:base.dfWithin,
-          mse:base.mse,
-          ni,
-          nj,
-          ciLow:diff-ciHalf,
-          ciHigh:diff+ciHalf,
-          ciType:'nominal',
-          ciLevel,
-          labelA:labels?.[i],
-          labelB:labels?.[j]
-        });
-      }
-    }
+    let failure=null;
+    forEachComparisonPair(base.groupCount,options?.referenceIndex,(i,j)=>{
+        if(failure) return;
+        const contrast=pooledMeanContrast({n:base.counts[i],mean:base.means[i]},
+          {n:base.counts[j],mean:base.means[j]},base.mse,base.dfWithin);
+        const bounds=contrast && pooledContrastInterval(contrast.diff,contrast.se,interval);
+        if(!bounds){failure={ok:false,message:'ANOVA-pooled t-tests require finite pairwise inference.'};return;}
+        pairs.push({i,j,...contrast,...bounds,labelA:labels?.[i],labelB:labels?.[j]});
+    });
+    if(failure) return failure;
     return {
       ok:pairs.length>0,
       pairs,
@@ -4116,32 +4576,26 @@
       mse:base.mse,
       counts:base.counts,
       means:base.means,
-      ciType:'nominal',
+      ciType,
       ciLevel
     };
   }
 
   function computeGamesHowellComparisons(groups,labels,options={}){
-    const cleaned=(Array.isArray(groups)?groups:[]).map(group=>group.filter(Number.isFinite));
-    const counts=cleaned.map(group=>group.length);
+    const cleaned=(Array.isArray(groups)?groups:[]).map(numericSampleMoments);
+    const counts=cleaned.map(group=>group.n);
     const k=cleaned.length;
     if(k<2){
       return { ok:false, message:'Games–Howell requires at least two groups.' };
     }
-    if(counts.some(n=>n<2)){
+    if(cleaned.some(group=>!validSampleMoments(group,2))){
       return { ok:false, message:'Games–Howell needs ≥2 observations per group.' };
     }
     if(!hasValidReferenceIndex(k,options?.referenceIndex)){
       return { ok:false, message:'Games–Howell reference group index is invalid.' };
     }
-    const means=cleaned.map(group=>group.reduce((sum,val)=>sum+val,0)/group.length);
-    const variances=cleaned.map((group,idx)=>{
-      const m=means[idx];
-      const sumSq=group.reduce((sum,val)=>sum+Math.pow(val-m,2),0);
-      const denom=Math.max(group.length-1,1);
-      const variance=sumSq/denom;
-      return variance;
-    });
+    const means=cleaned.map(group=>group.mean);
+    const variances=cleaned.map(group=>group.M2/(group.n-1));
     const ciLevel=sanitizeStatsCiLevel(options?.ciLevel,0.95);
     const pairInputs=[];
     let failure=null;
@@ -4217,7 +4671,49 @@
     };
   }
 
-    function computeNemenyiComparisons(groups,labels,options={}){
+  // Dunn's control/all-pairs comparisons after Friedman use *within-subject*
+  // ranks. Independent-sample Dunn (Kruskal–Wallis) is not interchangeable.
+  function computeFriedmanDunnComparisons(groups,labels){
+    const cleaned=alignCompleteRows(groups).groups;
+    const k=cleaned.length,n=cleaned[0]?.length || 0;
+    if(k<3 || n<2){
+      return {ok:false,message:'Friedman–Dunn requires at least three paired groups and two complete subjects.'};
+    }
+    const rankSums=new Array(k).fill(0);
+    let centeredRankSumSquares=0;
+    for(let subject=0;subject<n;subject++){
+      const ranks=rankValuesWithTieInfo(cleaned.map(group=>group[subject])).ranks;
+      const center=(k+1)/2;
+      for(let group=0;group<k;group++){
+        rankSums[group]+=ranks[group];
+        centeredRankSumSquares+=(ranks[group]-center)**2;
+      }
+    }
+    // Randomly permuting group labels within each subject yields the common
+    // null variance of a pair's mean-rank difference. With no ties this is
+    // k(k+1)/(6n); tied midranks reduce the variance appropriately.
+    const se=Math.sqrt(2*centeredRankSumSquares/(n*n*(k-1)));
+    if(!(Number.isFinite(se) && se>0)){
+      return {ok:false,message:'Friedman–Dunn rank contrast variance is not estimable.'};
+    }
+    const meanRanks=rankSums.map(sum=>sum/n);
+    const pairs=[];
+    for(let i=0;i<k;i++){
+      for(let j=i+1;j<k;j++){
+        const diff=meanRanks[i]-meanRanks[j];
+        const z=Math.abs(diff)/se;
+        const p=normalTwoSidedPValue(z);
+        if(!Number.isFinite(p)){
+          return {ok:false,message:'Friedman–Dunn normal-tail evaluation was unavailable.'};
+        }
+        pairs.push({i,j,z,diff,p,labelA:labels?.[i],labelB:labels?.[j]});
+      }
+    }
+    return {ok:true,pairs,meanRanks,
+      footnote:'Dunn contrasts of paired Friedman mean ranks use the within-subject permutation variance; multiplicity is applied to the selected comparison family.'};
+  }
+
+  function computeNemenyiComparisons(groups,labels,options={}){
     const cleaned=alignCompleteRows(groups).groups;
     const k=cleaned.length;
     if(k<3){
@@ -4359,23 +4855,17 @@
   }
 
   function computeTamhaneT2Comparisons(groups,labels,options={}){
-    const cleaned=(Array.isArray(groups)?groups:[]).map(group=>(Array.isArray(group)?group:[]).filter(Number.isFinite));
-    const counts=cleaned.map(group=>group.length);
+    const cleaned=(Array.isArray(groups)?groups:[]).map(numericSampleMoments);
+    const counts=cleaned.map(group=>group.n);
     const k=cleaned.length;
     if(k<2){
       return { ok:false, message:'Welch + Sidak comparisons require at least two groups.' };
     }
-    if(counts.some(n=>n<2)){
+    if(cleaned.some(group=>!validSampleMoments(group,2))){
       return { ok:false, message:'Welch + Sidak comparisons need at least two observations per group.' };
     }
-    const means=cleaned.map(group=>group.reduce((sum,val)=>sum+val,0)/group.length);
-    const variances=cleaned.map((group,idx)=>{
-      const mu=means[idx];
-      const sumSq=group.reduce((sum,val)=>sum+Math.pow(val-mu,2),0);
-      const denom=Math.max(group.length-1,1);
-      const variance=sumSq/denom;
-      return variance>0?variance:Number.EPSILON;
-    });
+    const means=cleaned.map(group=>group.mean);
+    const variances=cleaned.map(group=>group.M2>0 ? group.M2/(group.n-1) : Number.EPSILON);
     const pairCount=Math.max(1,(k*(k-1))/2);
     const sidakAlpha=-Math.expm1(Math.log1p(-resolveStatsAlpha({ alpha:options?.alpha }))/pairCount);
     const pairs=[];
@@ -4518,10 +5008,10 @@
   }
 
   function computeDunnettComparisons(groups,labels,referenceIndex,options={}){
-    const cleaned=(groups||[]).map(normalizeFiniteSample);
+    const cleaned=(groups||[]).map(sampleMoments);
     const base=computeAnovaComponents(cleaned);
     const ref=Number.isInteger(referenceIndex)?referenceIndex:0;
-    if(!base.ok || cleaned.length<2 || ref<0 || ref>=cleaned.length || cleaned.some(group=>group.length<2)){
+    if(!base.ok || cleaned.length<2 || ref<0 || ref>=cleaned.length || cleaned.some(group=>!validSampleMoments(group,2))){
       return {ok:false,message:'Dunnett requires a valid control and at least two observations per group.'};
     }
     if(!(base.mse>0)) return {ok:false,message:'Dunnett requires positive pooled residual variance.'};
@@ -4538,30 +5028,205 @@
     return {ok:true,pairs,means:base.means,counts:base.counts,footnote:'Dunnett two-sided many-to-one comparisons use the correlated multivariate-t distribution and simultaneous confidence intervals.'};
   }
 
-  function computeDunnettT3Comparisons(groups,labels,options={}){
-    const cleaned=(groups||[]).map(normalizeFiniteSample);
-    if(cleaned.length<2 || cleaned.some(group=>group.length<2)) return {ok:false,message:'Dunnett T3 requires at least two groups with two observations each.'};
-    const count=cleaned.length*(cleaned.length-1)/2;
-    const loadings=new Array(count).fill(0);
-    const ciLevel=sanitizeStatsCiLevel(options.ciLevel,0.95);
+  // Both matched-control methods use the same complete-subject differences.
+  function buildPairedControlContrasts(groups,referenceIndex,ciLevel){
+    const samples=Array.isArray(groups)?groups:[];
+    const ref=referenceIndex;
+    const n=samples[0]?.length;
+    if(samples.length<3 || !Number.isInteger(ref) || ref<0 || ref>=samples.length
+      || !Number.isInteger(n) || n<3 || samples.some(group=>!Array.isArray(group)
+        || group.length!==n || group.some(value=>!Number.isFinite(value)))){
+      return {ok:false,message:'Matched control comparisons require at least three groups with the same three or more complete subject rows.'};
+    }
     const pairs=[];
+    for(let j=0;j<samples.length;j+=1){
+      if(j===ref) continue;
+      const result=tTestPaired(samples[ref],samples[j],{alternative:'two-sided',ciLevel});
+      if(result.available===false || !(result.se>0) || !Number.isFinite(result.t) || !Number.isFinite(result.p)){
+        return {ok:false,message:'Matched control comparisons require a positive paired-difference variance for each selected contrast.'};
+      }
+      pairs.push({i:ref,j,diff:result.diff,se:result.se,t:result.t,df:n-1,p:result.p});
+    }
+    return {ok:true,pairs,n};
+  }
+
+  // Preserve the verified native nonsphericity profile and its historical
+  // numeric contract. This is not a general covariance-aware test.
+  function computePairedDunnettComparisons(groups,labels,referenceIndex,options={}){
+    const ciLevel=sanitizeStatsCiLevel(options.ciLevel,0.95);
+    const contrasts=buildPairedControlContrasts(groups,referenceIndex,ciLevel);
+    if(!contrasts.ok) return contrasts;
+    const {pairs,n}=contrasts;
+    const loadings=pairs.map(()=>Math.SQRT1_2);
+    const critical=studentizedMaximumCritical(1-ciLevel,n-1,loadings);
+    if(!Number.isFinite(critical)) return {ok:false,message:'Matched Dunnett critical value is unavailable.'};
+    return {ok:true,pairs:pairs.map(pair=>({...pair,pAdj:studentizedMaximumSF(pair.t,n-1,loadings),
+      ciLow:pair.diff-critical*pair.se,ciHigh:pair.diff+critical*pair.se})),
+      footnote:'Matched Dunnett uses separate paired-difference SEs and approximate fixed-0.5 common-control calibration. General contrast covariance is not estimated; family-wise coverage is not guaranteed under nonsphericity.'};
+  }
+
+  // Factor the empirical contrast correlation as L L^T directly from the
+  // centered subject differences. Reorthogonalization avoids squaring the
+  // condition number, and supports rank-deficient contrast families.
+  function factorPairedContrastCorrelation(groups,pairs,n){
+    const basis=[];
+    const loadings=[];
+    const dot=(a,b)=>a.reduce((sum,value,i)=>sum+value*b[i],0);
+    for(const pair of pairs){
+      const norm=pair.se*Math.sqrt(n)*Math.sqrt(n-1);
+      const residual=groups[pair.i].map((value,index)=>(value-groups[pair.j][index]-pair.diff)/norm);
+      if(residual.some(value=>!Number.isFinite(value))) return null;
+      const coefficients=new Array(basis.length).fill(0);
+      for(let pass=0;pass<2;pass+=1){
+        basis.forEach((vector,k)=>{
+          const projection=dot(residual,vector);
+          coefficients[k]+=projection;
+          for(let i=0;i<n;i+=1) residual[i]-=projection*vector[i];
+        });
+      }
+      const length=Math.sqrt(dot(residual,residual));
+      if(length>1e-12 && basis.length<n-1){
+        basis.push(residual.map(value=>value/length));
+        coefficients.push(length);
+      }
+      const scale=Math.hypot(...coefficients);
+      if(!(scale>0) || !Number.isFinite(scale)) return null;
+      loadings.push(coefficients.map(value=>value/scale));
+    }
+    const rank=basis.length;
+    return loadings.map(row=>Array.from({length:rank},(_,i)=>row[i]||0));
+  }
+
+  // The Gaussian mean and residual covariance are independent. Simulate the
+  // latter using Bartlett's Wishart factorization, so every contrast has its
+  // OWN random denominator, rather than a single shared chi-square scale.
+  function simulatePairedMaximumT(loadings,df,iterations,seed){
+    const rank=loadings[0].length;
+    const random=createSeededRandom(seed);
+    const uniform=()=>{let u;do{u=random();}while(u<=0 || u>=1);return u;};
+    let spare=null;
+    const normal=()=>{
+      if(spare!==null){const value=spare;spare=null;return value;}
+      const radius=Math.sqrt(-2*Math.log(uniform()));
+      const angle=2*Math.PI*uniform();
+      spare=radius*Math.sin(angle);
+      return radius*Math.cos(angle);
+    };
+    // Marsaglia-Tsang gamma sampler (unit scale).
+    const gamma=shape=>{
+      if(shape<1) return gamma(shape+1)*Math.pow(uniform(),1/shape);
+      const d=shape-1/3,c=1/Math.sqrt(9*d);
+      for(;;){
+        const x=normal(),w=1+c*x;
+        if(w<=0) continue;
+        const v=w*w*w,u=uniform();
+        if(Math.log(u)<0.5*x*x+d*(1-v+Math.log(v))) return d*v;
+      }
+    };
+    const mean=new Float64Array(rank);
+    const factor=Array.from({length:rank},(_,i)=>new Float64Array(i+1));
+    const maxima=new Float64Array(iterations);
+    for(let draw=0;draw<iterations;draw+=1){
+      for(let i=0;i<rank;i+=1){
+        mean[i]=normal();
+        for(let j=0;j<i;j+=1) factor[i][j]=normal();
+        factor[i][i]=Math.sqrt(2*gamma((df-i)/2));
+      }
+      let maximum=0;
+      for(const row of loadings){
+        let numerator=0,ss=0;
+        for(let i=0;i<rank;i+=1){
+          numerator+=row[i]*mean[i];
+          let component=0;
+          for(let j=i;j<rank;j+=1) component+=row[j]*factor[j][i];
+          ss+=component*component;
+        }
+        maximum=Math.max(maximum,Math.abs(numerator)/Math.sqrt(ss/df));
+      }
+      maxima[draw]=maximum;
+    }
+    return maxima.sort();
+  }
+
+  function computePairedMaxTComparisons(groups,labels,referenceIndex,options={}){
+    const ciLevel=sanitizeStatsCiLevel(options.ciLevel,0.95);
+    const contrasts=buildPairedControlContrasts(groups,referenceIndex,ciLevel);
+    if(!contrasts.ok) return contrasts;
+    const {pairs,n}=contrasts,df=n-1;
+    const loadings=factorPairedContrastCorrelation(groups,pairs,n);
+    if(!loadings) return {ok:false,message:'Unable to estimate the paired contrast correlation.'};
+    const rank=loadings[0].length;
+    const iterations=sanitizeMonteCarloIterations(options.iterations,10000);
+    const seed=sanitizeStatsSeed(options.seed,1337);
+    const order=Math.floor(ciLevel*(iterations+1));
+    if(rank>1 && order>=iterations) return {ok:false,message:'Increase Monte Carlo iterations for the requested confidence level.'};
+    if(rank>1 && iterations*pairs.length*rank*rank>200000000){
+      return {ok:false,message:'Matched max-T calibration exceeds the computation budget. Reduce the selected family or Monte Carlo iterations.'};
+    }
+    const maxima=rank>1 ? simulatePairedMaximumT(loadings,df,iterations,seed) : null;
+    if(maxima && !Number.isFinite(maxima[iterations-1])) return {ok:false,message:'Matched max-T calibration produced an undefined statistic.'};
+    const marginalCritical=resolveTCritical(df,1-ciLevel);
+    const critical=maxima ? Math.max(marginalCritical,maxima[order]) : marginalCritical;
+    if(!Number.isFinite(critical)) return {ok:false,message:'Matched max-T critical value is unavailable.'};
+    const adjustedP=pair=>{
+      if(!maxima) return pair.p;
+      let low=0,high=maxima.length;
+      while(low<high){const middle=(low+high)>>>1;if(maxima[middle]<Math.abs(pair.t)) low=middle+1;else high=middle;}
+      return Math.max(pair.p,(1+maxima.length-low)/(1+maxima.length));
+    };
+    return {ok:true,pairs:pairs.map(pair=>({...pair,pAdj:adjustedP(pair),
+      ciLow:pair.diff-critical*pair.se,ciHigh:pair.diff+critical*pair.se})),
+      calibration:{method:'paired-gaussian-max-t',covariance:'empirical-contrast-correlation',rank,
+        iterations:maxima?iterations:0,seed:maxima?seed:null,approximate:true},
+      footnote:'Matched control max-T uses the empirical joint correlation of complete-subject differences and separate studentized variances. Gaussian plug-in calibration is approximate for estimated covariance. '+(maxima
+        ? 'Monte Carlo draws: '+iterations+'; seed: '+seed+'.'
+        : 'The estimated rank-one model reduces to the marginal two-sided t distribution.')};
+  }
+
+  function computeDunnettT3Comparisons(groups,labels,options={}){
+    const cleaned=(groups||[]).map(sampleMoments);
+    const reference=options.referenceIndex;
+    const referenceOnly=reference!==undefined && reference!==null;
+    if(cleaned.length<2 || cleaned.some(group=>!validSampleMoments(group,2))
+      || (referenceOnly && (cleaned.length<3 || !Number.isInteger(reference)
+        || reference<0 || reference>=cleaned.length))){
+      return {ok:false,message:'Dunnett T3 requires a valid comparison family with at least two observations per group.'};
+    }
+    const contrasts=[];
     for(let i=0;i<cleaned.length;i+=1){
       for(let j=i+1;j<cleaned.length;j+=1){
-        const pair=tTest(cleaned[i],cleaned[j],{alternative:'two-sided',ciLevel});
-        if(!(pair.se>0)) return {ok:false,message:'Dunnett T3 requires positive variance for each compared pair.'};
-        const critical=studentizedMaximumCritical(1-ciLevel,pair.df,loadings);
-        pairs.push({i,j,...pair,pAdj:studentizedMaximumSF(pair.t,pair.df,loadings),ciLow:pair.diff-critical*pair.se,ciHigh:pair.diff+critical*pair.se});
+        if(!referenceOnly || i===reference || j===reference){
+          contrasts.push(referenceOnly ? {i:reference,j:i===reference?j:i} : {i,j});
+        }
       }
     }
-    return {ok:true,pairs,footnote:'Dunnett T3 all-pairs comparisons use the studentized maximum modulus distribution with pair-specific Welch degrees of freedom and simultaneous confidence intervals; unequal-variance calibration is approximate.'};
+    // SMM is defined by the number of PLANNED comparisons, not by all
+    // possible pairs when only control comparisons were requested.
+    const loadings=new Array(contrasts.length).fill(0);
+    const ciLevel=sanitizeStatsCiLevel(options.ciLevel,0.95);
+    const pairs=[];
+    for(const {i,j} of contrasts){
+      const pair=tTest(cleaned[i],cleaned[j],{alternative:'two-sided',ciLevel});
+      if(!(pair.se>0) || !Number.isFinite(pair.df) || !(pair.df>0)){
+        return {ok:false,message:'Dunnett T3 requires positive variance for every selected Welch comparison.'};
+      }
+      // T3's integer-df SMM calibration (also used by PMCMRplus) is
+      // distinct from the original fractional Welch df and raw p-value.
+      // With only one contrast there is no multiplicity: retain Welch.
+      const calibrationDf=contrasts.length>1 ? Math.round(pair.df) : pair.df;
+      const critical=studentizedMaximumCritical(1-ciLevel,calibrationDf,loadings);
+      pairs.push({i,j,...pair,calibrationDf,pAdj:studentizedMaximumSF(pair.t,calibrationDf,loadings),
+        ciLow:pair.diff-critical*pair.se,ciHigh:pair.diff+critical*pair.se});
+    }
+    return {ok:true,pairs,footnote:`Dunnett T3 ${referenceOnly?'control-versus-all':'all-pairs'} comparisons use the studentized maximum modulus with ${contrasts.length} selected contrasts. For multiple contrasts, the calibration uses Welch degrees of freedom rounded to the nearest integer; raw Welch probabilities retain fractional degrees of freedom. The calibration is approximate for unequal variances.`};
   }
 
   function computeControlSidakComparisons(groups,labels,referenceIndex,options={}){
     const unequalVariances=options?.unequalVariances===true;
     const alpha=Number.isFinite(options?.alpha)?Math.min(0.5,Math.max(1e-6,options.alpha)):0.05;
     const ciLevel=sanitizeStatsCiLevel(options.ciLevel,1-alpha);
-    const cleaned=(Array.isArray(groups)?groups:[]).map(group=>(Array.isArray(group)?group:[]).filter(Number.isFinite));
-    const counts=cleaned.map(group=>group.length);
+    const cleaned=(Array.isArray(groups)?groups:[]).map(numericSampleMoments);
+    const counts=cleaned.map(group=>group.n);
     const k=cleaned.length;
     if(k<3){
       return { ok:false, message:'Reference comparisons require at least three groups (including the reference).' };
@@ -4570,17 +5235,11 @@
     if(refIdx<0 || refIdx>=k){
       return { ok:false, message:'Select a valid reference group for the control comparisons.' };
     }
-    if(counts.some(n=>n<2)){
+    if(cleaned.some(group=>!validSampleMoments(group,2))){
       return { ok:false, message:'Reference comparisons require at least two values in each group.' };
     }
-    const means=cleaned.map(group=>group.reduce((sum,val)=>sum+val,0)/group.length);
-    const variances=cleaned.map((group,idx)=>{
-      const mu=means[idx];
-      const sumSq=group.reduce((sum,val)=>sum+Math.pow(val-mu,2),0);
-      const denom=Math.max(group.length-1,1);
-      const variance=sumSq/denom;
-      return variance;
-    });
+    const means=cleaned.map(group=>group.mean);
+    const variances=cleaned.map(group=>group.M2/(group.n-1));
     let pooledMse=NaN;
     let pooledDf=NaN;
     if(!unequalVariances){
@@ -4867,7 +5526,26 @@
     return { greater, less, equal, totalPairs, nA, nB };
   }
 
+  function standardizedMeanEffect(diff, sd, df){
+    if(!(sd>0) || !Number.isFinite(sd) || !Number.isFinite(diff) || !(df>0)) return {};
+    const d=diff/sd;
+    return {cohenD:d,hedgesG:d*(1-3/(4*df-1))};
+  }
+
+  function independentMeanEffects(a,b){
+    const df=a.n+b.n-2;
+    return standardizedMeanEffect(a.mean-b.mean,Math.sqrt((a.M2+b.M2)/df),df);
+  }
+
+  function summaryEffectMetrics(a,b){
+    return {parametric:independentMeanEffects(a,b),nonParametric:{},context:{nA:a.n,nB:b.n,paired:false}};
+  }
+
   function computeEffectSizeMetrics(a, b, options){
+    if(validSampleMoments(a,2) && validSampleMoments(b,2)){
+      if(options?.paired) throw new Error('Paired effect sizes require observation-level differences.');
+      return summaryEffectMetrics(a,b);
+    }
     const paired = !!options?.paired;
     const statsA = computeVectorStats(a);
     const statsB = computeVectorStats(b);
@@ -4880,30 +5558,12 @@
     }
     if(statsA.n > 0 && statsB.n > 0){
       if(paired){
-        if(diffStats && diffStats.total > 1 && Number.isFinite(diffStats.sd) && diffStats.sd > 0){
-          const d = diffStats.mean / (diffStats.sd || 1);
-          metrics.parametric.cohenD = d;
-          const correctionDenom = 4 * (diffStats.total - 1) - 1;
-          const correction = correctionDenom !== 0 ? 1 - 3 / correctionDenom : 1;
-          if(Number.isFinite(correction)){
-            metrics.parametric.hedgesG = d * correction;
-          }
+        if(diffStats && diffStats.total > 1){
+          metrics.parametric=standardizedMeanEffect(diffStats.mean,diffStats.sd,diffStats.total-1);
         }
       }else{
-        const pooledDenom = (statsA.n - 1) + (statsB.n - 1);
-        if(pooledDenom > 0){
-          const pooledVar = ((statsA.variance * (statsA.n - 1)) + (statsB.variance * (statsB.n - 1))) / pooledDenom;
-          const pooledSd = Math.sqrt(Math.max(pooledVar, 0));
-          if(pooledSd > 0){
-            const d = (statsA.mean - statsB.mean) / pooledSd;
-            metrics.parametric.cohenD = d;
-            const correctionDenom = 4 * (statsA.n + statsB.n) - 9;
-            const correction = correctionDenom !== 0 ? 1 - 3 / correctionDenom : 1;
-            if(Number.isFinite(correction)){
-              metrics.parametric.hedgesG = d * correction;
-            }
-          }
-        }
+        metrics.parametric=independentMeanEffects({n:statsA.n,mean:statsA.mean,M2:statsA.variance*(statsA.n-1)},
+          {n:statsB.n,mean:statsB.mean,M2:statsB.variance*(statsB.n-1)});
       }
     }
     if(!paired && counts && counts.totalPairs > 0){
@@ -4934,6 +5594,113 @@
     logDebug('Debug: box worker computeEffectSizeMetrics', debugPayload);
     return { ...metrics, statsA, statsB, diffStats, counts };
   }
+  // Hodges–Lehmann shift: the estimator of location that rank tests actually
+  // target. Reporting a mean difference alongside a Mann–Whitney or Wilcoxon
+  // p-value mixes estimands; this interval is the rank-based alternative.
+  const HODGES_LEHMANN_MAX_ESTIMATES = 250000;
+
+  function medianOfSorted(sorted){
+    const n = sorted.length;
+    if(!n) return NaN;
+    const mid = Math.floor(n / 2);
+    return n % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  }
+
+  function hodgesLehmannOneSample(values, options = {}){
+    const sample = normalizeFiniteSample(values);
+    const n = sample.length;
+    if(n < 2){
+      return { available:false, reason:'Hodges–Lehmann location needs at least two values.' };
+    }
+    const estimateCount = (n * (n + 1)) / 2;
+    if(estimateCount > HODGES_LEHMANN_MAX_ESTIMATES){
+      return {
+        available:false,
+        reason:`Hodges–Lehmann intervals are limited to ${HODGES_LEHMANN_MAX_ESTIMATES} Walsh averages; this sample would require ${estimateCount}.`
+      };
+    }
+    const walsh = new Array(estimateCount);
+    let index = 0;
+    for(let i = 0; i < n; i += 1){
+      for(let j = i; j < n; j += 1){
+        walsh[index] = (sample[i] + sample[j]) / 2;
+        index += 1;
+      }
+    }
+    walsh.sort((a, b) => a - b);
+    const ciLevel = sanitizeStatsCiLevel(options.ciLevel, 0.95);
+    const alternative = sanitizeStatsAlternative(options.alternative);
+    const tail = alternative === 'two-sided' ? (1 - ciLevel) / 2 : (1 - ciLevel);
+    const meanRank = (n * (n + 1)) / 4;
+    const sdRank = Math.sqrt((n * (n + 1) * (2 * n + 1)) / 24);
+    const z = normalQuantile(1 - tail);
+    let k = Number.isFinite(z) && sdRank > 0 ? Math.floor(meanRank - (z * sdRank)) : 0;
+    k = Math.max(0, Math.min(k, Math.floor((walsh.length - 1) / 2)));
+    return {
+      available:true,
+      estimate:medianOfSorted(walsh),
+      ciLow:walsh[k],
+      ciHigh:walsh[walsh.length - 1 - k],
+      ciLevel,
+      ciType:'rank-asymptotic',
+      estimatorCount:walsh.length
+    };
+  }
+
+  function hodgesLehmannTwoSample(a, b, options = {}){
+    const paired = options.paired === true;
+    if(paired){
+      const differences = computePairedSamples(a, b)
+        .map(pair => subtractRankObservation(pair.a, pair.b))
+        .filter(Number.isFinite);
+      return hodgesLehmannOneSample(differences, options);
+    }
+    const sampleA = normalizeFiniteSample(a);
+    const sampleB = normalizeFiniteSample(b);
+    const m = sampleA.length;
+    const n = sampleB.length;
+    if(!m || !n){
+      return { available:false, reason:'Hodges–Lehmann shift needs at least one value per group.' };
+    }
+    const estimateCount = m * n;
+    if(estimateCount > HODGES_LEHMANN_MAX_ESTIMATES){
+      return {
+        available:false,
+        reason:`Hodges–Lehmann intervals are limited to ${HODGES_LEHMANN_MAX_ESTIMATES} pairwise differences; this comparison would require ${estimateCount}.`
+      };
+    }
+    const differences = new Array(estimateCount);
+    let index = 0;
+    for(let i = 0; i < m; i += 1){
+      for(let j = 0; j < n; j += 1){
+        differences[index] = sampleA[i] - sampleB[j];
+        index += 1;
+      }
+    }
+    differences.sort((x, y) => x - y);
+    const ciLevel = sanitizeStatsCiLevel(options.ciLevel, 0.95);
+    const alternative = sanitizeStatsAlternative(options.alternative);
+    const tail = alternative === 'two-sided' ? (1 - ciLevel) / 2 : (1 - ciLevel);
+    const center = (m * n) / 2;
+    const sd = Math.sqrt((m * n * (m + n + 1)) / 12);
+    const z = normalQuantile(1 - tail);
+    let k = Number.isFinite(z) && sd > 0 ? Math.floor(center - (z * sd)) : 0;
+    k = Math.max(0, Math.min(k, Math.floor((differences.length - 1) / 2)));
+    return {
+      available:true,
+      estimate:medianOfSorted(differences),
+      ciLow:differences[k],
+      ciHigh:differences[differences.length - 1 - k],
+      ciLevel,
+      ciType:'rank-asymptotic',
+      estimatorCount:differences.length
+    };
+  }
+
+  function statisticIsRankBased(statName){
+    return statName === 'U' || statName === 'W';
+  }
+
   function computeSampleSpreadFactor(sampleSize, debugEnabled){
     const n = Number(sampleSize) || 0;
     if(n <= 1){
@@ -5682,60 +6449,70 @@
     }
     return { offsets, maxOffsetUsed: maxUsed, spreadFactor, maxOffset: globalMaxHalfWidth, adjustedRadius: pointRadiusValue };
   }
-  function collectGroupedMomentInfo(data){
-    const I = data.groupsCount;
-    const J = data.conditionsCount;
-    const K = data.rowsWithData;
-    if(I === 0 || J === 0 || K === 0){
-      return { ok: false, message: 'Insufficient data for grouped statistics.', detail: { groups: I, conditions: J, rows: K } };
+  const SUMMARY_GROUPED_ANALYSES = Object.freeze(['twoWayAnova','twoWayAnovaPostHoc','rowTTests','multipleComparisons']);
+  const SUMMARY_GROUPED_SCOPES = Object.freeze(['groupsWithinCondition','conditionsWithinGroup','cellMeans']);
+
+  function validateGroupedSummary(data){
+    const { groupsCount:I, conditionsCount:J, cellMoments, groupLabels, conditionLabels } = data;
+    const validLabels = (labels,count) => Array.isArray(labels) && labels.length === count
+      && new Set(labels).size === count && labels.every(label => typeof label === 'string' && label.trim());
+    if(!Number.isSafeInteger(I) || !Number.isSafeInteger(J) || I<2 || J<2
+      || !validLabels(groupLabels,I) || !validLabels(conditionLabels,J)
+      || !Array.isArray(cellMoments) || cellMoments.length !== I
+      || cellMoments.some(row => !Array.isArray(row) || row.length !== J)){
+      return {ok:false,message:'Grouped inference requires a complete design with at least two distinct groups and two distinct conditions.'};
     }
-    const cellMeans = Array.from({ length: I }, () => Array(J).fill(0));
-    const totalsByGroup = new Array(I).fill(0);
-    const totalsByCondition = new Array(J).fill(0);
-    let grandTotal = 0;
-    let sse = 0;
-    let balanced = true;
-    let mismatch = null;
-    for(let i = 0; i < I; i++){
-      for(let j = 0; j < J; j++){
-        const arr = data.cellData[i][j];
-        if(arr.length !== K){
-          balanced = false;
-          mismatch = { groupIndex: i, conditionIndex: j, count: arr.length, expected: K };
+    for(let i=0;i<I;i++){
+      for(let j=0;j<J;j++){
+        const cell=cellMoments[i][j];
+        if(!validSampleMoments(cell,2) || !(cell.M2>0)){
+          return {ok:false,message:`${groupLabels[i]} @ ${conditionLabels[j]} requires an entered mean, positive SD or SEM, and integer N ≥ 2.`};
         }
-        const sum = arr.reduce((acc, val) => acc + val, 0);
-        const meanVal = arr.length ? sum / arr.length : 0;
-        cellMeans[i][j] = meanVal;
-        totalsByGroup[i] += sum;
-        totalsByCondition[j] += sum;
-        grandTotal += sum;
-        sse += arr.reduce((acc, val) => acc + Math.pow(val - meanVal, 2), 0);
       }
     }
-    if(!balanced){
-      return { ok: false, message: 'Each group/condition combination must contain the same number of complete rows.', detail: mismatch };
-    }
-    const N = I * J * K;
-    const grandMean = grandTotal / N;
-    const meanByGroup = totalsByGroup.map(sum => sum / (J * K));
-    const meanByCondition = totalsByCondition.map(sum => sum / (I * K));
-    let ssa = 0;
-    for(let i = 0; i < I; i++){
-      ssa += Math.pow(meanByGroup[i] - grandMean, 2);
-    }
-    ssa *= J * K;
-    let ssb = 0;
-    for(let j = 0; j < J; j++){
-      ssb += Math.pow(meanByCondition[j] - grandMean, 2);
-    }
-    ssb *= I * K;
-    let ssab = 0;
-    for(let i = 0; i < I; i++){
-      for(let j = 0; j < J; j++){
-        ssab += Math.pow(cellMeans[i][j] - meanByGroup[i] - meanByCondition[j] + grandMean, 2);
+    const sampleSizes=cellMoments.map(row=>row.map(cell=>cell.n));
+    const totalN=sampleSizes.flat().reduce((sum,n)=>sum+n,0);
+    if(!Number.isSafeInteger(totalN)) return {ok:false,message:'Total sample size exceeds the supported integer range.'};
+    return {ok:true,sampleSizes,totalN};
+  }
+
+  // Balanced subject-aligned decomposition used by repeated-measures models.
+  // Ordinary independent ANOVA uses fitIndependentFactorial instead.
+  function collectBalancedCellMoments(cells,I,J,K){
+    if(!I || !J || !K || !Array.isArray(cells)) return {ok:false,message:'Insufficient data for grouped statistics.'};
+    const cellMeans = Array.from({length:I},()=>Array(J));
+    const totalsByGroup = Array(I).fill(0), totalsByCondition = Array(J).fill(0);
+    let grandTotal=0, sse=0;
+    for(let i=0;i<I;i++){
+      for(let j=0;j<J;j++){
+        const cell=cells[i]?.[j];
+        if(!validSampleMoments(cell) || cell.n!==K){
+          return {ok:false,message:'Two-way ANOVA requires the same sample size in every group/condition cell.'};
+        }
+        const sum=cell.mean*K;
+        cellMeans[i][j]=cell.mean;
+        totalsByGroup[i]+=sum;
+        totalsByCondition[j]+=sum;
+        grandTotal+=sum;
+        sse+=cell.M2;
       }
     }
-    ssab *= K;
+    const grandMean=grandTotal/(I*J*K);
+    const meanByGroup=totalsByGroup.map(sum=>sum/(J*K));
+    const meanByCondition=totalsByCondition.map(sum=>sum/(I*K));
+    const ssa=J*K*meanByGroup.reduce((sum,value)=>sum+(value-grandMean)**2,0);
+    const ssb=I*K*meanByCondition.reduce((sum,value)=>sum+(value-grandMean)**2,0);
+    const ssab=K*cellMeans.reduce((sum,row,i)=>sum+row.reduce((inner,value,j)=>
+      inner+(value-meanByGroup[i]-meanByCondition[j]+grandMean)**2,0),0);
+    if(![grandMean,ssa,ssb,ssab,sse].every(Number.isFinite)) return {ok:false,message:'Grouped sums of squares exceed the supported numerical range.'};
+    return {ok:true,I,J,K,cellMeans,meanByGroup,meanByCondition,grandMean,ssa,ssb,ssab,sse};
+  }
+
+  function collectGroupedMomentInfo(data){
+    const I=data.groupsCount,J=data.conditionsCount,K=data.rowsWithData;
+    const base=collectBalancedCellMoments(data.cellData?.map(row=>row.map(sampleMoments)),I,J,K);
+    if(!base.ok) return base;
+    const {grandMean}=base;
     const subjectMeans = new Array(K).fill(0);
     const asMeans = Array.from({ length: I }, () => Array(K).fill(0));
     const bsMeans = Array.from({ length: J }, () => Array(K).fill(0));
@@ -5763,59 +6540,139 @@
         bsMeans[j][k] = rowSumForCondition / I;
       }
     }
-    return {
-      ok: true,
-      I,
-      J,
-      K,
-      cellMeans,
-      meanByGroup,
-      meanByCondition,
-      subjectMeans,
-      asMeans,
-      bsMeans,
-      grandMean,
-      ssa,
-      ssb,
-      ssab,
-      sse,
-      sstotal
-    };
+    return { ...base, subjectMeans, asMeans, bsMeans, sstotal };
   }
 
-  function analyzeTwoWayAnova(data){
-    const base = collectGroupedMomentInfo(data);
-    if(!base.ok){
-      return { ok: false, message: base.message };
+  // Both ordinary grouped inference and native recipe preflight read the
+  // same physical cells. Complete rows remain separate for matched designs.
+  function collectGroupedObservations(matrix, {groupsCount,conditionsCount,headerRows,parseValue}){
+    const rows=[], allRows=[], sourceRowIndices=[];
+    const cells=()=>Array.from({length:groupsCount},()=>Array.from({length:conditionsCount},()=>[]));
+    const cellData=cells(), observedCellData=cells();
+    let invalidCells=0;
+    for(let r=headerRows;r<matrix.length;r++){
+      const row=matrix[r];
+      if(!row) continue;
+      let any=false, complete=true;
+      const entry=Array.from({length:groupsCount},()=>Array(conditionsCount).fill(null));
+      for(let g=0;g<groupsCount;g++)for(let c=0;c<conditionsCount;c++){
+        const raw=row[g*conditionsCount+c];
+        const value=parseValue(raw);
+        if(Number.isFinite(value)){
+          entry[g][c]=value;observedCellData[g][c].push(value);any=true;
+        }else{
+          complete=false;
+          if(raw!=null && String(raw).trim()!=='') invalidCells++;
+        }
+      }
+      if(any){
+        allRows.push(entry);
+        sourceRowIndices.push(r);
+      }
+      if(any && complete){
+        rows.push(entry);
+        for(let g=0;g<groupsCount;g++)for(let c=0;c<conditionsCount;c++)cellData[g][c].push(entry[g][c]);
+      }
     }
-    const jStatLib = global.jStat;
-    if(!jStatLib){
-      return { ok: false, message: 'Statistics unavailable (jStat missing).' };
+    return {ok:allRows.length>0,groupsCount,conditionsCount,rows,allRows,sourceRowIndices,cellData,observedCellData,
+      rowsWithData:rows.length,observedRowsWithData:allRows.length,totalRows:allRows.length,
+      partialRowsSkipped:allRows.length-rows.length,invalidCells};
+  }
+
+  // Full factorial cell-means model. Under independent errors, each cell
+  // mean has variance MSE/n. Type III main effects compare equally weighted
+  // marginal means; interaction tests the nested additive model. Eliminate
+  // row intercepts analytically, then solve only the smaller column system.
+  // Repeated-measures models deliberately retain their aligned-row kernel.
+  function fitIndependentFactorial(data){
+    const I=data.groupsCount,J=data.conditionsCount;
+    const entered=data.inputKind==='summary';
+    if(entered){const validation=validateGroupedSummary(data);if(!validation.ok)return validation;}
+    const observations=data.observedCellData || data.cellData;
+    const cells=entered ? data.cellMoments : observations?.map(row=>row.map(sampleMoments));
+    const fail=message=>({ok:false,message});
+    if(!Number.isSafeInteger(I)||!Number.isSafeInteger(J)||I<2||J<2
+      || !Array.isArray(cells)||cells.length!==I||cells.some(row=>row.length!==J||row.some(cell=>!validSampleMoments(cell))))
+      return fail('Two-way ANOVA requires at least two levels per factor and observations in every cell.');
+    const totalN=cells.flat().reduce((sum,cell)=>sum+cell.n,0);
+    const sse=cells.flat().reduce((sum,cell)=>sum+cell.M2,0);
+    const dfError=totalN-I*J,mse=sse/dfError;
+    if(!Number.isSafeInteger(totalN)||dfError<=0||!Number.isFinite(mse)||mse<=0)
+      return fail('Two-way ANOVA requires positive finite pooled residual variance and residual degrees of freedom.');
+    const origin=cells[0][0].mean;
+    const centered=cells.map(row=>row.map(cell=>cell.mean-origin));
+    const transpose=matrix=>matrix[0].map((_,j)=>matrix.map(row=>row[j]));
+    const weights=cells.map(row=>row.map(cell=>cell.n));
+    // Weighted lack of fit of the equal-marginal-means null hypothesis.
+    const mainEffect=(means,counts)=>{
+      const marginals=means.map(row=>row.reduce((sum,x)=>sum+x/row.length,0));
+      const precisions=counts.map(row=>row.length**2/row.reduce((sum,n)=>sum+1/n,0));
+      const precisionTotal=precisions.reduce((sum,x)=>sum+x,0);
+      const common=marginals.reduce((sum,x,i)=>sum+x*(precisions[i]/precisionTotal),0);
+      return marginals.reduce((sum,x,i)=>sum+precisions[i]*(x-common)**2,0);
+    };
+    const ssa=mainEffect(centered,weights),ssb=mainEffect(transpose(centered),transpose(weights));
+    // Use the smaller factor as columns; fix its last coefficient at zero.
+    const y=J<=I?centered:transpose(centered),w=J<=I?weights:transpose(weights);
+    const d=y[0].length-1;
+    const normal=Array.from({length:d},()=>Array(d).fill(0)),rhs=Array(d).fill(0);
+    for(let i=0;i<y.length;i++){
+      const total=w[i].reduce((sum,n)=>sum+n,0);
+      const mu=y[i].reduce((sum,x,j)=>sum+x*(w[i][j]/total),0);
+      for(let j=0;j<d;j++){
+        rhs[j]+=w[i][j]*(y[i][j]-mu);
+        for(let k=0;k<=j;k++){
+          // Avoid cancellation on the diagonal when one cell dominates.
+          normal[j][k]+=j===k ? w[i][j]*(w[i].reduce((sum,n,l)=>sum+(l===j?0:n),0)/total)
+            : -w[i][j]*(w[i][k]/total);
+        }
+      }
     }
-    const { I, J, K, ssa, ssb, ssab, sse } = base;
-    if(I < 2 || J < 2){
-      return { ok: false, message: 'Two-way ANOVA requires at least two groups and two conditions.' };
+    // Cholesky solve of the positive-definite reduced normal system.
+    const L=Array.from({length:d},()=>Array(d).fill(0));
+    for(let j=0;j<d;j++)for(let k=0;k<=j;k++){
+      let value=normal[j][k];
+      for(let l=0;l<k;l++)value-=L[j][l]*L[k][l];
+      if(j===k&&(!(value>0)||!Number.isFinite(value)))return fail('The factorial model is numerically singular.');
+      L[j][k]=j===k?Math.sqrt(value):value/L[k][k];
     }
-    if(K < 2){
-      return { ok: false, message: 'Two-way ANOVA requires at least two complete rows.' };
+    const beta=rhs.slice();
+    for(let j=0;j<d;j++){
+      for(let k=0;k<j;k++)beta[j]-=L[j][k]*beta[k];
+      beta[j]/=L[j][j];
     }
+    for(let j=d-1;j>=0;j--){
+      for(let k=j+1;k<d;k++)beta[j]-=L[k][j]*beta[k];
+      beta[j]/=L[j][j];
+    }
+    beta.push(0);
+    const ssab=y.reduce((sum,row,i)=>{
+      const residual=row.map((x,j)=>x-beta[j]);
+      const total=w[i].reduce((a,b)=>a+b,0);
+      const mu=residual.reduce((a,x,j)=>a+x*(w[i][j]/total),0);
+      return sum+residual.reduce((a,x,j)=>a+w[i][j]*(x-mu)**2,0);
+    },0);
+    if(![ssa,ssb,ssab,sse].every(Number.isFinite))return fail('Grouped sums of squares exceed the supported numerical range.');
+    return {ok:true,I,J,cells,ssa,ssb,ssab,sse,dfError,mse,totalN,sampleSizes:weights};
+  }
+
+  function analyzeTwoWayAnova(data, fitted=fitIndependentFactorial(data)){
+    if(!fitted.ok)return fitted;
+    if(!global.jStat)return {ok:false,message:'Statistics unavailable (jStat missing).'};
+    const { I,J,ssa,ssb,ssab,sse,dfError,mse }=fitted;
     const dfA = I - 1;
     const dfB = J - 1;
     const dfAB = (I - 1) * (J - 1);
-    const dfError = I * J * (K - 1);
-    if(dfError <= 0){
-      return { ok: false, message: 'Two-way ANOVA requires at least two replicates per group/condition combination.' };
-    }
     const msa = ssa / dfA;
     const msb = ssb / dfB;
     const msab = ssab / dfAB;
-    const mse = sse / dfError;
-    const fA = mse > 0 ? msa / mse : NaN;
+    const fA = msa / mse;
     const fB = mse > 0 ? msb / mse : NaN;
     const fAB = mse > 0 ? msab / mse : NaN;
     const pA = Number.isFinite(fA) ? fUpperTailPValue(fA, dfA, dfError) : NaN;
     const pB = Number.isFinite(fB) ? fUpperTailPValue(fB, dfB, dfError) : NaN;
     const pAB = Number.isFinite(fAB) ? fUpperTailPValue(fAB, dfAB, dfError) : NaN;
+    if(![pA,pB,pAB].every(isValidProbability)) return {ok:false,message:'Two-way ANOVA could not estimate finite inference from the included cell moments.'};
     return {
       ok: true,
       caption: 'Two-way ANOVA',
@@ -5826,17 +6683,20 @@
         { key: 'ss', label: 'SS', align: 'right' },
         { key: 'ms', label: 'MS', align: 'right' },
         { key: 'f', label: 'F', align: 'right' },
-        { key: 'p', label: 'p-value', align: 'right', inferenceRole: 'overall' }
+        { key: 'p', label: 'p-value', align: 'right', inferenceRole: 'overall' },
+        { key: 'etaP2', label: 'ηp²', align: 'right' }
       ],
       rows: [
-        { source: 'Group', df: String(dfA), ss: formatStatNumber(ssa), ms: formatStatNumber(msa), f: formatStatNumber(fA), p: createPValueCell(pA) },
-        { source: 'Condition', df: String(dfB), ss: formatStatNumber(ssb), ms: formatStatNumber(msb), f: formatStatNumber(fB), p: createPValueCell(pB) },
-        { source: 'Group × Condition', df: String(dfAB), ss: formatStatNumber(ssab), ms: formatStatNumber(msab), f: formatStatNumber(fAB), p: createPValueCell(pAB) },
-        { source: 'Error', df: String(dfError), ss: formatStatNumber(sse), ms: formatStatNumber(mse), f: '-', p: '-' }
+        { source: 'Group', df: String(dfA), ss: formatStatNumber(ssa), ms: formatStatNumber(msa), f: formatStatNumber(fA), p: createPValueCell(pA), etaP2: formatEffectValue(computePartialEtaSquared(ssa, sse), { format: 'decimal' }) },
+        { source: 'Condition', df: String(dfB), ss: formatStatNumber(ssb), ms: formatStatNumber(msb), f: formatStatNumber(fB), p: createPValueCell(pB), etaP2: formatEffectValue(computePartialEtaSquared(ssb, sse), { format: 'decimal' }) },
+        { source: 'Group × Condition', df: String(dfAB), ss: formatStatNumber(ssab), ms: formatStatNumber(msab), f: formatStatNumber(fAB), p: createPValueCell(pAB), etaP2: formatEffectValue(computePartialEtaSquared(ssab, sse), { format: 'decimal' }) },
+        { source: 'Error', df: String(dfError), ss: formatStatNumber(sse), ms: formatStatNumber(mse), f: '-', p: '-', etaP2: '-' }
       ],
       options: { fileName: 'box-two-way-anova', contextLabel: 'box-grouped-anova2' },
-      footnotes: ['F-tests use the pooled within-cell error term.'],
-      diagnostics: { dfA, dfB, dfAB, dfError }
+      footnotes: ['Type III sums of squares; equally weighted marginal means. F-tests use the pooled within-cell error term. ηp² = SS_effect / (SS_effect + SS_error).'],
+      diagnostics: { dfA, dfB, dfAB, dfError },
+      factorial: { totalN:fitted.totalN,sampleSizes:fitted.sampleSizes,residualSS:sse,residualDf:dfError,residualMS:mse,
+        effects:{group:{ss:ssa,df:dfA,f:fA,p:pA},condition:{ss:ssb,df:dfB,f:fB,p:pB},interaction:{ss:ssab,df:dfAB,f:fAB,p:pAB}} }
     };
   }
 
@@ -6489,18 +7349,24 @@
     if(data.groupsCount < 2){
       return { ok: false, message: 'Row-wise t-tests require at least two groups.' };
     }
+    const entered=data.inputKind==='summary';
+    const validation=entered ? validateGroupedSummary(data) : null;
+    if(validation && !validation.ok) return validation;
+    const cells=entered ? data.cellMoments : data.cellData;
     const conditionLabels = data.conditionLabels;
     const tests = [];
     for(let condIdx = 0; condIdx < data.conditionsCount; condIdx++){
       for(let gA = 0; gA < data.groupsCount; gA++){
         for(let gB = gA + 1; gB < data.groupsCount; gB++){
-          const sampleA = data.cellData[gA][condIdx];
-          const sampleB = data.cellData[gB][condIdx];
-          if(sampleA.length < 2 || sampleB.length < 2){
+          const sampleA = cells[gA][condIdx];
+          const sampleB = cells[gB][condIdx];
+          if(!entered && (sampleA.length < 2 || sampleB.length < 2)){
             continue;
           }
           const result = tTest(sampleA, sampleB);
+          if(entered && !isValidProbability(result.p)) return {ok:false,message:'A per-condition Welch test could not be estimated from the entered summaries.'};
           tests.push({
+            cellA:gA*data.conditionsCount+condIdx,cellB:gB*data.conditionsCount+condIdx,
             condition: conditionLabels[condIdx] || `Condition ${condIdx + 1}`,
             groupA: data.groupLabels[gA],
             groupB: data.groupLabels[gB],
@@ -6534,6 +7400,7 @@
         ...(showAdjustedP ? [{ key: 'padjust', label: formatAdjustedPLabel(comparisonCorrection.effectiveMethod, correctionMeta), align: 'right', inferenceRole: 'comparison' }] : [])
       ],
       rows: tests.map(test => ({
+        cellA:test.cellA,cellB:test.cellB,decisionP:test.padjust,
         condition: test.condition,
         comparison: `${test.groupA} vs ${test.groupB}`,
         t: formatStatNumber(test.t),
@@ -6657,6 +7524,7 @@
         stat: pair[statKey],
         statName,
         df: Number.isFinite(pair.df) ? pair.df : null,
+        ...(Number.isFinite(pair.calibrationDf) ? { calibrationDf:pair.calibrationDf } : {}),
         diff: pair.diff,
         ciLow: pair.ciLow,
         ciHigh: pair.ciHigh,
@@ -6664,8 +7532,7 @@
         labelA: labels[pair.i],
         labelB: labels[pair.j],
         effects: effectMetrics,
-        effectParametric: formatEffectValue(effectMetrics.parametric?.[paramEffectMeta?.value], paramEffectMeta),
-        effectNonParametric: formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta?.value], nonParamEffectMeta),
+        ...buildEffectCells(effectMetrics, paramEffectMeta, nonParamEffectMeta),
         method
       };
     });
@@ -6685,11 +7552,12 @@
     wilcoxonSignedRank:{ label:'Wilcoxon signed-rank test', family:'nonparametric', variant:'wilcoxonSignedRank' },
     oneWayAnova:{ label:'One-way ANOVA', family:'parametric', variant:'classic' },
     welchAnova:{ label:'Welch ANOVA', family:'parametric', variant:'welch' },
+    brownForsytheAnova:{ label:'Brown–Forsythe ANOVA', family:'parametric', variant:'brownForsythe' },
     lognormalAnova:{ label:'Lognormal one-way ANOVA', family:'parametric', variant:'lognormalClassic' },
     lognormalWelchAnova:{ label:'Lognormal Welch ANOVA', family:'parametric', variant:'lognormalWelch' },
     repeatedMeasuresAnova:{ label:'Repeated-measures ANOVA', family:'parametric', variant:'classic' },
     lognormalRepeatedMeasuresAnova:{ label:'Lognormal repeated-measures ANOVA', family:'parametric', variant:'lognormalClassic' },
-    kruskalWallis:{ label:'Kruskal-Wallis test', family:'nonparametric', variant:'kruskalWallis' },
+    kruskalWallis:{ label:'Kruskal–Wallis test', family:'nonparametric', variant:'kruskalWallis' },
     friedman:{ label:'Friedman test', family:'nonparametric', variant:'friedman' }
   });
 
@@ -6727,6 +7595,7 @@
     }else if(family==='parametric'){
       id=requested==='classic' ? 'oneWayAnova'
         : requested==='welch' ? 'welchAnova'
+        : requested==='brownForsythe' ? 'brownForsytheAnova'
         : requested==='lognormalClassic' ? 'lognormalAnova'
         : requested==='lognormalWelch' ? 'lognormalWelchAnova'
         : null;
@@ -6741,6 +7610,7 @@
     const meta=SINGLE_TEST_META[id];
     const options={
       alternative:sanitizeStatsAlternative(payload.statsAlternative),
+      ciAlternative:payload.statsCiAlternative == null ? null : sanitizeStatsAlternative(payload.statsCiAlternative),
       ciLevel:sanitizeStatsCiLevel(payload.statsCiLevel,0.95),
       resamplingMode:sanitizeResamplingMode(payload.statsResamplingMode),
       iterations:sanitizeMonteCarloIterations(payload.statsMonteCarloIterations,10000),
@@ -6757,7 +7627,7 @@
     else if(id==='kolmogorovSmirnov') pairTest=(a,b)=>kolmogorovSmirnovTwoSample(a,b,options);
     else if(id==='wilcoxonSignedRank') pairTest=(a,b)=>wilcoxonSignedRank(a,b,options);
     else if(id==='oneWayAnova') pairTest=(a,b)=>tTestEqualVariance(a,b,options);
-    else if(id==='welchAnova') pairTest=(a,b)=>tTest(a,b,options);
+    else if(id==='welchAnova' || id==='brownForsytheAnova') pairTest=(a,b)=>tTest(a,b,options);
     else if(id==='lognormalAnova') pairTest=(a,b)=>lognormalTTestEqualVariance(a,b,options);
     else if(id==='lognormalWelchAnova') pairTest=(a,b)=>lognormalWelchTTest(a,b,options);
     else if(id==='repeatedMeasuresAnova') pairTest=(a,b)=>tTestPaired(a,b,options);
@@ -6769,13 +7639,26 @@
     return { ok:true,id,label:meta.label,family,variant:meta.variant,paired,pairwise,options,pairTest,lognormal };
   }
 
+  const INTRINSIC_COMPARISON_LABELS=Object.freeze({
+    tukey:'Tukey HSD',
+    'games-howell':'Games–Howell',
+    'tamhane-t2':'Tamhane T2',
+    nemenyi:'Nemenyi',
+    'dunnett-test':'Dunnett',
+    'dunnett-t3-test':'Dunnett T3',
+    'dunnett-paired':POST_HOC_META.pairedDunnett.label,
+    'paired-max-t':POST_HOC_META.pairedMaxT.label,
+    'dunnett-t3-reference':'Dunnett T3 (versus control)',
+    dunnett:'Pooled t + Sidak versus control',
+    'dunnett-t3':'Welch + Sidak versus control'
+  });
+
   function formatInferenceMethodLabel(method){
     const normalized=String(method || 'none').trim().toLowerCase();
     if(normalized==='none') return '';
     if(normalized==='bh') return 'Benjamini-Hochberg';
     if(normalized==='by') return 'Benjamini-Yekutieli';
-    if(normalized==='dunnett-test') return 'Dunnett';
-    if(normalized==='dunnett-t3-test') return 'Dunnett T3';
+    if(INTRINSIC_COMPARISON_LABELS[normalized]) return INTRINSIC_COMPARISON_LABELS[normalized];
     const correctionMeta=resolveCorrectionMeta(normalized,2);
     if(correctionMeta?.label && correctionMeta.key===normalized){
       return correctionMeta.label;
@@ -6806,7 +7689,9 @@
 
   function buildBoxStatsReport(model,payload){
     const analysis=model?.analysis || {};
-    const isLognormalRepeatedMeasures=analysis.id==='lognormalRepeatedMeasuresAnova';
+    const overallAnalysis=model?.overall && model?.omnibusAnalysis ? model.omnibusAnalysis : null;
+    const primaryAnalysis=overallAnalysis || analysis;
+    const isLognormalRepeatedMeasures=primaryAnalysis.id==='lognormalRepeatedMeasuresAnova';
     const selectedLabels=(Array.isArray(payload.selection)?payload.selection:[]).map(item=>item?.label).filter(Boolean);
     const selectedGroupCount=selectedLabels.length || Number(model?.groupCount) || 0;
     const inferenceSnapshot=normalizeEffectiveInferenceSnapshot(payload,model);
@@ -6821,8 +7706,14 @@
       ? Number(effectiveSpec.alpha)
       : sanitizeStatsAlpha(payload.statsAlpha,0.05);
     const alphaText=formatStatNumber(alpha,4).replace(/0+$/,'').replace(/\.$/,'');
-    const ciDescription=effectiveSpec.ciType==='sidak-adjusted-marginal'
-      ? `Reported ${ciLevelPercent}% intervals used marginal t quantiles with Sidak-adjusted α across ${correctionCount} control comparisons${effectiveSpec.effectivePostHoc==='dunnettT3'?'; Welch calibration is approximate':''}.`
+    const ciTailDescription=effectiveSpec.ciAlternative
+      && effectiveSpec.ciAlternative!==effectiveSpec.effectiveAlternative
+      ? `Confidence interval tails were ${effectiveSpec.ciAlternative}, independently of the ${effectiveSpec.effectiveAlternative} hypothesis alternative.`
+      : null;
+    const ciDescription=effectiveSpec.ciType==='bonferroni-adjusted-marginal'
+      ? `Reported ${ciLevelPercent}% family-wise confidence intervals used marginal t quantiles with Bonferroni-adjusted α across ${correctionCount} comparisons.`
+      : effectiveSpec.ciType==='sidak-adjusted-marginal'
+      ? `Reported ${ciLevelPercent}% family-wise confidence intervals used marginal t quantiles with Sidak-adjusted α across ${correctionCount} comparisons${effectiveSpec.effectivePostHoc==='dunnettT3'?'; Welch calibration is approximate':''}.`
       : effectiveSpec.ciType==='simultaneous'
       ? `Reported ${ciLevelPercent}% confidence intervals were simultaneous for the comparison family.`
       : effectiveSpec.ciType==='nominal' && effectiveSpec.effectivePostHoc==='anovaPooled'
@@ -6830,23 +7721,17 @@
         : (Array.isArray(model?.pairs) && model.pairs.some(pair=>Number.isFinite(pair?.ciLow) || Number.isFinite(pair?.ciHigh))
           ? `Reported ${ciLevelPercent}% confidence intervals were nominal per-comparison intervals.`
           : null);
-    const intrinsicMethods={
-      tukey:'Tukey HSD',
-      'games-howell':'Games–Howell',
-      'tamhane-t2':'Tamhane T2',
-      nemenyi:'Nemenyi',
-      'dunnett-test':'Dunnett',
-      'dunnett-t3-test':'Dunnett T3',
-      dunnett:'Pooled t + Sidak versus control',
-      'dunnett-t3':'Welch + Sidak versus control'
-    };
+    const intrinsicMethods=INTRINSIC_COMPARISON_LABELS;
     let multiplicityDescription=null;
     if(correctionCount>1){
       if(intrinsicMethods[effectiveComparisonMethod]){
         multiplicityDescription=`P-values used intrinsic ${intrinsicMethods[effectiveComparisonMethod]} adjustment across ${correctionCount} comparisons (family-wise α = ${alphaText}).`;
       }else if(effectiveComparisonMethod!=='none'){
         const meta=resolveCorrectionMeta(effectiveComparisonMethod,correctionCount);
-        multiplicityDescription=`P-values were adjusted across ${correctionCount} comparisons using ${meta.label}'s procedure (family-wise α = ${alphaText}).`;
+        const fdrCorrection=effectiveComparisonMethod==='bh' || effectiveComparisonMethod==='by';
+        multiplicityDescription=fdrCorrection
+          ? `P-values were adjusted across ${correctionCount} comparisons using ${meta.label}'s false-discovery-rate procedure (target FDR = ${alphaText}).`
+          : `P-values were adjusted across ${correctionCount} comparisons using ${meta.label}'s procedure (family-wise α = ${alphaText}).`;
       }else{
         multiplicityDescription=`No multiplicity adjustment was applied across ${correctionCount} comparisons.`;
       }
@@ -6873,7 +7758,8 @@
       pairSpecificWelchVariance:'Welch standard errors with pair-specific Satterthwaite degrees of freedom',
       pairSpecificWelchVarianceOnLogScale:'Welch standard errors and pair-specific Satterthwaite degrees of freedom on the log scale',
       pairedLogRatioVariance:'the sample variance of paired within-subject log ratios',
-      groupSampleVariances:'group-specific sample variances'
+      groupSampleVariances:'group-specific sample variances',
+      pairedSubjectDifferenceVariance:'a separate within-subject difference SE for each contrast (matched observations)'
     };
     const degreesOfFreedomDescription=effectiveSpec.degreesOfFreedom!=null && Number.isFinite(Number(effectiveSpec.degreesOfFreedom))
       ? ` (df = ${formatStatNumber(Number(effectiveSpec.degreesOfFreedom),2)})`
@@ -6903,19 +7789,52 @@
       && String(resolveCorrectionMeta(configuredCorrection,correctionCount).key)!==effectiveComparisonMethod
       ? ` The configured ${resolveCorrectionMeta(configuredCorrection,correctionCount).label} correction was not applied because ${intrinsicMethods[effectiveComparisonMethod]} supplies intrinsic adjustment.`
       : '';
+    // Intrinsic post-hoc calibrations must be reported by their actual
+    // method, never as a fallback Bonferroni adjustment. The additional
+    // distribution assumptions are part of the shared Graphitix inference.
+    const t3CalibrationNote='Dunnett T3 uses approximate studentized-maximum-modulus calibration with nearest-integer Welch degrees of freedom for multiple contrasts; unadjusted Welch probabilities retain fractional degrees of freedom.';
+    const intrinsicCalibrationNotes={
+      'dunnett-paired':'Matched Dunnett calibration uses fixed 0.5 correlation and is an approximation; general covariance is not estimated and family-wise coverage is not guaranteed under nonsphericity.',
+      'paired-max-t':'Matched max-T uses Gaussian plug-in calibration of joint paired-difference t statistics, with estimated contrast correlation and separate random denominators. Finite-sample family-wise inference is approximate.',
+      'dunnett-t3-reference':t3CalibrationNote,
+      'dunnett-t3-test':t3CalibrationNote
+    };
     const methods=[
-      `${analysis.label || 'Statistical analysis'} was performed on ${selectedGroupCount} selected ${selectedGroupCount === 1 ? 'group' : 'groups'}.`,
-      `The analysis used ${analysis.paired ? 'a paired' : 'an independent'} design.`,
+      `${primaryAnalysis.label || 'Statistical analysis'} was performed on ${selectedGroupCount} selected ${selectedGroupCount === 1 ? 'group' : 'groups'}.`,
+      payload.inputKind==='summary' ? 'Inference used entered arithmetic means, sample variances (SD or SEM with N), and sample sizes directly. No observations were reconstructed. Independence and distributional assumptions cannot be verified from these summaries.' : null,
+      overallAnalysis && model?.pairs?.length
+        ? `Follow-up contrasts used ${POST_HOC_META[effectiveSpec.effectivePostHoc]?.label || 'the selected post-hoc procedure'}.`
+        : null,
+      payload.statsMode === 'oneSample'
+        ? 'Each selected group was compared against the specified null value (one-sample design).'
+        : `The analysis used ${analysis.paired ? 'a paired' : 'an independent'} design.`,
       lognormalRepeatedMeasuresDescription,
+      model?.overall?.method==='rmAnova'
+        ? model.overall.primaryCorrection==='greenhouse-geisser'
+          ? 'Greenhouse–Geisser corrected degrees of freedom and p-values were used as the primary repeated-measures inference; uncorrected and Huynh–Feldt results are supplementary.'
+          : model.overall.primaryCorrection==='huynh-feldt'
+            ? 'Huynh–Feldt corrected degrees of freedom and p-values were used as the primary repeated-measures inference; uncorrected and Greenhouse–Geisser results are supplementary.'
+            : 'The uncorrected repeated-measures F-test was primary (sphericity assumed); Greenhouse–Geisser and Huynh–Feldt results are supplementary.'
+        : null,
       model?.overall ? `The omnibus ${model.overall.F!=null?'F-test':'test'} was nondirectional.` : null,
+      Array.isArray(model?.effectReporting?.omnibusEffects)
+        ? `Omnibus magnitude ${model.effectReporting.omnibusEffects.length
+          ? `was reported as ${model.effectReporting.omnibusEffects.map(effect => effect.estimator).join(' and ')}.`
+          : 'was not estimable for this test.'}${model.effectReporting.pairwiseEstimator
+          ? ` Pairwise effect sizes use ${model.effectReporting.pairwiseEstimator}.` : ''}`
+        : model?.effectReporting?.primaryEstimator
+          ? `Effect sizes were reported only for the executed test: ${model.effectReporting.primaryEstimator}. ${model.effectReporting.primaryTooltip || ''}`.trim()
+          : null,
       Number.isFinite(Number(inferenceSnapshot?.overall?.level))
         ? `Omnibus-test decisions used α = ${alphaText}.`
         : null,
       pairwiseDescription,
+      intrinsicCalibrationNotes[effectiveComparisonMethod] || null,
       correctionCount ? `Pairwise alternatives were ${alternative}.` : null,
       'No equivalence or non-inferiority test is performed; failure to reject a difference does not establish equivalence.',
       multiplicityDescription ? `${multiplicityDescription}${configuredCorrectionDescription}` : null,
       ciDescription,
+      ciTailDescription,
       resamplingDescription,
       model?.overall?.method==='friedman' ? model.overall.footnote : null,
       outlierDescription,
@@ -6925,7 +7844,7 @@
     if(model?.overall){
       const overall=model.overall;
       const stat=Number.isFinite(overall.F)?`F = ${formatStatNumber(overall.F)}`:Number.isFinite(overall.H)?`H = ${formatStatNumber(overall.H)}`:Number.isFinite(overall.Q)?`Q = ${formatStatNumber(overall.Q)}`:'';
-      results.push(`${analysis.label || 'The omnibus test'}${stat?` yielded ${stat}`:''}${Number.isFinite(overall.p)?`, p ${formatP(overall.p)}`:''}.`);
+      results.push(`${primaryAnalysis.label || 'The omnibus test'}${stat?` yielded ${stat}`:''}${Number.isFinite(overall.p)?`, p ${formatP(overall.p)}`:''}.`);
       if(isLognormalRepeatedMeasures){
         results.push('The omnibus null is equality of condition geometric means. A pairwise geometric-mean ratio above 1 means the first condition has the larger geometric mean; a ratio of 1 means equality.');
       }
@@ -6938,28 +7857,37 @@
       methodsParts:methods.slice(),
       resultsParts:results.slice(),
       analysisSpec:{
-        schemaVersion:'box-stats-spec-v8',
-        analysisId:analysis.id || null,
-        analysisLabel:analysis.label || null,
-        family:analysis.family || null,
-        variant:analysis.variant || null,
+        schemaVersion:'box-stats-spec-v9',
+        ...(payload.inputKind==='summary' ? {inputKind:'entered-summary-moments-v1'} : {}),
+        analysisId:primaryAnalysis.id || null,
+        analysisLabel:primaryAnalysis.label || null,
+        pairwiseAnalysisId:overallAnalysis ? (effectiveSpec.pairwiseAnalysisId || null) : null,
+        runOmnibus:!!model?.overall,
+        family:primaryAnalysis.family || null,
+        variant:primaryAnalysis.variant || null,
         paired:!!analysis.paired,
         mode:payload.statsMode || 'all',
         inference: inferenceSnapshot,
         alpha,
         targetFdr:sanitizeStatsAlpha(payload.statsTargetFdr,0.05),
         ciLevel,
+        ciAlternative:effectiveSpec.ciAlternative || null,
         ciType:effectiveSpec.ciType || null,
         alternative,
         requestedAlternative:sanitizeStatsAlternative(payload.statsAlternative),
+        primaryEffect:model?.effectReporting?.primaryEstimator || null,
+        effectReportingPolicy:model?.effectReporting?.policy || null,
         correction:effectiveComparisonMethod,
-        configuredCorrection,
+        configuredCorrection:effectiveSpec.configuredCorrection || configuredCorrection,
         requestedPostHoc:model?.requestedPostHoc || payload.statsPostHoc || 'standard',
         effectivePostHoc:model?.effectivePostHoc || model?.postHoc || null,
         postHocAutomatic:model?.postHocResolution?.automatic === true || model?.requestedPostHoc === 'auto',
         varianceEstimator:effectiveSpec.varianceEstimator || null,
         degreesOfFreedom:effectiveSpec.degreesOfFreedom ?? null,
         degreesOfFreedomByComparison:effectiveSpec.degreesOfFreedomByComparison || null,
+        ...(effectiveSpec.calibrationDegreesOfFreedomByComparison
+          ? { calibrationDegreesOfFreedomByComparison:effectiveSpec.calibrationDegreesOfFreedomByComparison } : {}),
+        ...(effectiveSpec.comparisonCalibration ? {comparisonCalibration:effectiveSpec.comparisonCalibration} : {}),
         correctionFamilySize:effectiveSpec.correctionFamilySize ?? correctionCount,
         comparisonScope:effectiveSpec.comparisonScope || payload.statsMode || 'all',
         analysisScale:effectiveSpec.analysisScale || (analysis.variant?.startsWith('lognormal') ? 'log' : 'original'),
@@ -6992,6 +7920,7 @@
 
   function computeSingleStatsModel(payload){
     const selection = Array.isArray(payload.selection) ? payload.selection : [];
+    const enteredSummary = payload.inputKind === 'summary';
     const statsMode = payload.statsMode || 'all';
     const oneSampleMode = statsMode === 'oneSample';
     const indices = [];
@@ -7001,7 +7930,7 @@
     selection.forEach((item, idx) => {
       const index = Number.isFinite(item?.index) ? item.index : idx;
       const label = typeof item?.label === 'string' && item.label ? item.label : `Group ${idx + 1}`;
-      const values = Array.isArray(item?.values) ? item.values : [];
+      const values = enteredSummary ? item?.moments : (Array.isArray(item?.values) ? item.values : []);
       indices.push(index);
       labels.push(label);
       groups.push(values);
@@ -7010,6 +7939,7 @@
 
     const model = {
       mode: 'single',
+      ...(enteredSummary ? { inputKind:'summary' } : {}),
       ok: true,
       message: null,
       tables: [],
@@ -7031,45 +7961,106 @@
         : 'Select at least two columns for statistical analysis.';
       return model;
     }
+    let assumptionDiagnostics=null;
+    if(enteredSummary){
+      if(payload.statsTest==='nonparametric' || payload.statsPaired===true || payload.statsTrendTest===true || sanitizeOutlierMode(payload.statsOutlierMode)!=='none'
+        || !SUMMARY_TEST_VARIANTS.includes(payload.statsParametricVariant || 'classic')
+        || (payload.statsRunOmnibus===true && !SUMMARY_TEST_VARIANTS.includes(payload.statsOmnibusParametricVariant || payload.statsParametricVariant || 'classic'))
+        || !SUMMARY_POST_HOC.includes(payload.statsPostHoc || 'standard')){
+        return {...model,ok:false,message:'Entered summaries support independent arithmetic-mean inference only; observation-level diagnostics, pairing, ranks, transformations and outlier screening are unavailable.'};
+      }
+      if(!groups.every(group=>validSampleMoments(group,2))){
+        return {...model,ok:false,message:'Every selected dataset needs a valid mean, sample SD or SEM and integer N ≥ 2.'};
+      }
+      if(groups.some(group=>group.M2===0)){
+        return {...model,ok:false,message:'Entered-summary inference currently requires positive sample variance in every selected group.'};
+      }
+      if(!Number.isSafeInteger(groups.reduce((sum,group)=>sum+group.n,0))){
+        return {...model,ok:false,message:'The combined sample size exceeds the supported integer range.'};
+      }
+      model.groupSummaries=labels.map((label,index)=>({label,n:groups[index].n}));
+      model.outlierAudit={mode:'none',notes:[],exclusions:[],flags:[],excludedIncompleteRows:0};
+    }else{
+      if(groups.some(group => group.length === 0)){
+        model.ok = false;
+        model.message = 'At least one selected group has no included numeric values.';
+        return model;
+      }
 
-    const preprocessing=preprocessStatsGroups(groups,labels,{
-      ...payload,rowIndicesByGroup:selection.map(item=>item?.rowIndices)
-    });
-    groups=preprocessing.groups;
-    model.outlierAudit={mode:sanitizeOutlierMode(payload.statsOutlierMode),notes:preprocessing.auditNotes,exclusions:preprocessing.exclusions,flags:preprocessing.flags,excludedIncompleteRows:preprocessing.excludedIncompleteRows || 0};
-    if(groups.some(group=>group.length===0)){
-      model.ok=false;
-      model.message='Outlier preprocessing left at least one selected group without usable values.';
+      const preprocessing=preprocessStatsGroups(groups,labels,{
+        ...payload,rowIndicesByGroup:selection.map(item=>item?.rowIndices)
+      });
+      groups=preprocessing.groups;
+      model.outlierAudit={mode:sanitizeOutlierMode(payload.statsOutlierMode),notes:preprocessing.auditNotes,exclusions:preprocessing.exclusions,flags:preprocessing.flags,excludedIncompleteRows:preprocessing.excludedIncompleteRows || 0};
+      if(groups.some(group=>group.length===0)){
+        model.ok=false;
+        model.message='Outlier preprocessing left at least one selected group without usable values.';
+        return model;
+      }
+      const summaries = groups.map(values => computeTraceSummary(values, { requireSorted: false }));
+      model.groupSummaries = labels.map((label, index) => ({
+        label,
+        n: Number.isFinite(Number(summaries[index]?.count)) ? Number(summaries[index].count) : (groups[index]?.length || 0)
+      }));
+      assumptionDiagnostics = computeAssumptionDiagnostics(groups, labels, {
+        qqSampleLimit: ASSUMPTION_QQ_SAMPLE_LIMIT,
+        summaries,
+        alpha:ASSUMPTION_ALPHA,
+        normalityMethod:payload.statsNormalityMethod,
+        varianceMethod:payload.statsVarianceMethod,
+        distributionDiagnostic:payload.statsDistributionDiagnostic,
+        paired:payload.statsPaired && !oneSampleMode,
+        ratio:payload.statsParametricVariant==='ratioT'
+          || (payload.statsPaired===true && payload.statsParametricVariant==='lognormalClassic'),
+        lognormal:['lognormalClassic','lognormalWelch'].includes(payload.statsParametricVariant),
+        family:payload.statsTest,
+        trendTest:payload.statsTrendTest===true,
+        alternative:payload.statsAlternative
+      });
+    }
+    model.assumptionDiagnostics=assumptionDiagnostics;
+
+    // Omnibus inference and the family of follow-up contrasts are orthogonal.
+    // Legacy projects retain their original scope-dependent default; a native
+    // ANOVA recipe can explicitly request an overall test with control contrasts.
+    const omnibusRequested = payload.statsRunOmnibus == null
+      ? statsMode === 'all' : payload.statsRunOmnibus === true;
+    if(payload.statsRunOmnibus === true && (indices.length < 3 || statsMode === 'oneSample' || statsMode === 'custom')){
+      model.ok = false;
+      model.message = 'The overall multi-group test requires at least three groups and an all-pairs or reference comparison scope.';
       return model;
     }
-    const summaries = groups.map(values => computeTraceSummary(values, { requireSorted: false }));
-    model.groupSummaries = labels.map((label, index) => ({
-      label,
-      n: Number.isFinite(Number(summaries[index]?.count)) ? Number(summaries[index].count) : (groups[index]?.length || 0)
-    }));
-    const assumptionDiagnostics = computeAssumptionDiagnostics(groups, labels, {
-      qqSampleLimit: ASSUMPTION_QQ_SAMPLE_LIMIT,
-      summaries,
-      alpha:ASSUMPTION_ALPHA,
-      normalityMethod:payload.statsNormalityMethod,
-      varianceMethod:payload.statsVarianceMethod,
-      distributionDiagnostic:payload.statsDistributionDiagnostic,
-      paired:payload.statsPaired && !oneSampleMode,
-      ratio:payload.statsParametricVariant==='ratioT'
-        || (payload.statsPaired===true && payload.statsParametricVariant==='lognormalClassic'),
-      lognormal:['lognormalClassic','lognormalWelch'].includes(payload.statsParametricVariant),
-      family:payload.statsTest,
-      trendTest:payload.statsTrendTest===true,
-      alternative:payload.statsAlternative
-    });
-    model.assumptionDiagnostics = assumptionDiagnostics;
-
+    const computeOmnibusOverall = omnibusRequested && indices.length >= 3;
+    const runPairwise = payload.statsRunPairwise !== false;
+    if(!runPairwise && !computeOmnibusOverall){
+      model.ok = false;
+      model.message = 'Disabling pairwise tests requires an enabled overall multi-group test.';
+      return model;
+    }
     const analysisPlan=resolveSingleAnalysisPlan(payload,indices.length);
     if(!analysisPlan.ok){
       model.ok=false;
       model.message=analysisPlan.message;
       return model;
     }
+    // In reference mode the pairwise method may differ from the omnibus
+    // method. Each uses its own validated plan and numerical input scale.
+    const omnibusPlan = computeOmnibusOverall && statsMode !== 'all'
+      ? resolveSingleAnalysisPlan({
+        ...payload, statsMode:'all',
+        statsParametricVariant:payload.statsOmnibusParametricVariant || payload.statsParametricVariant || 'classic',
+        statsNonParametricVariant:payload.statsPaired ? 'friedman' : 'kruskalWallis'
+      }, indices.length)
+      : analysisPlan;
+    if(computeOmnibusOverall && (!omnibusPlan.ok || omnibusPlan.family !== analysisPlan.family
+      || omnibusPlan.paired !== analysisPlan.paired
+      || omnibusPlan.lognormal !== analysisPlan.lognormal)){
+      model.ok = false;
+      model.message = omnibusPlan.message || 'The omnibus and pairwise designs must share a family, pairing, and response scale.';
+      return model;
+    }
+    model.omnibusAnalysis = computeOmnibusOverall
+      ? { id:omnibusPlan.id, label:omnibusPlan.label, family:omnibusPlan.family } : null;
     model.analysis={
       id:analysisPlan.id,
       label:analysisPlan.label,
@@ -7094,9 +8085,31 @@
     const param=statsTest==='parametric';
     const paramVariant=variant;
     const pairTest=analysisPlan.pairTest;
-    const paramEffectMeta = resolveEffectOptionMeta('parametric', payload.statsEffectParametric);
-    const nonParamEffectMeta = resolveEffectOptionMeta('nonparametric', payload.statsEffectNonParametric);
+    const reportedEffects = resolveReportedEffectMetas(payload, {
+      family: statsTest,
+      // A one-sample standardized mean difference uses the SD of deviations
+      // from H₀ (d_z), not the independent-groups pooled SD (d_s). The
+      // reported primary effect and the table must resolve the SAME variant.
+      paired: statsPaired || oneSampleMode,
+      oneSample: oneSampleMode,
+      lognormal: analysisPlan.lognormal === true
+    });
+    const paramEffectMeta = reportedEffects.paramMeta;
+    const nonParamEffectMeta = reportedEffects.nonParamMeta;
+    model.effectReporting = {
+      family: reportedEffects.family,
+      policy: 'test-matched-single-effect',
+      primaryLabel: reportedEffects.primary ? effectColumnLabel(reportedEffects.primary) : null,
+      primaryEstimator: reportedEffects.primary?.shortLabel || null,
+      primaryTooltip: reportedEffects.primary?.tooltip || null
+    };
     const effectFootnotes = buildEffectFootnotes(paramEffectMeta, nonParamEffectMeta);
+    if(analysisPlan.lognormal){
+      effectFootnotes.push('Standardized mean-difference effect sizes are not reported for log-scale analyses; the geometric mean ratio is the effect estimate on the reporting scale.');
+    }
+    if(statisticsEffectIsRanked(analysisPlan)){
+      effectFootnotes.push('Rank-based tests report a dominance effect size and, when estimable, a Hodges–Lehmann shift; a mean difference is not the estimand of these tests.');
+    }
 
     const lognormalRepeatedMeasures=analysisPlan.id==='lognormalRepeatedMeasuresAnova';
     const lognormalPreparation=analysisPlan.lognormal && !lognormalRepeatedMeasures
@@ -7108,15 +8121,33 @@
       return model;
     }
     const postHocGroups=lognormalPreparation.groups;
+    const omnibusPreparation = computeOmnibusOverall && omnibusPlan !== analysisPlan
+      && omnibusPlan.lognormal && omnibusPlan.id !== 'lognormalRepeatedMeasuresAnova'
+      ? prepareLognormalGroups(groups,omnibusPlan.label) : {ok:true,groups};
+    if(!omnibusPreparation.ok){
+      model.ok = false;
+      model.message = omnibusPreparation.message;
+      return model;
+    }
+    const omnibusGroups = omnibusPlan === analysisPlan
+      ? postHocGroups : omnibusPreparation.groups;
+    const omnibusVariant = omnibusPlan.variant;
+    const omnibusLognormalRepeatedMeasures = omnibusPlan.id === 'lognormalRepeatedMeasuresAnova';
 
     if(oneSampleMode){
       model.requestedPostHoc=String(payload.statsPostHoc || 'standard');
       model.postHoc=null;
       model.effectivePostHoc=null;
+      // One-sample designs standardize by the SD of the deviations, i.e. d_z,
+      // regardless of whether the workspace is otherwise in paired mode.
+      const oneSampleEffects = reportedEffects;
       const nullValue = sanitizeOneSampleNullValue(payload.statsOneSampleNull ?? payload.statsOneSampleValue);
       const tests = indices.map((traceIndex, groupIdx) => {
         const values = groups[groupIdx];
         const label = labels[groupIdx];
+        const effectMetrics = enteredSummary
+          ? {parametric:standardizedMeanEffect(values.mean-nullValue,Math.sqrt(values.M2/(values.n-1)),values.n-1),nonParametric:{}}
+          : computeEffectSizeMetrics(values, values.map(() => nullValue), { paired: true });
         if(param){
           const result = tTestOneSample(values, nullValue, analysisPlan.options);
           return {
@@ -7128,12 +8159,19 @@
             mean: result.mean,
             sd: result.sd,
             delta: Number.isFinite(result.mean) ? result.mean - nullValue : NaN,
+            ciLow: result.ciLow,
+            ciHigh: result.ciHigh,
             stat: result.t,
             df: result.df,
-            p: result.p
+            p: result.p,
+            effects: effectMetrics
           };
         }
         const result = wilcoxonOneSample(values, nullValue, analysisPlan.options);
+        const location = hodgesLehmannOneSample(values, {
+          ciLevel: payload.statsCiLevel,
+          alternative: analysisPlan.options?.alternative || payload.statsAlternative
+        });
         return {
           index: traceIndex,
           label,
@@ -7143,12 +8181,20 @@
           effectiveN: result.effectiveN,
           median: result.median,
           delta: Number.isFinite(result.median) ? result.median : NaN,
+          hlAvailable: location.available === true,
+          hlShift: location.available ? location.estimate - nullValue : NaN,
+          hlLow: location.available ? location.ciLow - nullValue : NaN,
+          hlHigh: location.available ? location.ciHigh - nullValue : NaN,
           stat: result.W,
           z: result.z,
-          p: result.p
+          p: result.p,
+          effects: effectMetrics
         };
       });
       const validTests = tests.filter(test => test.valid && Number.isFinite(test.p) && test.p >= 0 && test.p <= 1);
+      if(enteredSummary && validTests.length!==tests.length){
+        return {...model,ok:false,message:'At least one selected one-sample test is not estimable.'};
+      }
       if(!validTests.length){
         model.ok = false;
         model.message = 'No one-sample tests could be computed. Check that each selected column has enough numeric values.';
@@ -7166,6 +8212,9 @@
       const skippedNotes = tests
         .filter(test => !test.valid)
         .map(test => `${test.label}: ${test.message || 'skipped'}`);
+      const oneSampleAlternative = sanitizeStatsAlternative(analysisPlan.options?.alternative || payload.statsAlternative);
+      const oneSampleCiLabel = `${formatPercentLabel(sanitizeStatsCiLevel(payload.statsCiLevel, 0.95))} ${oneSampleAlternative === 'two-sided' ? '' : 'one-sided '}CI`;
+      const oneSampleEffectNotes = buildEffectFootnotes(oneSampleEffects.paramMeta, oneSampleEffects.nonParamMeta);
       if(param){
         model.tables.push({
           caption: 'One-sample t-tests',
@@ -7175,26 +8224,31 @@
             { key: 'n', label: 'n', align: 'right', index: 1 },
             { key: 'mean', label: 'Mean', align: 'right', index: 2 },
             { key: 'delta', label: 'Mean − H₀', align: 'right', index: 3 },
-            { key: 'statistic', label: 't', align: 'right', index: 4 },
-            { key: 'df', label: 'df', align: 'right', index: 5 },
-            { key: 'p', label: 'p-value', align: 'right', index: 6, inferenceRole: showAdjustedP ? 'raw' : 'comparison' },
-            ...(showAdjustedP ? [{ key: 'padj', label: formatAdjustedPLabel(comparisonCorrection.effectiveMethod, correctionMeta), align: 'right', index: 7, inferenceRole: 'comparison' }] : []),
-            { key: 'note', label: 'Note', align: 'left', index: showAdjustedP ? 8 : 7 }
+            { key: 'ci', label: oneSampleCiLabel, align: 'right', index: 4 },
+            { key: 'statistic', label: 't', align: 'right', index: 5 },
+            { key: 'df', label: 'df', align: 'right', index: 6 },
+            { key: 'p', label: 'p-value', align: 'right', index: 7, inferenceRole: showAdjustedP ? 'raw' : 'comparison' },
+            ...(showAdjustedP ? [{ key: 'padj', label: formatAdjustedPLabel(comparisonCorrection.effectiveMethod, correctionMeta), align: 'right', index: 8, inferenceRole: 'comparison' }] : []),
+            ...buildEffectColumns(oneSampleEffects.paramMeta, oneSampleEffects.nonParamMeta, showAdjustedP ? 9 : 8),
+            { key: 'note', label: 'Note', align: 'left', index: showAdjustedP ? 11 : 10 }
           ],
           rows: tests.map(test => ({
             group: test.label,
             n: Number.isFinite(test.n) ? String(test.n) : '-',
             mean: Number.isFinite(test.mean) ? formatStatNumber(test.mean) : '-',
             delta: Number.isFinite(test.delta) ? formatStatNumber(test.delta) : '-',
+            ci: formatConfidenceInterval(test.ciLow, test.ciHigh),
             statistic: Number.isFinite(test.stat) ? formatStatNumber(test.stat) : '-',
-            df: Number.isFinite(test.df) ? formatStatNumber(test.df, 2) : '-',
+            df: formatDegreesOfFreedom(test.df),
             p: test.valid ? createPValueCell(test.p) : '-',
             ...(showAdjustedP ? { padj: test.valid ? createPValueCell(test.adjP) : '-' } : {}),
+            ...buildEffectCells(test.effects, oneSampleEffects.paramMeta, oneSampleEffects.nonParamMeta),
             note: test.valid ? '' : (test.message || 'Skipped')
           })),
           footnotes: [
             `Null hypothesis value (H₀): ${formatStatNumber(nullValue)}.`,
             ...(showAdjustedP && correctionMeta.footnote ? [correctionMeta.footnote] : []),
+            ...oneSampleEffectNotes,
             ...skippedNotes
           ],
           options: { fileName: 'box-one-sample-ttest', contextLabel: 'box-one-sample' }
@@ -7208,26 +8262,35 @@
             { key: 'n', label: 'n', align: 'right', index: 1 },
             { key: 'nEff', label: 'n (non-zero)', align: 'right', index: 2 },
             { key: 'median', label: 'Median − H₀', align: 'right', index: 3 },
-            { key: 'statistic', label: 'W', align: 'right', index: 4 },
-            { key: 'z', label: 'z', align: 'right', index: 5 },
-            { key: 'p', label: 'p-value', align: 'right', index: 6, inferenceRole: showAdjustedP ? 'raw' : 'comparison' },
-            ...(showAdjustedP ? [{ key: 'padj', label: formatAdjustedPLabel(comparisonCorrection.effectiveMethod, correctionMeta), align: 'right', index: 7, inferenceRole: 'comparison' }] : []),
-            { key: 'note', label: 'Note', align: 'left', index: showAdjustedP ? 8 : 7 }
+            { key: 'hlShift', label: 'Hodges–Lehmann shift', align: 'right', index: 4, tooltip: 'Median of the Walsh averages of the observations, minus H₀.' },
+            { key: 'ci', label: oneSampleCiLabel, align: 'right', index: 5 },
+            { key: 'statistic', label: 'W', align: 'right', index: 6 },
+            { key: 'z', label: 'z', align: 'right', index: 7 },
+            { key: 'p', label: 'p-value', align: 'right', index: 8, inferenceRole: showAdjustedP ? 'raw' : 'comparison' },
+            ...(showAdjustedP ? [{ key: 'padj', label: formatAdjustedPLabel(comparisonCorrection.effectiveMethod, correctionMeta), align: 'right', index: 9, inferenceRole: 'comparison' }] : []),
+            ...buildEffectColumns(oneSampleEffects.paramMeta, oneSampleEffects.nonParamMeta, showAdjustedP ? 10 : 9),
+            { key: 'note', label: 'Note', align: 'left', index: showAdjustedP ? 12 : 11 }
           ],
           rows: tests.map(test => ({
             group: test.label,
             n: Number.isFinite(test.n) ? String(test.n) : '-',
             nEff: Number.isFinite(test.effectiveN) ? String(test.effectiveN) : '-',
             median: Number.isFinite(test.delta) ? formatStatNumber(test.delta) : '-',
+            hlShift: Number.isFinite(test.hlShift) ? formatStatNumber(test.hlShift) : '-',
+            ci: formatConfidenceInterval(test.hlLow, test.hlHigh),
             statistic: Number.isFinite(test.stat) ? formatStatNumber(test.stat) : '-',
             z: Number.isFinite(test.z) ? formatStatNumber(test.z) : '-',
             p: test.valid ? createPValueCell(test.p) : '-',
             ...(showAdjustedP ? { padj: test.valid ? createPValueCell(test.adjP) : '-' } : {}),
+            ...buildEffectCells(test.effects, oneSampleEffects.paramMeta, oneSampleEffects.nonParamMeta),
             note: test.valid ? '' : (test.message || 'Skipped')
           })),
           footnotes: [
             `Null hypothesis value (H₀): ${formatStatNumber(nullValue)}.`,
             ...(showAdjustedP && correctionMeta.footnote ? [correctionMeta.footnote] : []),
+            ...oneSampleEffectNotes,
+            'When estimable, the Hodges–Lehmann shift is the median of the Walsh averages minus H₀, with an asymptotic rank-based interval; the signed-rank test targets that location, not the mean.',
+            ...tests.filter(test => test.hlAvailable === false).map(test => `${test.label}: Hodges–Lehmann estimate and interval unavailable at the configured computation limit.`),
             ...skippedNotes
           ],
           options: { fileName: 'box-one-sample-wilcoxon', contextLabel: 'box-one-sample' }
@@ -7266,13 +8329,13 @@
         const statName = r.t !== undefined ? 't' : (r.U !== undefined ? 'U' : (r.W !== undefined ? 'W' : 'stat'));
         const statVal = r[statName];
         const effectMetrics = computeEffectSizeMetrics(aData, bData, { paired: statsPaired });
-        const formattedParamEffect = formatEffectValue(effectMetrics.parametric?.[paramEffectMeta?.value], paramEffectMeta);
-        const formattedNonParamEffect = formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta?.value], nonParamEffectMeta);
+        const formattedParamEffect = paramEffectMeta ? formatEffectValue(effectMetrics.parametric?.[paramEffectMeta.value], paramEffectMeta) : null;
+        const formattedNonParamEffect = nonParamEffectMeta ? formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta.value], nonParamEffectMeta) : null;
         pairs.push({
           ai,
           bi,
           p: r.p,
-          diff: Number.isFinite(r.diff) ? r.diff : (mean(aData)-mean(bData)),
+          diff: Number.isFinite(r.diff) ? r.diff : (sampleMoments(aData).mean-sampleMoments(bData).mean),
           ciLow: r.ciLow,
           ciHigh: r.ciHigh,
           differenceScale: r.scale === 'ratio' ? 'ratio' : 'difference',
@@ -7286,6 +8349,7 @@
           effectNonParametric: formattedNonParamEffect
         });
       });
+      if(enteredSummary && (!pairs.length || pairs.some(pair=>!isValidProbability(pair.p)))) return {...model,ok:false,message:"At least one requested mean comparison is not estimable."};
       const comparisonCorrection = resolveEffectiveComparisonCorrection(pairs.map(pr => pr.p), payload.statsCorrection);
       comparisonCorrection.adjustedValues.forEach((adj, idx) => {
         if(pairs[idx]){
@@ -7310,8 +8374,7 @@
           { key: 'statistic', label: 'Statistic', align: 'left', index: 1 },
           { key: 'df', label: 'df', align: 'right', index: 2 },
           { key: 'padj', label: formatAdjustedPLabel(comparisonCorrection.effectiveMethod, correctionMeta), align: 'right', index: 3, inferenceRole: 'comparison' },
-          { key: 'effectParametric', label: `Effect (${paramEffectMeta.shortLabel || paramEffectMeta.label})`, align: 'right', index: 4, tooltip: paramEffectMeta.tooltip },
-          { key: 'effectNonParametric', label: `Effect (${nonParamEffectMeta.shortLabel || nonParamEffectMeta.label})`, align: 'right', index: 5, tooltip: nonParamEffectMeta.tooltip }
+          ...buildEffectColumns(paramEffectMeta, nonParamEffectMeta, 4)
         ],
         rows: tableRows,
         footnotes: [
@@ -7346,33 +8409,62 @@
       model.postHoc='standard';
       model.effectivePostHoc='standard';
       const res = pairTest(groups[0], groups[1]);
+      if(enteredSummary && (!isValidProbability(res.p) || !Number.isFinite(res.t))) return {...model,ok:false,message:res.message || "The selected mean comparison is not estimable."};
       const statName = res.t !== undefined ? 't' : (res.U !== undefined ? 'U' : (res.W !== undefined ? 'W' : (res.D !== undefined ? 'D' : 'stat')));
       const effectMetrics = computeEffectSizeMetrics(groups[0], groups[1], { paired: statsPaired });
-      const formattedParamEffect = formatEffectValue(effectMetrics.parametric?.[paramEffectMeta?.value], paramEffectMeta);
-      const formattedNonParamEffect = formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta?.value], nonParamEffectMeta);
+      const formattedParamEffect = paramEffectMeta ? formatEffectValue(effectMetrics.parametric?.[paramEffectMeta.value], paramEffectMeta) : null;
+      const formattedNonParamEffect = nonParamEffectMeta ? formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta.value], nonParamEffectMeta) : null;
+      const ratioScale=res.scale==='ratio';
+      const rankBased=statisticsEffectIsRanked(analysisPlan) && (statisticIsRankBased(statName) || statName === 'D');
+      const rankShift=rankBased
+        ? hodgesLehmannTwoSample(groups[0], groups[1], {
+          paired: statsPaired,
+          ciLevel: payload.statsCiLevel,
+          alternative: analysisPlan.options?.alternative || payload.statsAlternative
+        })
+        : null;
       const summaryRows = [
         { metric: 'Comparison', value: `${labels[0]} vs ${labels[1]}` },
         { metric: 'Test', value: analysisPlan.label },
         { metric: statName, value: Number.isFinite(res[statName]) ? res[statName].toFixed(4) : '-' }
       ];
-      const diffValue = Number.isFinite(res.diff) ? res.diff : (mean(groups[0]) - mean(groups[1]));
-      const ratioScale=res.scale==='ratio';
+      const diffValue = rankBased
+        ? (rankShift?.available ? rankShift.estimate : NaN)
+        : (Number.isFinite(res.diff) ? res.diff : (sampleMoments(groups[0]).mean - sampleMoments(groups[1]).mean));
+      const ciLevel=sanitizeStatsCiLevel(payload.statsCiLevel,0.95);
       if(Number.isFinite(diffValue)){
-        summaryRows.push({ metric: ratioScale ? 'Geometric mean ratio (A/B)' : 'Difference (A-B)', value: formatStatNumber(diffValue) });
+        summaryRows.push({
+          metric: ratioScale
+            ? 'Geometric mean ratio (A/B)'
+            : (rankBased ? 'Hodges–Lehmann shift (A-B)' : 'Mean difference (A-B)'),
+          value: formatStatNumber(diffValue)
+        });
       }
-      const intervalText=formatConfidenceInterval(res.ciLow,res.ciHigh);
+      // Never relabel an ordinary mean difference as a Hodges–Lehmann shift
+      // when the rank estimator could not be computed (e.g. size limit).
+      const lowBound=rankBased ? (rankShift?.available ? rankShift.ciLow : NaN) : res.ciLow;
+      const highBound=rankBased ? (rankShift?.available ? rankShift.ciHigh : NaN) : res.ciHigh;
+      const intervalText=formatConfidenceInterval(lowBound,highBound);
       if(intervalText!=='-'){
-        summaryRows.push({ metric: `${formatPercentLabel(sanitizeStatsCiLevel(payload.statsCiLevel,0.95))} CI`, value: intervalText });
+        summaryRows.push({ metric: `${formatPercentLabel(ciLevel)} CI`, value: intervalText });
       }
       if(res.df !== undefined){
-        summaryRows.push({ metric: 'df', value: Number.isFinite(res.df) ? res.df.toFixed(4) : '-' });
+        summaryRows.push({ metric: 'df', value: formatDegreesOfFreedom(res.df) });
       }
       summaryRows.push({ metric: 'p-value', value: createPValueCell(res.p), pValueRaw: res.p, inferenceRole: 'comparison' });
+      summaryRows.push({ metric: 'Alternative', value: formatAlternativeLabel(analysisPlan.options?.alternative || payload.statsAlternative) });
       const adjValue = res.p;
       model.effectiveComparisonMethod = 'none';
-      summaryRows.push({ metric: `Effect (${paramEffectMeta.shortLabel || paramEffectMeta.label})`, value: formattedParamEffect });
-      summaryRows.push({ metric: `Effect (${nonParamEffectMeta.shortLabel || nonParamEffectMeta.label})`, value: formattedNonParamEffect });
+      if(reportedEffects.primary){
+        summaryRows.push({ metric: effectColumnLabel(reportedEffects.primary), value: reportedEffects.primary === paramEffectMeta ? formattedParamEffect : formattedNonParamEffect });
+      }
       const footnotes = effectFootnotes.slice();
+      if(rankBased && rankShift && rankShift.available === false && rankShift.reason){
+        footnotes.push(rankShift.reason);
+      }
+      if(rankBased && rankShift?.available){
+        footnotes.push(`The ${formatPercentLabel(rankShift.ciLevel)} Hodges–Lehmann interval inverts the rank test and uses an asymptotic rank-based approximation.`);
+      }
       model.tables.push({
         caption: 'Overall test summary',
         section: 'summary',
@@ -7393,18 +8485,22 @@
         rawP:res.p,
         adjP: adjValue,
         diff: diffValue,
-        ciLow: res.ciLow,
-        ciHigh: res.ciHigh,
+        ciLow: lowBound,
+        ciHigh: highBound,
         labelA: labels[0],
         labelB: labels[1],
         stat: res[statName],
         statName,
+        // Carry the actual numerical method through the existing Box result
+        // model. An exact native test must never be certified from a requested
+        // option alone if the computation fell back to an approximation.
+        ...(typeof res.method === 'string' ? { computationMethod: res.method } : {}),
         df: res.df,
-        ciType:'nominal',
-        ciLevel:sanitizeStatsCiLevel(payload.statsCiLevel,0.95),
+        ciType:rankBased ? (rankShift?.available ? rankShift.ciType : null) : 'nominal',
+        ciLevel,
         effectParametric: formattedParamEffect,
         effectNonParametric: formattedNonParamEffect,
-        differenceScale: res.scale === 'ratio' ? 'ratio' : 'difference'
+        differenceScale: res.scale === 'ratio' ? 'ratio' : (rankBased ? 'rank-shift' : 'difference')
       }];
       model.correctionCount = 1;
       model.effectiveAnalysisSpec={
@@ -7425,6 +8521,7 @@
         correctionFamilySize:1,
         alpha:sanitizeStatsAlpha(payload.statsAlpha,0.05),
         effectiveAlternative:sanitizeStatsAlternative(payload.statsAlternative),
+        ciAlternative:sanitizeStatsAlternative(payload.statsCiAlternative ?? payload.statsAlternative),
         ciLevel:sanitizeStatsCiLevel(payload.statsCiLevel,0.95),
         ciType:'nominal',
         analysisScale:analysisPlan.lognormal?'log':'original',
@@ -7434,17 +8531,34 @@
       return model;
     }
 
-    const computeOmnibusOverall = statsMode === 'all';
     let overall = null;
     let omnibusAnovaComponents = null;
     const overallFootnotes = [];
     if(computeOmnibusOverall && !statsPaired){
       if(param){
-        const omnibusGroups=postHocGroups;
-        if(paramVariant === 'welch' || paramVariant === 'lognormalWelch'){
+        if(omnibusVariant === 'brownForsythe'){
+          const bf=computeBrownForsytheAnova(omnibusGroups);
+          if(!bf.ok){
+            model.ok=false;
+            model.message=bf.message;
+            return model;
+          }
+          overall={method:'brownForsytheAnova',F:bf.F,p:bf.p,df1:bf.df1,df2:bf.df2,
+            footnote:bf.footnote};
+          overallFootnotes.push(bf.footnote);
+        }else if(omnibusVariant === 'welch' || omnibusVariant === 'lognormalWelch'){
           const welch = computeWelchAnova(omnibusGroups);
           if(welch.ok){
-            overall = { method: paramVariant==='lognormalWelch'?'lognormalWelchAnova':'welchAnova', F: welch.F, p: welch.p, df1: welch.df1, df2: welch.df2, footnote: welch.footnote };
+            overall = {
+              method: omnibusVariant==='lognormalWelch'?'lognormalWelchAnova':'welchAnova',
+              F: welch.F,
+              p: welch.p,
+              df1: welch.df1,
+              df2: welch.df2,
+              etaSquared: welch.etaSquared,
+              omegaSquared: welch.omegaSquared,
+              footnote: welch.footnote
+            };
             if(welch.footnote){
               overallFootnotes.push(welch.footnote);
             }
@@ -7453,40 +8567,72 @@
           const classic = anova(omnibusGroups);
           if(classic){
             omnibusAnovaComponents = classic;
-            overall = { method: paramVariant==='lognormalClassic'?'lognormalAnova':'anova', F: classic.F, p: classic.p, df1: classic.dfBetween, df2: classic.dfWithin };
+            overall = {
+              method: omnibusVariant==='lognormalClassic'?'lognormalAnova':'anova',
+              F: classic.F,
+              p: classic.p,
+              df1: classic.dfBetween,
+              df2: classic.dfWithin,
+              etaSquared: computeEtaSquared(classic.ssBetween, classic.ssTotal),
+              omegaSquared: computeOmegaSquared(classic.ssBetween, classic.dfBetween, classic.msWithin, classic.ssTotal)
+            };
           }
         }
       }else{
-        const kw = kruskalWallis(groups);
-        overall = { method: 'kruskalWallis', H: kw.H, p: kw.p, df: groups.length - 1 };
+        const kw = kruskalWallis(omnibusGroups);
+        overall = {
+          method: 'kruskalWallis',
+          H: kw.H,
+          p: kw.p,
+          df: groups.length - 1,
+          epsilonSquared: kw.epsilonSquared,
+          totalN: kw.n
+        };
       }
     }else if(computeOmnibusOverall && param){
-      const rm = lognormalRepeatedMeasures
-        ? computeLognormalRepeatedMeasuresAnova(groups)
-        : computeRepeatedMeasuresAnova(groups);
+      const rm = omnibusLognormalRepeatedMeasures
+        ? computeLognormalRepeatedMeasuresAnova(omnibusGroups)
+        : computeRepeatedMeasuresAnova(omnibusGroups);
       if(!rm.ok){
         model.ok=false;
         model.message=rm.message || `Unable to compute ${analysisPlan.label}. Check sample sizes and numeric values.`;
         return model;
       }
       if(rm.ok){
-        const primaryP=lognormalRepeatedMeasures
-          ? (Number.isFinite(rm.ggP)?rm.ggP:null)
-          : rm.p;
+        // The hypothesis correction is an explicit analysis choice, not an
+        // adjustment to the pairwise-comparison family. Preserve the original
+        // uncorrected default for existing .graph sessions; imported Prism GLM
+        // profiles can request Greenhouse–Geisser as their primary inference.
+        const correction=omnibusLognormalRepeatedMeasures ? 'greenhouse-geisser'
+          : ['greenhouse-geisser','huynh-feldt'].includes(payload.statsSphericityCorrection)
+            ? payload.statsSphericityCorrection : 'uncorrected';
+        const epsilon=correction==='greenhouse-geisser' ? rm.ggEpsilon
+          : correction==='huynh-feldt' ? rm.hfEpsilon : 1;
+        const primaryP=correction==='greenhouse-geisser' ? rm.ggP
+          : correction==='huynh-feldt' ? rm.hfP : rm.p;
+        if(!Number.isFinite(primaryP) || !(epsilon>0)){
+          model.ok=false;
+          model.message=rm.available === false && rm.message ? rm.message
+            : `${correction} repeated-measures inference is unavailable for these observations.`;
+          return model;
+        }
         overall = {
-          method: lognormalRepeatedMeasures ? 'lognormalRmAnova' : 'rmAnova',
+          method: omnibusLognormalRepeatedMeasures ? 'lognormalRmAnova' : 'rmAnova',
           available: rm.available !== false,
           F: rm.F,
           p: primaryP,
-          ...(lognormalRepeatedMeasures ? {
-            pUncorrected:rm.p,
-            primaryCorrection:Number.isFinite(rm.ggP)?'greenhouse-geisser':null,
+          pUncorrected:rm.p,
+          primaryCorrection:correction,
+          dfUncorrected1:rm.df1,
+          dfUncorrected2:rm.df2,
+          ...(omnibusLognormalRepeatedMeasures ? {
             subjectCount:rm.subjectCount,
             excludedRows:(Number(model.outlierAudit?.excludedIncompleteRows)||0)+(Number(rm.excludedRows)||0),
             geometricMeans:rm.geometricMeans
           } : {}),
-          df1: rm.df1,
-          df2: rm.df2,
+          df1: Number.isFinite(rm.df1) ? rm.df1*epsilon : null,
+          df2: Number.isFinite(rm.df2) ? rm.df2*epsilon : null,
+          partialEtaSquared: rm.partialEtaSquared,
           ggEpsilon: rm.ggEpsilon,
           hfEpsilon: rm.hfEpsilon,
           ggP: rm.ggP,
@@ -7498,19 +8644,27 @@
         }
       }
     }else if(computeOmnibusOverall){
-      const friedman = computeFriedmanTest(groups, {
+      const friedman = computeFriedmanTest(omnibusGroups, {
         resamplingMode: payload.statsResamplingMode,
         iterations: payload.statsMonteCarloIterations,
         seed: payload.statsSeed
       });
       if(friedman.ok){
-        overall = { method: 'friedman', Q: friedman.Q, p: friedman.p, df: friedman.df, calibrationMethod: friedman.calibrationMethod, footnote: friedman.footnote };
+        overall = {
+          method: 'friedman',
+          Q: friedman.Q,
+          p: friedman.p,
+          df: friedman.df,
+          kendallsW: friedman.kendallsW,
+          calibrationMethod: friedman.calibrationMethod,
+          footnote: friedman.footnote
+        };
         if(friedman.footnote){
           overallFootnotes.push(friedman.footnote);
         }
       }
     }
-    if(computeOmnibusOverall && !overall){
+    if(computeOmnibusOverall && (!overall || enteredSummary && (!isValidProbability(overall.p) || !Number.isFinite(overall.F)))){
       model.ok=false;
       model.message=`Unable to compute ${analysisPlan.label}. Check sample sizes and numeric values.`;
       return model;
@@ -7520,6 +8674,11 @@
     let pairs = [];
     let referenceLabel = null;
     const methodFootnotes = [];
+    const requestedPostHoc=String(payload.statsPostHoc || 'standard');
+    // An ANOVA-pooled contrast uses the omnibus residual variance, even when
+    // the reference-mode pairwise analysis is represented by a Student t-test.
+    const postHocAnalysisId=requestedPostHoc==='anovaPooled' && computeOmnibusOverall
+      ? omnibusPlan.id : analysisPlan.id;
     const postHocContext={
       mode:statsMode,
       test:param ? 'parametric' : 'nonparametric',
@@ -7527,17 +8686,17 @@
       groupCount:indices.length,
       variant:paramVariant,
       varianceConcern:assumptionDiagnostics?.varianceConcern === true,
-      analysisId:analysisPlan.id
+      analysisId:postHocAnalysisId
     };
-    const requestedPostHoc=String(payload.statsPostHoc || 'standard');
-    const postHocResolution=resolvePostHocProcedure({
+    const postHocResolution = runPairwise ? resolvePostHocProcedure({
       requestedProcedure:requestedPostHoc,
-      analysisId:analysisPlan.id,
+      analysisId:postHocAnalysisId,
       scope:statsMode,
       design:statsPaired?'paired':'independent',
       groupCount:indices.length,
       varianceConcern:postHocContext.varianceConcern
-    });
+    }) : { requestedProcedure:'none', effectiveProcedure:null, supported:true,
+      automatic:false, pairwiseTest:null, varianceEstimator:null };
     model.requestedPostHoc=postHocResolution.requestedProcedure;
     model.postHocResolution=postHocResolution;
     const effectivePostHocResolution=postHocResolution.supported
@@ -7552,10 +8711,31 @@
       return model;
     }
     const postHocMode=effectivePostHocResolution.effectiveProcedure;
+    if(enteredSummary && runPairwise && (!SUMMARY_POST_HOC.includes(postHocMode)
+      || (postHocMode==='tamhaneT2' && groups.some(group=>group.M2===0)))){
+      return {...model,ok:false,message:'The selected comparison procedure requires available positive sample variance or observation-level data.'};
+    }
     model.postHoc=postHocMode;
     model.effectivePostHoc=postHocMode;
 
-    if(statsMode === 'all'){
+    // Paired Friedman–Dunn is one method regardless of all/reference scope.
+    // Compare against the same underlying rank distributions; select the
+    // requested pairs *before* family-wide correction.
+    const computeSelectedFriedmanDunn = referenceIndex => {
+      const result=computeFriedmanDunnComparisons(groups,labels);
+      if(!result.ok) return result;
+      const selected=result.pairs.filter(pair=>referenceIndex==null
+        || pair.i===referenceIndex || pair.j===referenceIndex);
+      const mapped=mapBoxPostHocPairs(selected,{
+        indices,groups,labels,paramEffectMeta,nonParamEffectMeta,
+        paired:true,statKey:'z',statName:'z',method:'friedmanDunn'
+      });
+      const adjusted=applyPValueCorrection(mapped.map(pair=>pair.p),payload.statsCorrection);
+      mapped.forEach((pair,index)=>{pair.adjP=adjusted[index];});
+      return {ok:true,pairs:mapped,footnote:result.footnote};
+    };
+
+    if(runPairwise && statsMode === 'all'){
       if(postHocMode==='dunnettT3Test'){
         const result=normalizePostHocResultScale(computeDunnettT3Comparisons(postHocGroups,labels,{ciLevel:payload.statsCiLevel}),analysisPlan.lognormal);
         if(!result.ok){model.ok=false;model.message=result.message;return model;}
@@ -7564,6 +8744,7 @@
       }else if(postHocMode === 'anovaPooled'){
         const pooled=normalizePostHocResultScale(computeAnovaPooledComparisons(postHocGroups,labels,{
           ciLevel:payload.statsCiLevel,
+          correction:payload.statsCorrection,
           anovaComponents:omnibusAnovaComponents
         }),analysisPlan.lognormal);
         if(!pooled.ok){
@@ -7585,7 +8766,7 @@
         }).map((pair,index)=>({
           ...pair,
           rawP:pooled.pairs[index].p,
-          ciType:'nominal',
+          ciType:pooled.ciType,
           ciLevel:pooled.ciLevel
         }));
         const comparisonCorrection=resolveEffectiveComparisonCorrection(pairs.map(pair=>pair.rawP),payload.statsCorrection);
@@ -7611,8 +8792,8 @@
           const ai = indices[pr.i];
           const bi = indices[pr.j];
           const effectMetrics = computeEffectSizeMetrics(groups[pr.i], groups[pr.j], { paired: false });
-          const formattedParamEffect = formatEffectValue(effectMetrics.parametric?.[paramEffectMeta?.value], paramEffectMeta);
-          const formattedNonParamEffect = formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta?.value], nonParamEffectMeta);
+          const formattedParamEffect = paramEffectMeta ? formatEffectValue(effectMetrics.parametric?.[paramEffectMeta.value], paramEffectMeta) : null;
+          const formattedNonParamEffect = nonParamEffectMeta ? formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta.value], nonParamEffectMeta) : null;
           return {
             a: pr.i,
             b: pr.j,
@@ -7654,8 +8835,8 @@
           const ai = indices[pr.i];
           const bi = indices[pr.j];
           const effectMetrics = computeEffectSizeMetrics(groups[pr.i], groups[pr.j], { paired: false });
-          const formattedParamEffect = formatEffectValue(effectMetrics.parametric?.[paramEffectMeta?.value], paramEffectMeta);
-          const formattedNonParamEffect = formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta?.value], nonParamEffectMeta);
+          const formattedParamEffect = paramEffectMeta ? formatEffectValue(effectMetrics.parametric?.[paramEffectMeta.value], paramEffectMeta) : null;
+          const formattedNonParamEffect = nonParamEffectMeta ? formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta.value], nonParamEffectMeta) : null;
           return {
             a: pr.i,
             b: pr.j,
@@ -7717,8 +8898,8 @@
           const ai = indices[pr.i];
           const bi = indices[pr.j];
           const effectMetrics = computeEffectSizeMetrics(groups[pr.i], groups[pr.j], { paired: false });
-          const formattedParamEffect = formatEffectValue(effectMetrics.parametric?.[paramEffectMeta?.value], paramEffectMeta);
-          const formattedNonParamEffect = formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta?.value], nonParamEffectMeta);
+          const formattedParamEffect = paramEffectMeta ? formatEffectValue(effectMetrics.parametric?.[paramEffectMeta.value], paramEffectMeta) : null;
+          const formattedNonParamEffect = nonParamEffectMeta ? formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta.value], nonParamEffectMeta) : null;
           return {
             a: pr.i,
             b: pr.j,
@@ -7741,6 +8922,11 @@
           const adjusted = applyPValueCorrection(pairs.map(pr => pr.p), payload.statsCorrection);
           adjusted.forEach((adj, idx) => { pairs[idx].adjP = adj; });
         }
+      }else if(postHocMode === 'friedmanDunn'){
+        const result=computeSelectedFriedmanDunn(null);
+        if(!result.ok){model.ok=false;model.message=result.message;return model;}
+        pairs=result.pairs;
+        if(result.footnote) methodFootnotes.push(result.footnote);
       }else if(postHocMode === 'nemenyi'){
         const nemenyi = computeNemenyiComparisons(groups, labels, {
           resamplingMode: payload.statsResamplingMode,
@@ -7780,9 +8966,9 @@
             const effectMetrics = lognormalRepeatedMeasures
               ? null
               : computeEffectSizeMetrics(aValues, bValues, { paired: statsPaired });
-            const formattedParamEffect = formatEffectValue(effectMetrics?.parametric?.[paramEffectMeta?.value], paramEffectMeta);
-            const formattedNonParamEffect = formatEffectValue(effectMetrics?.nonParametric?.[nonParamEffectMeta?.value], nonParamEffectMeta);
-            const diffValue = Number.isFinite(r.diff) ? r.diff : (mean(aValues) - mean(bValues));
+            const formattedParamEffect = paramEffectMeta ? formatEffectValue(effectMetrics?.parametric?.[paramEffectMeta.value], paramEffectMeta) : null;
+            const formattedNonParamEffect = nonParamEffectMeta ? formatEffectValue(effectMetrics?.nonParametric?.[nonParamEffectMeta.value], nonParamEffectMeta) : null;
+            const diffValue = Number.isFinite(r.diff) ? r.diff : (sampleMoments(aValues).mean - sampleMoments(bValues).mean);
             pairs.push({
               a: i,
               b: j,
@@ -7810,7 +8996,7 @@
           adjusted.forEach((adj, idx) => { pairs[idx].adjP = adj; });
         }
       }
-    }else if(statsMode === 'reference'){
+    }else if(runPairwise && statsMode === 'reference'){
       const refIndexValue = Number(payload.statsRef);
       const refIdx = indices.indexOf(refIndexValue);
       if(refIdx === -1){
@@ -7820,7 +9006,39 @@
       }
       const refData = groups[refIdx];
       referenceLabel = labels[refIdx];
-      if(postHocMode === 'tukey'){
+      if(postHocMode === 'pairedDunnett' || postHocMode === 'pairedMaxT' || postHocMode === 'dunnettT3Reference'){
+        const result=postHocMode==='pairedDunnett'
+          ? computePairedDunnettComparisons(groups,labels,refIdx,{ciLevel:payload.statsCiLevel})
+          : postHocMode==='pairedMaxT'
+            ? computePairedMaxTComparisons(groups,labels,refIdx,{ciLevel:payload.statsCiLevel,iterations:payload.statsMonteCarloIterations,seed:payload.statsSeed})
+            : computeDunnettT3Comparisons(postHocGroups,labels,{referenceIndex:refIdx,ciLevel:payload.statsCiLevel});
+        if(!result.ok){model.ok=false;model.message=result.message;return model;}
+        if(result.footnote) methodFootnotes.push(result.footnote);
+        if(result.calibration) model.comparisonCalibration=result.calibration;
+        pairs=mapBoxPostHocPairs(result.pairs,{
+          indices,groups,labels,paramEffectMeta,nonParamEffectMeta,
+          paired:postHocMode!=='dunnettT3Reference',statKey:'t',statName:'t',
+          pKey:'p',adjPKey:'pAdj',method:postHocMode
+        });
+      }else if(postHocMode === 'anovaPooled'){
+        const pooled=normalizePostHocResultScale(computeAnovaPooledComparisons(postHocGroups,labels,{
+          ciLevel:payload.statsCiLevel,
+          referenceIndex:refIdx,
+          correction:payload.statsCorrection,
+          anovaComponents:omnibusAnovaComponents
+        }),analysisPlan.lognormal);
+        if(!pooled.ok){ model.ok=false; model.message=pooled.message; return model; }
+        pairs=mapBoxPostHocPairs(pooled.pairs,{
+          indices,groups,labels,paramEffectMeta,nonParamEffectMeta,
+          statKey:'t',statName:'t',pKey:'p',adjPKey:'p',method:'anovaPooled'
+        }).map((pair,index)=>({
+          ...pair,rawP:pooled.pairs[index].p,ciType:pooled.ciType,ciLevel:pooled.ciLevel
+        }));
+        const correction=resolveEffectiveComparisonCorrection(pairs.map(pair=>pair.rawP),payload.statsCorrection);
+        correction.adjustedValues.forEach((value,index)=>{
+          pairs[index].adjP=Number.isFinite(value)?value:pairs[index].rawP;
+        });
+      }else if(postHocMode === 'tukey'){
         const tukey = normalizePostHocResultScale(computeTukeyComparisons(postHocGroups, labels, {
           ciLevel:payload.statsCiLevel,
           referenceIndex:refIdx
@@ -7837,8 +9055,8 @@
           const ai = indices[pr.i];
           const bi = indices[pr.j];
           const effectMetrics = computeEffectSizeMetrics(groups[pr.i], groups[pr.j], { paired: false });
-          const formattedParamEffect = formatEffectValue(effectMetrics.parametric?.[paramEffectMeta?.value], paramEffectMeta);
-          const formattedNonParamEffect = formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta?.value], nonParamEffectMeta);
+          const formattedParamEffect = paramEffectMeta ? formatEffectValue(effectMetrics.parametric?.[paramEffectMeta.value], paramEffectMeta) : null;
+          const formattedNonParamEffect = nonParamEffectMeta ? formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta.value], nonParamEffectMeta) : null;
           return {
             a: pr.i,
             b: pr.j,
@@ -7881,8 +9099,8 @@
           const ai = indices[pr.i];
           const bi = indices[pr.j];
           const effectMetrics = computeEffectSizeMetrics(groups[pr.i], groups[pr.j], { paired: false });
-          const formattedParamEffect = formatEffectValue(effectMetrics.parametric?.[paramEffectMeta?.value], paramEffectMeta);
-          const formattedNonParamEffect = formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta?.value], nonParamEffectMeta);
+          const formattedParamEffect = paramEffectMeta ? formatEffectValue(effectMetrics.parametric?.[paramEffectMeta.value], paramEffectMeta) : null;
+          const formattedNonParamEffect = nonParamEffectMeta ? formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta.value], nonParamEffectMeta) : null;
           return {
             a: pr.i,
             b: pr.j,
@@ -7946,8 +9164,8 @@
           const ai = indices[pr.i];
           const bi = indices[pr.j];
           const effectMetrics = computeEffectSizeMetrics(groups[pr.i], groups[pr.j], { paired: false });
-          const formattedParamEffect = formatEffectValue(effectMetrics.parametric?.[paramEffectMeta?.value], paramEffectMeta);
-          const formattedNonParamEffect = formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta?.value], nonParamEffectMeta);
+          const formattedParamEffect = paramEffectMeta ? formatEffectValue(effectMetrics.parametric?.[paramEffectMeta.value], paramEffectMeta) : null;
+          const formattedNonParamEffect = nonParamEffectMeta ? formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta.value], nonParamEffectMeta) : null;
           return {
             a: pr.i,
             b: pr.j,
@@ -7970,6 +9188,11 @@
           const adjusted = applyPValueCorrection(pairs.map(pr => pr.p), payload.statsCorrection);
           adjusted.forEach((adj, idx) => { pairs[idx].adjP = adj; });
         }
+      }else if(postHocMode === 'friedmanDunn'){
+        const result=computeSelectedFriedmanDunn(refIdx);
+        if(!result.ok){model.ok=false;model.message=result.message;return model;}
+        pairs=result.pairs;
+        if(result.footnote) methodFootnotes.push(result.footnote);
       }else if(postHocMode === 'nemenyi'){
         const nemenyi = computeNemenyiComparisons(groups, labels, {
           resamplingMode: payload.statsResamplingMode,
@@ -8016,8 +9239,8 @@
           const ai = indices[pr.i];
           const bi = indices[pr.j];
           const effectMetrics = computeEffectSizeMetrics(groups[pr.i], groups[pr.j], { paired: false });
-          const formattedParamEffect = formatEffectValue(effectMetrics.parametric?.[paramEffectMeta?.value], paramEffectMeta);
-          const formattedNonParamEffect = formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta?.value], nonParamEffectMeta);
+          const formattedParamEffect = paramEffectMeta ? formatEffectValue(effectMetrics.parametric?.[paramEffectMeta.value], paramEffectMeta) : null;
+          const formattedNonParamEffect = nonParamEffectMeta ? formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta.value], nonParamEffectMeta) : null;
           return {
             a: pr.i,
             b: pr.j,
@@ -8047,9 +9270,9 @@
           const r = pairTest(refData, compareValues);
           const statName = r.t !== undefined ? 't' : (r.U !== undefined ? 'U' : (r.W !== undefined ? 'W' : 'stat'));
           const effectMetrics = computeEffectSizeMetrics(refData, compareValues, { paired: statsPaired });
-          const formattedParamEffect = formatEffectValue(effectMetrics.parametric?.[paramEffectMeta?.value], paramEffectMeta);
-          const formattedNonParamEffect = formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta?.value], nonParamEffectMeta);
-          const diffValue = Number.isFinite(r.diff) ? r.diff : (mean(refData) - mean(compareValues));
+          const formattedParamEffect = paramEffectMeta ? formatEffectValue(effectMetrics.parametric?.[paramEffectMeta.value], paramEffectMeta) : null;
+          const formattedNonParamEffect = nonParamEffectMeta ? formatEffectValue(effectMetrics.nonParametric?.[nonParamEffectMeta.value], nonParamEffectMeta) : null;
+          const diffValue = Number.isFinite(r.diff) ? r.diff : (sampleMoments(refData).mean - sampleMoments(compareValues).mean);
           pairs.push({
             a: refIdx,
             b: i,
@@ -8078,8 +9301,10 @@
       }
     }
 
+    if(enteredSummary && runPairwise && (!pairs.length || pairs.some(pair=>!isValidProbability(pair.p) || !isValidProbability(pair.adjP)))) return {...model,ok:false,message:"At least one requested mean comparison is not estimable."};
     model.correctionCount = pairs.length;
-    model.effectiveComparisonMethod = resolvePostHocInferenceMethod(postHocMode, payload.statsCorrection, pairs.length);
+    model.effectiveComparisonMethod = runPairwise
+      ? resolvePostHocInferenceMethod(postHocMode, payload.statsCorrection, pairs.length) : 'none';
     const noRawPProcedures=new Set(['tukey','gamesHowell','nemenyi']);
     pairs.forEach(pair=>{
       if(!Object.prototype.hasOwnProperty.call(pair,'rawP')){
@@ -8090,8 +9315,10 @@
       }
     });
     const pairDfs=Array.from(new Set(pairs.map(pair=>Number(pair.df)).filter(Number.isFinite)));
-    const simultaneousCiMethods=new Set(['tukey','gamesHowell','tamhaneT2','dunnett','dunnettT3','dunnettTest','dunnettT3Test']);
-    const ciType=postHocMode==='dunnett' || postHocMode==='dunnettT3'
+    const simultaneousCiMethods=new Set(['tukey','gamesHowell','tamhaneT2','dunnett','dunnettT3','dunnettTest','dunnettT3Test','pairedDunnett','pairedMaxT','dunnettT3Reference']);
+    const ciType=postHocMode==='anovaPooled'
+      ? (pairs[0]?.ciType || 'nominal')
+      : postHocMode==='dunnett' || postHocMode==='dunnettT3'
       ? 'sidak-adjusted-marginal'
       : simultaneousCiMethods.has(postHocMode)
       ? 'simultaneous'
@@ -8107,11 +9334,13 @@
     });
     model.effectiveAnalysisSpec={
       schemaVersion:'box-effective-analysis-v1',
-      primaryAnalysisId:analysisPlan.id,
+      primaryAnalysisId:computeOmnibusOverall ? omnibusPlan.id : analysisPlan.id,
+      pairwiseAnalysisId:runPairwise && computeOmnibusOverall && omnibusPlan.id !== analysisPlan.id ? analysisPlan.id : null,
       requestedPostHoc:postHocResolution.requestedProcedure,
       effectivePostHoc:postHocMode,
       postHocAutomatic:postHocResolution.automatic,
-      comparisonScope:statsMode==='all'?'all-pairwise':statsMode,
+      comparisonScope:runPairwise ? (statsMode==='all'?'all-pairwise':statsMode) : 'none',
+      omnibusAnalysisId:computeOmnibusOverall ? omnibusPlan.id : null,
       design:statsPaired?'paired':'independent',
       groupCount:indices.length,
       pairwiseTest:effectivePostHocResolution.pairwiseTest,
@@ -8120,19 +9349,24 @@
       degreesOfFreedomByComparison:pairDfs.length>1
         ? pairs.map(pair=>({ comparison:`${pair.labelA || labels[pair.a]} vs ${pair.labelB || labels[pair.b]}`, df:Number.isFinite(pair.df)?pair.df:null }))
         : null,
+      ...(pairs.some(pair=>Number.isFinite(pair.calibrationDf))
+        ? { calibrationDegreesOfFreedomByComparison:pairs.map(pair=>({
+          comparison:pair.labelA + ' vs ' + pair.labelB, df:pair.calibrationDf
+        })) } : {}),
+      ...(model.comparisonCalibration ? {comparisonCalibration:model.comparisonCalibration} : {}),
       correctionMethod:model.effectiveComparisonMethod,
-      configuredCorrection:payload.statsCorrection || DEFAULT_CORRECTION,
+      configuredCorrection:runPairwise ? (payload.statsCorrection || DEFAULT_CORRECTION) : 'none',
       correctionFamilySize:pairs.length,
       alpha:sanitizeStatsAlpha(payload.statsAlpha,0.05),
       effectiveAlternative:effectivePostHocResolution.effectiveAlternative || sanitizeStatsAlternative(payload.statsAlternative),
       ciLevel,
-      ciType,
+      ciType:runPairwise ? ciType : null,
       analysisScale:analysisPlan.lognormal?'log':'original',
       reportingScale:analysisPlan.lognormal?'geometric-mean-ratio':'mean-difference'
     };
     model.pairs = pairs;
 
-    if(pairs.length){
+    if(pairs.length || overall){
       let correctionMeta;
       if(postHocMode === 'tukey'){
         correctionMeta = { key: 'tukey', label: 'Tukey HSD', shortLabel: 'Tukey HSD', footnote: null };
@@ -8142,7 +9376,8 @@
         correctionMeta = { key: 'tamhaneT2', label: 'Tamhane T2', shortLabel: 'Tamhane T2', footnote: null };
       }else if(postHocMode === 'nemenyi'){
         correctionMeta = { key: 'nemenyi', label: 'Nemenyi', shortLabel: 'Friedman max-T', footnote: null };
-      }else if(postHocMode==='dunnettTest' || postHocMode==='dunnettT3Test'){
+      }else if(postHocMode==='dunnettTest' || postHocMode==='dunnettT3Test'
+        || postHocMode==='pairedDunnett' || postHocMode==='pairedMaxT' || postHocMode==='dunnettT3Reference'){
         correctionMeta={key:postHocMode,label:POST_HOC_META[postHocMode].label,shortLabel:POST_HOC_META[postHocMode].shortLabel,footnote:null};
       }else if(postHocMode === 'dunnett'){
         correctionMeta = { key: 'dunnett', label: 'Pooled t + Sidak versus control', shortLabel: 'Control + Sidak', footnote: null };
@@ -8184,11 +9419,12 @@
         const overallMeta={
           anova:{ label:'One-way ANOVA',statName:'F',statKey:'F',dfKind:'f' },
           welchAnova:{ label:'Welch ANOVA',statName:'F',statKey:'F',dfKind:'f' },
+          brownForsytheAnova:{label:'Brown–Forsythe ANOVA',statName:'F',statKey:'F',dfKind:'f'},
           lognormalAnova:{ label:'Lognormal one-way ANOVA',statName:'F',statKey:'F',dfKind:'f' },
           lognormalWelchAnova:{ label:'Lognormal Welch ANOVA',statName:'F',statKey:'F',dfKind:'f' },
           rmAnova:{ label:'Repeated-measures ANOVA',statName:'F',statKey:'F',dfKind:'f' },
           lognormalRmAnova:{ label:'Lognormal repeated-measures ANOVA',statName:'F',statKey:'F',dfKind:'f' },
-          kruskalWallis:{ label:'Kruskal-Wallis test',statName:'H',statKey:'H',dfKind:'single' },
+          kruskalWallis:{ label:'Kruskal–Wallis test',statName:'H',statKey:'H',dfKind:'single' },
           friedman:{ label:'Friedman test',statName:'Q',statKey:'Q',dfKind:'single' }
         }[overall.method] || { label:analysisPlan.label,statName:'Statistic',statKey:'stat',dfKind:'single' };
         const statValue=overall[overallMeta.statKey];
@@ -8197,9 +9433,9 @@
           { metric: overallMeta.statName, value: Number.isFinite(statValue) ? statValue.toFixed(4) : '-' }
         ];
         if(overallMeta.dfKind==='f'){
-          overallRows.push({ metric:'df',value:`${formatStatNumber(overall.df1,2)}, ${Number.isFinite(overall.df2)?formatStatNumber(overall.df2,2):'Infinity'}` });
+          overallRows.push({ metric:'df',value:`${formatDegreesOfFreedom(overall.df1)}, ${formatDegreesOfFreedom(overall.df2)}` });
         }else if(overall?.df != null){
-          overallRows.push({ metric: 'df', value: String(overall.df) });
+          overallRows.push({ metric: 'df', value: formatDegreesOfFreedom(overall.df) });
         }
         const isLognormalRm=overall.method==='lognormalRmAnova';
         overallRows.push({
@@ -8208,6 +9444,62 @@
           pValueRaw:overall.p,
           inferenceRole:'overall'
         });
+        // F-type and omnibus rank tests are single-tailed by construction; a
+        // one-/two-sided statement only belongs on tests that honour it.
+        const honoursAlternative = !['anova','welchAnova','brownForsytheAnova','lognormalAnova','lognormalWelchAnova','rmAnova','lognormalRmAnova','kruskalWallis','friedman'].includes(overall.method);
+        if(honoursAlternative){
+          overallRows.push({
+            metric: 'Alternative',
+            value: formatAlternativeLabel(analysisPlan.options?.alternative || payload.statsAlternative)
+          });
+        }
+        // Omnibus tests estimate an explained-variance effect just as pairwise
+        // tests estimate a standardized difference; report it instead of only
+        // the test statistic.
+        const omnibusEffectRows = [];
+        if(Number.isFinite(overall.partialEtaSquared)){
+          omnibusEffectRows.push({ metric: 'Effect (ηp²)', value: overall.partialEtaSquared.toFixed(3) });
+        }
+        if(Number.isFinite(overall.etaSquared)){
+          omnibusEffectRows.push({ metric: 'Effect (η²)', value: overall.etaSquared.toFixed(3) });
+        }
+        if(Number.isFinite(overall.omegaSquared)){
+          omnibusEffectRows.push({ metric: 'Effect (ω²)', value: overall.omegaSquared.toFixed(3) });
+        }
+        if(Number.isFinite(overall.epsilonSquared)){
+          omnibusEffectRows.push({ metric: 'Effect (ε²)', value: overall.epsilonSquared.toFixed(3) });
+        }
+        if(Number.isFinite(overall.kendallsW)){
+          omnibusEffectRows.push({ metric: "Effect (Kendall's W)", value: overall.kendallsW.toFixed(3) });
+        }
+        omnibusEffectRows.forEach(row => overallRows.push(row));
+        // The primary effect in persisted analysisSpec must belong to the
+        // *omnibus* test, not the d/Cliff's delta used for pairwise contrasts.
+        // Keep pairwise and omnibus effects distinct even when both tables
+        // are included in the same report.
+        const pairwiseEstimator = model.effectReporting?.primaryEstimator || null;
+        const omnibusEffects = omnibusEffectRows.map(row => ({
+          label: row.metric,
+          estimator: row.metric.replace(/^Effect \(/, '').replace(/\)$/, ''),
+          value: row.value
+        }));
+        model.effectReporting = {
+          ...model.effectReporting,
+          policy: pairs.length ? 'test-matched-omnibus-and-pairwise' : 'test-matched-omnibus-only',
+          primaryLabel: omnibusEffects[0]?.label || null,
+          primaryEstimator: omnibusEffects[0]?.estimator || null,
+          primaryTooltip: omnibusEffects.length ? 'Omnibus magnitude; see the effect definitions in the overall table.' : null,
+          omnibusEffects,
+          pairwiseEstimator:pairs.length ? pairwiseEstimator : null
+        };
+        if(omnibusEffectRows.length){
+          overallFootnotes.push('Effect sizes describe the omnibus test: η² is the share of total variance explained, ω² is its less biased population estimate, ηp² is the share of effect-plus-error variance, ε² is the rank-based Kruskal–Wallis effect, and Kendall’s W is the Friedman concordance.');
+        }
+        if((overall.method === 'rmAnova' || isLognormalRm)
+          && overall.primaryCorrection !== 'uncorrected'){
+          overallRows.push({metric:'Primary inference',value:overall.primaryCorrection==='greenhouse-geisser'
+            ? 'Greenhouse–Geisser' : 'Huynh–Feldt'});
+        }
         if(isLognormalRm){
           overallRows.push({metric:'Complete subjects',value:String(overall.subjectCount)});
           overallRows.push({metric:'Incomplete subjects excluded',value:String(overall.excludedRows || 0)});
@@ -8220,15 +9512,21 @@
           if(Number.isFinite(overall.ggEpsilon)){
             overallRows.push({ metric: 'GG ε', value: overall.ggEpsilon.toFixed(4) });
           }
-          if(!isLognormalRm && Number.isFinite(overall.ggP)){
-            overallRows.push({ metric: 'p-value (GG)', value: createPValueCell(overall.ggP), pValueRaw: overall.ggP, inferenceRole: 'overall' });
+          if(!isLognormalRm && Number.isFinite(overall.ggP)
+            && overall.primaryCorrection!=='greenhouse-geisser'){
+            overallRows.push({ metric: 'p-value (GG, supplementary)', value: createPValueCell(overall.ggP), pValueRaw: overall.ggP, inferenceRole: 'supplementary' });
+          }
+          if(!isLognormalRm && overall.primaryCorrection!=='uncorrected'
+            && Number.isFinite(overall.pUncorrected)){
+            overallRows.push({metric:'p-value (uncorrected, supplementary)',
+              value:createPValueCell(overall.pUncorrected),pValueRaw:overall.pUncorrected,inferenceRole:'supplementary'});
           }
           if(Number.isFinite(overall.hfEpsilon)){
             overallRows.push({ metric: 'HF ε', value: overall.hfEpsilon.toFixed(4) });
           }
-          if(Number.isFinite(overall.hfP)){
+          if(Number.isFinite(overall.hfP) && overall.primaryCorrection!=='huynh-feldt'){
             overallRows.push({
-              metric:isLognormalRm?'p-value (HF, supplementary)':'p-value (HF)',
+              metric:'p-value (HF, supplementary)',
               value:createPValueCell(overall.hfP),
               pValueRaw:overall.hfP,
               inferenceRole:'overall'
@@ -8248,20 +9546,50 @@
         });
       }
 
+      if(pairs.length){
       const ratioScale=analysisPlan.lognormal || analysisPlan.id==='ratioT' || pairs.some(pair=>pair.differenceScale==='ratio');
-      const ciLabel=`${formatPercentLabel(ciLevel)}${lognormalRepeatedMeasures?' nominal':ciType==='sidak-adjusted-marginal'?' Sidak-adjusted':ciType==='simultaneous'?' simultaneous':(ciType==='nominal' && postHocMode==='anovaPooled'?' nominal':'')} CI`;
-      const pairRows = pairs.map(pr => ({
-        comparison: `${pr.labelA ?? labels[pr.a]} vs ${pr.labelB ?? labels[pr.b]}`,
-        statistic: `${pr.statName} = ${Number.isFinite(pr.stat) ? pr.stat.toFixed(4) : '-'}`,
-        df: Number.isFinite(pr.df) ? pr.df.toFixed(2) : (pr.df === Infinity ? 'Infinity' : '-'),
-        difference: Number.isFinite(pr.diff) ? formatStatNumber(pr.diff) : '-',
-        ci: formatConfidenceInterval(pr.ciLow,pr.ciHigh),
-        padj: createPValueCell(pr.adjP),
-        ...(lognormalRepeatedMeasures ? {} : {
-          effectParametric:pr.effectParametric,
-          effectNonParametric:pr.effectNonParametric
-        })
-      }));
+      const rankBasedComparisons=statisticsEffectIsRanked(analysisPlan) && !ratioScale;
+      const comparisonAlternative = sanitizeStatsAlternative(analysisPlan.options?.alternative || payload.statsAlternative);
+      const hasDirectionalInterval = pairs.some(pair => pair.ciLow === -Infinity || pair.ciHigh === Infinity)
+        || (rankBasedComparisons && comparisonAlternative !== 'two-sided');
+      const ciLabel=`${formatPercentLabel(ciLevel)}${lognormalRepeatedMeasures?' nominal':ciType==='bonferroni-adjusted-marginal'?' Bonferroni-adjusted':ciType==='sidak-adjusted-marginal'?' Sidak-adjusted':ciType==='simultaneous'?' simultaneous':(ciType==='nominal' && postHocMode==='anovaPooled'?' nominal':'')}${hasDirectionalInterval ? ' one-sided' : ''} CI`;
+      let rankShiftUnavailable=false;
+      const pairRows = pairs.map(pr => {
+        const rankShift=rankBasedComparisons
+          ? hodgesLehmannTwoSample(groups[pr.a], groups[pr.b], {
+            paired: statsPaired,
+            ciLevel,
+            alternative: analysisPlan.options?.alternative || payload.statsAlternative
+          })
+          : null;
+        if(rankShift && rankShift.available === false){
+          rankShiftUnavailable=true;
+        }
+        const shiftLow=rankBasedComparisons ? (rankShift?.available ? rankShift.ciLow : NaN) : pr.ciLow;
+        const shiftHigh=rankBasedComparisons ? (rankShift?.available ? rankShift.ciHigh : NaN) : pr.ciHigh;
+        const reportedDifference=rankBasedComparisons
+          ? (rankShift?.available ? rankShift.estimate : NaN)
+          : pr.diff;
+        return {
+          comparison: `${pr.labelA ?? labels[pr.a]} vs ${pr.labelB ?? labels[pr.b]}`,
+          statistic: `${pr.statName} = ${Number.isFinite(pr.stat) ? pr.stat.toFixed(4) : '-'}`,
+          df: formatDegreesOfFreedom(pr.df),
+          difference: Number.isFinite(reportedDifference)
+            ? formatStatNumber(reportedDifference)
+            : '-',
+          ci: formatConfidenceInterval(shiftLow, shiftHigh),
+          padj: createPValueCell(pr.adjP),
+          ...(lognormalRepeatedMeasures ? {} : {
+            effectParametric:pr.effectParametric,
+            effectNonParametric:pr.effectNonParametric
+          })
+        };
+      });
+      if(rankBasedComparisons){
+        footnotes.push(rankShiftUnavailable
+          ? 'Hodges–Lehmann shifts and intervals were unavailable for one or more comparisons (size limit); those cells show “–”, never a substituted mean difference. Other estimable rows use a rank-based asymptotic interval.'
+          : 'The difference column reports the Hodges–Lehmann shift (A − B) with an asymptotic rank-based interval, matching the estimand of the rank test.');
+      }
       if(referenceLabel){
         footnotes.push(`Reference group: ${referenceLabel}`);
       }
@@ -8278,6 +9606,9 @@
         nemenyi: 'p (Nemenyi)',
         dunnettTest:'p (Dunnett)',
         dunnettT3Test:'p (Dunnett T3)',
+        pairedDunnett:'p (approx. matched Dunnett)',
+        pairedMaxT:'p (matched max-T)',
+        dunnettT3Reference:'p (control Dunnett T3)',
         dunnett: 'p (Pooled t + Sidak versus control)',
         dunnettT3: 'p (Welch + Sidak versus control)'
       };
@@ -8293,24 +9624,105 @@
           { key: 'comparison', label: 'Comparison', align: 'left', index: 0 },
           { key: 'statistic', label: 'Statistic', align: 'left', index: 1 },
           { key: 'df', label: 'df', align: 'right', index: 2 },
-          { key: 'difference', label: ratioScale ? 'Geometric mean ratio (A/B)' : 'Difference', align: 'right', index: 3 },
+          { key: 'difference', label: ratioScale ? 'Geometric mean ratio (A/B)' : (rankBasedComparisons ? 'Hodges–Lehmann shift' : 'Mean difference'), align: 'right', index: 3 },
           { key: 'ci', label: ciLabel, align: 'right', index: 4 },
           { key: 'padj', label: pLabel, align: 'right', index: 5, inferenceRole: 'comparison' },
-          ...(lognormalRepeatedMeasures ? [] : [
-            { key: 'effectParametric', label: `Effect (${paramEffectMeta.shortLabel || paramEffectMeta.label})`, align: 'right', index: 6, tooltip: paramEffectMeta.tooltip },
-            { key: 'effectNonParametric', label: `Effect (${nonParamEffectMeta.shortLabel || nonParamEffectMeta.label})`, align: 'right', index: 7, tooltip: nonParamEffectMeta.tooltip }
-          ])
+          ...(lognormalRepeatedMeasures ? [] : buildEffectColumns(paramEffectMeta, nonParamEffectMeta, 6))
         ],
         rows: pairRows,
         footnotes,
         options: { fileName: 'box-pairwise-comparisons', contextLabel: 'box-pairs' }
       });
+      }
     }
 
     if(model.ok && !model.message){ model.report=buildBoxStatsReport(model,payload); }
     return model;
   }
 
+  // One grouped control specification, shared by presentation and dispatch.
+  // Legacy comparisons are decoded, not silently reinterpreted.
+  const GROUPED_DESIGNS=Object.freeze({
+    independent:'Independent observations',
+    nested:'Repeated within groups',
+    crossed:'Repeated across both factors',
+    fixedRow:'Rows are a third fixed factor'
+  });
+  const GROUPED_SCOPE_LABELS=Object.freeze({
+    none:'None (overall tests only)',
+    groupsWithinCondition:'Groups within each condition',
+    conditionsWithinGroup:'Conditions within each group',
+    simpleEffects:'Both directions (simple effects)',
+    cellMeans:'All cell means',
+    groupMarginals:'Group marginal means',
+    conditionMarginals:'Condition marginal means'
+  });
+  const GROUPED_MODELS=Object.freeze({
+    twoWayAnova:{label:'Two-way ANOVA',designs:['independent'],postHoc:'twoWayAnovaPostHoc',scopes:SUMMARY_GROUPED_SCOPES,corrections:['none','bonferroni','sidak'],assumptions:'Independent observations, normal errors and common residual variance. Type III tests; unequal N is allowed.'},
+    multipleComparisons:{label:'Pairwise t-tests',designs:['independent','nested'],scopes:['groupsWithinCondition','conditionsWithinGroup','cellMeans'],assumptions:'Independent comparisons use Welch tests; repeated conditions within a group use paired tests. No omnibus model is fitted.'},
+    rowTTests:{label:'Welch tests (complete rows)',designs:['independent','nested'],scopes:['groupsWithinCondition'],fixedFamily:true,assumptions:'Uses complete numeric spreadsheet rows only; groups must be independent within each condition. All contrasts form one family.'},
+    mixedEffectsREML:{label:'Mixed-effects model (REML)',designs:['nested'],postHoc:'mixedEffectsREMLPostHoc',scopes:['groupsWithinCondition','conditionsWithinGroup','simpleEffects','groupMarginals','conditionMarginals','cellMeans'],corrections:['none','holm','bonferroni'],assumptions:'Kenward-Roger inference. Gaussian random intercepts and residuals with common variances; compound-symmetric covariance; missing at random conditional on the model.'},
+    nestedRepeatedTwoWay:{label:'Mixed ANOVA (two conditions)',designs:['nested'],assumptions:'Independent subjects within groups; exactly two repeated conditions, complete balanced data and normal errors.'},
+    rowRandomMixed:{label:'Fully repeated two-way ANOVA',designs:['crossed'],assumptions:'Each complete row represents the same subject in every cell. Greenhouse-Geisser primary inference.'},
+    threeWayAnova:{label:'Unreplicated three-factor ANOVA',designs:['fixedRow'],assumptions:'Rows are a genuine fixed experimental factor; the three-way interaction is the error term.'}
+  });
+  function resolveGroupedAnalysisPlan(settings={},data={},correction='none'){
+    const analysis=settings.analysis||'twoWayAnova';
+    const modelId=analysis==='twoWayAnovaPostHoc'?'twoWayAnova':analysis==='mixedEffectsREMLPostHoc'?'mixedEffectsREML':analysis;
+    const model=Object.hasOwn(GROUPED_MODELS,modelId)?GROUPED_MODELS[modelId]:null;
+    if(!model)return {ok:false,message:'Unknown grouped statistical model.'};
+    const entered=data.inputKind==='summary';
+    const comparing=!!model.scopes&&(!model.postHoc||analysis===model.postHoc);
+    const scope=comparing?(model.fixedFamily?'groupsWithinCondition':settings.comparisonScope||'groupsWithinCondition'):'none';
+    const explicit=settings.comparisonDesign;
+    const pairwise=modelId==='multipleComparisons'||modelId==='rowTTests';
+    const legacyMarginal=modelId==='multipleComparisons'&&['groupMarginals','conditionMarginals'].includes(scope)&&!explicit&&!entered;
+    const legacyPairwise=modelId==='multipleComparisons'&&!explicit&&!entered;
+    const design=pairwise
+      ? explicit||(legacyPairwise&&scope==='conditionsWithinGroup'?'nested':'independent')
+      : model.designs[0];
+    const designs=Object.entries(GROUPED_DESIGNS).filter(([id])=>!entered||id==='independent');
+    const models=Object.entries(GROUPED_MODELS).filter(([id,m])=>m.designs.includes(design)&&(!entered||SUMMARY_GROUPED_ANALYSES.includes(id)))
+      .map(([id,m])=>[id,entered&&id==='rowTTests'?{...m,label:'Per-condition Welch tests',assumptions:'Independent cell summaries; all contrasts form one family. No individual observations are reconstructed.'}:m]);
+    let scopes=model.scopes?.slice()||[];
+    if(modelId==='multipleComparisons'&&design==='nested')scopes=scopes.filter(x=>x!=='cellMeans');
+    if(legacyMarginal)scopes.push(scope);
+    if(model.postHoc)scopes.unshift('none');
+    const familyMode=model.fixedFamily?'global':settings.multiplicityFamily==='global'?'global':'within-scope';
+    const G=Number(data.groupsCount)||0;
+    let C=Number(data.conditionsCount)||0;
+    if(modelId==='mixedEffectsREML'&&Array.isArray(data.observedCellData)){
+      C=Array.from({length:C},(_,c)=>c).filter(c=>data.observedCellData.some(row=>row[c]?.length)).length;
+    }
+    const choose2=n=>n*(n-1)/2;
+    const families=[];
+    const append=(n,k)=>{if(k>0)for(let i=0;i<n;i++)families.push(k);};
+    if(scope==='groupsWithinCondition'||scope==='simpleEffects')append(C,choose2(G));
+    if(scope==='conditionsWithinGroup'||scope==='simpleEffects')append(G,choose2(C));
+    if(scope==='groupMarginals')append(1,choose2(G));
+    if(scope==='conditionMarginals')append(1,choose2(C));
+    if(scope==='cellMeans')append(1,choose2(G*C));
+    const total=families.reduce((a,b)=>a+b,0);
+    const familySizes=familyMode==='global'&&total?[total]:families;
+    const method=scope==='none'||!familySizes.some(n=>n>1)?'none':correction;
+    const inferenceLabel=modelId==='mixedEffectsREML'?'Kenward-Roger inference':
+      modelId==='twoWayAnova'&&comparing?'ANOVA-pooled t-tests':
+      modelId==='multipleComparisons'?(legacyMarginal?'Original row-based marginal tests':
+        design==='nested'&&scope==='conditionsWithinGroup'?'Paired t-tests':'Welch t-tests'):
+      modelId==='rowTTests'?'Welch t-tests':null;
+    const ok=model.designs.includes(design)&&(!entered||design==='independent'&&SUMMARY_GROUPED_ANALYSES.includes(analysis))
+      &&(!comparing||scope!=='none'&&scopes.includes(scope))
+      &&(!comparing||!model.corrections||model.corrections.includes(correction));
+    const eligibilityMessage=modelId==='nestedRepeatedTwoWay'&&C!==2
+      ? 'This ANOVA requires exactly two repeated conditions.'
+      : ['twoWayAnova','mixedEffectsREML','rowRandomMixed','threeWayAnova'].includes(modelId)&&C<2
+        ? 'This model requires at least two observed conditions.' : null;
+    return {ok,message:ok?null:'The selected design, model, comparison scope or correction is not supported.',
+      eligibilityMessage,inferenceLabel,
+      analysis,modelId,model,design,designs,models,scopes,scope,scopeLabels:GROUPED_SCOPE_LABELS,
+      comparing,pairwise,legacyMarginal,legacyPairwise,familyMode,familySizes,total,method,
+      naturalFamilyCount:families.length};
+  }
   function analyzeGroupedMultipleComparisons(data, options={}){
     const scope=String(options.comparisonScope || 'groupsWithinCondition');
     const correction=options.correction || DEFAULT_CORRECTION;
@@ -8320,29 +9732,56 @@
     const conditionsCount=Number(data.conditionsCount)||0;
     const groupLabels=Array.isArray(data.groupLabels)?data.groupLabels:[];
     const conditionLabels=Array.isArray(data.conditionLabels)?data.conditionLabels:[];
-    const observed=Array.isArray(data.observedCellData) && data.observedCellData.length ? data.observedCellData : data.cellData;
-    const addComparison=(labelA,labelB,sampleA,sampleB,paired,familyKey)=>{
-      const result=paired ? tTestPaired(sampleA,sampleB,{ alternative:'two-sided',ciLevel }) : tTest(sampleA,sampleB,{ alternative:'two-sided',ciLevel });
+    const entered=data.inputKind==='summary';
+    const validation=entered ? validateGroupedSummary(data) : null;
+    if(validation && !validation.ok) return validation;
+    if(entered && !SUMMARY_GROUPED_SCOPES.includes(scope)) return {ok:false,message:'The requested marginal comparison requires observation-level data.'};
+    const fitted=options.factorial || null;
+    const comparisonDesign=options.comparisonDesign;
+    if(comparisonDesign && (!['independent','nested'].includes(comparisonDesign)
+      || (entered&&comparisonDesign!=='independent')
+      || !['groupsWithinCondition','conditionsWithinGroup','cellMeans'].includes(scope)
+      || (comparisonDesign==='nested'&&scope==='cellMeans')))
+      return {ok:false,message:'Unsupported comparison design and scope.'};
+    if(fitted && (!SUMMARY_GROUPED_SCOPES.includes(options.comparisonScope)
+      || !['global','within-scope'].includes(options.multiplicityFamily)||!['none','bonferroni','sidak'].includes(correction)))
+      return {ok:false,message:'ANOVA-pooled comparisons require a supported cell scope and none, Bonferroni or Sidak correction.'};
+    const observed=fitted ? fitted.cells : entered ? data.cellMoments
+      : Array.isArray(data.observedCellData) && data.observedCellData.length ? data.observedCellData : data.cellData;
+    let unavailable=false;
+    const addComparison=(labelA,labelB,sampleA,sampleB,paired,familyKey,cellA,cellB)=>{
+      const result=fitted ? pooledMeanContrast(sampleA,sampleB,fitted.mse,fitted.dfError)
+        : paired ? tTestPaired(sampleA,sampleB,{ alternative:'two-sided',ciLevel }) : tTest(sampleA,sampleB,{ alternative:'two-sided',ciLevel });
       if(result?.available===false || !Number.isFinite(result?.p)){
+        unavailable=true;
         return;
       }
+      // Grouped comparisons are t-tests, so they estimate the same effect as
+      // any other t-test; the table format must not be what decides coverage.
+      const effects=computeEffectSizeMetrics(sampleA,sampleB,{ paired });
+      const effect=formatEffectValue(effects.parametric.cohenD, { format: 'decimal' });
       rows.push({
         comparison:`${labelA} vs ${labelB}`,
         familyKey,
-        method:paired?'Paired t-test':'Welch t-test',
+        ...(Number.isInteger(cellA)&&Number.isInteger(cellB)?{cellA,cellB}:{}),
+        method:fitted?'ANOVA-pooled t-test':paired?'Paired t-test':'Welch t-test',
+        ...(fitted ? {se:result.se} : {}),
         statistic:result.t,
         df:result.df,
         p:result.p,
         difference:result.diff,
         ciLow:result.ciLow,
-        ciHigh:result.ciHigh
+        ciHigh:result.ciHigh,
+        effects,
+        effect,
+        paired
       });
     };
     if(scope==='groupsWithinCondition'){
       for(let condition=0; condition<conditionsCount; condition+=1){
         for(let a=0; a<groupsCount; a+=1){
           for(let b=a+1; b<groupsCount; b+=1){
-            addComparison(`${groupLabels[a]||`Group ${a+1}`} @ ${conditionLabels[condition]||`Condition ${condition+1}`}`,`${groupLabels[b]||`Group ${b+1}`} @ ${conditionLabels[condition]||`Condition ${condition+1}`}`,observed?.[a]?.[condition]||[],observed?.[b]?.[condition]||[],false,`condition:${condition}`);
+            addComparison(`${groupLabels[a]||`Group ${a+1}`} @ ${conditionLabels[condition]||`Condition ${condition+1}`}`,`${groupLabels[b]||`Group ${b+1}`} @ ${conditionLabels[condition]||`Condition ${condition+1}`}`,observed?.[a]?.[condition]||[],observed?.[b]?.[condition]||[],false,`condition:${condition}`,a*conditionsCount+condition,b*conditionsCount+condition);
           }
         }
       }
@@ -8350,6 +9789,11 @@
       for(let group=0; group<groupsCount; group+=1){
         for(let a=0; a<conditionsCount; a+=1){
           for(let b=a+1; b<conditionsCount; b+=1){
+            if(entered || fitted || comparisonDesign==='independent'){
+              addComparison(`${groupLabels[group]} @ ${conditionLabels[a]}`,`${groupLabels[group]} @ ${conditionLabels[b]}`,
+                observed[group][a],observed[group][b],false,`group:${group}`,group*conditionsCount+a,group*conditionsCount+b);
+              continue;
+            }
             const sampleA=[];
             const sampleB=[];
             (Array.isArray(data.allRows)?data.allRows:[]).forEach(row=>{
@@ -8359,7 +9803,7 @@
                 sampleA.push(valueA);sampleB.push(valueB);
               }
             });
-            addComparison(`${groupLabels[group]||`Group ${group+1}`} @ ${conditionLabels[a]||`Condition ${a+1}`}`,`${groupLabels[group]||`Group ${group+1}`} @ ${conditionLabels[b]||`Condition ${b+1}`}`,sampleA,sampleB,true,`group:${group}`);
+            addComparison(`${groupLabels[group]||`Group ${group+1}`} @ ${conditionLabels[a]||`Condition ${a+1}`}`,`${groupLabels[group]||`Group ${group+1}`} @ ${conditionLabels[b]||`Condition ${b+1}`}`,sampleA,sampleB,true,`group:${group}`,group*conditionsCount+a,group*conditionsCount+b);
           }
         }
       }
@@ -8385,8 +9829,9 @@
     }else{
       const cells=[];
       for(let group=0;group<groupsCount;group+=1){for(let condition=0;condition<conditionsCount;condition+=1){cells.push({label:`${groupLabels[group]||`Group ${group+1}`} @ ${conditionLabels[condition]||`Condition ${condition+1}`}`,values:observed?.[group]?.[condition]||[]});}}
-      for(let a=0;a<cells.length;a+=1){for(let b=a+1;b<cells.length;b+=1){addComparison(cells[a].label,cells[b].label,cells[a].values,cells[b].values,false,'all-cells');}}
+      for(let a=0;a<cells.length;a+=1){for(let b=a+1;b<cells.length;b+=1){addComparison(cells[a].label,cells[b].label,cells[a].values,cells[b].values,false,'all-cells',a,b);}}
     }
+    if((entered || fitted || comparisonDesign) && unavailable) return {ok:false,message:'A requested comparison could not be estimated; the complete multiplicity family is required.'};
     if(!rows.length){return {ok:false,message:'No grouped comparisons could be computed for the selected scope.'};}
     const familyMode=String(options.multiplicityFamily||'within-scope');
     const buckets=new Map();
@@ -8396,16 +9841,22 @@
       buckets.get(key).push(row);
     });
     let hasAdjustedFamily=false;
-    buckets.forEach(bucket=>{
+    for(const bucket of buckets.values()){
       const familyCorrection=resolveEffectiveComparisonCorrection(bucket.map(row=>row.p),correction);
-      if(familyCorrection.hasAdjustment){
-        hasAdjustedFamily=true;
-      }
-      bucket.forEach((row,index)=>{
+      if(familyCorrection.hasAdjustment)hasAdjustedFamily=true;
+      const interval=fitted ? pooledIntervalPolicy(fitted.dfError,ciLevel,familyCorrection.effectiveMethod,bucket.length) : null;
+      for(const [index,row] of bucket.entries()){
         const adjusted=familyCorrection.adjustedValues?.[index];
-        row.adjP=Number.isFinite(adjusted)?adjusted:row.p;
-      });
-    });
+        if(fitted){
+          const bounds=pooledContrastInterval(row.difference,row.se,interval);
+          if(!bounds || !isValidProbability(adjusted))
+            return {ok:false,message:'ANOVA-pooled comparison intervals or adjusted probabilities are unavailable.'};
+          Object.assign(row,bounds,{adjP:adjusted});
+        }else{
+          row.adjP=Number.isFinite(adjusted)?adjusted:row.p;
+        }
+      }
+    }
     const effectiveComparisonMethod=hasAdjustedFamily ? correction : 'none';
     const correctionMeta=resolveCorrectionMeta(effectiveComparisonMethod,rows.length);
     const correctionFootnote=hasAdjustedFamily
@@ -8415,7 +9866,7 @@
       : null;
     return {
       ok:true,
-      caption:'Grouped Multiple Comparisons',
+      caption:fitted?'ANOVA-pooled multiple comparisons':'Grouped Multiple Comparisons',
       section:'comparisons',
       columns:[
         {key:'comparison',label:'Comparison',align:'left'},
@@ -8423,20 +9874,21 @@
         {key:'statisticText',label:'Statistic',align:'right'},
         {key:'dfText',label:'df',align:'right'},
         {key:'differenceText',label:'Difference',align:'right'},
-        {key:'ciText',label:`${formatPercentLabel(ciLevel)} CI`,align:'right'},
+        {key:'ciText',label:`${formatPercentLabel(ciLevel)}${fitted && hasAdjustedFamily ? ` ${correction==='sidak'?'Sidak':'Bonferroni'}-adjusted` : ''} CI`,align:'right'},
         {key:'pText',label:'p-value',align:'right',inferenceRole:hasAdjustedFamily?'raw':'comparison'},
-        ...(hasAdjustedFamily ? [{key:'adjPText',label:formatAdjustedPLabel(effectiveComparisonMethod,correctionMeta),align:'right',inferenceRole:'comparison'}] : [])
+        ...(hasAdjustedFamily ? [{key:'adjPText',label:formatAdjustedPLabel(effectiveComparisonMethod,correctionMeta),align:'right',inferenceRole:'comparison'}] : []),
+        {key:'effect',label:"Effect (Cohen's d)",align:'right',tooltip:"Standardized mean difference; the independent-sample column is d_s and paired rows use d_z for their own pair."}
       ],
       rows:rows.map(row=>({
         ...row,
         statisticText:formatStatNumber(row.statistic),
-        dfText:formatStatNumber(row.df,2),
+        dfText:formatDegreesOfFreedom(row.df),
         differenceText:formatStatNumber(row.difference),
         ciText:Number.isFinite(row.ciLow)&&Number.isFinite(row.ciHigh)?`${formatStatNumber(row.ciLow)} to ${formatStatNumber(row.ciHigh)}`:'-',
         pText:createPValueCell(row.p),
         ...(hasAdjustedFamily ? {adjPText:createPValueCell(row.adjP)} : {})
       })),
-      footnotes:[correctionFootnote,`Multiplicity families: ${familyMode==='global'?'one global family':'separate families within the selected scope'}.`].filter(Boolean),
+      footnotes:[correctionFootnote,`Multiplicity families: ${familyMode==='global'?'one global family':'separate families within the selected scope'}.`,fitted ? "Tests use the full factorial residual MSE and degrees of freedom. Intervals use the selected family adjustment; effect sizes use the pair-specific pooled sample SD." : entered ? "Effect is Cohen's d_s (pooled sample SD). Confidence intervals are individual, not multiplicity-adjusted." : "Effect is Cohen's d: d_s for independent rows (pooled SD) and d_z for paired rows (SD of the paired differences)."].filter(Boolean),
       options:{fileName:'box-grouped-multiple-comparisons',contextLabel:'box-grouped-multiple-comparisons'},
       correctionCount:rows.length,
       effectiveComparisonMethod,
@@ -8444,9 +9896,98 @@
     };
   }
 
+  function resolveMixedEffectsAnalysis(){
+    if(!Shared.mixedEffectsAnalysis){
+      if(typeof require==='function') Shared.mixedEffectsAnalysis=require('./mixedEffectsAnalysis.js');
+      else if(typeof ctx.importScripts==='function'){
+        ctx.importScripts('../shared/mixedEffectsModel.js','../shared/mixedEffectsAnalysis.js');
+      }
+    }
+    if(!Shared.mixedEffectsAnalysis)throw new Error('Shared mixed-effects analysis unavailable.');
+    return Shared.mixedEffectsAnalysis;
+  }
+
+  function computeGroupedMixedEffectsModel(payload,analysis,summary){
+    const grouped=payload.grouped;
+    const postHoc=analysis==='mixedEffectsREMLPostHoc';
+    const result=resolveMixedEffectsAnalysis().compute(grouped.data,{
+      scope:postHoc?grouped.comparisonScope:'none',
+      correction:postHoc?payload.statsCorrection:'none',
+      familyMode:grouped.multiplicityFamily,
+      ciLevel:sanitizeStatsCiLevel(payload.statsCiLevel,.95)
+    });
+    const base={mode:'grouped',analysisId:analysis,groupedSummary:summary,tables:[],correctionCount:0};
+    if(!result.ok)return {...base,ok:false,message:result.message};
+    Object.assign(summary,{totalN:result.totalN,subjectCount:result.subjectCount,
+      missingSubjectCells:result.missingSubjectCells,sampleSizes:result.sampleSizes,conditionsCount:result.conditionCount,partialRowsSkipped:0});
+    const ciLabel=formatPercentLabel(result.ciLevel);
+    const ciText=row=>formatConfidenceInterval(row.ciLow,row.ciHigh);
+    const columns=(entries)=>entries.map(([key,label,align='right'])=>({key,label,align}));
+    const effectTable={
+      caption:'Mixed-effects model (REML): Kenward–Roger fixed-effect tests',
+      section:'summary',
+      columns:[...columns([['source','Effect','left'],['df','Numerator df'],['dfDenominatorText','Denominator df'],['f','F'],['fScaleText','F scaling']]),
+        {key:'p',label:'p-value',align:'right',inferenceRole:'overall'}],
+      rows:result.effects.map(effect=>({...effect,source:effect.label,df:formatDegreesOfFreedom(effect.dfNumerator),
+        dfDenominatorText:formatDegreesOfFreedom(effect.dfDenominator),f:formatStatNumber(effect.F),
+        fScaleText:formatStatNumber(effect.fScale),p:createPValueCell(effect.p)})),
+      footnotes:['Type III hypotheses use equally weighted marginal means. F-statistics and denominator degrees of freedom use the Kenward–Roger adjustment.'],
+      options:{fileName:'box-mixed-effects-fixed-effects',contextLabel:'box-mixed-effects'}
+    };
+    const varianceTable={
+      caption:'Estimated variance components',section:'diagnostics',
+      columns:columns([['label','Random effect','left'],['sdText','SD'],['varianceText','Variance']]),
+      rows:[['Subject (within group)',result.subjectVariance],['Residual',result.residualVariance]]
+        .map(([label,variance])=>({label,variance,sd:Math.sqrt(variance),varianceText:formatStatNumber(variance),sdText:formatStatNumber(Math.sqrt(variance))})),
+      footnotes:['One common random-intercept variance and one common residual variance; subjects are independent between groups.'],
+      options:{fileName:'box-mixed-effects-variance',contextLabel:'box-mixed-effects-variance'}
+    };
+    const meansTable={
+      caption:'Estimated marginal means',section:'estimates',
+      columns:columns([['label','Mean','left'],['estimateText','Estimate'],['seText','SE'],['dfText','df'],['ciText',ciLabel+' nominal CI']]),
+      rows:result.means.map(({id,label,estimate,se,df,ciLow,ciHigh})=>({id,label,estimate,se,df,ciLow,ciHigh,estimateText:formatStatNumber(estimate),seText:formatStatNumber(se),
+        dfText:formatDegreesOfFreedom(df),ciText:formatConfidenceInterval(ciLow,ciHigh)})),
+      footnotes:['Model-estimated cell means and equal-weight marginal means; intervals are individual, not multiplicity-adjusted.'],
+      options:{fileName:'box-mixed-effects-means',contextLabel:'box-mixed-effects-means'}
+    };
+    const tables=[effectTable,varianceTable,meansTable];
+    let comparisonRows=[];
+    if(postHoc){
+      const adjusted=result.effectiveCorrection!=='none';
+      const correctionMeta=resolveCorrectionMeta(result.effectiveCorrection,result.comparisons.length);
+      comparisonRows=result.comparisons.map(row=>({...row,comparison:row.label,method:'Kenward–Roger t-test',
+        difference:row.estimate,statistic:row.t,adjP:row.adjustedP,
+        statisticText:formatStatNumber(row.t),dfText:formatDegreesOfFreedom(row.df),
+        differenceText:formatStatNumber(row.estimate),seText:formatStatNumber(row.se),ciText:ciText(row),
+        pText:createPValueCell(row.p),...(adjusted?{adjPText:createPValueCell(row.adjustedP)}:{})}));
+      tables.push({caption:'Model-based multiple comparisons',section:'comparisons',
+        columns:[...columns([['comparison','Comparison','left'],['statisticText','t'],['dfText','df'],['differenceText','Mean difference'],
+          ['seText','SE'],['ciText',ciLabel+(result.comparisonInterval==='bonferroni-simultaneous'?' Bonferroni CI':' nominal CI')]]),
+          {key:'pText',label:'p-value',align:'right',inferenceRole:adjusted?'raw':'comparison'},
+          ...(adjusted?[{key:'adjPText',label:formatAdjustedPLabel(result.effectiveCorrection,correctionMeta),align:'right',inferenceRole:'comparison'}]:[])],
+        rows:comparisonRows,
+        footnotes:[result.familyMode==='global'?'One global multiplicity family.':'Separate multiplicity families within the selected scope.',
+          result.comparisonInterval==='bonferroni-simultaneous'?'Bonferroni intervals control simultaneous coverage within each family.':'Confidence intervals are nominal per comparison; any Holm adjustment applies to p-values only.'],
+        options:{fileName:'box-mixed-effects-comparisons',contextLabel:'box-mixed-effects-comparisons'}});
+    }
+    const mixedEffects={version:result.version,method:result.method,estimation:result.estimation,
+      design:result.design,subjectCount:result.subjectCount,subjectsPerGroup:result.subjectsPerGroup,
+      totalN:result.totalN,missingSubjectCells:result.missingSubjectCells,sampleSizes:result.sampleSizes,
+      conditionIndices:result.conditionIndices,omittedConditions:result.omittedConditions,conditionLabels:result.conditionLabels,
+      subjectVariance:result.subjectVariance,residualVariance:result.residualVariance,
+      effects:result.effects,ciLevel:result.ciLevel,comparisonInterval:result.comparisonInterval};
+    const reportModel={mixedEffects,rows:comparisonRows,effectiveComparisonMethod:result.effectiveCorrection};
+    return {...base,ok:true,message:null,tables,mixedEffects,correctionCount:comparisonRows.length,
+      effectiveComparisonMethod:result.effectiveCorrection,
+      report:buildGroupedStatsReport(analysis,reportModel,summary,grouped,payload)};
+  }
+
   function buildGroupedStatsReport(analysis,resultModel,summary,grouped,payload){
     const labels={
       twoWayAnova:'Two-way ANOVA',
+      twoWayAnovaPostHoc:'Two-way ANOVA with pooled comparisons',
+      mixedEffectsREML:'Mixed-effects model (REML, Kenward–Roger)',
+      mixedEffectsREMLPostHoc:'Mixed-effects model (REML, Kenward–Roger) with comparisons',
       rowRandomMixed:'Rows-random repeated-measures model',
       nestedRepeatedTwoWay:'Two-way mixed ANOVA with subjects nested within groups',
       threeWayAnova:'Unreplicated three-factor ANOVA (ABC as error)',
@@ -8459,17 +10000,22 @@
     const inferenceParts=describeInferenceSnapshot(inferenceSnapshot);
     const groupCountText=`${summary.groupsCount} ${Number(summary.groupsCount) === 1 ? 'group' : 'groups'}`;
     const conditionCountText=`${summary.conditionsCount} ${Number(summary.conditionsCount) === 1 ? 'condition' : 'conditions'}`;
+    const entered=payload.inputKind==='summary';
     const completeRowCountText=`${summary.rowsWithData} complete ${Number(summary.rowsWithData) === 1 ? 'row' : 'rows'}`;
     const repeatedMeasures=resultModel?.repeatedMeasures || null;
     const isRowRandomRepeated=analysis==='rowRandomMixed' && repeatedMeasures?.schemaVersion==='box-row-random-sphericity-v1';
-    const groupedComparisonMethod = analysis === 'multipleComparisons'
+    const factorial=resultModel?.factorial || null;
+    const mixedEffects=resultModel?.mixedEffects || null;
+    const hasComparisons=analysis==='multipleComparisons'||analysis==='twoWayAnovaPostHoc'||analysis==='mixedEffectsREMLPostHoc';
+    const groupedComparisonMethod = hasComparisons
       ? (() => {
         const scopeLabels={
           groupsWithinCondition:'groups within each condition',
           conditionsWithinGroup:'conditions within each group',
           groupMarginals:'group marginal means',
           conditionMarginals:'condition marginal means',
-          cellMeans:'all cell means'
+          cellMeans:'all cell means',
+          simpleEffects:'groups within conditions and conditions within groups'
         };
         const scope=String(grouped.comparisonScope || 'groupsWithinCondition');
         const scopeLabel=scopeLabels[scope] || 'the selected comparison scope';
@@ -8514,19 +10060,28 @@
       })
       : [];
     const methodsParts=[
-      `For ${label.toLowerCase()}, the analysis covered ${groupCountText}, ${conditionCountText}, and ${completeRowCountText}.`,
+      entered ? `For ${label.toLowerCase()}, the analysis covered ${groupCountText}, ${conditionCountText}, and ${summary.totalN} independent observations represented by entered cell summaries (N per cell: ${summary.sampleSizes.map(row=>row.join(', ')).join('; ')}).`
+        : mixedEffects ? `The analysis covered ${groupCountText}, ${conditionCountText}, ${mixedEffects.subjectCount} independent subjects and ${mixedEffects.totalN} included measurements.`
+        : factorial ? `For ${label.toLowerCase()}, the analysis covered ${groupCountText}, ${conditionCountText}, and ${factorial.totalN} included independent observations (N per cell: ${factorial.sampleSizes.map(row=>row.join(', ')).join('; ')}).`
+        : `For ${label.toLowerCase()}, the analysis covered ${groupCountText}, ${conditionCountText}, and ${completeRowCountText}.`,
+      entered ? 'Inference used entered arithmetic means, sample variances (SD or SEM with N), and sample sizes directly. No observations were reconstructed. All cells must represent independent observations; independence and distributional assumptions cannot be verified from these summaries.' : null,
+      factorial ? 'Independent fixed-effects factorial ANOVA with interaction and Type III sums of squares; marginal means weight factor levels equally. F-tests and model-based comparisons use the pooled within-cell error. Approximately normal errors and homogeneous within-cell variances are assumed.' : null,
+      entered && analysis==='rowTTests' ? 'Two-sided independent Welch t-tests compare groups within each condition; all tests form one multiplicity family.' : null,
+      mixedEffects ? 'Gaussian random-intercept model fitted by restricted maximum likelihood; subjects are nested within independent groups and repeated across conditions. The model assumes independent subjects, normally distributed random intercepts and residual errors, common variances and compound-symmetric within-subject covariance. Incomplete subjects contribute all included measurements under the missing-at-random assumption conditional on the model. Fixed effects and contrasts use Kenward–Roger inference and equal-weight marginal means. No missing values were imputed.' : null,
+      mixedEffects?.omittedConditions?.length ? 'Conditions with no included measurements were omitted from the fitted model: '+mixedEffects.omittedConditions.join(', ')+'.' : null,
+      mixedEffects && hasComparisons ? (mixedEffects.comparisonInterval==='bonferroni-simultaneous'?'Comparison intervals are Bonferroni simultaneous within each family.':'Comparison intervals are nominal per comparison.') : null,
       designMethod,
       ...inferenceParts
     ].filter(Boolean);
     return {
       methodsText:methodsParts.join(' '),
       resultsText:[
-        `The ${label} results are reported in the accompanying table${summary.partialRowsSkipped ? `; ${summary.partialRowsSkipped} incomplete row${summary.partialRowsSkipped === 1 ? '' : 's'} were excluded from complete-case factorial calculations` : ''}.`,
+        `The ${label} results are reported in the accompanying table${!factorial && summary.partialRowsSkipped ? `; ${summary.partialRowsSkipped} incomplete row${summary.partialRowsSkipped === 1 ? '' : 's'} were excluded from complete-case factorial calculations` : ''}.`,
         ...repeatedEffectResults
       ].join(' '),
       methodsParts,
       resultsParts:[
-        `The ${label} results are reported in the accompanying table${summary.partialRowsSkipped ? `; ${summary.partialRowsSkipped} incomplete row${summary.partialRowsSkipped === 1 ? '' : 's'} were excluded from complete-case factorial calculations` : ''}.`,
+        `The ${label} results are reported in the accompanying table${!factorial && summary.partialRowsSkipped ? `; ${summary.partialRowsSkipped} incomplete row${summary.partialRowsSkipped === 1 ? '' : 's'} were excluded from complete-case factorial calculations` : ''}.`,
         ...repeatedEffectResults
       ],
       analysisSpec:{
@@ -8537,8 +10092,18 @@
         mode:'grouped',
         groupsCount:summary.groupsCount,
         conditionsCount:summary.conditionsCount,
-        rowsWithData:summary.rowsWithData,
-        partialRowsSkipped:summary.partialRowsSkipped,
+        ...(entered ? {inputKind:'entered-summary-moments-v1',experimentalUnit:'independent-observation',
+          totalN:summary.totalN,sampleSizes:summary.sampleSizes,groupLabels:grouped.data.groupLabels,conditionLabels:grouped.data.conditionLabels,
+          ...(analysis==='multipleComparisons' ? {ciLevel:sanitizeStatsCiLevel(payload.statsCiLevel,0.95)} : {})}
+          : mixedEffects ? {experimentalUnit:'subject-within-independent-group',repeatedFactor:'condition',
+            mixedEffectsModel:mixedEffects.version,mixedEffects,totalN:mixedEffects.totalN,
+            subjectCount:mixedEffects.subjectCount,sampleSizes:mixedEffects.sampleSizes,ciLevel:mixedEffects.ciLevel,
+            groupLabels:grouped.data.groupLabels,conditionLabels:mixedEffects.conditionLabels,
+            assumptions:['independent-subjects','gaussian-random-intercepts-and-errors','common-variance-components','compound-symmetry','missing-at-random']}
+          : {rowsWithData:summary.rowsWithData,partialRowsSkipped:summary.partialRowsSkipped}),
+        ...(factorial ? {experimentalUnit:'independent-observation',factorialModel:'ordinary-type-iii-v1',
+          totalN:factorial.totalN,sampleSizes:factorial.sampleSizes,residualDf:factorial.residualDf,
+          ...(hasComparisons?{ciLevel:sanitizeStatsCiLevel(payload.statsCiLevel,0.95),varianceEstimator:'pooled-factorial-residual'}:{})} : {}),
         ...(isRowRandomRepeated ? {
           experimentalUnit:'subject-repeated-across-every-group-condition-cell',
           rowRandomSphericityVersion:BOX_ROW_RANDOM_SPHERICITY_VERSION,
@@ -8568,8 +10133,9 @@
             'homogeneous-group-error-variances'
           ]
         } : {}),
-        comparisonScope:grouped.comparisonScope || null,
-        multiplicityFamily:grouped.multiplicityFamily || null,
+        ...(grouped.comparisonDesign?{comparisonDesign:grouped.comparisonDesign}:{}),
+        comparisonScope:mixedEffects&&!hasComparisons?null:entered ? (hasComparisons ? grouped.comparisonScope : analysis==='rowTTests' ? 'groupsWithinCondition' : null) : grouped.comparisonScope || null,
+        multiplicityFamily:mixedEffects&&!hasComparisons?null:entered ? (hasComparisons ? grouped.multiplicityFamily : analysis==='rowTTests' ? 'global' : null) : grouped.multiplicityFamily || null,
         correction:effectiveComparisonMethod,
         configuredCorrection:payload.statsCorrection || DEFAULT_CORRECTION
       }
@@ -8579,39 +10145,65 @@
   function computeGroupedStatsModel(payload){
     const grouped=payload.grouped || {};
     const data=grouped.data || {};
+    const entered=payload.inputKind==='summary';
     const summary={
       groupsCount:data.groupsCount || 0,
       conditionsCount:data.conditionsCount || 0,
-      rowsWithData:data.rowsWithData || 0,
-      partialRowsSkipped:data.partialRowsSkipped || 0
+      ...(entered ? {inputKind:'summary'} : {rowsWithData:data.rowsWithData || 0,partialRowsSkipped:data.partialRowsSkipped || 0})
     };
+    const fail=message=>({mode:'grouped',...(entered ? {inputKind:'summary'} : {}),ok:false,message,groupedSummary:summary,tables:[],correctionCount:0});
+    if(entered !== (data.inputKind==='summary')) return fail('Grouped input kind does not match its source representation.');
     if(!data.ok){
-      return {mode:'grouped',ok:false,message:data.message || 'Unable to compute grouped statistics.',groupedSummary:summary,tables:[],correctionCount:0};
+      return fail(data.message || 'Unable to compute grouped statistics.');
     }
     const aliases={twoWayMixed:'rowRandomMixed',threeWayMixed:'rowRandomMixed'};
     const analysis=aliases[grouped.analysis] || grouped.analysis || 'twoWayAnova';
-    let resultModel=null;
-    if(analysis==='twoWayAnova') resultModel=analyzeTwoWayAnova(data);
+    const plan=resolveGroupedAnalysisPlan({...grouped,analysis},data,payload.statsCorrection||DEFAULT_CORRECTION);
+    if(!plan.ok)return fail(plan.message);
+    if(entered){
+      if(!SUMMARY_GROUPED_ANALYSES.includes(analysis)) return fail('This grouped analysis requires observation-level data.');
+      if(analysis==='multipleComparisons' && (!SUMMARY_GROUPED_SCOPES.includes(grouped.comparisonScope)
+        || !['global','within-scope'].includes(grouped.multiplicityFamily))) return fail('Unsupported independent summary comparison scope or multiplicity family.');
+      const validation=validateGroupedSummary(data);
+      if(!validation.ok) return fail(validation.message);
+      Object.assign(summary,{sampleSizes:validation.sampleSizes,totalN:validation.totalN});
+    }
+    if(analysis==='mixedEffectsREML'||analysis==='mixedEffectsREMLPostHoc'){
+      return computeGroupedMixedEffectsModel(payload,analysis,summary);
+    }
+    let resultModel=null, factorialTable=null;
+    if(analysis==='twoWayAnova'||analysis==='twoWayAnovaPostHoc'){
+      const fitted=fitIndependentFactorial(data);
+      factorialTable=analyzeTwoWayAnova(data,fitted);
+      if(!factorialTable.ok)return {...fail(factorialTable.message),analysisId:analysis};
+      Object.assign(summary,{totalN:fitted.totalN,sampleSizes:fitted.sampleSizes,partialRowsSkipped:0});
+      resultModel=analysis==='twoWayAnova' ? factorialTable : analyzeGroupedMultipleComparisons(data,{
+        factorial:fitted,comparisonScope:grouped.comparisonScope,multiplicityFamily:grouped.multiplicityFamily,
+        correction:payload.statsCorrection,ciLevel:payload.statsCiLevel
+      });
+      if(resultModel.ok && analysis==='twoWayAnovaPostHoc')resultModel={...resultModel,factorial:factorialTable.factorial};
+    }
     else if(analysis==='rowRandomMixed') resultModel=analyzeTwoWayMixed(data);
     else if(analysis==='nestedRepeatedTwoWay') resultModel=analyzeNestedRepeatedTwoWay(data);
     else if(analysis==='threeWayAnova') resultModel=analyzeThreeWayAnova(data);
     else if(analysis==='rowTTests') resultModel=analyzeRowWiseTTests(data,payload.statsCorrection);
     else if(analysis==='multipleComparisons') resultModel=analyzeGroupedMultipleComparisons(data,{
       comparisonScope:grouped.comparisonScope,
+      comparisonDesign:grouped.comparisonDesign,
       multiplicityFamily:grouped.multiplicityFamily,
       correction:payload.statsCorrection,
       ciLevel:payload.statsCiLevel
     });
     else return {mode:'grouped',ok:false,message:`Unknown grouped analysis: ${analysis}.`,groupedSummary:summary,tables:[],correctionCount:0,analysisId:analysis};
     if(!resultModel || !resultModel.ok){
-      return {mode:'grouped',ok:false,message:resultModel?.message || 'Unable to compute grouped statistics for the selected analysis.',groupedSummary:summary,tables:[],correctionCount:0,analysisId:analysis};
+      return {...fail(resultModel?.message || 'Unable to compute grouped statistics for the selected analysis.'),analysisId:analysis};
     }
     const rowRandomResult=analysis==='rowRandomMixed' ? resultModel : null;
     const tables=rowRandomResult
       ? [rowRandomResult.table,rowRandomResult.correctionTable].filter(Boolean)
-      : [resultModel];
+      : analysis==='twoWayAnovaPostHoc' ? [factorialTable,resultModel] : [resultModel];
     const model={
-      mode:'grouped',ok:true,message:null,analysisId:analysis,
+      mode:'grouped',...(entered ? {inputKind:'summary'} : {}),ok:true,message:null,analysisId:analysis,
       groupedSummary:summary,tables,correctionCount:resultModel.correctionCount || 0,
       effectiveComparisonMethod:resultModel.effectiveComparisonMethod || null,
       ...(rowRandomResult ? {repeatedMeasures:rowRandomResult.repeatedMeasures} : {})
@@ -8647,6 +10239,45 @@
     return null;
   }
 
+  // When the caller supplies no snapshot (model-only use, tests, restored
+  // renders), derive the decision rule from the payload so a p-value never
+  // appears without its interpretation rule.
+  function buildLocalInferenceSnapshot(payload, model){
+    const alpha = sanitizeStatsAlpha(payload?.statsAlpha, 0.05);
+    const targetFdr = sanitizeStatsAlpha(payload?.statsTargetFdr, 0.05);
+    const method = String(model?.effectiveComparisonMethod || payload?.statsCorrection || 'none').trim().toLowerCase() || 'none';
+    const isFdr = method === 'bh' || method === 'by';
+    const comparisonCount = Number.isFinite(Number(model?.correctionCount))
+      ? Number(model.correctionCount)
+      : (Array.isArray(model?.pairs) ? model.pairs.length : 0);
+    const snapshot = { schemaVersion: 1, alpha, targetFdr };
+    if(model?.overall || comparisonCount || model?.tables?.some(table=>table.section==='summary')){
+      snapshot.overall = {
+        schemaVersion: 1,
+        criterion: 'alpha',
+        level: alpha,
+        method: 'none',
+        errorControl: 'unadjusted',
+        valueKind: 'raw-p',
+        decisionLabel: 'Significant',
+        negativeDecisionLabel: 'Not significant'
+      };
+    }
+    if(comparisonCount){
+      snapshot.comparisons = {
+        schemaVersion: 1,
+        criterion: isFdr ? 'fdr' : 'alpha',
+        level: isFdr ? targetFdr : alpha,
+        method,
+        errorControl: isFdr ? 'fdr' : (method === 'none' ? 'unadjusted' : 'fwer'),
+        valueKind: method === 'none' ? 'raw-p' : 'adjusted-p',
+        decisionLabel: isFdr ? 'Discovery' : 'Significant',
+        negativeDecisionLabel: isFdr ? 'No discovery' : 'Not significant'
+      };
+    }
+    return snapshot;
+  }
+
   function annotateMetricValueInference(table, overallSpec, comparisonSpec){
     if(!Array.isArray(table?.rows) || !table.rows.length){
       return false;
@@ -8673,27 +10304,92 @@
     return changed;
   }
 
+  function describeInferenceDecisionRule(spec){
+    if(!spec || !Number.isFinite(Number(spec.level))){
+      return null;
+    }
+    const level = Number(spec.level);
+    const levelText = Shared.statsInference?.formatLevel
+      ? Shared.statsInference.formatLevel(level)
+      : String(level);
+    const method = String(spec.method || 'none').toLowerCase();
+    const methodMeta = method === 'none' ? null : resolveCorrectionMeta(method, 1);
+    const methodLabel = methodMeta?.shortLabel || methodMeta?.label || method.toUpperCase();
+    const valueKind = String(spec.valueKind || 'raw-p');
+    const valueLabel = valueKind === 'adjusted-p' ? `${methodLabel}-adjusted p` : 'raw p';
+    const criterion = spec.criterion === 'fdr'
+      ? `target FDR = ${levelText}`
+      : `α = ${levelText}`;
+    return `Decision rule: ${valueLabel} ≤ ${criterion}.`;
+  }
+
   function attachInferenceMetadataToTables(model,payload){
     const tables=Array.isArray(model?.tables)?model.tables:[];
     if(!tables.length){
       return model;
     }
-    const snapshot=normalizeEffectiveInferenceSnapshot(payload,model);
+    const snapshot=normalizeEffectiveInferenceSnapshot(payload,model) || buildLocalInferenceSnapshot(payload,model);
     const overallSpec=snapshot?.overall || null;
-    const comparisonSpec=snapshot?.comparisons || null;
+    // A single unadjusted comparison has no multiplicity family, but it still
+    // has an interpretation rule; fall back to the overall α rather than
+    // leaving a p-value without a stated decision level.
+    const comparisonSpec=snapshot?.comparisons
+      || (overallSpec ? { ...overallSpec, method:'none', valueKind:'raw-p', criterion:'alpha' } : null);
     tables.forEach(table=>{
       if(!Array.isArray(table?.columns) || String(table.section || '').toLowerCase()==='diagnostics'){
         return;
       }
       annotateMetricValueInference(table,overallSpec,comparisonSpec);
+      const decisionNotes=[];
+      const noteDecision = inferenceSpec => {
+        const note = describeInferenceDecisionRule(inferenceSpec);
+        if(note && !decisionNotes.includes(note)){
+          decisionNotes.push(note);
+        }
+      };
       table.columns.forEach(column=>{
         const inferenceSpec = resolveInferenceSpecForRole(column?.inferenceRole, overallSpec, comparisonSpec);
         if(inferenceSpec){
           column.inference = inferenceSpec;
+          noteDecision(inferenceSpec);
         }
       });
+      // Metric/value summaries carry their decision role on the row, not on a
+      // column, and must state the rule just like a tabular p-value column.
+      (Array.isArray(table.rows) ? table.rows : []).forEach(row=>{
+        const inferenceSpec = resolveInferenceSpecForRole(row?.inferenceRole, overallSpec, comparisonSpec);
+        if(inferenceSpec){
+          noteDecision(inferenceSpec);
+        }
+      });
+      if(decisionNotes.length){
+        table.footnotes = Array.isArray(table.footnotes) ? table.footnotes : [];
+        // A p-value must never appear without the rule used to interpret it.
+        decisionNotes.forEach(note=>{
+          if(!table.footnotes.some(existing=>String(existing).includes(note))){
+            table.footnotes.push(note);
+          }
+        });
+      }
     });
     return model;
+  }
+
+  function projectGroupedComparisonPairs(model,data){
+    const conditions=data?.conditionsCount,groups=data?.groupsCount;
+    if(!model?.ok||!Number.isSafeInteger(conditions)||conditions<1||!Number.isSafeInteger(groups)||groups<1)return model;
+    const validCell=value=>Number.isSafeInteger(value)&&value>=0&&value<groups*conditions;
+    const pairs=[];
+    for(const table of model.tables||[]){
+      if(table.section!=='comparisons')continue;
+      for(const row of table.rows||[]){
+        if(!validCell(row.cellA)||!validCell(row.cellB)||row.cellA===row.cellB)continue;
+        const p=row.decisionP??row.adjP??row.adjustedP??row.p;
+        if(!isValidProbability(p))continue;
+        pairs.push({ai:row.cellA,bi:row.cellB,p});
+      }
+    }
+    return {...model,pairs,sourceConditionCount:conditions,groupCount:groups*conditions};
   }
 
   function computeBoxStatsModel(payload){
@@ -8702,7 +10398,7 @@
     ensureJStat();
     const normalizedPayload=payload || {};
     const model=normalizedPayload.mode === 'grouped'
-      ? computeGroupedStatsModel(normalizedPayload)
+      ? projectGroupedComparisonPairs(computeGroupedStatsModel(normalizedPayload),normalizedPayload.grouped?.data)
       : computeSingleStatsModel(normalizedPayload);
     return attachInferenceMetadataToTables(model,normalizedPayload);
   }
@@ -8722,12 +10418,21 @@
 
 
   const api = {
+    summaryGroupedAnalyses: SUMMARY_GROUPED_ANALYSES,
+    summaryGroupedScopes: SUMMARY_GROUPED_SCOPES,
+    summaryTestVariants: SUMMARY_TEST_VARIANTS,
+    summaryPostHoc: SUMMARY_POST_HOC,
+    sampleMoments,
+    validSampleMoments,
     computeBoxStatsModel,
     alignCompleteRows,
     computeGroupedStatsModel,
+    resolveGroupedAnalysisPlan,
     computeSingleStatsModel,
     computeSwarmOffsets,
     computeTraceSummary,
+    resolveTraceSummary,
+    resolveDisplayedBarErrorInterval,
     computeAssumptionDiagnostics,
     computeQQPoints,
     computeDagostino,
@@ -8738,6 +10443,7 @@
     computeLinearTrendTest,
     preprocessStatsGroups,
     subtractRankObservation,
+    canComputeExactSignedRank,
     sanitizeOutlierMode,
     sanitizeOutlierAlpha,
     sanitizeOutlierQ,
@@ -8754,14 +10460,19 @@
     mannWhitney: (...args) => finalizePValueResult(mannWhitney(...args), 'Mann-Whitney test'),
     wilcoxonSignedRank: (...args) => finalizePValueResult(wilcoxonSignedRank(...args), 'Wilcoxon signed-rank test'),
     anova: (...args) => finalizePValueResult(anova(...args), 'ANOVA'),
-    kruskalWallis: (...args) => finalizePValueResult(kruskalWallis(...args), 'Kruskal-Wallis test'),
+    kruskalWallis: (...args) => finalizePValueResult(kruskalWallis(...args), 'Kruskal–Wallis test'),
     computeRepeatedMeasuresAnova: (...args) => finalizePValueResult(computeRepeatedMeasuresAnova(...args), 'Repeated-measures ANOVA'),
     computeLognormalRepeatedMeasuresAnova: (...args) => finalizePValueResult(computeLognormalRepeatedMeasuresAnova(...args), 'Lognormal repeated-measures ANOVA'),
+    canComputeExactFriedman,
+    computeFriedmanDunnComparisons,
     computeFriedmanTest: (...args) => finalizePValueResult(computeFriedmanTest(...args), 'Friedman test'),
     computeWelchAnova: (...args) => finalizePValueResult(computeWelchAnova(...args), 'Welch ANOVA'),
+    computeBrownForsytheAnova: (...args) => finalizePValueResult(computeBrownForsytheAnova(...args), 'Brown–Forsythe ANOVA'),
     studentizedRangeCDF,
     studentizedMaximumSF,
     computeDunnettComparisons,
+    computePairedDunnettComparisons,
+    computePairedMaxTComparisons,
     computeDunnettT3Comparisons,
     detectRoutOutliers,
     studentizedRangeSF,
@@ -8773,6 +10484,8 @@
     computeNemenyiComparisons,
     computeControlSidakComparisons,
     computeDunnComparisons,
+    collectGroupedObservations,
+    fitIndependentFactorial,
     analyzeTwoWayAnova,
     analyzeTwoWayMixed,
     analyzeNestedRepeatedTwoWay,
@@ -8782,15 +10495,19 @@
     listEffectOptions,
     resolveEffectOptionMeta,
     resolvePostHocProcedure,
+    resolvePostHocInferenceMethod,
     listPostHocOptions,
     getPostHocSummary,
     applyPValueCorrection,
     resolveCorrectionMeta,
     formatP,
     formatStatNumber,
+    formatInferenceMethodLabel,
     quantileFromUnsorted,
     computeVectorStats,
     computeEffectSizeMetrics,
+    hodgesLehmannOneSample,
+    hodgesLehmannTwoSample,
     constants: {
       DEFAULT_CORRECTION,
       ASSUMPTION_ALPHA,

@@ -107,7 +107,6 @@ async function setScatterWidth(page, width) {
       height,
       reason: 'e2e-scatter-horizontal-resize'
     });
-    window.Components?.scatter?.draw?.({ force: true, reason: 'e2e-scatter-horizontal-resize', resizePhase: 'move' });
   }, width);
   await waitForComponentOwnerReady(page, 'scatter', {
     requireMountedRoot: true,
@@ -214,6 +213,18 @@ function summarizeDrift(samples) {
   };
 }
 
+test('scatter zero origin includes zero on both automatic axes', async ({ page }) => {
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html');
+  await openComponentFromWelcome(page, { type: 'scatter', pageId: 'scatterPage' }, { first: true, loadExample: true });
+  await expect(page.locator('#scatterPlot svg [data-font-role="xTick"]').first()).toBeVisible();
+  await page.locator('#scatterOriginMode').selectOption('zero');
+  for (const axis of ['x', 'y']) {
+    const ticks = page.locator(`#scatterPlot svg [data-font-role="${axis}Tick"]`);
+    await expect(ticks.filter({ hasText: /^0$/ })).toBeVisible();
+  }
+});
+
 test('scatter horizontal resize keeps y-axis line and y-title stable', async ({ page }, testInfo) => {
   await installLocalCdnOverrides(page);
   const issues = registerIssueCollectors(page);
@@ -223,6 +234,10 @@ test('scatter horizontal resize keeps y-axis line and y-title stable', async ({ 
   await page.locator('#scatterOriginMode').selectOption('zero');
   await waitForComponentOwnerReady(page, 'scatter', { requireMountedRoot: true, requireIdle: true, timeout: 30_000 });
 
+  // Screen-space stability is meaningful at a constant magnification. Fit
+  // mode is allowed to change magnification when the canonical frame changes.
+  await page.locator('#scatterPage .resizer-zoom-actual').click();
+  await waitForComponentOwnerReady(page, 'scatter', { requireMountedRoot: true, requireIdle: true, timeout: 30_000 });
   await setScatterWidth(page, 482);
   const before = await page.evaluate(readAxisMetrics, scatterAxisConfig);
   await setScatterWidth(page, 397);

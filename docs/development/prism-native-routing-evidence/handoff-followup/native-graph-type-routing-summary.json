@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "scope": "E1-only; no visual/statistical parity assertions",
+  "source_projects": 360,
+  "graph_views": 816,
+  "import_errors": 1,
+  "supported": 648,
+  "mapping_certainty": {
+    "blocked": 168,
+    "line-vs-points-only": 151,
+    "recomputed-validated-family": 5,
+    "typed-native-family": 400,
+    "unverified-or-source-table-fallback": 92
+  },
+  "candidate_component_pairs": [
+    {
+      "pair": "bar → box",
+      "count": 172
+    },
+    {
+      "pair": "series → scatter",
+      "count": 131
+    },
+    {
+      "pair": "strip → box",
+      "count": 109
+    },
+    {
+      "pair": "box → box",
+      "count": 107
+    },
+    {
+      "pair": "series → unsupported",
+      "count": 88
+    },
+    {
+      "pair": "unknown → unsupported",
+      "count": 77
+    },
+    {
+      "pair": "series → line",
+      "count": 74
+    },
+    {
+      "pair": "series → roc",
+      "count": 30
+    },
+    {
+      "pair": "donut → pie",
+      "count": 8
+    },
+    {
+      "pair": "series → survival",
+      "count": 8
+    },
+    {
+      "pair": "series → heatmap",
+      "count": 5
+    },
+    {
+      "pair": "pie → pie",
+      "count": 4
+    },
+    {
+      "pair": "series → box",
+      "count": 2
+    },
+    {
+      "pair": "series → pie",
+      "count": 1
+    }
+  ],
+  "failures": [
+    {
+      "project": "seeds/portfolio-grid-lines/baseline.prism",
+      "sha256": "bf29ea009897b647d58dc010f8d536b3186b4d29213ca213db065bf872b48e9c",
+      "error": "Failed to import Prism file"
+    }
+  ]
+}

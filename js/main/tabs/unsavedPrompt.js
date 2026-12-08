@@ -91,7 +91,7 @@
         }
         const sessionActions = window.Main?.sessionActions;
         const tabsApi = window.Main?.tabs;
-        if (sessionActions && typeof sessionActions.saveWorkspaceArchiveWithScope === 'function' && tabsApi && typeof tabsApi.getSessionActionsContext === 'function') {
+        if (sessionActions && typeof sessionActions.handleSessionSaveClick === 'function' && tabsApi && typeof tabsApi.getSessionActionsContext === 'function') {
           console.debug('Debug: unsaved prompt invoking archive save', { tabId: tab.id, type: tab.type });
           const saveContext = tabsApi.getSessionActionsContext();
           const targetTabId = String(workspaceState.sessionFileTabId || '').trim();
@@ -110,8 +110,9 @@
             : (isExistingTabFile
               ? { scope: 'tab', targetTabId: tab.id }
               : { scope: 'tab', targetTabId: tab.id, forcePicker: true, rememberFile: false });
-          const saveResult = await sessionActions.saveWorkspaceArchiveWithScope(saveContext, {
+          const saveResult = await sessionActions.handleSessionSaveClick(saveContext, {
             ...saveOptions,
+            promptFormat: true,
             reason: 'unsaved-tab-save'
           });
           if (workspaceState.pendingClosePrompt !== pending || getTabById(pending.tabId) !== tab) {
@@ -119,6 +120,14 @@
             return;
           }
           if (!saveResult || (saveResult.status !== 'saved' && saveResult.status !== 'downloaded')) {
+            return;
+          }
+          const savedOwner = Array.isArray(saveResult.savedTabRevisions)
+            ? saveResult.savedTabRevisions.find(entry => entry.tabId === tab.id) : null;
+          if (saveResult.safeToClose === false || !savedOwner
+            || Number(tab.userRevision || 0) !== Number(savedOwner.userRevision || 0)
+            || (tab.datasetId || null) !== (savedOwner.datasetId || null)
+            || (tab.datasetId && session.linkedDatasetStore.get(tab.datasetId).revision !== savedOwner.datasetRevision)) {
             return;
           }
         } else {

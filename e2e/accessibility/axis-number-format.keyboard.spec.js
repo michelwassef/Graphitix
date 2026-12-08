@@ -49,6 +49,10 @@ test(`${component.type} axis number-format listbox is linked, keyboard operable,
   expect(bounds.y + bounds.height).toBeLessThanOrEqual(401);
 
   await page.keyboard.press('End');
+  await expect(listbox.getByRole('option', { name: /^Powers of 10/ })).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(listbox.getByRole('option', { name: 'Logarithms' })).toBeFocused();
+  await page.keyboard.press('ArrowUp');
   await expect(listbox.getByRole('option', { name: 'Scientific' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(listbox).toBeHidden();

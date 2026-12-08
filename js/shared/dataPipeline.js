@@ -567,4 +567,98 @@
   };
 
   DataPipeline.from = DataPipeline.create;
+
+  const durationUnits = Object.freeze({ milliseconds: 0.001, seconds: 1, minutes: 60, hours: 3600, days: 86400, weeks: 604800 });
+
+  function normalizeDurationFormat(format){
+    if(format?.type !== 'duration' || !Object.hasOwn(durationUnits, format.unit)) return null;
+    return { type: 'duration', unit: format.unit,
+      inputUnit: Object.hasOwn(durationUnits, format.inputUnit) ? format.inputUnit : format.unit,
+      axisDisplay: ['clock', 'numeric'].includes(format.axisDisplay) ? format.axisDisplay : 'duration' };
+  }
+
+  function durationSeconds(value, inputUnit){
+    if(value == null || String(value).trim() === '') return null;
+    const text = String(value).trim();
+    if(typeof value !== 'string' && typeof value !== 'number') return null;
+    const match = /^([-−]?)(\d+):([0-5]\d)(?::([0-5]\d(?:\.\d+)?))?$/.exec(text);
+    const seconds = match ? (match[1] ? -1 : 1) * (Number(match[2]) * 3600 + Number(match[3]) * 60 + Number(match[4] || 0))
+      : Number(text) * durationUnits[inputUnit];
+    return Number.isFinite(seconds) ? seconds : null;
+  }
+
+  function durationLabel(seconds, display, includeSeconds = false){
+    if(!Number.isFinite(seconds)) return null;
+    const milliseconds = Math.round(Math.abs(seconds) * 1000);
+    if(!Number.isSafeInteger(milliseconds)) return null;
+    const hours = Math.floor(milliseconds / 3600000);
+    const minutes = Math.floor(milliseconds / 60000) % 60;
+    const remainder = milliseconds % 60000;
+    const hour = display === 'clock' && hours > 24 ? hours % 24 : hours;
+    const secondsText = `${remainder < 10000 ? '0' : ''}${remainder / 1000}`;
+    return `${seconds < 0 ? '−' : ''}${hour}:${String(minutes).padStart(2, '0')}${includeSeconds || remainder ? `:${secondsText}` : ''}`;
+  }
+
+  function rebaseDurationAxis(previous, next, settings, { logarithmic = false } = {}){
+    const inputUnit = previous?.inputUnit || next?.inputUnit;
+    if(!inputUnit) return settings;
+    const factor = durationUnits[previous?.unit || inputUnit] / durationUnits[next?.unit || inputUnit];
+    if(factor === 1) return settings;
+    const scale = value => value == null || value === '' ? value : Number(value) * factor;
+    return {
+      ...settings,
+      manualMin: scale(settings.manualMin),
+      manualMax: scale(settings.manualMax),
+      tickStart: scale(settings.tickStart),
+      tickInterval: logarithmic ? settings.tickInterval : scale(settings.tickInterval),
+      autoRangeHint: settings.autoRangeHint && {
+        min: scale(settings.autoRangeHint.min),
+        max: scale(settings.autoRangeHint.max),
+        tickStart: scale(settings.autoRangeHint.tickStart),
+        tickInterval: logarithmic ? settings.autoRangeHint.tickInterval : scale(settings.autoRangeHint.tickInterval)
+      },
+      additionalTicks: settings.additionalTicks?.map(entry => ({
+        ...entry, value: scale(entry.value), ...(entry.shadeEnd != null ? { shadeEnd: scale(entry.shadeEnd) } : {})
+      })),
+      brokenAxis: settings.brokenAxis && {
+        ...settings.brokenAxis,
+        segments: settings.brokenAxis.segments?.map(segment => ({
+          ...segment, start: scale(segment.start), end: scale(segment.end)
+        }))
+      }
+    };
+  }
+
+  Shared.columnFormats = Object.freeze({
+    durationUnits,
+    normalizeDurationFormat,
+    rebaseDurationAxis,
+    matchesOwnerCoordinateBasis(ownerFormat, snapshotFormat){
+      // Before payload hydration, the runtime snapshot may supply the basis.
+      if(ownerFormat === undefined) return true;
+      return ownerFormat?.type === snapshotFormat?.type
+        && ownerFormat?.unit === snapshotFormat?.unit
+        && ownerFormat?.inputUnit === snapshotFormat?.inputUnit;
+    },
+    fromPrism(descriptor){
+      if(descriptor?.kind !== 'elapsed-time') return null;
+      const unit = ({ 'numeric-hours': 'hours', 'numeric-days': 'days' })[descriptor.viewStorage];
+      if(!unit) return null;
+      return normalizeDurationFormat({ type: 'duration', unit, inputUnit: unit,
+        axisDisplay: descriptor.axisDisplay === 'numeric' ? 'numeric' : 'clock' });
+    },
+    project(value, format){
+      const seconds = durationSeconds(value, format.inputUnit);
+      const projected = seconds == null ? NaN : seconds / durationUnits[format.unit];
+      return Number.isFinite(projected) ? projected : null;
+    },
+    display(value, format){
+      if(value == null || typeof value === 'string' && (value.includes(':') || !value.trim())) return value;
+      return durationLabel(durationSeconds(value, format.inputUnit), 'duration', true) ?? value;
+    },
+    formatTick(value, format){
+      return format && format.axisDisplay !== 'numeric' && Number.isFinite(value)
+        ? durationLabel(value * durationUnits[format.unit], format.axisDisplay) : null;
+    }
+  });
 })(window);

@@ -262,11 +262,11 @@ describe('fontControls tab-scoped style isolation', () => {
     setToolbarFontSize('20');
 
     expect(title.getAttribute('font-family')).toBe('Georgia');
-    expect(title.getAttribute('font-size')).toBe('26.67px');
-    expect(axis.getAttribute('font-size')).toBe('26.67px');
+    expect(title.getAttribute('font-size')).toBe('20pt');
+    expect(axis.getAttribute('font-size')).toBe('20pt');
 
     exported = fontControls.exportScopeStyles('box');
-    expect(exported?.__graph__?.fontSize).toBe('26.67px');
+    expect(exported?.__graph__?.fontSize).toBe('20pt');
     expect(exported?.graphTitle?.fontFamily).toBe('Georgia');
     expect(exported?.graphTitle?.fontSize).toBeUndefined();
 
@@ -274,7 +274,7 @@ describe('fontControls tab-scoped style isolation', () => {
     redrawnTitle.setAttribute('font-size', '12px');
     fontControls.markText(redrawnTitle, { scopeId: 'box', key: 'graphTitle' });
     expect(redrawnTitle.getAttribute('font-family')).toBe('Georgia');
-    expect(redrawnTitle.getAttribute('font-size')).toBe('26.67px');
+    expect(redrawnTitle.getAttribute('font-size')).toBe('20pt');
   });
 
   test('graph font-size edit removes stale selection font-size overrides for the active tab only', () => {
@@ -301,12 +301,12 @@ describe('fontControls tab-scoped style isolation', () => {
     setToolbarScope('graph');
     setToolbarFontSize('16');
 
-    expect(titleTab1.getAttribute('font-size')).toBe('21.33px');
-    expect(axisTab1.getAttribute('font-size')).toBe('21.33px');
+    expect(titleTab1.getAttribute('font-size')).toBe('16pt');
+    expect(axisTab1.getAttribute('font-size')).toBe('16pt');
     expect(titleTab1.getAttribute('font-family')).toBe('Georgia');
 
     let exported = fontControls.exportScopeStyles('box');
-    expect(exported?.__graph__?.fontSize).toBe('21.33px');
+    expect(exported?.__graph__?.fontSize).toBe('16pt');
     expect(exported?.graphTitle?.fontFamily).toBe('Georgia');
     expect(exported?.graphTitle?.fontSize).toBeUndefined();
 
@@ -334,8 +334,8 @@ describe('fontControls tab-scoped style isolation', () => {
     setToolbarScope('graph');
     setToolbarFontSize('16');
 
-    expect(title.getAttribute('font-size')).toBe('21.33px');
-    expect(axis.getAttribute('font-size')).toBe('21.33px');
+    expect(title.getAttribute('font-size')).toBe('16pt');
+    expect(axis.getAttribute('font-size')).toBe('16pt');
 
     expect(window.Shared.undoManager.undo()).toBe(true);
     expect(title.getAttribute('font-size')).toBe('18px');
@@ -456,18 +456,18 @@ describe('fontControls tab-scoped style isolation', () => {
 
     fontControls.openForElement(firstLabel, { scopeId: 'box', key: 'pointLabel:a' });
     setToolbarFontSize('14');
-    expect(firstLabel.getAttribute('font-size')).toBe('18.67px');
+    expect(firstLabel.getAttribute('font-size')).toBe('14pt');
     expect(secondLabel.getAttribute('font-size')).toBe('12px');
     expect(title.getAttribute('font-size')).toBe('12px');
 
     setToolbarScope('labels');
     setToolbarFontSize('16');
-    expect(firstLabel.getAttribute('font-size')).toBe('21.33px');
-    expect(secondLabel.getAttribute('font-size')).toBe('21.33px');
+    expect(firstLabel.getAttribute('font-size')).toBe('16pt');
+    expect(secondLabel.getAttribute('font-size')).toBe('16pt');
     expect(title.getAttribute('font-size')).toBe('12px');
 
     const exported = fontControls.exportScopeStyles('box', { tabId: 'tab-box-1' });
-    expect(exported?.__labels__?.fontSize).toBe('21.33px');
+    expect(exported?.__labels__?.fontSize).toBe('16pt');
     expect(exported?.['pointLabel:a']?.fontSize).toBeUndefined();
   });
 

@@ -79,6 +79,7 @@ describe('Scatter statistics oracle matrix', () => {
       const predictionTolerance = spec.mode === 'doseResponse5pl' ? { abs: 2e-1, rel: 2e-2 } : { abs: 1e-5, rel: 1e-4 };
       const summaryTolerance = spec.mode === 'doseResponse5pl' ? { abs: 2e-1, rel: 2e-2 } : { abs: 1e-4, rel: 1e-3 };
       expect(actual).toBeTruthy();
+      expect(actual.regression?.mode).toBe(spec.mode);
       expect(actual.associationMethod).toBe(spec.expectedAssociation);
       if (spec.expectedAssociation !== 'none') {
         const corrRef = oracle.get(`scatter-${spec.mode}-correlation`)?.result;
@@ -130,6 +131,10 @@ describe('Scatter statistics oracle matrix', () => {
     const ref = oracle.get('scatter-lowess-direct')?.result;
     expect(actual).toBeTruthy();
     compareRegressionMetrics(actual.metrics, ref.metrics, 'scatter-lowess-direct.metrics', { keys: ['sampleSize', 'parameterCount', 'residualDf', 'sse', 'r2', 'rmse', 'mae', 'aic', 'aicc', 'bic'], tolerance: { abs: 1e-6, rel: 1e-5 } });
+    expect(actual.metrics.inferenceAvailable).toBe(false);
+    for(const key of ['parameterCount','residualDf','adjR2','aic','aicc','bic']){
+      expect(actual.metrics[key]).toBeNaN();
+    }
     compareRegressionPredictions(actual, uniqueSorted(x), ref.predictions, 'scatter-lowess-direct', { abs: 1e-6, rel: 1e-5 });
     compareSummaryParameters({ summary: actual.summary }, ref.summary, ['Span'], 'scatter-lowess-direct', { abs: 1e-12, rel: 1e-9 });
   });
@@ -180,7 +185,7 @@ describe('Scatter statistics oracle matrix', () => {
       { mode: 'exponential', expectedAssociation: 'spearman', points: decayData },
       { mode: 'onePhaseAssociation', expectedAssociation: 'spearman', points: saturatingData },
       { mode: 'onePhaseDecay', expectedAssociation: 'spearman', points: decayData },
-      { mode: 'gompertz', expectedAssociation: 'spearman', points: saturatingData },
+      { mode: 'gompertz', expectedAssociation: 'spearman', points: sampleModelPoints([0.2, 0.4, 0.8, 1.5, 2.5, 4, 6, 9, 13, 18], x => 4 + 94 * Math.exp(-Math.exp(-0.42 * (x - 5.5)))) },
       { mode: 'power', expectedAssociation: 'spearman', points: powerData },
       { mode: 'gaussian', expectedAssociation: 'none', points: bellData },
       { mode: 'spline', expectedAssociation: 'none', points: linearData },
@@ -196,11 +201,18 @@ describe('Scatter statistics oracle matrix', () => {
     visibleModes.forEach(entry => {
       const stats = scatterHooks.computeScatterStats(entry.points, 'auto', { regressionMode: entry.mode, associationSelection: 'auto', fitMethod: 'ols', fitSpec: entry.mode === 'lowess' ? { span: 0.65 } : {} });
       expect(stats).toBeTruthy();
-      expect(stats.regression).toBeTruthy();
+      expect(stats.regression?.mode).toBe(entry.mode);
       expect(stats.associationMethod).toBe(entry.expectedAssociation);
       expectFinite(stats.pointCount, `${entry.mode}.pointCount`);
       expect(Array.isArray(stats.regression.warnings || [])).toBe(true);
     });
+
+    // This saturation sequence approaches a limiting exponential as the Gompertz
+    // lower plateau and inflection coordinate diverge. Do not publish a
+    // nonconverged parameter vector merely to satisfy positive routing.
+    const unresolvedGompertz = scatterHooks.computeScatterStats(saturatingData, 'auto', { regressionMode: 'gompertz', associationSelection: 'auto', fitMethod: 'ols', fitSpec: {} });
+    expect(unresolvedGompertz.regression).toBeFalsy();
+    expect(unresolvedGompertz.associationMethod).toBe('spearman');
 
     const nonBinaryLogistic = scatterHooks.computeScatterStats(saturatingData, 'auto', { regressionMode: 'logistic', associationSelection: 'auto' });
     expect(nonBinaryLogistic.regression).toBeTruthy();
@@ -221,4 +233,115 @@ describe('Scatter statistics oracle matrix', () => {
     expectClose(lowessTight.regression?.fitSpec?.span, 0.3, 'lowess tight span', { abs: 1e-12, rel: 1e-9 });
     expectClose(lowessWide.regression?.fitSpec?.span, 0.9, 'lowess wide span', { abs: 1e-12, rel: 1e-9 });
   });
+
+  testWithOracle('errors-in-variables dispatch, scale and jackknife are independent of OLS', () => {
+    const x=[1,2,3,4,5,6,7,8],y=[9,2,12,4,15,7,11,19];
+    const cases=[];
+    for(const mode of ['deming','orthogonal']){
+      for(const scale of [1,1e-12,1e12]){
+        cases.push({id:mode+':'+scale,operation:'regression_deming',
+          payload:{mode,x:x.map(v=>v*scale),y:y.map(v=>v*scale),errorRatio:mode==='deming'?2.5:1}});
+      }
+    }
+    const refs=indexOracleResults(runPythonOracle(cases));
+    for(const c of cases){
+      const p=c.payload;
+      const actual=scatterHooks.computeScatterStats(toPoints(p.x,p.y),'auto',{
+        regressionMode:p.mode,fitSpec:{errorRatio:p.errorRatio}
+      });
+      const ref=refs.get(c.id);
+      expect(ref.ok).toBe(true);
+      expect(actual.regression?.mode).toBe(p.mode);
+      expect(actual.r2).toBeNaN();
+      for(const key of ['r2','adjR2','aic','aicc','bic','residualDf']){
+        expect(actual.regression.metrics[key]).toBeNaN();
+      }
+      actual.regression.coefficients.forEach((v,i)=>expectClose(v,ref.result.coefficients[i],c.id+'.coef'+i,{abs:0,rel:1e-9}));
+      for(const key of ['sse','orthogonalSSE','errorsInVariablesSSE','rmse','mae']){
+        expectClose(actual.regression.metrics[key],ref.result.metrics[key],c.id+'.'+key,{abs:0,rel:1e-9});
+      }
+      actual.regression.coefficientStats.forEach((row,i)=>{
+        expect(row.confidenceMethod).toBe('delete-one-jackknife-t');
+        expect(row.confidenceStatus).toBe('complete');
+        for(const key of ['standardError','ciLow','ciHigh','pValue']){
+          expectClose(row[key],ref.result.coefficientStats[i][key],c.id+'.'+row.term+'.'+key,{abs:0,rel:2e-6});
+        }
+      });
+      const repeated=scatterHooks.computeScatterStats(toPoints(p.x,p.y),'auto',{regressionMode:p.mode,fitSpec:{errorRatio:p.errorRatio}});
+      expect(repeated.regression.coefficientStats).toEqual(actual.regression.coefficientStats);
+    }
+    const ols=scatterHooks.computeScatterStats(toPoints(x,y),'auto',{regressionMode:'linear'});
+    const deming=scatterHooks.computeScatterStats(toPoints(x,y),'auto',{regressionMode:'deming',fitSpec:{errorRatio:2.5}});
+    expect(Math.abs(ols.m-deming.m)).toBeGreaterThan(.1);
+  });
+
+  test('unavailable model never becomes a linear result', () => {
+    const points=toPoints([1,1,1,1],[1,2,3,4]);
+    for(const regressionMode of ['linear','deming','quadratic','unknown']){
+      const stats=scatterHooks.computeScatterStats(points,'auto',{regressionMode});
+      expect(stats.regression).toBeNull();
+      expect(stats.m).toBeNaN();
+      expect(stats.b).toBeNaN();
+      expect(stats.r2).toBeNaN();
+    }
+    const stats=scatterHooks.computeScatterStats(toPoints([1,2,3,4],[1,4,2,5]),'auto',{
+      regressionMode:'linear',fitSpec:{range:{minX:100,maxX:200}}
+    });
+    expect(stats.regression).toBeNull();
+    expect(stats.r2).toBeNaN();
+  });
+
+
+  testWithOracle('Gaussian AICc has the correct eligibility and parameter count',()=>{
+    const cases=[4,5,8,12].map(n=>({id:'gaussian-'+n,operation:'regression_linear',
+      payload:{x:Array.from({length:n},(_,i)=>i+1),y:Array.from({length:n},(_,i)=>2*i+1+Math.sin(i))}}));
+    const refs=indexOracleResults(runPythonOracle(cases));
+    for(const c of cases){
+      const p=c.payload, model=scatterHooks.computeScatterStats(toPoints(p.x,p.y),'auto',{regressionMode:'linear'}).regression;
+      const ref=refs.get(c.id).result.metrics;
+      expect(model.metrics.likelihood.parameterCount).toBe(3);
+      expect(model.metrics.likelihood.sampleSize).toBe(p.x.length);
+      expectClose(model.metrics.aic,ref.aic,c.id+'.aic',{abs:1e-8,rel:1e-10});
+      expectClose(model.metrics.bic,ref.bic,c.id+'.bic',{abs:1e-8,rel:1e-10});
+      if(ref.aicc===null) expect(model.metrics.aicc).toBeNaN();
+      else expectClose(model.metrics.aicc,ref.aicc,c.id+'.aicc',{abs:1e-8,rel:1e-10});
+    }
+  });
+
+  testWithOracle('model-specific residual diagnostics agree with independent OLS and saturated-model references',()=>{
+    const hooks=loadStatsHooks(['scatter','line']);
+    const x=[2,3,4,5,6,2,3,4,5,6],y=[2.1,3.9,7.5,10.8,22.4,3.9,7.6,11.3,18.6,34.5];
+    const cases=['linear','linearThroughOrigin','exponential','power'].map(mode=>({id:mode,operation:'regression_residual_diagnostics',payload:{mode,x,y}}));
+    const refs=indexOracleResults(runPythonOracle(cases));
+    const tools=global.Shared.regressionTools;
+    for(const c of cases){
+      const mode=c.id,points=toPoints(x,y),log=mode==='exponential'||mode==='power';
+      const extra=[{x:1,y:100},{x:7,y:200},...(log?[{x:3,y:0}]:[])];
+      const model=hooks.scatter.computeScatterStats([...points,...extra],'auto',{regressionMode:mode,fitSpec:{range:{minX:2,maxX:6}}}).regression;
+      const reference=refs.get(mode);
+      expect(reference.ok).toBe(true);
+      const ref=reference.result;
+      expect(model.residualContract.sampleSize).toBe(points.length);
+      expect(model.residualContract.scale).toBe(log?'log Y':'original Y');
+      expect(model.residualContract.normalQQ).toBe(true);
+      const restored=JSON.parse(JSON.stringify(tools.createSummary(model)));
+      points.forEach((point,i)=>{
+        const projected=tools.projectResidualObservation(model,point);
+        expectClose(projected.residual,ref.residuals[i],mode+'.residual'+i,{abs:1e-8,rel:1e-8});
+        expect(tools.projectResidualObservation(restored,point)).toEqual(projected);
+      });
+      extra.forEach(point=>expect(tools.projectResidualObservation(restored,point)).toBeNull());
+      if(log) expect(model.intervals.kind).toBe('conditional-median-confidence');
+      const line=hooks.line.computeLineStats(points,'pearson',{regressionMode:mode}).regression;
+      for(const actual of [model,line]){
+        const d=actual.diagnostics;
+        for(const key of ['jarqueBera','jarqueBeraP','skewness','kurtosis']) expectClose(d[key],ref[key],mode+'.'+key,{abs:1e-7,rel:1e-7});
+        for(const section of ['lackOfFit','heteroscedasticity','influence','reset']){
+          if(ref[section]) for(const [key,value] of Object.entries(ref[section])) expectClose(d[section][key],value,mode+'.'+section+'.'+key,{abs:1e-7,rel:1e-7});
+        }
+        expectClose(d.lackOfFit.ssPureError+d.lackOfFit.ssLackOfFit,ref.sse,mode+'.decomposition',{abs:1e-8,rel:1e-8});
+      }
+    }
+  });
+
 });

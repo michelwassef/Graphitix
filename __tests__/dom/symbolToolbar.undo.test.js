@@ -185,6 +185,51 @@ describe('Shared symbol and line control undo', () => {
     expect(state.B.fill.toLowerCase()).toBe('#00ff00');
   });
 
+  test('keeps repeated labels distinct through a stable scope key', () => {
+    const { Shared } = window;
+    const anchor = document.createElement('button');
+    anchor.id = 'symbolIdentityFontHost';
+    document.body.appendChild(anchor);
+    const changes = [];
+    const toolbarState = Shared.symbolToolbar.show({
+      document,
+      anchorId: anchor.id,
+      scopeId: 'symbolIdentity',
+      target: anchor,
+      scope: {
+        value: 'label',
+        scopeKey: 'plot:native-a',
+        options: [
+          { value: 'global', label: 'Global' },
+          { value: 'label', label: 'Same label', scopeDataset: 'Same label', scopeKind: 'label', scopeKey: 'plot:native-a' },
+          { value: 'label', label: 'Same label', scopeDataset: 'Same label', scopeKind: 'label', scopeKey: 'plot:native-b' }
+        ],
+        onChange(_scope, context){ changes.push(context); }
+      },
+      fillShape: {
+        label: 'Fill',
+        shapeOptions: [{ value: 'circle', label: 'Circle' }],
+        getColor(){ return '#000000'; },
+        getShape(){ return 'circle'; },
+        onColorChange(){ },
+        onColorInput(){ },
+        onShapeChange(){ }
+      },
+      border: { label: 'Border', getColor(){ return '#000000'; }, onColorChange(){ }, getWidth(){ return 0; }, onWidthChange(){ } },
+      size: { enabled: false, get(){ return 0; }, onChange(){ } },
+      transparency: { enabled: false, get(){ return 0; }, onChange(){ } }
+    });
+
+    expect(toolbarState.scopeSelect.selectedOptions[0].dataset.scopeKey).toBe('plot:native-a');
+    toolbarState.scopeSelect.selectedIndex = 2;
+    toolbarState.scopeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(changes.at(-1)).toEqual(expect.objectContaining({
+      scope: 'label',
+      scopeDataset: 'Same label',
+      scopeKey: 'plot:native-b'
+    }));
+  });
+
   test('symbolToolbar wheel size burst applies live with declared step and records one undo command', () => {
     jest.useFakeTimers();
     const { Shared } = window;

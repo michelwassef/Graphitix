@@ -10,6 +10,14 @@
   notes.__installed = true;
 
   const INSTANCE_SYMBOL = '__sharedNotesControl';
+  const ownedControls = new Map(); // Mounted editors only; component sessions own note text.
+  notes.importForOwner = function importForOwner(tabId, value){
+    if (global.Main?.session?.workspaceState?.activeTabId !== tabId) return false;
+    const control = ownedControls.get(String(tabId || ''));
+    if (!control || !control.root.isConnected) return false;
+    control.importValue(value);
+    return true;
+  };
 
   function isDebugEnabled(){
     return typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled();
@@ -53,6 +61,14 @@
   function asString(value){
     return value == null ? '' : String(value);
   }
+
+  // Example descriptions and other plain-text sources enter a rich-text
+  // editor as literal text, not markup. Retain the editor's pre-wrap newlines.
+  notes.fromPlainText = function fromPlainText(value){
+    return asString(value).replace(/\r\n?/g, '\n')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/\u00a0/g, '&nbsp;');
+  };
 
   function createNotesEditor(doc, opts, richText){
     if(richText){
@@ -322,15 +338,22 @@
     }
 
     container.appendChild(details);
+    const projectDetails = global.Main?.projectDetails?.mount(body, scopeId, opts.ownerTabId) || null;
 
     const control = {
       root: details,
       details,
       editor,
       getValue: readValue,
+      importValue: value => {
+        writeValue(value);
+        lastSnapshot = readValue();
+        emitChange();
+      },
       setValue: value => {
         writeValue(value);
         lastSnapshot = readValue();
+        projectDetails?.refresh();
       },
       isOpen: () => !!details.open,
       setOpen: open => {
@@ -347,6 +370,8 @@
           return;
         }
         destroyed = true;
+        if (ownedControls.get(opts.ownerTabId) === control) ownedControls.delete(opts.ownerTabId);
+        projectDetails?.destroy();
         try{
           editor.removeEventListener('input', onInput);
         }catch(err){
@@ -381,6 +406,7 @@
       }
     };
     details[INSTANCE_SYMBOL] = control;
+    if (opts.ownerTabId) ownedControls.set(opts.ownerTabId, control);
 
     debugLog('Debug: Shared.notes mounted', {
       id: id || null,

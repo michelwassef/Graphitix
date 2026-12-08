@@ -3,140 +3,137 @@ const path = require('node:path');
 const { findFunctions, findNodes, memberPath, readScriptAst } = require('../../test-support/sourceAst');
 let lc;
 
-describe('componentLifecycle — internal runtime projection ownership', () => {
-  let component;
-  let live;
-  let roots;
+describe('canonical runtime restoration admission', () => {
   let tabs;
-  let readLive;
-
   beforeEach(() => {
     jest.resetModules();
     delete window.Shared;
-    document.body.innerHTML = '';
-    tabs = ['tab-a', 'tab-b', 'tab-empty'].map(id => ({ id, type: 'box' }));
-    window.Main = { session: {
-      workspaceState: { tabs, activeTabId: 'tab-a' },
-      getActiveTab: () => tabs.find(tab => tab.id === window.Main.session.workspaceState.activeTabId)
-    } };
+    tabs = ['tab-a', 'tab-b'].map(id => ({ id, type: 'box' }));
+    window.Main = { session: { workspaceState: { tabs, activeTabId: 'tab-b' } } };
     require('../../js/shared/componentLifecycle.js');
     require('../../js/shared/workspaceTabs.js');
     lc = window.Shared.componentLifecycle;
-    roots = Object.fromEntries(tabs.map(tab => {
-      const root = document.createElement('div');
-      root.dataset.workspaceTabId = tab.id;
-      document.body.appendChild(root);
-      return [tab.id, root];
-    }));
-    window.Shared.workspaceTabs.getMountedRoot = id => roots[id] || null;
-    live = { title: 'Owner A', settings: { fontSize: 12 } };
-    readLive = jest.fn(() => live);
-    component = { __boundTabId: 'tab-a', captureRuntimeState: () => ({}), applyRuntimeState: () => true };
   });
 
-  test.each(['venn', 'box', 'scatter', 'pca', 'line', 'heatmap', 'surface', 'roc', 'survival', 'hist', 'pie'])(
-    '%s stores inactive internal state without reading or projecting the active owner', type => {
-      tabs.forEach(tab => { tab.type = type; });
-      const bridge = lc.installInternalStateBridge(component, {
-        componentKey: type, targets: [{ key: 'state', get: readLive }]
-      });
-      const a = component.captureRuntimeState({ tabId: 'tab-a' });
-      window.Main.session.workspaceState.activeTabId = 'tab-b';
-      component.__boundTabId = 'tab-b';
-      live.title = 'Owner B';
-      live.settings.fontSize = 24;
-      component.captureRuntimeState({ tabId: 'tab-b' });
-      readLive.mockClear();
+  test('admits only the explicitly indexed owner, even when inactive', () => {
+    const snapshot = { tabId: 'tab-a', componentKey: 'box', notes: { text: 'Owner A' } };
+    const accepted = lc.prepareComponentRuntimeRestore('box', snapshot, { tabId: 'tab-a' });
+    expect(accepted.snapshot).toEqual(snapshot);
+    expect(accepted.meta.tab).toBe(tabs[0]);
+    expect(window.Main.session.workspaceState.activeTabId).toBe('tab-b');
+    expect(lc.prepareComponentRuntimeRestore('box', snapshot, { tabId: 'tab-b' })).toBeNull();
+    expect(lc.prepareComponentRuntimeRestore('box', snapshot, {})).toBeNull();
+    expect(lc.prepareComponentRuntimeRestore('box', {}, { tabId: 'missing' })).toBeNull();
+    expect(lc.prepareComponentRuntimeRestore('line', {}, { tabId: 'tab-a' })).toBeNull();
+    expect(lc.prepareComponentRuntimeRestore('box', snapshot, { tab: tabs[1], tabId: 'tab-a' })).toBeNull();
+  });
 
-      a.__internalState.targets.state.title = 'Restored A';
-      expect(component.applyRuntimeState(a, { tabId: 'tab-a' })).toBe(true);
-      expect(live).toEqual({ title: 'Owner B', settings: { fontSize: 24 } });
-      const inactive = component.captureRuntimeState({ tabId: 'tab-a' });
-      expect(inactive.__internalState.targets.state.title).toBe('Restored A');
-      expect(readLive).not.toHaveBeenCalled();
-      expect(bridge.capture({ tabId: 'tab-empty' })).toBeNull();
-      inactive.__internalState.targets.state.title = 'Mutated copy';
-      expect(bridge.capture({ tabId: 'tab-a' }).targets.state.title).toBe('Restored A');
+  test.each([
+    { tabId: 'tab-b' },
+    { workspaceTabId: 'tab-b' },
+    { componentKey: 'scatter' },
+    { __runtimeOwner: { tabId: 'tab-b' } },
+    { __internalState: { tabId: 'tab-b', targets: {} } },
+    { ownedRuntime: { tabId: 'tab-b' } }
+  ])('rejects conflicting identity claims (%j) before admission or publication', conflict => {
+    const owner = lc.createRuntimeOwner('box');
+    const original = owner.capture({ notes: { text: 'Current A' } }, { tabId: 'tab-a' });
+    const incoming = { ...original, ...conflict };
+    expect(lc.prepareComponentRuntimeRestore('box', incoming, { tabId: 'tab-a' })).toBeNull();
+    expect(lc.resolveComponentRuntimeSnapshot('box', incoming, { tabId: 'tab-a' })).toBeNull();
+    expect(() => owner.hydrate(incoming, { tabId: 'tab-a', strictRuntimeOwner: true })).toThrow(/rejected mismatched snapshot/);
+    expect(owner.get({ tabId: 'tab-a' })).toEqual(original);
+  });
 
-      window.Main.session.workspaceState.activeTabId = 'tab-a';
-      component.__boundTabId = 'tab-a';
-      expect(component.applyRuntimeState(a, { tabId: 'tab-a' })).toBe(true);
-      expect(live).toEqual({ title: 'Restored A', settings: { fontSize: 12 } });
-      expect(bridge.capture({ tabId: 'tab-b' }).targets.state.title).toBe('Owner B');
+  test('legacy mirror is not an authority or a stored duplicate', () => {
+    const snapshot = { tabId: 'tab-a', notes: { text: 'New' },
+      __internalState: { tabId: 'tab-a', targets: { notesState: { text: 'Old' } } } };
+    const accepted = lc.prepareComponentRuntimeRestore('box', snapshot, { tabId: 'tab-a' });
+    expect(accepted.snapshot.notes.text).toBe('New');
+    expect(accepted.snapshot.__internalState).toBeUndefined();
+    expect(snapshot.__internalState.targets.notesState.text).toBe('Old');
+    const owner = lc.createRuntimeOwner('box');
+    expect(owner.capture(snapshot, { tabId: 'tab-a' }).__internalState).toBeUndefined();
+    expect(owner.get({ tabId: 'tab-a' }).notes.text).toBe('New');
+    expect(owner.bind(snapshot, { tabId: 'tab-a' }).__internalState).toBeUndefined();
+  });
+
+  test('rejects older captures and user revisions without modifying current storage', () => {
+    const owner = lc.createRuntimeOwner('box');
+    const meta = { tabId: 'tab-a' };
+    const first = owner.capture({ notes: { text: 'Old' } }, meta);
+    const second = owner.capture({ notes: { text: 'New' } }, meta);
+    expect(lc.prepareComponentRuntimeRestore('box', second, meta)?.snapshot).toEqual(second);
+    expect(lc.prepareComponentRuntimeRestore('box', first, meta)).toBeNull();
+    expect(owner.hydrate(first, meta)).toBeNull();
+    expect(owner.get(meta)).toEqual(second);
+    expect(window.Shared.workspaceTabs.setRuntimeSnapshot(tabs[0], 'box', first, meta)).toBeNull();
+    expect(owner.get(meta)).toEqual(second);
+    tabs[0].userRevision = 1;
+    expect(lc.prepareComponentRuntimeRestore('box', second, meta)).toBeNull();
+    const third = owner.capture({ notes: { text: 'Latest user edit' } }, meta);
+    expect(lc.prepareComponentRuntimeRestore('box', third, meta)?.snapshot).toEqual(third);
+    expect(lc.prepareComponentRuntimeRestore('box', second, meta)).toBeNull();
+    tabs[0].payloadVersion = 2;
+    expect(lc.prepareComponentRuntimeRestore('box', third, meta)).toBeNull();
+    expect(owner.bind(third, meta)).toBeNull();
+  });
+
+  test('does not report publication success when runtime storage rejects a capture', () => {
+    const owner = lc.createRuntimeOwner('box');
+    const storage = jest.spyOn(window.Shared.workspaceTabs, 'setRuntimeSnapshot').mockReturnValue(null);
+    try {
+      expect(owner.capture({ notes: { text: 'Not published' } }, { tabId: 'tab-a' })).toBeNull();
+    } finally {
+      storage.mockRestore();
     }
-  );
-
-  test('a failed native restore cannot publish internal state', () => {
-    component.applyRuntimeState = () => false;
-    lc.installInternalStateBridge(component, { componentKey: 'box', targets: [{ key: 'state', get: readLive }] });
-    const snapshot = component.captureRuntimeState({ tabId: 'tab-a' });
-    snapshot.__internalState.targets.state.title = 'Rejected';
-    expect(component.applyRuntimeState(snapshot, { tabId: 'tab-a' })).toBe(false);
-    expect(live.title).toBe('Owner A');
   });
 
-  test('a mismatched nested owner is rejected before native restore', () => {
-    const restore = jest.fn(() => true);
-    component.applyRuntimeState = restore;
-    lc.installInternalStateBridge(component, { componentKey: 'box', targets: [{ key: 'state', get: readLive }] });
-    const snapshot = component.captureRuntimeState({ tabId: 'tab-a' });
-    snapshot.__internalState.tabId = 'tab-b';
-    expect(component.applyRuntimeState(snapshot, { tabId: 'tab-a' })).toBe(false);
-    expect(restore).not.toHaveBeenCalled();
-    expect(live.title).toBe('Owner A');
+  test('rejects a snapshot from a disposed owner even if the ID is reused', () => {
+    const owner = lc.createRuntimeOwner('box');
+    const meta = { tabId: 'tab-a' };
+    const prior = owner.capture({ notes: { text: 'Previous document' } }, meta);
+    const detachedTab = tabs[0];
+    tabs[0] = { id: 'tab-a', type: 'box' };
+    const current = owner.capture({ notes: { text: 'New document' } }, meta);
+    expect(lc.prepareComponentRuntimeRestore('box', prior, meta)).toBeNull();
+    expect(lc.prepareComponentRuntimeRestore('box', current, { tab: detachedTab })).toBeNull();
+    expect(lc.prepareComponentRuntimeRestore('box', current, meta)?.snapshot).toEqual(current);
+    expect(owner.get(meta)).toEqual(current);
   });
 
-  test.each([true, false])('async restore rechecks projection ownership after settlement (%s)', async accepted => {
-    let settle;
-    component.applyRuntimeState = () => new Promise(resolve => { settle = resolve; });
-    const bridge = lc.installInternalStateBridge(component, { componentKey: 'box', targets: [{ key: 'state', get: readLive }] });
-    const snapshot = component.captureRuntimeState({ tabId: 'tab-a' });
-    snapshot.__internalState.targets.state.title = 'Async A';
-    const pending = component.applyRuntimeState(snapshot, { tabId: 'tab-a' });
-    expect(live.title).toBe('Owner A');
-    window.Main.session.workspaceState.activeTabId = 'tab-b';
-    component.__boundTabId = 'tab-b';
-    live.title = 'Owner B';
-    readLive.mockClear();
-    settle(accepted);
-    expect(await pending).toBe(accepted);
-    expect(live.title).toBe('Owner B');
-    expect(readLive).not.toHaveBeenCalled();
-    expect(bridge.capture({ tabId: 'tab-a' }).targets.state.title).toBe(accepted ? 'Async A' : 'Owner A');
+  test('workspace entry points cannot overwrite a contradictory owner request', () => {
+    const workspace = window.Shared.workspaceTabs;
+    const owner = lc.createRuntimeOwner('box');
+    const original = owner.capture({ notes: { text: 'Owner A' } }, { tabId: 'tab-a' });
+    const config = {
+      captureRuntimeState: jest.fn(() => original),
+      applyRuntimeState: jest.fn(() => true)
+    };
+    for (const conflict of [
+      { tab: tabs[1] },
+      { tabLike: tabs[1] },
+      { tabId: 'tab-b' },
+      { workspaceTabId: 'tab-b' },
+      { tab: { ...tabs[0] } }
+    ]) {
+      expect(workspace.captureRuntimeState(tabs[0], 'box', config, conflict)).toBeNull();
+      expect(workspace.applyRuntimeState(tabs[0], 'box', config, conflict)).toBe(false);
+      expect(workspace.setRuntimeSnapshot(tabs[0], 'box', { notes: { text: 'Wrong' } }, conflict)).toBeNull();
+      expect(workspace.getRuntimeSnapshot(tabs[0], 'box', conflict)).toBeNull();
+      expect(workspace.clearRuntimeSnapshot(tabs[0], 'box', conflict)).toBe(false);
+    }
+    expect(config.captureRuntimeState).not.toHaveBeenCalled();
+    expect(config.applyRuntimeState).not.toHaveBeenCalled();
+    expect(owner.get({ tabId: 'tab-a' })).toEqual(original);
   });
 
-  test('an owner with a mismatched mounted root cannot read or overwrite live targets', () => {
-    const bridge = lc.installInternalStateBridge(component, { componentKey: 'box', targets: [{ key: 'state', get: readLive }] });
-    const snapshot = component.captureRuntimeState({ tabId: 'tab-a' });
-    roots['tab-a'].dataset.workspaceTabId = 'tab-b';
-    readLive.mockClear();
-    snapshot.__internalState.targets.state.title = 'Stored A';
-    expect(component.applyRuntimeState(snapshot, { tabId: 'tab-a' })).toBe(true);
-    expect(bridge.capture({ tabId: 'tab-a' }).targets.state.title).toBe('Stored A');
-    expect(live.title).toBe('Owner A');
-    expect(readLive).not.toHaveBeenCalled();
-  });
-
-  test('async capture retains its owner snapshot across a tab switch', async () => {
-    let settle;
-    component.captureRuntimeState = () => new Promise(resolve => { settle = resolve; });
-    const bridge = lc.installInternalStateBridge(component, { componentKey: 'box', targets: [{ key: 'state', get: readLive }] });
-    bridge.capture({ tabId: 'tab-a' });
-    const pending = component.captureRuntimeState({ tabId: 'tab-a' });
-    window.Main.session.workspaceState.activeTabId = 'tab-b';
-    component.__boundTabId = 'tab-b';
-    live.title = 'Owner B';
-    readLive.mockClear();
-    settle({ tabId: 'tab-a' });
-    expect((await pending).__internalState.targets.state.title).toBe('Owner A');
-    expect(readLive).not.toHaveBeenCalled();
-  });
-
-  test('a native null capture remains absent without manufacturing internal state', () => {
-    component.captureRuntimeState = () => null;
-    lc.installInternalStateBridge(component, { componentKey: 'box', targets: [{ key: 'state', get: readLive }] });
-    expect(component.captureRuntimeState({ tabId: 'tab-empty' })).toBeNull();
-    expect(readLive).not.toHaveBeenCalled();
+  test('workspace forwards the actual restore result', async () => {
+    const config = { applyRuntimeState: jest.fn(() => false) };
+    const workspace = window.Shared.workspaceTabs;
+    expect(workspace.applyRuntimeState(tabs[0], 'box', config)).toBe(false);
+    config.applyRuntimeState.mockReturnValue(Promise.resolve(true));
+    await expect(workspace.applyRuntimeState(tabs[0], 'box', config)).resolves.toBe(true);
   });
 });
 
@@ -404,53 +401,6 @@ describe('componentLifecycle — createRuntimeOwner', () => {
       { pValueRaw: 0.0277, pValueOperator: '=' }
     ]);
     expect(sanitized).not.toHaveProperty('self');
-  });
-
-  test('internal state bridge preserves sparse indexed models and repeated aliases', () => {
-    tabs.forEach(tab => { tab.type = 'survival'; });
-    window.Main.session.workspaceState.activeTabId = 'tab-a';
-    const root = document.createElement('div');
-    root.dataset.workspaceTabId = 'tab-a';
-    document.body.appendChild(root);
-    window.Shared.workspaceTabs.getMountedRoot = () => root;
-    const shared = { key: 'comparison', label: 'Comparison' };
-    const metaRow = new Array(5);
-    metaRow[4] = { pValueRaw: 0.01 };
-    const state = {
-      first: shared,
-      second: shared,
-      cellMetaRows: [metaRow]
-    };
-    const component = { __componentKey: 'survival', __boundTabId: 'tab-a' };
-    const bridge = lc.installInternalStateBridge(component, {
-      componentKey: 'survival',
-      targets: [{ key: 'state', get: () => state }]
-    });
-
-    const snapshot = bridge.capture({ tabId: 'tab-a', reason: 'unit-internal-structure-fidelity' });
-    expect(snapshot.targets.state.first).toEqual(shared);
-    expect(snapshot.targets.state.second).toEqual(shared);
-    expect(snapshot.targets.state.cellMetaRows[0]).toEqual([
-      null,
-      null,
-      null,
-      null,
-      { pValueRaw: 0.01 }
-    ]);
-
-    state.first = { key: 'changed' };
-    state.second = { key: 'changed-again' };
-    state.cellMetaRows = [[{ pValueRaw: 0.99 }]];
-    expect(bridge.apply(snapshot, { tabId: 'tab-a', reason: 'unit-internal-structure-fidelity-apply' })).toBe(true);
-    expect(state.first).toEqual(shared);
-    expect(state.second).toEqual(shared);
-    expect(state.cellMetaRows[0]).toEqual([
-      null,
-      null,
-      null,
-      null,
-      { pValueRaw: 0.01 }
-    ]);
   });
 
   test('runtime owner strips transient in-flight work from durable snapshots', () => {

@@ -21,7 +21,8 @@
     Object.freeze({ value: 'diamond', label: 'Diamond' }),
     Object.freeze({ value: 'cross', label: 'Cross' }),
     Object.freeze({ value: 'plus', label: 'Plus' }),
-    Object.freeze({ value: 'star', label: 'Star' })
+    Object.freeze({ value: 'star', label: 'Star' }),
+    Object.freeze({ value: 'asterisk', label: 'Asterisk' })
   ]);
   const SHARED_SHAPE_VALUES = new Set(SHARED_SHAPE_OPTIONS.map(opt => opt.value));
 
@@ -614,6 +615,13 @@
       svg.appendChild(path);
       return svg;
     }
+    if(normalized === 'asterisk'){
+      const path = documentRef.createElementNS(SVG_NS,'path');
+      path.setAttribute('d',symbolGeometry.asteriskPath(center,center,radius));
+      path.setAttribute('fill','currentColor');
+      svg.appendChild(path);
+      return svg;
+    }
     if(normalized === 'star'){
       const outer = radius;
       const inner = Math.max(radius * 0.45, 2);
@@ -999,7 +1007,6 @@
     overlay.setAttribute('aria-label', 'Color picker');
     overlay.tabIndex = -1;
     overlay.style.position = 'absolute';
-    overlay.style.zIndex = '1000';
     overlay.style.display = 'none';
     overlay.style.pointerEvents = 'none';
 

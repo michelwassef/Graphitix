@@ -23,6 +23,19 @@ describe('componentLayout root hydration', () => {
     require('../../js/shared/componentLayout.js');
   });
 
+  test('rendered theme marker and envelope are not restored from legacy root layout', () => {
+    const root = document.getElementById('vennPage');
+    const box = root.querySelector('.svgbox');
+    box.dataset.colorScheme = 'normal-dark';
+    box.dataset.graphContentEnvelope = 'true';
+    window.Shared.componentLayout.hydrateRootFromState('venn', root, {
+      version: 1, component: 'venn',
+      svgBox: { dataset: { colorScheme: 'grayscale', graphContentEnvelope: 'false' } }
+    });
+    expect(box.dataset.colorScheme).toBe('normal-dark');
+    expect(box.dataset.graphContentEnvelope).toBe('true');
+  });
+
   test('applies the workspace split to Venn outer panels, not its nested table', () => {
     const root = document.getElementById('vennPage');
     const inputPanel = root.querySelector('#vennInputPanel');

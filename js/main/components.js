@@ -977,6 +977,9 @@
 
   function hasRenderablePayloadData(type, payload) {
     const normalizedType = String(type || payload?.type || '').trim().toLowerCase();
+    if (payload?.config?.inputData !== undefined) {
+      return Shared.summaryData.hasRenderablePayload(payload);
+    }
     if (normalizedType === 'venn') {
       const data = payload?.data && typeof payload.data === 'object' ? payload.data : {};
       const hasList = ['listA', 'listB', 'listC'].some(key => String(data[key] || '').trim().length > 0);

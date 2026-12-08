@@ -23,8 +23,23 @@ function hasSkipPolicy(text) {
   return parseSkipPolicy(text) !== null;
 }
 
+// Only an explicit fixture-provisioning condition may use this exception to
+// the existing browser-scope policy. The helper validates supplied paths and
+// enforces strict local release mode; unrelated skips still need browser scope.
+function isGovernedE2ESkip(match) {
+  if (!match?.skipPolicy) return false;
+  if (match.skipPolicy.removalGate === 'private-native-fixture-provisioning') {
+    return match.fixtureProvisioningCondition === true && match.privateWitnessCheck === true;
+  }
+  if (match.skipPolicy.removalGate === 'external-fixture-provisioning') {
+    return match.fixtureProvisioningCondition === true && match.externalFixtureCheck === true;
+  }
+  return /browserName/.test(match.text) && /chromium/i.test(match.text);
+}
+
 module.exports = {
   SKIP_POLICY_PATTERN,
   parseSkipPolicy,
-  hasSkipPolicy
+  hasSkipPolicy,
+  isGovernedE2ESkip
 };

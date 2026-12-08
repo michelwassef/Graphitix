@@ -4,313 +4,17 @@
   const Shared = global.Shared = global.Shared || {};
   const namespace = Shared.colorSchemes = Shared.colorSchemes || {};
 
-  const DEFAULT_SCHEME_ID = 'normal';
+  const catalog = Shared.themeCatalog;
+  const {
+    defaultSchemeId: DEFAULT_SCHEME_ID,
+    schemeIdentity,
+    isDarkScheme,
+    composeSchemeId,
+    getScientificDefaults,
+    resolveCategoricalPalette
+  } = catalog;
   const CUSTOM_SCHEME_ID = 'custom';
   const COLOR_SCHEME_DATA_KEY_SCAN_ROW_LIMIT = 5000;
-  const BASE_SCHEME_OPTION_IDS = Object.freeze(['normal', 'scientific', 'soft', 'grayscale', 'colorblind-8', 'dark']);
-  const SURFACE_SCHEME_OPTION_IDS = Object.freeze(['surface-viridis', 'surface-plasma', 'surface-magma', 'surface-turbo', 'surface-bluered', 'surface-grayscale', 'dark']);
-  const DEFAULT_CLASSIC_CATEGORICAL = (() => {
-    const fromShared = Array.isArray(Shared?.palette?.DEFAULT_SCATTER_COLORS) && Shared.palette.DEFAULT_SCATTER_COLORS.length
-      ? Shared.palette.DEFAULT_SCATTER_COLORS
-      : null;
-    const fromGlobal = Array.isArray(global.DEFAULT_SCATTER_COLORS) && global.DEFAULT_SCATTER_COLORS.length
-      ? global.DEFAULT_SCATTER_COLORS
-      : null;
-    const fallback = ['#0000ff', '#ff0000', '#00aa00', '#ff8c00', '#800080', '#00a6d6', '#8b4513', '#ff1493', '#666666'];
-    const source = fromShared || fromGlobal || fallback;
-    return source.slice();
-  })();
-  const DEFAULT_SCIENTIFIC_TOKENS = Object.freeze({
-    axisColor: '#000000',
-    gridColor: '#dddddd',
-    borderColor: '#000000',
-    textColor: '#000000',
-    background: '#ffffff'
-  });
-  const SURFACE_LIGHT_TOKENS = Object.freeze({
-    axisColor: '#3b3b3b',
-    gridColor: '#dddddd',
-    borderColor: '#3b3b3b',
-    textColor: '#000000',
-    background: '#ffffff'
-  });
-  const DEFAULT_BOX_CLASSIC_CATEGORICAL = Object.freeze([
-    '#0000ff', '#ff0000', '#00aa00', '#ff8c00', '#800080', '#00a6d6', '#8b4513', '#ff1493'
-  ]);
-  const DEFAULT_BOX_GRAYSCALE_FILL = '#7A7A7A';
-  const DEFAULT_BOX_GRAYSCALE_CATEGORICAL = Object.freeze([
-    DEFAULT_BOX_GRAYSCALE_FILL, '#4d4d4d', '#a6a6a6', '#000000', '#c9c9c9', '#e0e0e0'
-  ]);
-  const DEFAULT_HIST_DISTRIBUTION_COLORS = Object.freeze([
-    '#ff0000', '#00aa00', '#ff8c00', '#800080', '#00a6d6'
-  ]);
-  const DEFAULT_HEATMAP_DIVERGING = Object.freeze({
-    negative: '#0000ff',
-    zero: '#ffffff',
-    positive: '#ff0000'
-  });
-  const DEFAULT_VENN_SCIENTIFIC = Object.freeze({
-    colorA: '#0000ff',
-    colorB: '#ff0000',
-    colorC: '#00aa00',
-    borderColor: '#000000',
-    upset: Object.freeze({
-      barColor: '#000000',
-      setBarColor: '#000000',
-      dotColor: '#000000',
-      inactiveDotColor: '#cfcfcf',
-      gridColor: '#e5e7eb',
-      axisColor: '#000000'
-    })
-  });
-  const SCIENTIFIC_TYPE_DEFAULTS = Object.freeze({
-    box: Object.freeze({
-      fill: '#0000ff',
-      border: '#000000',
-      summaryColor: '#ff0000',
-      significanceColor: '#000000',
-      categorical: DEFAULT_BOX_CLASSIC_CATEGORICAL
-    }),
-    scatter: Object.freeze({
-      fill: '#0000ff',
-      border: '#000000',
-      overlayTrend: '#ff0000',
-      overlayConfidence: '#ff8c00',
-      overlayPrediction: '#00aa00',
-      categorical: Object.freeze(DEFAULT_CLASSIC_CATEGORICAL.slice())
-    }),
-    pca: Object.freeze({
-      fill: '#0000ff',
-      border: '#000000',
-      categorical: Object.freeze(DEFAULT_CLASSIC_CATEGORICAL.slice())
-    }),
-    line: Object.freeze({
-      fill: '#0000ff',
-      border: '#0000ff',
-      categorical: Object.freeze(DEFAULT_CLASSIC_CATEGORICAL.slice())
-    }),
-    roc: Object.freeze({
-      categorical: Object.freeze(DEFAULT_CLASSIC_CATEGORICAL.slice())
-    }),
-    survival: Object.freeze({
-      categorical: Object.freeze(DEFAULT_CLASSIC_CATEGORICAL.slice())
-    }),
-    pie: Object.freeze({
-      borderColor: '#ffffff',
-      categorical: Object.freeze(DEFAULT_CLASSIC_CATEGORICAL.slice())
-    }),
-    hist: Object.freeze({
-      fill: '#0000ff',
-      border: '#000000',
-      distributionColors: DEFAULT_HIST_DISTRIBUTION_COLORS,
-      categorical: Object.freeze(DEFAULT_CLASSIC_CATEGORICAL.slice())
-    }),
-    heatmap: Object.freeze({
-      diverging: DEFAULT_HEATMAP_DIVERGING,
-      dendrogramColor: '#3d3d3d'
-    }),
-    surface: Object.freeze({
-      surfaceRamp: 'viridis',
-      axisColor: '#3b3b3b',
-      textColor: '#000000',
-      backgroundColor: '#ffffff'
-    }),
-    venn: DEFAULT_VENN_SCIENTIFIC
-  });
-  const SCIENTIFIC_TYPE_CATEGORICAL = Object.freeze({
-    box: SCIENTIFIC_TYPE_DEFAULTS.box.categorical,
-    scatter: SCIENTIFIC_TYPE_DEFAULTS.scatter.categorical,
-    pca: SCIENTIFIC_TYPE_DEFAULTS.pca.categorical,
-    line: SCIENTIFIC_TYPE_DEFAULTS.line.categorical,
-    roc: SCIENTIFIC_TYPE_DEFAULTS.roc.categorical,
-    survival: SCIENTIFIC_TYPE_DEFAULTS.survival.categorical,
-    pie: SCIENTIFIC_TYPE_DEFAULTS.pie.categorical,
-    hist: SCIENTIFIC_TYPE_DEFAULTS.hist.categorical,
-    venn: Object.freeze([
-      DEFAULT_VENN_SCIENTIFIC.colorA,
-      DEFAULT_VENN_SCIENTIFIC.colorB,
-      DEFAULT_VENN_SCIENTIFIC.colorC
-    ])
-  });
-
-  // Existing IDs retain their exact definitions for archive compatibility.
-  const LEGACY_SCHEMES = Object.freeze({
-    scientific: Object.freeze({
-      id: 'scientific',
-      label: 'Color (vivid)',
-      categorical: Object.freeze(DEFAULT_CLASSIC_CATEGORICAL),
-      sequential: Object.freeze(['#0000ff', '#4f4fff', '#ff0000', '#00aa00', '#ff8c00', '#800080']),
-      diverging: DEFAULT_HEATMAP_DIVERGING,
-      tokens: DEFAULT_SCIENTIFIC_TOKENS,
-      densityPalette: 'viridis',
-      surfaceRamp: 'viridis'
-    }),
-    soft: Object.freeze({
-      id: 'soft',
-      label: 'Color (soft)',
-      categorical: Object.freeze(['#4e79a7', '#e15759', '#59a14f', '#f28e2b', '#b07aa1', '#76b7b2', '#edc948', '#ff9da7', '#9c755f']),
-      sequential: Object.freeze(['#2f4b7c', '#4e79a7', '#76b7b2', '#a0cbe8', '#f4b183', '#e15759']),
-      diverging: Object.freeze({ negative: '#4e79a7', zero: '#f7f7f7', positive: '#e15759' }),
-      tokens: Object.freeze({ axisColor: '#222222', gridColor: '#d8d8d8', borderColor: '#222222', textColor: '#222222', background: '#ffffff' }),
-      densityPalette: 'cividis',
-      surfaceRamp: 'viridis'
-    }),
-    normal: Object.freeze({
-      id: 'normal',
-      label: 'Color (normal)',
-      categorical: Object.freeze(['#1f77b4', '#e41a1c', '#4daf4a', '#984ea3', '#ff7f00', '#ffff33', '#a65628', '#f781bf', '#999999']),
-      sequential: Object.freeze(['#1f77b4', '#e41a1c', '#4daf4a', '#984ea3', '#ff7f00', '#a65628']),
-      diverging: Object.freeze({ negative: '#1f77b4', zero: '#f7f7f7', positive: '#e41a1c' }),
-      tokens: Object.freeze({ axisColor: '#111111', gridColor: '#d4d4d4', borderColor: '#111111', textColor: '#111111', background: '#ffffff' }),
-      densityPalette: 'viridis',
-      surfaceRamp: 'viridis'
-    }),
-    grayscale: Object.freeze({
-      id: 'grayscale',
-      label: 'Grayscale',
-      categorical: Object.freeze(['#000000', '#333333', '#555555', '#777777', '#999999', '#b3b3b3', '#cccccc', '#e0e0e0', '#f0f0f0']),
-      sequential: Object.freeze(['#000000', '#2e2e2e', '#525252', '#737373', '#969696', '#bdbdbd', '#e0e0e0']),
-      diverging: Object.freeze({ negative: '#7a7a7a', zero: '#ffffff', positive: '#000000' }),
-      tokens: Object.freeze({ axisColor: '#000000', gridColor: '#d0d0d0', borderColor: '#000000', textColor: '#000000', background: '#ffffff' }),
-      densityPalette: 'grayscale',
-      surfaceRamp: 'grayscale'
-    }),
-    colorblind: Object.freeze({
-      id: 'colorblind',
-      // Retained for graphs saved before the eight-color preset was introduced.
-      label: 'Colorblind-friendly (saved)',
-      categorical: Object.freeze(['#0072b2', '#d55e00', '#009e73', '#cc79a7', '#e69f00', '#56b4e9', '#000000', '#999999', '#f0e442']),
-      sequential: Object.freeze(['#00204c', '#17355e', '#3d5a73', '#657f88', '#91a79c', '#c1d1af', '#f6fbd1']),
-      diverging: Object.freeze({ negative: '#0072b2', zero: '#f7f7f7', positive: '#d55e00' }),
-      tokens: Object.freeze({ axisColor: '#111111', gridColor: '#d0d0d0', borderColor: '#111111', textColor: '#111111', background: '#ffffff' }),
-      densityPalette: 'cividis',
-      surfaceRamp: 'viridis'
-    }),
-    dark: Object.freeze({
-      id: 'dark',
-      label: 'Pastel',
-      categorical: Object.freeze(['#4db6ff', '#ffb74d', '#81c784', '#ef9a9a', '#ba68c8', '#4dd0e1', '#ffd54f', '#f48fb1', '#aed581']),
-      sequential: Object.freeze(['#132b43', '#1d4e89', '#2a9d8f', '#52b788', '#95d5b2', '#d8f3dc']),
-      diverging: Object.freeze({ negative: '#4f83cc', zero: '#303030', positive: '#ef6f6c' }),
-      tokens: Object.freeze({ axisColor: '#e6e6e6', gridColor: '#5b5b5b', borderColor: '#e6e6e6', textColor: '#f2f2f2', background: '#000000' }),
-      densityPalette: 'inferno',
-      surfaceRamp: 'magma'
-    }),
-    'surface-viridis': Object.freeze({
-      id: 'surface-viridis',
-      label: 'Viridis',
-      categorical: Object.freeze(['#440154', '#3b528b', '#21908d', '#5dc863', '#fde725']),
-      sequential: Object.freeze(['#440154', '#3b528b', '#21908d', '#5dc863', '#fde725']),
-      diverging: Object.freeze({ negative: '#440154', zero: '#21908d', positive: '#fde725' }),
-      tokens: SURFACE_LIGHT_TOKENS,
-      densityPalette: 'viridis',
-      surfaceRamp: 'viridis'
-    }),
-    'surface-plasma': Object.freeze({
-      id: 'surface-plasma',
-      label: 'Plasma',
-      categorical: Object.freeze(['#0d0887', '#6a00a8', '#b12a90', '#e16462', '#fca636', '#f0f921']),
-      sequential: Object.freeze(['#0d0887', '#6a00a8', '#b12a90', '#e16462', '#fca636', '#f0f921']),
-      diverging: Object.freeze({ negative: '#0d0887', zero: '#b12a90', positive: '#f0f921' }),
-      tokens: SURFACE_LIGHT_TOKENS,
-      densityPalette: 'plasma',
-      surfaceRamp: 'plasma'
-    }),
-    'surface-magma': Object.freeze({
-      id: 'surface-magma',
-      label: 'Magma',
-      categorical: Object.freeze(['#0c081b', '#2a115b', '#5c1f78', '#933d6c', '#c75b54', '#f48834', '#fbf671']),
-      sequential: Object.freeze(['#0c081b', '#2a115b', '#5c1f78', '#933d6c', '#c75b54', '#f48834', '#fbf671']),
-      diverging: Object.freeze({ negative: '#0c081b', zero: '#5c1f78', positive: '#fbf671' }),
-      tokens: SURFACE_LIGHT_TOKENS,
-      densityPalette: 'magma',
-      surfaceRamp: 'magma'
-    }),
-    'surface-turbo': Object.freeze({
-      id: 'surface-turbo',
-      label: 'Turbo',
-      categorical: Object.freeze(['#30123b', '#4145ab', '#2f9df4', '#43ecb0', '#fde54c', '#f45f2a', '#821529']),
-      sequential: Object.freeze(['#30123b', '#4145ab', '#2f9df4', '#43ecb0', '#fde54c', '#f45f2a', '#821529']),
-      diverging: Object.freeze({ negative: '#30123b', zero: '#43ecb0', positive: '#f45f2a' }),
-      tokens: SURFACE_LIGHT_TOKENS,
-      densityPalette: 'turbo',
-      surfaceRamp: 'turbo'
-    }),
-    'surface-bluered': Object.freeze({
-      id: 'surface-bluered',
-      label: 'Blue-Red',
-      categorical: Object.freeze(['#1f77b4', '#6baed6', '#c7e9ff', '#fee0d2', '#fcbba1', '#ef3b2c']),
-      sequential: Object.freeze(['#1f77b4', '#6baed6', '#c7e9ff', '#fee0d2', '#fcbba1', '#ef3b2c']),
-      diverging: Object.freeze({ negative: '#1f77b4', zero: '#c7e9ff', positive: '#ef3b2c' }),
-      tokens: SURFACE_LIGHT_TOKENS,
-      densityPalette: 'bluered',
-      surfaceRamp: 'bluered'
-    }),
-    'surface-grayscale': Object.freeze({
-      id: 'surface-grayscale',
-      label: 'Grayscale',
-      categorical: Object.freeze(['#000000', '#2e2e2e', '#525252', '#737373', '#969696', '#bdbdbd', '#e0e0e0', '#ffffff']),
-      sequential: Object.freeze(['#000000', '#2e2e2e', '#525252', '#737373', '#969696', '#bdbdbd', '#e0e0e0', '#ffffff']),
-      diverging: Object.freeze({ negative: '#000000', zero: '#737373', positive: '#ffffff' }),
-      tokens: SURFACE_LIGHT_TOKENS,
-      densityPalette: 'grayscale',
-      surfaceRamp: 'grayscale'
-    })
-  });
-
-  // Paired appearances are explicit catalog entries, not runtime HSL transforms.
-  // The persisted ID fully identifies both choices, so component captures and
-  // old archives need no new state field or inferred migration.
-  const SCHEMES = Object.freeze((() => {
-    const schemes = {
-      ...LEGACY_SCHEMES,
-      'colorblind-8': Object.freeze({
-        ...LEGACY_SCHEMES.colorblind,
-        id: 'colorblind-8',
-        label: 'Colorblind-friendly',
-        categorical: Object.freeze(['#0072b2', '#d55e00', '#009e73', '#cc79a7', '#e69f00', '#56b4e9', '#000000', '#f0e442'])
-      })
-    };
-    Object.entries(schemes).forEach(([id, scheme]) => {
-      if(id === 'dark') return;
-      schemes[`${id}-dark`] = Object.freeze({
-        ...scheme,
-        id: `${id}-dark`,
-        paletteId: id,
-        appearance: 'dark',
-        categorical: scheme.categorical,
-        tokens: LEGACY_SCHEMES.dark.tokens
-      });
-    });
-    schemes['dark-light'] = Object.freeze({
-      ...LEGACY_SCHEMES.dark,
-      id: 'dark-light',
-      paletteId: 'dark',
-      appearance: 'light',
-      categorical: LEGACY_SCHEMES.dark.categorical,
-      tokens: LEGACY_SCHEMES.normal.tokens
-    });
-    return schemes;
-  })());
-
-  function schemeIdentity(id){
-    const key = String(id || '').trim().toLowerCase();
-    const scheme = SCHEMES[key];
-    return {
-      paletteId: scheme?.paletteId || (scheme ? key : DEFAULT_SCHEME_ID),
-      appearance: scheme?.appearance || (key === 'dark' ? 'dark' : 'light')
-    };
-  }
-
-  function isDarkScheme(id){
-    return schemeIdentity(id).appearance === 'dark';
-  }
-
-  function composeSchemeId(paletteId, appearance){
-    const base = schemeIdentity(paletteId).paletteId;
-    if(base === 'dark') return appearance === 'dark' ? 'dark' : 'dark-light';
-    return appearance === 'dark' ? `${base}-dark` : base;
-  }
 
   const TYPE_TO_PAGE = Object.freeze({
     venn: { pageId: 'vennPage', panelSelector: '.config-panel' },
@@ -328,10 +32,9 @@
 
   const state = {
     initialized: false,
-    controlsByType: {},
     activeTabObserver: null,
     lastActiveSignature: null,
-    pendingSyncTimer: null,
+    pendingVisualSync: null,
     lifecycleSyncAttached: false,
     controlListenersBound: false,
     darkTextObservers: new WeakMap()
@@ -341,16 +44,8 @@
   let pendingPaletteChoice = null;
 
   function getDefaultSchemeIdForType(type){
-    const catalog = Shared.themeCatalog;
-    const catalogDefault = typeof catalog?.getTypeDefault === 'function'
-      ? catalog.getTypeDefault(type)
-      : null;
-    const schemeId = typeof catalogDefault === 'string'
-      ? catalogDefault.trim().toLowerCase()
-      : '';
-    return schemeId && getScheme(schemeId).id === schemeId
-      ? schemeId
-      : DEFAULT_SCHEME_ID;
+    const schemeId = catalog.getTypeDefault(type);
+    return catalog.getScheme(schemeId)?.id || DEFAULT_SCHEME_ID;
   }
 
   const colorSchemeAsyncOwners = {};
@@ -494,22 +189,11 @@
   }
 
   function getScheme(id){
-    const key = typeof id === 'string' ? id.trim().toLowerCase() : '';
-    const catalog = Shared.themeCatalog;
-    const fromCatalog = (catalog && typeof catalog.getScheme === 'function')
-      ? catalog.getScheme(key, null)
-      : null;
-    return fromCatalog || SCHEMES[key] || SCHEMES[DEFAULT_SCHEME_ID];
+    return catalog.getScheme(typeof id === 'string' ? id : '', DEFAULT_SCHEME_ID);
   }
 
   function isKnownSchemeId(id){
-    const key = typeof id === 'string' ? id.trim().toLowerCase() : '';
-    if(!key) return false;
-    const catalog = Shared.themeCatalog;
-    if(catalog && typeof catalog.getScheme === 'function'){
-      return !!catalog.getScheme(key, null);
-    }
-    return !!Object.prototype.hasOwnProperty.call(SCHEMES, key);
+    return typeof id === 'string' && !!catalog.getScheme(id);
   }
 
   function normalizePresetSchemeId(id, type){
@@ -525,28 +209,11 @@
 
   function normalizeSurfaceSchemeId(id){
     const normalized = normalizePresetSchemeId(id, 'surface');
-    return SURFACE_SCHEME_OPTION_IDS.includes(schemeIdentity(normalized).paletteId) ? normalized : 'surface-viridis';
+    return catalog.getTypeOptions('surface').includes(schemeIdentity(normalized).paletteId) ? normalized : 'surface-viridis';
   }
 
   function isScientificScheme(scheme){
     return schemeIdentity(scheme?.id).paletteId === 'scientific';
-  }
-
-  function getScientificDefaults(type){
-    return SCIENTIFIC_TYPE_DEFAULTS[type] || null;
-  }
-
-  function resolveCategoricalPalette(type, scheme){
-    if(type === 'box' && schemeIdentity(scheme.id).paletteId === 'grayscale') return DEFAULT_BOX_GRAYSCALE_CATEGORICAL;
-    const base = ensureArray(scheme?.categorical);
-    if(!base.length){
-      return [];
-    }
-    if(!isScientificScheme(scheme)){
-      return base;
-    }
-    const override = SCIENTIFIC_TYPE_CATEGORICAL[type];
-    return Array.isArray(override) && override.length ? override : base;
   }
 
   function resolveCategoricalPaletteForType(type, options = {}){
@@ -606,17 +273,17 @@
     const menu = openPaletteMenu;
     openPaletteMenu = null;
     openPaletteMenuOwnerTabId = null;
-    menu.hidden = true;
     const owner = menu.closest('.color-scheme-picker');
     const button = owner?.querySelector('.color-scheme-picker__button') || null;
     global.Shared?.toolbarOverflow?.clearPopup?.(menu);
+    menu.hidden = true;
     if(owner){
       owner.classList.remove('is-open');
       if(button){
         button.setAttribute('aria-expanded', 'false');
       }
     }
-    if(options.restoreFocus && button?.isConnected){
+    if(options.restoreFocus && resolveActiveControlOwner(button, button?.dataset.componentType)){
       button.focus();
     }
   }
@@ -633,7 +300,12 @@
     option.appendChild(renderSchemeSwatches(doc, id, { limit: 4 }));
     const text = doc.createElement('span');
     text.className = 'color-scheme-picker__option-label';
-    text.textContent = label;
+    const scheme = catalog.getScheme(id);
+    text.textContent = scheme?.group ? label + ' (' + scheme.categorical.length + ')' : label;
+    if(scheme?.group){
+      const classification = scheme.group === 'colorblind-friendly' ? 'Colorblind-friendly' : 'Editorial';
+      option.title = classification + ' ? ' + scheme.categorical.length + ' distinct colors. Colors repeat beyond this capacity; use distinct symbols or line styles.';
+    }
     option.appendChild(text);
     const selection = doc.createElement('span');
     selection.className = 'color-scheme-picker__selection';
@@ -666,7 +338,7 @@
     const buttonLabel = picker.querySelector('.color-scheme-picker__label');
     const buttonSwatches = picker.querySelector('.color-scheme-picker__current-swatches');
     const menu = picker.querySelector('.color-scheme-picker__menu');
-    const scheme = value === CUSTOM_SCHEME_ID ? null : SCHEMES[value];
+    const scheme = value === CUSTOM_SCHEME_ID ? null : catalog.getScheme(value);
     if(buttonLabel){
       buttonLabel.textContent = value === CUSTOM_SCHEME_ID ? 'Custom' : (scheme?.label || 'Color');
     }
@@ -717,34 +389,36 @@
     return true;
   }
 
+  function resolveActiveControlOwner(control, type){
+    const active = getActiveTab();
+    if(!control?.isConnected || !active || active.isWelcome || active.type !== type) return null;
+    const ownerId = Shared.componentLifecycle?.resolveTabIdFromTarget?.(control)
+      || control.closest('[data-workspace-tab-id]')?.dataset.workspaceTabId;
+    if(ownerId && ownerId !== String(active.id)) return null;
+    const root = resolveTabScopedRoot(type, active, { allowPageFallback: !Shared.workspaceTabs });
+    return root?.contains(control) ? active : null;
+  }
+
   function openPickerMenu(menu, options = {}){
-    if(!menu){
-      return;
-    }
+    const picker = menu?.closest('.color-scheme-picker');
+    const trigger = picker?.querySelector('[data-color-scheme-toggle="1"]');
+    const active = resolveActiveControlOwner(trigger, trigger?.dataset.componentType);
+    if(!active) return;
+    closePaletteChoice();
     if(openPaletteMenu && openPaletteMenu !== menu){
       closePaletteMenu();
     }
     openPaletteMenu = menu;
-    openPaletteMenuOwnerTabId = String(getActiveTab()?.id || '').trim() || null;
-    const owner = menu.closest('.color-scheme-picker');
-    if(owner){
-      owner.classList.add('is-open');
-      const button = owner.querySelector('.color-scheme-picker__button');
-      if(button){
-        button.setAttribute('aria-expanded', 'true');
-      }
-    }
+    openPaletteMenuOwnerTabId = String(active.id);
+    picker.classList.add('is-open');
+    trigger.setAttribute('aria-expanded', 'true');
     menu.hidden = false;
-    const button = owner?.querySelector('.color-scheme-picker__button') || null;
-    if(button){
-      global.Shared?.toolbarOverflow?.positionPopup?.(menu, button, {
-        align: 'start',
-        offset: 2,
-        matchAnchorWidth: true,
-        maxHeight: 260,
-        zIndex: 70
-      });
-    }
+    Shared.toolbarOverflow?.positionPopup?.(menu, trigger, {
+      align: 'start',
+      offset: 2,
+      matchAnchorWidth: true,
+      maxHeight: 260
+    });
     if(options.focusSelected){
       const paletteOptions = getPaletteOptions(menu);
       const selectedIndex = paletteOptions.findIndex(option => option.getAttribute('aria-selected') === 'true');
@@ -756,13 +430,11 @@
   function togglePickerMenu(button){
     const picker = button?.closest?.('.color-scheme-picker');
     const menu = picker?.querySelector?.('.color-scheme-picker__menu') || null;
-    if(!menu){
-      return;
-    }
-    if(menu.hidden){
-      openPickerMenu(menu);
-    }else{
+    if(!menu || !resolveActiveControlOwner(button, button.dataset.componentType)) return;
+    if(menu === openPaletteMenu){
       closePaletteMenu();
+    }else{
+      openPickerMenu(menu);
     }
   }
 
@@ -772,13 +444,15 @@
       return;
     }
     pendingPaletteChoice = null;
+    global.Shared?.toolbarOverflow?.clearPopup?.(pending.popover);
     pending.popover.hidden = true;
-    if(options?.restore !== false){
+    const active = resolveActiveControlOwner(pending.select, pending.type);
+    if(options?.restore !== false && active?.id === pending.tabId){
       const displayed = resolveDisplayedSchemeIdForType(pending.type, { captureLive: true });
       pending.select.value = displayed;
       syncPickerElement(pending.select, displayed);
     }
-    if(options?.focus === true){
+    if(options?.focus === true && active?.id === pending.tabId){
       pending.picker.querySelector('.color-scheme-picker__button')?.focus();
     }
   }
@@ -786,9 +460,8 @@
   function openPaletteChoice(type, schemeId, select){
     const picker = select?.parentElement?.querySelector?.('.color-scheme-picker') || null;
     const popover = picker?.querySelector?.('[data-color-scheme-choice="1"]') || null;
-    if(!picker || !popover){
-      return false;
-    }
+    const active = resolveActiveControlOwner(select, type);
+    if(!active || !picker || !popover) return false;
     closePaletteChoice();
     const scheme = getScheme(schemeId);
     const description = popover.querySelector('.color-scheme-picker__choice-description');
@@ -801,12 +474,15 @@
       select,
       picker,
       popover,
-      tabId: getActiveTab()?.id || null
+      tabId: active.id
     };
     const displayed = resolveDisplayedSchemeIdForType(type, { captureLive: true });
     select.value = displayed;
     syncPickerElement(select, displayed);
     popover.hidden = false;
+    global.Shared?.toolbarOverflow?.positionPopup?.(popover, picker.querySelector('.color-scheme-picker__button'), {
+      align: 'start', offset: 2
+    });
     popover.querySelector('[data-color-scheme-choice-action="match"]')?.focus();
     return true;
   }
@@ -816,8 +492,8 @@
     if(!pending){
       return false;
     }
-    const active = getActiveTab();
-    if(!active || active.type !== pending.type || String(active.id || '') !== String(pending.tabId || '')){
+    const active = resolveActiveControlOwner(pending.select, pending.type);
+    if(!active || active.id !== pending.tabId){
       closePaletteChoice();
       return false;
     }
@@ -835,6 +511,7 @@
   }
 
   function requestPaletteSelection(type, schemeId, select){
+    if(!resolveActiveControlOwner(select, type)) return false;
     // Palette changes start from the active owner's current session. The tab
     // payload can lag a just-committed style edit until the normal persistence
     // boundary runs, which would incorrectly hide the custom-color choice.
@@ -877,6 +554,7 @@
       }
       const choiceAction = target.closest('[data-color-scheme-choice-action]');
       if(choiceAction){
+        if(!pendingPaletteChoice?.popover.contains(choiceAction)) return;
         const action = String(choiceAction.dataset?.colorSchemeChoiceAction || '');
         if(action === 'cancel'){
           closePaletteChoice({ focus: true });
@@ -887,6 +565,8 @@
       }
       const optionButton = target.closest('.color-scheme-picker__option');
       if(optionButton){
+        const menu = optionButton.closest('.color-scheme-picker__menu');
+        if(!menu || menu !== openPaletteMenu || menu.hidden || String(getActiveTab()?.id) !== openPaletteMenuOwnerTabId) return;
         if(optionButton.disabled){
           closePaletteMenu();
           return;
@@ -896,7 +576,6 @@
           closePaletteMenu();
           return;
         }
-        const menu = optionButton.closest('.color-scheme-picker__menu');
         const owner = menu?.closest?.('.color-scheme-picker') || null;
         const select = owner?.parentElement?.querySelector?.('select[data-color-scheme-select="1"]') || null;
         if(select){
@@ -910,10 +589,10 @@
         togglePickerMenu(toggleButton);
         return;
       }
-      if(openPaletteMenu && (!target.closest || !target.closest('.color-scheme-picker'))){
+      if(openPaletteMenu && !openPaletteMenu.closest('.color-scheme-picker')?.contains(target)){
         closePaletteMenu();
       }
-      if(pendingPaletteChoice && !target.closest('[data-color-scheme-choice="1"]')){
+      if(pendingPaletteChoice && !pendingPaletteChoice.popover.contains(target)){
         closePaletteChoice();
       }
     });
@@ -978,10 +657,7 @@
       if(!type){
         return;
       }
-      const active = getActiveTab();
-      const ownerId = select.closest('[data-workspace-tab-id]')?.dataset.workspaceTabId;
-      if(!select.isConnected || active?.type !== type
-        || (ownerId && String(ownerId) !== String(active.id))) return;
+      if(!resolveActiveControlOwner(select, type)) return;
       if(select.dataset.colorAppearanceSelect === '1'){
         closePaletteMenu();
         closePaletteChoice();
@@ -1019,7 +695,7 @@
       closed = true;
     }
     if(pendingPaletteChoice && String(pendingPaletteChoice.tabId || '') === tabId){
-      closePaletteChoice();
+      closePaletteChoice({ restore: false });
       closed = true;
     }
     return closed;
@@ -1078,16 +754,20 @@
     return out;
   }
 
-  function buildColorMap(keys, palette){
-    const out = {};
+  function buildColorMap(keys, palette, previousMap, currentKeys = keys){
     const list = uniqueStrings(keys);
+    // Named keys preserve assignment order independently of their paint.
+    // Integer-like keys lose insertion order in a JSON object; use source
+    // order for those maps until physical category identities are persisted.
+    const known = new Set(list);
+    const previousKeys = Object.keys(ensureMap(previousMap)).filter(key => known.has(key));
+    const current = new Set(uniqueStrings(currentKeys));
+    const retainOrder = !previousKeys.some(key => /^(?:0|[1-9]\d*)$/.test(key))
+      && (!current.size || previousKeys.some(key => current.has(key)));
+    const ordered = retainOrder ? uniqueStrings(previousKeys.concat(list)) : list;
     const colors = ensureArray(palette);
-    if(!colors.length) return out;
-    list.forEach((key, index) => {
-      if(!key) return;
-      out[key] = colors[index % colors.length];
-    });
-    return out;
+    if(!colors.length) return {};
+    return Object.fromEntries(ordered.map((key, index) => [key, colors[index % colors.length]]));
   }
 
   function inferLineSeriesNames(matrix){
@@ -1257,7 +937,7 @@
     return out;
   }
 
-  function recolorStyleMap(styleMap, keys, palette, options){
+  function recolorStyleMap(styleMap, keys, palette, options, assignedColors = {}){
     const map = ensureObject(styleMap);
     const keyList = uniqueStrings(keys);
     const colors = ensureArray(palette);
@@ -1269,7 +949,7 @@
       return out;
     }
     keyList.forEach((key, index) => {
-      const fillColor = colors[index % colors.length];
+      const fillColor = Object.hasOwn(assignedColors, key) ? assignedColors[key] : colors[index % colors.length];
       out[key] = patchStyleColorFields(map[key], { ...options, fill: fillColor });
     });
     return out;
@@ -1618,6 +1298,7 @@
     const cfg = next.config = next.config && typeof next.config === 'object' ? next.config : {};
     const opts = ensureObject(options);
     const forceColors = opts.forceColors === true;
+    const hasPreviousScheme = isKnownSchemeId(cfg.colorScheme);
     const categorical = resolveCategoricalPalette(type, scheme);
     const tokens = scheme.tokens || {};
     const scientificDefaults = isScientificScheme(scheme) ? getScientificDefaults(type) : null;
@@ -1647,8 +1328,8 @@
         }else{
           style.upset.barColor = categorical[0] || style.upset.barColor;
           style.upset.setBarColor = categorical[1] || style.upset.setBarColor;
-          style.upset.dotColor = categorical[2] || style.upset.dotColor;
-          style.upset.inactiveDotColor = '#8a8a8a';
+          style.upset.dotColor = scheme.membership?.dotColor || categorical[2] || style.upset.dotColor;
+          style.upset.inactiveDotColor = scheme.membership?.inactiveDotColor || '#8a8a8a';
           if(tokens.gridColor){ style.upset.gridColor = tokens.gridColor; }
           if(tokens.axisColor){ style.upset.axisColor = tokens.axisColor; }
         }
@@ -1664,9 +1345,9 @@
       const scatterDataLabelKeys = collectUniqueColumnValues(next.data, 0, { startRow: 1 });
       const scatterConfiguredLabelKeys = Object.keys(ensureMap(cfg.labelColors));
       const scatterLabelKeys = uniqueStrings(scatterDataLabelKeys.concat(scatterConfiguredLabelKeys));
-      cfg.labelColors = buildColorMap(scatterLabelKeys, categorical);
+      cfg.labelColors = buildColorMap(scatterLabelKeys, categorical, hasPreviousScheme && cfg.labelColors, scatterDataLabelKeys);
       const scatterStyleKeys = uniqueStrings(
-        scatterLabelKeys.concat(Object.keys(ensureObject(cfg.labelStyles)))
+        Object.keys(cfg.labelColors).concat(Object.keys(ensureObject(cfg.labelStyles)))
       );
       cfg.labelStyles = recolorStyleMap(
         cfg.labelStyles,
@@ -1676,7 +1357,8 @@
           fillFields: ['color', 'fill', 'markerFill'],
           stroke: tokens.borderColor || null,
           strokeFields: ['borderColor', 'stroke', 'markerStroke']
-        }
+        },
+        cfg.labelColors
       );
       cfg.overlayStyles = ensureObject(cfg.overlayStyles);
       cfg.overlayStyles.trend = {
@@ -1704,17 +1386,18 @@
       cfg.fill = (scientificDefaults && scientificDefaults.fill) || categorical[0] || cfg.fill;
       cfg.border = (scientificDefaults && scientificDefaults.border) || tokens.borderColor || cfg.border;
       const pcaLabelKeys = inferPcaSampleLabelKeys(next.data, cfg);
-      cfg.labelColors = buildColorMap(pcaLabelKeys, categorical);
+      cfg.labelColors = buildColorMap(pcaLabelKeys, categorical, hasPreviousScheme && cfg.labelColors);
       cfg.labelPointStyles = recolorStyleMap(
         cfg.labelPointStyles,
-        pcaLabelKeys,
+        Object.keys(cfg.labelColors),
         categorical,
         {
           force: false,
           fillFields: ['color', 'fill', 'markerFill'],
           stroke: tokens.borderColor || null,
           strokeFields: ['borderColor', 'stroke', 'markerStroke']
-        }
+        },
+        cfg.labelColors
       );
       if(cfg.grouped && typeof cfg.grouped === 'object'){
         const groupCount = Math.max(
@@ -1761,9 +1444,17 @@
 
     if(type === 'line'){
       cfg.border = (scientificDefaults && scientificDefaults.border) || tokens.borderColor || cfg.border;
-      const names = inferLineSeriesNames(next.data);
+      const prefix = cfg.viewMode === '3d' ? 0 : 1;
+      const span = cfg.viewMode === '3d' ? 3 : Math.max(1, Number(cfg.replicates) || 1);
+      const width = Math.max(0, (next.data?.[0]?.length || 0) - prefix);
+      const groupCount = cfg.inputData
+        ? (cfg.groupLabels?.length || Object.keys(ensureMap(cfg.labelColors)).length)
+        : Math.min(cfg.groupLabels?.length ?? Infinity, Math.ceil(width / span));
+      const names = cfg.linePresentationIdentity === 1
+        ? Array.from({ length: groupCount }, (_entry, index) => Shared.datasetPresentation.groupKey(index))
+        : inferLineSeriesNames(next.data);
       const lineKeys = uniqueStrings(names.concat(Object.keys(ensureMap(cfg.labelColors))));
-      cfg.labelColors = buildColorMap(lineKeys, categorical);
+      cfg.labelColors = buildColorMap(lineKeys, categorical, hasPreviousScheme && cfg.labelColors, names);
       const existingSeriesStyles = ensureObject(cfg.seriesStyles);
       const seriesStyleKeys = uniqueStrings(Object.keys(existingSeriesStyles).concat(lineKeys));
       const nextSeriesStyles = {};
@@ -1786,12 +1477,12 @@
       const grayscaleMode = schemeIdentity(scheme.id).paletteId === 'grayscale';
       const boxScientificPalette = scientificDefaults ? ensureArray(scientificDefaults.categorical).slice() : [];
       const boxPalette = grayscaleMode
-        ? DEFAULT_BOX_GRAYSCALE_CATEGORICAL.slice()
+        ? categorical.slice()
         : (boxScientificPalette.length
           ? boxScientificPalette
           : buildBoxPalette(scheme, categorical, cfg.fill));
       const primaryFill = grayscaleMode
-        ? DEFAULT_BOX_GRAYSCALE_FILL
+        ? boxPalette[0]
         : ((scientificDefaults && scientificDefaults.fill) || boxPalette[0] || categorical[0] || cfg.fill);
       const resolvedBoxPalette = boxPalette.length
         ? boxPalette
@@ -1887,10 +1578,9 @@
     if(type === 'hist'){
       cfg.fill = (scientificDefaults && scientificDefaults.fill) || categorical[0] || cfg.fill;
       cfg.border = (scientificDefaults && scientificDefaults.border) || tokens.borderColor || cfg.border;
-      const histSeriesKeys = uniqueStrings(
-        Object.keys(ensureMap(cfg.seriesColors)).concat(inferHistogramSeriesKeys(next.data))
-      );
-      cfg.seriesColors = buildColorMap(histSeriesKeys, categorical);
+      const currentSeriesKeys = inferHistogramSeriesKeys(next.data);
+      const histSeriesKeys = uniqueStrings(currentSeriesKeys.concat(Object.keys(ensureMap(cfg.seriesColors))));
+      cfg.seriesColors = buildColorMap(histSeriesKeys, categorical, hasPreviousScheme && cfg.seriesColors, currentSeriesKeys);
       const histDistributionPalette = (scientificDefaults && scientificDefaults.distributionColors) || categorical;
       applyHistogramDistributionPalette(cfg, scheme, histDistributionPalette);
       applyAxisTokens(cfg, scheme);
@@ -1899,8 +1589,9 @@
 
     if(type === 'pie'){
       cfg.borderColor = (scientificDefaults && scientificDefaults.borderColor) || tokens.borderColor || cfg.borderColor;
-      const keys = Object.keys(ensureMap(cfg.colors)).concat(collectUniqueColumnValues(next.data, 0, { startRow: 1 }));
-      cfg.colors = buildColorMap(keys, categorical);
+      const currentKeys = collectUniqueColumnValues(next.data, 0, { startRow: 1 });
+      const keys = currentKeys.concat(Object.keys(ensureMap(cfg.colors)));
+      cfg.colors = buildColorMap(keys, categorical, hasPreviousScheme && cfg.colors, currentKeys);
       applyAxisTokens(cfg, scheme);
       return next;
     }
@@ -1910,7 +1601,7 @@
         ? inferRocSeriesNames(next.data)
         : collectUniqueColumnValues(next.data, 0, { startRow: 1 });
       const keys = currentSeriesKeys.concat(Object.keys(ensureMap(cfg.labelColors)));
-      cfg.labelColors = buildColorMap(keys, categorical);
+      cfg.labelColors = buildColorMap(keys, categorical, hasPreviousScheme && cfg.labelColors, currentSeriesKeys);
       applyAxisTokens(cfg, scheme);
       return next;
     }
@@ -1933,7 +1624,7 @@
 
     if(type === 'surface'){
       const requestedId = normalizeSurfaceSchemeId(scheme?.id);
-      const surfaceScheme = SCHEMES[requestedId] || SCHEMES.dark || scheme;
+      const surfaceScheme = catalog.getScheme(requestedId, 'dark') || scheme;
       const scientificSurface = getScientificDefaults('surface') || {};
       const surfaceTokens = surfaceScheme?.tokens || {};
       cfg.settings = cfg.settings && typeof cfg.settings === 'object' ? cfg.settings : {};
@@ -1970,7 +1661,7 @@
       if(cfg.gridStyle && typeof cfg.gridStyle === 'object' && surfaceTokens.gridColor){
         cfg.gridStyle.color = surfaceTokens.gridColor;
       }else if(cfg.gridStyle && typeof cfg.gridStyle === 'object'){
-        cfg.gridStyle.color = SURFACE_LIGHT_TOKENS.gridColor;
+        cfg.gridStyle.color = catalog.getScheme('surface-viridis').tokens.gridColor;
       }
       return next;
     }
@@ -2003,6 +1694,13 @@
       style.colorScheme = scheme.id;
       replaceToken(style.upset, 'gridColor', 'gridColor');
       replaceToken(style.upset, 'axisColor', 'axisColor');
+      if(style.upset && previous.membership && scheme.membership){
+        for(const key of Object.keys(scheme.membership)){
+          if(normalizeHexColor(style.upset[key]) === normalizeHexColor(previous.membership[key])){
+            style.upset[key] = scheme.membership[key];
+          }
+        }
+      }
       return next;
     }
     const cfg = next.config = ensureObject(next.config);
@@ -2026,6 +1724,7 @@
   }
 
   function applySchemeToPayload(type, payload, scheme, options){
+    if(scheme.group && ['heatmap', 'surface'].includes(type)) return cloneThemePayload(payload, type);
     if(options?.appearanceOnly === true){
       return applyAppearanceOnlyToPayload(type, payload, scheme);
     }
@@ -2041,29 +1740,7 @@
     if(!next || typeof next !== 'object'){
       next = legacyApplySchemeToPayload(type, payload, scheme, options);
     }
-    remapPresetDatasetColors(type, payload, next, scheme);
     return next;
-  }
-
-  function remapPresetDatasetColors(type, source, target, scheme){
-    if(type === 'heatmap' || type === 'surface') return;
-    const previous = getScheme(getPayloadColorSchemeId(type, source));
-    if(['grayscale', 'dark'].includes(schemeIdentity(previous.id).paletteId)) return;
-    const previousPalette = resolveCategoricalPalette(type, previous).map(normalizeHexColor);
-    const nextPalette = resolveCategoricalPalette(type, scheme);
-    if(!previousPalette.length || !nextPalette.length) return;
-    const targetById = new Map(collectDatasetColorSlots(type, target).map(slot => [slot.id, slot]));
-    collectDatasetColorSlots(type, source).forEach(slot => {
-      // Borders are theme presentation, not category identity. Line strokes
-      // have their own field and remain part of the dataset color contract.
-      if(/\.(?:border|borderColor|borderColors|stroke|markerStroke)(?:\.|$)/.test(slot.id)) return;
-      const nextSlot = targetById.get(slot.id);
-      if(!nextSlot) return;
-      const index = previousPalette.indexOf(slot.color);
-      if(index >= 0){
-        nextSlot.setColor(nextPalette[index % nextPalette.length]);
-      }
-    });
   }
 
   const DATASET_STYLE_COLOR_FIELDS = Object.freeze([
@@ -2715,9 +2392,82 @@
         : normalizePresetSchemeId(payload?.config?.colorScheme, type));
   }
 
-  function colorSchemePayloadsEqual(type, first, second){
-    return getPayloadColorSchemeId(type, first) === getPayloadColorSchemeId(type, second)
-      && buildPayloadColorSignature(type, first, first) === buildPayloadColorSignature(type, second, second);
+  // Apply only leaves changed by the compiler. Historical values outside
+  // that change (including other properties of a styled dataset) have no
+  // authority over the current owner.
+  function replayAppearanceChange(current, from, to){
+    if(from === to || JSON.stringify(from) === JSON.stringify(to)) return current;
+    const container = value => value !== null && typeof value === 'object';
+    if((container(from) || from === undefined) && (container(to) || to === undefined)
+      && (from === undefined || to === undefined || Array.isArray(from) === Array.isArray(to))){
+      const array = Array.isArray(from) || Array.isArray(to);
+      const base = container(current) && Array.isArray(current) === array ? current : (array ? [] : {});
+      const keys = new Set([...Object.keys(from || {}), ...Object.keys(to || {})]);
+      const entries = new Map(Object.entries(base));
+      for(const key of keys){
+        const value = replayAppearanceChange(entries.get(key), from?.[key], to?.[key]);
+        if(value === undefined) entries.delete(key);
+        else entries.set(key, value);
+      }
+      if(!entries.size && to === undefined) return undefined;
+      return array ? Object.assign([], Object.fromEntries(entries)) : Object.fromEntries(entries);
+    }
+    return cloneValue(to);
+  }
+
+  function appearanceSnapshot(payload){
+    return { config: cloneValue(payload.config || {}), style: cloneValue(payload.style) };
+  }
+
+  // Source history and presentation history can advance independently on
+  // linked tabs. Rebase both ends of a presentation change through the same
+  // physical-column planner used by the source transaction, never by label.
+  function rebaseAppearanceHistory(tab, original, snapshot, current){
+    const { record, binding, payload } = original;
+    if(!record || !current || record.id !== current.id) return null;
+    const api = Shared.linkedDatasets;
+    const columnChange = api.sourceAxisChanged(record, current, 'column');
+    const summary = api.isSummaryProjection(binding?.projection);
+    const rowChange = summary && api.sourceAxisChanged(record, current, 'row');
+    if(!columnChange && !rowChange) return snapshot;
+    const component = global.Components?.[tab.type];
+    if(typeof component?.planLinkedColumnTransform !== 'function') return null;
+    const source = { ...payload, ...snapshot };
+    if(summary){
+      const layouts = api.describeSummaryAxisOwners([tab], current, columnChange ? 'dataset' : 'condition');
+      const groups = layouts?.get(tab.id)?.groups.map(group => group.id);
+      if(!groups) return null;
+      const projected = api.projectSummaryAxes(source, binding, record, current, new Map(), groups);
+      if(!projected) return null;
+      const planned = component.planLinkedColumnTransform(source, projected.transform,
+        projected.payload.data, projected.transform.exclusions(source.exclusions), projected);
+      return planned && appearanceSnapshot(planned);
+    }
+    if(binding?.projection || binding?.computed) return null;
+    const transform = api.columnIdentityTransform(record.columnIds, current.columnIds);
+    const planned = component.planLinkedColumnTransform({ ...source, data: record.cells }, transform,
+      current.cells, transform.exclusions(source.exclusions));
+    return planned && appearanceSnapshot(planned);
+  }
+
+  function replayColorSchemeHistory(type, tabId, original, from, to, phase){
+    const session = global.Main?.session;
+    const tab = resolveColorSchemeOwnerTab(tabId, type);
+    if(!tab?.payload) return false;
+    if(original.record || tab.datasetId){
+      const current = session.linkedDatasetStore?.get(tab.datasetId);
+      from = rebaseAppearanceHistory(tab, original, from, current);
+      to = rebaseAppearanceHistory(tab, original, to, current);
+      if(!from || !to) return Shared.undoManager.BLOCKED;
+    }
+    const payload = tab.payload;
+    const next = { ...payload, config: replayAppearanceChange(payload.config, from.config, to.config) };
+    if(from.style !== undefined || to.style !== undefined){
+      next.style = replayAppearanceChange(payload.style, from.style, to.style);
+    }
+    return commitAndProjectColorSchemePayload(type, tabId, next, {
+      reason: `${phase}-color-scheme-${type}`, source: 'color-scheme-history'
+    });
   }
 
   function commitAndProjectColorSchemePayload(type, tabId, payload, options){
@@ -2729,10 +2479,6 @@
       return false;
     }
     const nextPayload = cloneThemePayload(payload, type);
-    if(type === 'scatter'){
-      nextPayload.config = ensureObject(nextPayload.config);
-      nextPayload.config.colorSchemeUserOverride = true;
-    }
     const reason = opts.reason || `color-scheme-${type}`;
     if(typeof session.commitTabPayload === 'function'){
       session.commitTabPayload(tab, nextPayload, { reason, origin: 'user' });
@@ -2805,6 +2551,7 @@
   function applySchemeToActiveTab(type, schemeId, options){
     const opts = ensureObject(options);
     const scheme = getScheme(schemeId);
+    if(scheme.group && ['heatmap', 'surface'].includes(type)) return false;
     const main = global.Main || {};
     const session = main.session;
     const components = main.components;
@@ -2875,6 +2622,7 @@
     if(opts.colorMode === 'match'){
       nextPayload = applyMatchedDatasetColors(type, sourcePayload, nextPayload, scheme);
     }
+    if(type === 'scatter') nextPayload.config.colorSchemeUserOverride = true;
     if(!commitAndProjectColorSchemePayload(type, tab.id, nextPayload, {
       reason: `color-scheme-${type}`,
       source: 'color-scheme'
@@ -2883,20 +2631,21 @@
     }
 
     if(shouldRecordUndo){
-      const undoPayload = cloneThemePayload(sourcePayload, type);
-      const redoPayload = cloneThemePayload(nextPayload, type);
+      const before = appearanceSnapshot(payloadBeforeScheme);
+      const after = appearanceSnapshot(nextPayload);
+      const record = tab.datasetId ? session.linkedDatasetStore?.get(tab.datasetId) : null;
+      const original = { record, binding: tab.dataBindings?.[0],
+        payload: record ? { type, data: sourcePayload.data, exclusions: sourcePayload.exclusions } : null };
       undoManager.recordStateChange({
         tabId: tab.id,
         label: `color-scheme:${scheme.id}`,
         scope: type,
-        from: undoPayload,
-        to: redoPayload,
-        equals: (first, second) => colorSchemePayloadsEqual(type, first, second),
+        from: before,
+        to: after,
+        equals: (first, second) => JSON.stringify(first) === JSON.stringify(second),
         sessionCommit: false,
-        apply: (value, phase) => commitAndProjectColorSchemePayload(type, tab.id, value, {
-          reason: `${phase || 'apply'}-color-scheme-${type}`,
-          source: 'color-scheme-history'
-        })
+        apply: (_value, phase) => replayColorSchemeHistory(type, tab.id, original,
+          phase === 'undo' ? after : before, phase === 'undo' ? before : after, phase)
       });
     }
 
@@ -2976,14 +2725,20 @@
   }
 
   function scheduleActiveVisualSync(reason, options){
-    if(state.pendingSyncTimer){
-      Shared.componentLifecycle?.clearComponentTimeout?.(getColorSchemeAsyncOwner('colorSchemes'), state.pendingSyncTimer);
+    const previous = state.pendingVisualSync;
+    if(previous){
+      Shared.componentLifecycle?.clearComponentTimeout?.(getColorSchemeAsyncOwner(previous.type), previous.timer);
     }
     const tab = getActiveTab();
-    state.pendingSyncTimer = scheduleColorSchemeTimeout(tab?.type || 'colorSchemes', tab?.id || null, reason || 'color-scheme-active-visual-sync', () => {
-      state.pendingSyncTimer = null;
-      syncActiveTabVisuals(reason, options);
+    state.pendingVisualSync = null;
+    if(!tab?.id || !tab.type || tab.isWelcome) return;
+    const pending = { type: tab.type, timer: null };
+    pending.timer = scheduleColorSchemeTimeout(tab.type, tab.id, reason || 'color-scheme-active-visual-sync', () => {
+      if(state.pendingVisualSync !== pending) return;
+      state.pendingVisualSync = null;
+      if(getActiveTab() === tab) syncActiveTabVisuals(reason, options);
     }, 60);
+    if(pending.timer != null) state.pendingVisualSync = pending;
   }
 
   function isManualColorEditTarget(target){
@@ -3027,7 +2782,7 @@
     const schemeState = resolveDisplayedSchemeStateForType(tab.type, options);
     const schemeId = schemeState.schemeId || DEFAULT_SCHEME_ID;
     const displayedSchemeId = schemeState.displayedSchemeId || schemeId;
-    const scopedRoot = resolveTabScopedRoot(tab.type, tab, { allowPageFallback: false });
+    const scopedRoot = resolveTabScopedRoot(tab.type, tab, { allowPageFallback: !Shared.workspaceTabs });
     const controls = scopedRoot && typeof scopedRoot.querySelectorAll === 'function'
       ? Array.from(scopedRoot.querySelectorAll(`select[data-color-scheme-select="1"][data-component-type="${tab.type}"]`))
       : [];
@@ -3037,16 +2792,6 @@
       }
       syncPickerElement(control, displayedSchemeId);
     });
-    if(!controls.length){
-      const controlState = state.controlsByType[tab.type] || {};
-      const fallbackControl = controlState.select || null;
-      if(fallbackControl){
-        if(fallbackControl.value !== displayedSchemeId){
-          fallbackControl.value = displayedSchemeId;
-        }
-        syncPickerElement(fallbackControl, displayedSchemeId);
-      }
-    }
     applyRenderedThemeForTab(tab.type, schemeId, tab.id, reason || 'sync-active-visuals');
     debugLog('Debug: colorSchemes visuals synced', { reason, tabId: tab.id, type: tab.type, scheme: schemeId, displayedScheme: displayedSchemeId });
   }
@@ -3090,7 +2835,8 @@
       if(!normalized){
         return false;
       }
-      return normalized === 'runtime-render-cache-restored'
+      return normalized === 'activate-complete'
+        || normalized === 'runtime-render-cache-restored'
         || normalized === 'saved-render-cache-restored'
         || normalized === 'draw-executed';
     };
@@ -3107,6 +2853,10 @@
         return;
       }
       if(detail.componentKey && String(detail.componentKey) !== String(active.type)){
+        return;
+      }
+      if(detail.action === 'activate-complete'){
+        syncActiveTabVisuals('lifecycle-activate-complete', { captureLive: true });
         return;
       }
       const expectedTabId = String(active.id);
@@ -3163,10 +2913,8 @@
     select.dataset.colorSchemeSelect = '1';
     select.dataset.componentType = type;
     select.setAttribute('data-undo-ignore', '1');
-    const schemeIds = (type === 'surface')
-      ? SURFACE_SCHEME_OPTION_IDS
-      : BASE_SCHEME_OPTION_IDS;
-    const persistedIds = schemeIds.flatMap(base => Object.keys(SCHEMES)
+    const schemeIds = catalog.getTypeOptions(type);
+    const persistedIds = schemeIds.flatMap(base => catalog.list().map(scheme => scheme.id)
       .filter(id => schemeIdentity(id).paletteId === base));
     // Keep the old ID available to state synchronization for already-opened
     // graphs, while exposing the versioned eight-color preset as the new choice.
@@ -3178,7 +2926,7 @@
     persistedIds.forEach(id => {
       const option = doc.createElement('option');
       option.value = id;
-      option.textContent = SCHEMES[id].label;
+      option.textContent = catalog.getScheme(id).label;
       select.appendChild(option);
     });
     if(type !== 'surface'){
@@ -3205,7 +2953,7 @@
     pickerButton.dataset.componentType = type;
     pickerButton.setAttribute('aria-haspopup', 'listbox');
     pickerButton.setAttribute('aria-expanded', 'false');
-    pickerButton.setAttribute('aria-label', `Palette: ${SCHEMES[initialDisplayedSchemeId]?.label || 'Color'}`);
+    pickerButton.setAttribute('aria-label', `Palette: ${catalog.getScheme(initialDisplayedSchemeId)?.label || 'Color'}`);
 
     const pickerButtonLabel = doc.createElement('span');
     pickerButtonLabel.className = 'color-scheme-picker__label';
@@ -3224,6 +2972,7 @@
     const pickerMenu = doc.createElement('div');
     pickerMenu.id = `${select.id}Menu`;
     pickerMenu.className = 'color-scheme-picker__menu';
+    pickerMenu.setAttribute('popover', 'manual');
     pickerMenu.setAttribute('role', 'listbox');
     pickerMenu.setAttribute('aria-label', 'Color schemes');
     pickerMenu.dataset.colorSchemeMenu = '1';
@@ -3233,7 +2982,7 @@
 
     const menuSchemeIds = [...schemeIds, ...(type !== 'surface' ? ['colorblind'] : [])];
     menuSchemeIds.forEach(id => {
-      const label = id === 'colorblind' ? 'Colorblind-friendly (saved)' : SCHEMES[id].label;
+      const label = id === 'colorblind' ? 'Colorblind-friendly (saved)' : catalog.getScheme(id).label;
       const option = createSchemeOption(doc, type, id, label);
       option.hidden = id === 'colorblind';
       pickerMenu.appendChild(option);
@@ -3245,6 +2994,7 @@
     const choice = doc.createElement('div');
     choice.className = 'color-scheme-picker__choice';
     choice.dataset.colorSchemeChoice = '1';
+    choice.setAttribute('popover', 'manual');
     choice.setAttribute('role', 'dialog');
     choice.setAttribute('aria-label', 'Apply color scheme');
     choice.hidden = true;
@@ -3288,8 +3038,6 @@
     picker.appendChild(pickerMenu);
     picker.appendChild(choice);
 
-    syncPickerElement(select, initialDisplayedSchemeId);
-
     row.appendChild(label);
     row.appendChild(select);
     row.appendChild(picker);
@@ -3310,6 +3058,7 @@
     appearanceSelect.value = schemeIdentity(readActiveSchemeForType(type)).appearance;
     row.appendChild(appearanceSelect);
     fieldset.appendChild(row);
+    syncPickerElement(select, initialDisplayedSchemeId);
 
     if(type === 'box'){
       const modeRow = doc.createElement('div');
@@ -3387,20 +3136,11 @@
       Shared.formControls.autoSizeSelect(select);
     }
 
-    state.controlsByType[type] = { select, appearanceSelect };
     debugLog('Debug: colorSchemes control mounted', { type, pageId: descriptor.pageId });
   }
 
   namespace.getSchemes = function getSchemes(){
-    const catalog = Shared.themeCatalog;
-    if(catalog && typeof catalog.list === 'function'){
-      const out = {};
-      catalog.list().forEach(s => { out[s.id] = cloneValue(s); });
-      if(Object.keys(out).length){
-        return out;
-      }
-    }
-    return cloneValue(SCHEMES);
+    return Object.fromEntries(catalog.list().map(scheme => [scheme.id, cloneValue(scheme)]));
   };
 
   namespace.getDefaultSchemeId = function getDefaultSchemeId(type){
@@ -3513,15 +3253,6 @@
       return namespace;
     }
     try{
-      if(Shared.themeCatalog && typeof Shared.themeCatalog.registerAll === 'function'){
-        Shared.themeCatalog.registerAll(SCHEMES);
-      }
-      if(Shared.themeCatalog && typeof Shared.themeCatalog.setTypeOptions === 'function'){
-        Object.keys(TYPE_TO_PAGE).forEach(type => {
-          const options = type === 'surface' ? SURFACE_SCHEME_OPTION_IDS : BASE_SCHEME_OPTION_IDS;
-          Shared.themeCatalog.setTypeOptions(type, options);
-        });
-      }
       if(Shared.themeAdapters && typeof Shared.themeAdapters.installDefaultAdapters === 'function'){
         Shared.themeAdapters.installDefaultAdapters();
       }
@@ -3530,12 +3261,6 @@
     }
     Object.keys(TYPE_TO_PAGE).forEach(type => {
       renderControlForType(type, TYPE_TO_PAGE[type]);
-      const initialScheme = getScheme(readActiveSchemeForType(type) || getDefaultSchemeIdForType(type));
-      const controlState = state.controlsByType[type] || {};
-      if(controlState.select){
-        controlState.select.value = initialScheme.id;
-        syncPickerElement(controlState.select, initialScheme.id);
-      }
     });
     attachColorSchemeControlListeners();
     attachManualColorListeners();

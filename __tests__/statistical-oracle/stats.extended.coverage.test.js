@@ -1,18 +1,4 @@
-function isFiniteNumber(value) {
-  return typeof value === 'number' && Number.isFinite(value);
-}
-
-function expectClose(actual, expected, label, tolerance = {}) {
-  const abs = isFiniteNumber(tolerance.abs) ? tolerance.abs : 1e-8;
-  const rel = isFiniteNumber(tolerance.rel) ? tolerance.rel : 1e-6;
-  expect(isFiniteNumber(actual)).toBe(true);
-  expect(isFiniteNumber(expected)).toBe(true);
-  const diff = Math.abs(actual - expected);
-  const limit = Math.max(abs, rel * Math.max(1, Math.abs(expected)));
-  if (diff > limit) {
-    throw new Error(`${label} mismatch: actual=${actual}, expected=${expected}, diff=${diff}, limit=${limit}`);
-  }
-}
+const { isFiniteNumber, expectClose } = require('../../test-support/oracleComparison');
 
 describe('Extended statistical coverage', () => {
   let boxHooks;
@@ -179,8 +165,8 @@ describe('Extended statistical coverage', () => {
     const withinScope = boxHooks.analyzeGroupedMultipleComparisons(groupedData);
     expect(withinScope.ok).toBe(true);
     expect(withinScope.rows).toHaveLength(6);
-    expect(withinScope.columns.some(column => column.key === 'adjustedP')).toBe(true);
-    expect(withinScope.footnotes.join(' ')).toMatch(/within-scope/i);
+    expect(withinScope.columns.some(column => column.key === 'adjPText')).toBe(true);
+    expect(withinScope.footnotes.join(' ')).toMatch(/separately within each family/i);
 
     boxState.groupedStats = { analysis: 'multipleComparisons', comparisonScope: 'groupsWithinCondition', multiplicityFamily: 'global' };
     const globalFamily = boxHooks.analyzeGroupedMultipleComparisons(groupedData);
@@ -192,7 +178,7 @@ describe('Extended statistical coverage', () => {
     const pairedWithinGroup = boxHooks.analyzeGroupedMultipleComparisons(groupedData);
     expect(pairedWithinGroup.ok).toBe(true);
     expect(pairedWithinGroup.rows).toHaveLength(3);
-    expect(pairedWithinGroup.rows.every(row => row.test === 'Paired t-test')).toBe(true);
+    expect(pairedWithinGroup.rows.every(row => row.method === 'Paired t-test')).toBe(true);
 
     const countEstimate = boxHooks.estimateGroupedMultipleComparisonCount(groupedData, { comparisonScope: 'groupsWithinCondition' });
     expect(countEstimate).toBe(6);
@@ -209,12 +195,11 @@ describe('Extended statistical coverage', () => {
     const permutationSame = rocHooks.permutationCurveDiff(identicalPairs, identicalPairs, 'roc', 50);
     expectClose(bootstrapSame.diff, 0, 'roc bootstrap identical diff', { abs: 0, rel: 0 });
     expectClose(permutationSame.diff, 0, 'roc permutation identical diff', { abs: 0, rel: 0 });
-    expectClose(bootstrapSame.p, 1, 'roc bootstrap identical p', { abs: 0, rel: 0 });
+    expect(bootstrapSame.p).toBeNull();
+    expect(bootstrapSame.inferenceAvailable).toBe(false);
+    expect(bootstrapSame.warning).toMatch(/zero variation/i);
     expectClose(permutationSame.p, 1, 'roc permutation identical p', { abs: 0, rel: 0 });
-    expect(Array.isArray(bootstrapSame.ci)).toBe(true);
-    expect(bootstrapSame.ci).toHaveLength(2);
-    expectClose(bootstrapSame.ci[0], 0, 'roc bootstrap identical ci low', { abs: 0, rel: 0 });
-    expectClose(bootstrapSame.ci[1], 0, 'roc bootstrap identical ci high', { abs: 0, rel: 0 });
+    expect(bootstrapSame.ci).toBeNull();
 
     const pairsA = [
       { label: 1, score: 0.95 }, { label: 1, score: 0.88 }, { label: 1, score: 0.81 },

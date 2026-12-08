@@ -121,6 +121,14 @@ describe('Line statistics oracle matrix', () => {
         ? ['sse', 'rmse', 'mae', 'mape', 'smape', 'horizon']
         : ['sse', 'rmse', 'mae', 'mape', 'smape', 'aic', 'bic', 'horizon'];
       compareRegressionMetrics(actual.regression?.metrics, ref?.metrics, `${spec.id}.metrics`, { keys: metricKeys, tolerance: { abs: 1e-6, rel: 1e-5 } });
+      if(spec.mode==='arima'){
+        const metrics=actual.regression.metrics;
+        expect(metrics.likelihood.holdBack).toBe(ref.metrics.holdBack);
+        expect(metrics.likelihood.sampleSize).toBe(ref.metrics.effectiveN);
+        expectClose(metrics.aic,ref.metrics.aic,spec.id+'.aic',{abs:1e-7,rel:1e-7});
+        expectClose(metrics.bic,ref.metrics.bic,spec.id+'.bic',{abs:1e-7,rel:1e-7});
+        if(spec.forecast.autoTune) expectClose(metrics.selectionScore,ref.metrics.selectionScore,spec.id+'.selection',{abs:1e-7,rel:1e-7});
+      }
       if (spec.mode === 'holtWinters') {
         expect(actual.regression?.metrics?.aic).toBeNaN();
         expect(actual.regression?.metrics?.bic).toBeNaN();

@@ -44,6 +44,7 @@ const COMPONENTS = [
       { id: 'box:notched', controls: { boxGraphType: 'notched' } },
       { id: 'box:bar', controls: { boxGraphType: 'bar' } },
       { id: 'box:strip', controls: { boxGraphType: 'strip' } },
+      { id: 'box:point', controls: { boxGraphType: 'point' } },
       { id: 'box:violin', controls: { boxGraphType: 'violin' } }
     ]
   },
@@ -274,17 +275,21 @@ async function waitForVariantEvidence(page, component, variant, previousSignatur
       const density = countVisible('path[data-box-violin-density="1"]');
       const barErrors = countVisible('[data-box-overlay-kind="bar-error"]');
       const notchedMedian = countVisible('[data-box-overlay-kind="notched-median"]');
+      const summarySymbols = countVisible('[data-box-summary-symbol="1"]');
+      const summaryLines = countVisible('[data-summary-line="1"]');
+      const observations = countVisible('g[data-export-layer="box-points"] circle, g[data-export-layer="box-points"] path');
       let ok = false;
       if (variantId === 'box:violin') ok = density > 0 && bodies > 0 && barErrors === 0;
       if (variantId === 'box:bar') {
         ok = pathBodies > 0 && barErrors > 0 && notchedMedian === 0;
       }
       if (variantId === 'box:strip') {
-        ok = countVisible('g[data-export-layer="box-points"] circle, g[data-export-layer="box-points"] path') > 0 && bodies === 0;
+        ok = observations > 0 && bodies === 0;
       }
+      if (variantId === 'box:point') ok = summarySymbols > 0 && summaryLines > 0 && observations === 0 && bodies === 0;
       if (variantId === 'box:box') ok = rectBodies > 0 && pathBodies === 0 && density === 0 && barErrors === 0;
       if (variantId === 'box:notched') ok = pathBodies > 0 && notchedMedian > 0 && density === 0 && barErrors === 0;
-      return result(ok, `bodies=${bodies}|rect=${rectBodies}|path=${pathBodies}|density=${density}|barErrors=${barErrors}|notched=${notchedMedian}|${geometry('[data-box-shape="body"]:not([data-summary-line="1"])')}`);
+      return result(ok, `bodies=${bodies}|rect=${rectBodies}|path=${pathBodies}|density=${density}|barErrors=${barErrors}|notched=${notchedMedian}|summarySymbols=${summarySymbols}|summaryLines=${summaryLines}|observations=${observations}|${geometry('[data-box-shape="body"]:not([data-summary-line="1"]), [data-box-summary-symbol="1"], [data-summary-line="1"]')}`);
     }
 
     if (type === 'scatter') {

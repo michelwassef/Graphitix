@@ -58,7 +58,7 @@ describe('Cross-tab graph config isolation (all components)', () => {
     if (typeof a === 'number' && typeof b === 'number' && Number.isFinite(a) && Number.isFinite(b)) {
       return Math.abs(a - b) < 1e-9;
     }
-    return JSON.stringify(a) === JSON.stringify(b);
+    return require('node:util').isDeepStrictEqual(deepClone(a), deepClone(b));
   }
 
   function resolveMutationPath(mutation) {
@@ -526,7 +526,7 @@ describe('Cross-tab graph config isolation (all components)', () => {
         failures.push(`${snapshot.type}: another component changed its owner payload`);
       }
       if (!valueEquals(tab?.payload, snapshot.payload)) {
-        failures.push(`${snapshot.type}: payload changed after returning from the Box reopen`);
+        failures.push(`${snapshot.type}: payload changed after returning from the Box reopen: ${require('jest-diff').diff(snapshot.payload, deepClone(tab?.payload), { expand: false })}`);
       }
       const foreignGroups = tab?.payload?.config?.grouped?.groups || [];
       if (foreignGroups.some(label => String(label).startsWith('Foreign group'))) {

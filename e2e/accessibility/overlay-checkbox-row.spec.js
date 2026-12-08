@@ -40,6 +40,19 @@ for (const type of ['scatter', 'line']) {
     };
 
     await trigger.click();
+    await expect(menu).toBeVisible();
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(trend).toBeFocused();
+    await expect(menu).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await trigger.click();
     expect(await page.evaluate(() => ({
       dirty: window.Main.session.workspaceState.sessionUserDirty,
       revision: window.Main.session.workspaceState.sessionRevision

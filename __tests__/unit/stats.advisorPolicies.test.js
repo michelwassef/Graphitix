@@ -21,14 +21,10 @@ test.each([
   ['roc',{methodChoice:'bootstrap'},{...rocContext,seriesCount:1}],
   ['roc',{methodChoice:'bootstrap'},{...rocContext,negatives:0}],
   ['roc',{methodChoice:'bootstrap'},{...rocContext,positives:1}],
-  ['pie',{objective:'compare',scope:'all',sparse:'yes'},pieContext],
-  ['pie',{objective:'compare',scope:'all',sparse:'no'},{...pieContext,sparseConcern:true}],
   ['pie',{objective:'compare',scope:'custom',sparse:'no'},pieContext],
-  ['pie',{objective:'compare',scope:'all',sparse:'no'},{...pieContext,comparisonValidity:{all:{ok:true,sparse:true}}}],
   ['pie',{objective:'compare',scope:'all',sparse:'no'},{...pieContext,comparisonValidity:{all:{ok:false,sparse:false}}}],
   ['pie',{objective:'compare',scope:'all',sparse:'no'},{...pieContext,validCounts:false}],
   ['pie',{objective:'gof',sparse:'no'},{...pieContext,gof:{ok:false,message:'Mismatched totals'}}],
-  ['pie',{objective:'gof',sparse:'yes'},pieContext],
   ['line',lineAnswers,{...lineContext,totalPoints:0,minLength:0}],
   ['line',lineAnswers,{...lineContext,minUniqueX:1}],
   ['line',lineAnswers,{...lineContext,hasConstantY:true}],
@@ -61,7 +57,7 @@ test('Line describes its actual diagnostics capability and binary/Pearson associ
   expect(plan.rationale.join(' ')).toContain('point-biserial');
 });
 test('Pie correction follows the proposed comparison family',()=>{
-  expect(policies.pie({objective:'compare',scope:'all',sparse:'no'},pieContext)).toMatchObject({ready:true,apply:{test:'chi-square',correction:'holm'}});
+  expect(policies.pie({objective:'compare',scope:'all',sparse:'no'},pieContext)).toMatchObject({ready:true,apply:{test:'auto',correction:'holm'}});
   expect(policies.pie({objective:'compare',scope:'reference',sparse:'no'},{...pieContext,comparisonCounts:{reference:1}})).toMatchObject({ready:true,apply:{correction:'none'}});
   expect(policies.pie({objective:'gof',sparse:'no'},pieContext)).toMatchObject({ready:true,apply:{valueColumn:1,expectedColumn:2}});
 });

@@ -1,8 +1,10 @@
 const { test, expect } = require('@playwright/test');
 const {
-  openComponentFromWelcome
+  openComponentFromWelcome,
+  waitForDocumentOpenComplete
 } = require('../helpers/workspaceDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
+const { saveWorkspaceArchive, openWorkspaceArchive } = require('../helpers/archiveDriver');
 
 test('Pie biomedical example calculates its two-cohort comparison', async ({ page }) => {
   await installLocalCdnOverrides(page);
@@ -82,4 +84,136 @@ test('Pie one-column data calculates against equal proportions', async ({ page }
   await expect(results).toContainText('10.0000');
   await expect(results).toContainText('Reporting and reproducibility');
   expect(errors).toEqual([]);
+});
+
+
+test('Pie Calculate uses current included observations and clears failed results from owner state', async ({ page }) => {
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'pie', pageId: 'piePage' }, { first: true });
+  await page.evaluate(() => {
+    const pie = window.Components.pie;
+    const payload = pie.createEmptyPayload();
+    payload.data = [['Category', 'Observed'], ['A', 10], ['B', 20], ['C', 30]];
+    pie.loadFromPayload(payload);
+  });
+  await expect(page.locator('#pieValueColumn')).toHaveValue('1');
+
+  // Deliberately do not wait for the graph's scheduled redraw after the edit.
+  // The statistical calculation must read current HOT data, not the previous draw's model.
+  await page.evaluate(() => {
+    const tabId = window.Main.session.getActiveTab().id;
+    const hot = window.Components.pie.__testHooks.getSession(tabId).managers.hot;
+    hot.setDataAtCell(1, 1, 50, 'pie-stats-live-edit-test');
+    document.getElementById('pieComputeStats').click();
+  });
+  await expect(page.locator('#pieStatsResults')).toContainText('14.0000');
+
+  // A failed recalculation must not leave the old computed report in durable
+  // session state, where it could reappear after switching tabs or reopening.
+  await page.evaluate(() => {
+    const tabId = window.Main.session.getActiveTab().id;
+    const hot = window.Components.pie.__testHooks.getSession(tabId).managers.hot;
+    hot.setDataAtCell([[1, 1, 0], [2, 1, 0], [3, 1, 0]], 'pie-stats-invalid-edit-test');
+    document.getElementById('pieComputeStats').click();
+  });
+  await expect(page.locator('#pieStatsResults')).toContainText('Observed total must be greater than zero');
+  const persisted = await page.evaluate(() => {
+    const tabId = window.Main.session.getActiveTab().id;
+    const session = window.Components.pie.__testHooks.getSession(tabId);
+    return {
+      lastRunSignature: session.state.stats.lastRunSignature,
+      resultModel: session.results.statsPanelModel.resultsModel,
+      reportModel: session.results.statsPanelModel.reportModel
+    };
+  });
+  expect(persisted).toEqual({ lastRunSignature: null, resultModel: null, reportModel: null });
+});
+
+test('Pie retains requested conditions and rejects an unavailable reference', async ({ page }) => {
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type:'pie', pageId:'piePage' }, { first:true });
+  const rows = [['Category','A','B','C'],['Yes',10,20,30],['No',30,20,10],['Other',10,10,10]];
+  await page.evaluate(rows => {
+    const pie = Components.pie;
+    const payload = pie.createEmptyPayload();
+    payload.data = rows;
+    pie.loadFromPayload(payload);
+  }, rows);
+  const row = label => page.locator('#pieStatsControls .box-stats-options__row').filter({ has:page.getByText(label,{exact:true}) });
+  await row('Comparison scope').locator('select').selectOption('reference');
+  const reference = row('Reference condition').locator('select');
+  await reference.selectOption('3');
+  const selected = page.locator('#pieStatsControls input[id^=pieStatCol]:checked');
+  const edit = values => page.evaluate(values => Components.pie.__testHooks.getSession(Main.session.workspaceState.activeTabId)
+    .managers.hot.setDataAtCell(values.map((value,r) => [r,3,value]), 'edit'), values);
+  await edit(['','','','']);
+  await expect(selected).toHaveCount(2);
+  await expect(reference).toHaveValue('');
+  await page.locator('#pieComputeStats').click();
+  await expect(page.locator('#pieStatsResults')).toContainText('Select an available reference');
+  await edit(rows.map(row => row[3]));
+  await expect(selected).toHaveCount(3);
+  await expect(reference).toHaveValue('3');
+  await row('Comparison scope').locator('select').selectOption('all');
+  for(const col of [1,2,3]) await page.locator(`#pieStatCol${col}`).uncheck();
+  await expect(selected).toHaveCount(0);
+  await page.locator('#pieComputeStats').click();
+  await expect(selected).toHaveCount(0);
+});
+
+
+test('Pie pairwise reports preserve full numerical p-values through formatting and archive reopen', async ({ page }, testInfo) => {
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'pie', pageId: 'piePage' }, { first: true });
+  await page.evaluate(() => {
+    const pie = Components.pie;
+    const payload = pie.createEmptyPayload();
+    payload.data = [['Response', 'Baseline', 'Week 1', 'Week 4'],
+      ['Positive', 30, 45, 60], ['Neutral', 40, 35, 20], ['Negative', 30, 20, 10]];
+    pie.loadFromPayload(payload);
+  });
+  const select = label => page.locator('#pieStatsControls .box-stats-options__row')
+    .filter({ has: page.getByText(label, { exact: true }) }).locator('select');
+  await select('Comparison scope').selectOption('all');
+  await select('Choose test').selectOption('g-test');
+  await select('Multiplicity control').selectOption('holm');
+  await page.locator('#pieComputeStats').click();
+  await expect(page.locator('#pieComputeStats')).toHaveText('Calculate statistics again');
+
+  const pairwiseValues = () => page.evaluate(() => {
+    const tab = Main.session.getActiveTab();
+    const model = Components.pie.getPayload({ tabId: tab.id }).config.stats.resultsModel;
+    const visit = node => {
+      if (node?.type === 'stats-table' && node.model.options.fileName === 'pie-pairwise-comparisons') return node.model;
+      for (const child of node?.children || []) {
+        const found = visit(child);
+        if (found) return found;
+      }
+      return null;
+    };
+    const table = visit(model);
+    if (!table) throw new Error('Missing pairwise report');
+    const keys = ['pValue', 'pAdjusted'].map(key => table.columns.findIndex(column => column.key === key));
+    return table.cellMetaRows.map(row => keys.map(index => row[index].pValueRaw));
+  });
+  const expected = [[0.06830792155933801, 0.06830792155933801],
+    [1.42099425329463e-6, 4.26298275988389e-6], [0.010230199732773972, 0.020460399465547945]];
+  const before = await pairwiseValues();
+  for (let i = 0; i < expected.length; i += 1) {
+    for (let j = 0; j < expected[i].length; j += 1) {
+      expect(before[i][j]).toBeCloseTo(expected[i][j], 13);
+    }
+  }
+  await page.locator('#pieStatsResults .stats-pvalue-format-select').selectOption('scientific');
+  expect(await pairwiseValues()).toEqual(before);
+  const archive = testInfo.outputPath('pie-pairwise-precision.graph');
+  await saveWorkspaceArchive(page, archive, { scope: 'workspace' });
+  await openWorkspaceArchive(page, archive, { componentType: 'pie' });
+  await waitForDocumentOpenComplete(page);
+  await expect(page.locator('#pieComputeStats')).toHaveText('Calculate statistics again');
+  expect(await pairwiseValues()).toEqual(before);
+  await expect(page.locator('#pieStatsResults .stats-pvalue-format-select')).toHaveValue('scientific');
 });

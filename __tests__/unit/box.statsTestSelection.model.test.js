@@ -85,10 +85,12 @@ describe('Box explicit statistical test selection', () => {
   test('Friedman honors explicit Monte Carlo and exact calibration with observed ties', () => {
     expect(model.computeFriedmanTest([[1, 2], [2, 3], [3, 1]], { resamplingMode: 'monte-carlo', iterations: 2000 }).footnote).toMatch(/Monte Carlo/);
     expect(model.computeFriedmanTest([[1, 1, 1, 1], [1, 2, 1, 2], [2, 2, 3, 3]], { resamplingMode: 'exact' }).footnote).toMatch(/exact permutation/);
-    const tooLarge = Array.from({length:3}, (_, column) => Array.from({length:8}, (_, row) => column + row));
+    const tractable = Array.from({length:3}, (_, column) => Array.from({length:8}, (_, row) => column + row));
+    expect(model.computeFriedmanTest(tractable,{resamplingMode:'exact'}).calibrationMethod).toBe('exact');
+    const tooLarge = Array.from({length:3}, (_, column) => Array.from({length:60}, (_, row) => column + row));
     const fallback=model.computeFriedmanTest(tooLarge,{resamplingMode:'exact',iterations:2000,seed:17});
     expect(fallback.calibrationMethod).toBe('monte-carlo');
-    expect(fallback.footnote).toMatch(/exceeded.*200,000-state limit/);
+    expect(fallback.footnote).toMatch(/exceeded.*bounded rank-sum state\/work limits/);
     const result=compute({ statsTest:'nonparametric',statsPaired:true,statsNonParametricVariant:'friedman',statsResamplingMode:'exact',statsMonteCarloIterations:2000,selection:tooLarge.map((values,index)=>({index,label:`G${index}`,values})) });
     expect(result.report.analysisSpec.overallCalibrationMethod).toBe('monte-carlo');
     expect(result.report.methodsText).toContain(fallback.footnote);
@@ -688,8 +690,10 @@ describe('Box explicit statistical test selection', () => {
       statsPaired: true,
       selection: groups.map((values, index) => ({ index, label: `Condition ${index + 1}`, values }))
     });
-    expect(report.ok).toBe(true);
-    expect(report.overall).toEqual(expect.objectContaining({ method: 'rmAnova', available: false, p: null }));
+    expect(report.ok).toBe(false);
+    expect(report.message).toMatch(/within-subject error variance is zero/i);
+    expect(report.overall).toBeNull();
+    expect(report.pairs).toEqual([]);
   });
 
   test('one-way repeated-measures SS and corrections are scale and baseline invariant', () => {
@@ -841,7 +845,7 @@ describe('Box explicit statistical test selection', () => {
     expect(result.ok).toBe(true);
     expect(result.analysis.id).toBe('welchT');
     expect(result.pairs[0].ciHigh).toBe(Infinity);
-    expect(result.tables.flatMap(table => table.rows || []).some(row => String(row.ci || row.value || '').includes('∞'))).toBe(true);
+    expect(result.tables.flatMap(table => table.rows || []).some(row => /≥/.test(String(row.ci || row.value || '')))).toBe(true);
     expect(result.tables).toEqual(expect.arrayContaining([
       expect.objectContaining({ caption: 'Overall test summary', section: 'summary' })
     ]));

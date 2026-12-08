@@ -28,13 +28,71 @@
   const PANEL_LAYOUT_DATASET_KEYS = new Set([
     'panelManualWidth', 'panelDefaultWidth', 'panelMinWidth', 'panelSplitCollapsed', 'resizerTableWidth'
   ]);
+  // Published renderer metadata is not an independent layout setting.
+  const isDerivedPresentationKey = key => key === 'colorScheme'
+    || /^(graphContent|graphPresentation|cartesianLayout)/.test(key);
   const isPanelResizeSource = source => source === 'panel-drag' || source === 'panel-keyboard';
 
   function normalizeWorkspaceTableFraction(value){
+    if(value == null || value === ''){ return null; }
     const numeric = Number(value);
     return Number.isFinite(numeric) && numeric >= 0 && numeric <= 1
       ? numeric
       : null;
+  }
+
+  function normalizeExpandedTableFraction(value){
+    const fraction = normalizeWorkspaceTableFraction(value);
+    return fraction !== null && fraction > 0 && fraction < 1 ? fraction : null;
+  }
+
+  function ensurePanelHeader(host, className){
+    let header = host.querySelector(`:scope > .${className}`);
+    if(!header){
+      header = host.ownerDocument.createElement('div');
+      header.className = className;
+      host.prepend(header);
+    }
+    return header;
+  }
+
+  function ensureWorkspacePanelHeaders(tableHost, graphPanel){
+    tableHost.classList.add('workspace-input-host');
+    const inputHeader = ensurePanelHeader(tableHost, 'workspace-input-header');
+    const tabs = tableHost.querySelector(':scope > .data-view-tabs');
+    if(tabs){ inputHeader.prepend(tabs); }
+    return {
+      inputHeader,
+      graphHeader: ensurePanelHeader(graphPanel, 'workspace-panel-header')
+    };
+  }
+
+  function projectPanelActions(tablePanel, graphPanel, fraction, focusedAction){
+    const inputHeader = tablePanel?.querySelector('.workspace-input-header');
+    const graphHeader = graphPanel?.querySelector(':scope > .workspace-panel-header');
+    if(!inputHeader || !graphHeader){ return; }
+    const actions = inputHeader.querySelector(':scope > .workspace-panel-actions')
+      || graphHeader.querySelector(':scope > .workspace-panel-actions');
+    if(!actions){ return; }
+    // Reserve room for a readable portion of the scrollable tab strip.
+    // Width determines the host only; CSS owns all positioning.
+    const minInputWidth = actions.offsetWidth + 64;
+    const useInput = fraction === 1 || (fraction !== 0
+      && inputHeader.parentElement.clientWidth >= minInputWidth);
+    const target = useInput ? inputHeader : graphHeader;
+    if(actions.parentElement !== target){
+      target.appendChild(actions);
+      if(focusedAction && actions.contains(focusedAction)){
+        focusedAction.focus({ preventScroll: true });
+      }
+    }
+    for(const button of actions.querySelectorAll('button[data-panel-target]')){
+      const pressed = fraction === Number(button.dataset.panelTarget);
+      button.setAttribute('aria-pressed', String(pressed));
+      button.title = pressed
+        ? (button.dataset.panelTarget === '0' ? 'Show input table' : 'Restore split view')
+        : button.getAttribute('aria-label');
+    }
   }
 
   function parsePanelPixelValue(value){
@@ -95,8 +153,11 @@
         resizer.setAttribute?.('aria-valuetext', `Table ${value} percent; graph ${100 - value} percent`);
       }
     }
+    const activeElement = tablePanel?.ownerDocument?.activeElement;
+    const focusedAction = activeElement?.closest?.('.workspace-panel-actions button');
     setPanelSplitCollapsed(tablePanel, fraction === 0, resizer);
     setPanelSplitCollapsed(graphPanel, fraction === 1, resizer);
+    projectPanelActions(tablePanel, graphPanel, fraction, focusedAction);
     return fraction !== null;
   };
 
@@ -167,8 +228,10 @@
   function applyResponsivePanelSplit(tablePanel, graphPanel, tableFraction, svgBox){
     clearPanelLayoutProjection(tablePanel, graphPanel, svgBox);
     const fraction = normalizeWorkspaceTableFraction(tableFraction);
-    if(fraction === null || isVerticalPanelLayout(tablePanel, graphPanel)){
-      return false;
+    if(fraction === null){ return false; }
+    if(isVerticalPanelLayout(tablePanel, graphPanel)){
+      componentLayout.projectWorkspacePanelSplit(tablePanel, graphPanel, fraction);
+      return true;
     }
     const graphFraction = 1 - fraction;
     if(tablePanel?.style){
@@ -557,7 +620,7 @@
     }
     const sourceMap = options.tabId ? rehomeDatasetForTab(map, options.componentName, options.tabId) : map;
     Object.entries(sourceMap).forEach(([key, value]) => {
-      if(PANEL_LAYOUT_DATASET_KEYS.has(key)){
+      if(isDerivedPresentationKey(key) || PANEL_LAYOUT_DATASET_KEYS.has(key)){
         return;
       }
       try{
@@ -1433,10 +1496,14 @@
       Shared.ensureHotWrapperStyles(elements.hotWrapper);
     }
 
+    let disposed = false;
+    let ownedResizeApi = null;
+    const ownsLayout = () => !disposed && (!layoutTabId || elementsBelongToLayoutTab(elements, layoutTabId));
     let scheduleDrawFn = typeof config?.scheduleDraw === 'function' ? config.scheduleDraw : null;
     const panelState = {
       minSvgWidth: Number.isFinite(config?.initialMinSvgWidth) ? Number(config.initialMinSvgWidth) : 0,
       workspaceSplit: null,
+      lastExpandedTableFraction: null,
       resizeObserver: null,
       wasHidden: false,
       deferScheduleUntil: 0,
@@ -1678,8 +1745,20 @@
       return Math.abs(previous.width - next.width) > epsilon || Math.abs(previous.height - next.height) > epsilon;
     };
 
+    const rememberExpandedSplit = fraction => {
+      const expanded = normalizeExpandedTableFraction(fraction);
+      if(expanded !== null){ panelState.lastExpandedTableFraction = expanded; }
+    };
     const syncPanels = (options = {}) => {
-      if(isPanelResizeSource(options.source)){
+      if(!ownsLayout()){ return; }
+      if(options.source === 'panel-view'){
+        const fraction = normalizeWorkspaceTableFraction(options.tableFraction);
+        panelState.workspaceSplit = fraction === null ? null : { version: 1, tableFraction: fraction };
+        if(fraction === null){
+          clearPanelLayoutProjection(elements.tablePanel, elements.graphPanel, elements.svgBox);
+        }
+        rememberExpandedSplit(fraction);
+      }else if(isPanelResizeSource(options.source)){
         // A divider drag creates a new split; do not reapply the previous
         // responsive weights while the pointer is changing the panels.
         panelState.workspaceSplit = null;
@@ -1784,6 +1863,7 @@
 
     if(global.ResizeObserver && elements.tablePanel){
       panelState.resizeObserver = new global.ResizeObserver(() => {
+        if(!ownsLayout()){ return; }
         const nextSize = readObservedSize(elements.tablePanel);
         if(panelState.programmaticSyncDepth > 0){
           debugLog('Debug: componentLayout ResizeObserver ignored during programmatic sync', {
@@ -1956,6 +2036,7 @@
         }
       };
       const onResize = phase => {
+        if(!ownsLayout()){ return; }
         clearActiveResizeRenderCache(phase);
         const zoomDisplayOnly = isDisplayOnlyZoomPhase(phase);
         const phaseSkipSchedule = shouldSkipResizePhaseSchedule(phase);
@@ -2046,6 +2127,7 @@
         controlsHost: elements.controlsHost,
         onResize
       });
+      ownedResizeApi = elements.resizeTarget.__sharedResizableBoxApi || null;
       debugLog('Debug: componentLayout attachResizableBox applied', { component: componentName });
     }else{
       debugLog('Debug: componentLayout attachResizableBox skipped', {
@@ -2057,7 +2139,12 @@
 
     let panelDragResizerApi = null;
     if(elements.panelResizer && elements.tablePanel && elements.graphPanel && typeof Shared.resizer?.attachPanelDragResizer === 'function'){
+      const inputHost = elements.hotWrapper || elements.tablePanel.querySelector('.data-table-viewport');
+      const panelHeaders = inputHost && elements.panelResizer.closest('.workspace-page')
+        ? ensureWorkspacePanelHeaders(inputHost, elements.graphPanel)
+        : {};
       panelDragResizerApi = Shared.resizer.attachPanelDragResizer({
+        ...panelHeaders,
         panelResizer: elements.panelResizer,
         tablePanel: elements.tablePanel,
         graphPanel: elements.graphPanel,
@@ -2070,7 +2157,18 @@
           return computed;
         },
         onMinSvgWidth: value => updateMinSvgWidth(value),
-        ...config?.panelResizerOptions
+        rememberExpandedSplit: fraction => rememberExpandedSplit(
+          normalizeExpandedTableFraction(panelState.workspaceSplit?.tableFraction) ?? fraction
+        ),
+        getWorkspaceSplit: () => ({
+          tableFraction: panelState.workspaceSplit?.tableFraction ?? null,
+          lastExpandedTableFraction: panelState.lastExpandedTableFraction
+        }),
+        ...config?.panelResizerOptions,
+        tabId: layoutTabId || undefined,
+        ownsPanels: () => ownsLayout() && (!layoutTabId || [
+          elements.tablePanel, elements.graphPanel, elements.panelResizer, inputHost
+        ].filter(Boolean).every(node => resolveElementOwnerTabId(node) === layoutTabId))
       });
       debugLog('Debug: componentLayout panel drag resizer attached', { component: componentName });
     }else{
@@ -2094,7 +2192,7 @@
         // Derived presentation geometry is intentionally excluded from the
         // canonical component-layout snapshot.  Rehydrating it as layout
         // authority would let content-envelope state overwrite the user frame.
-        if(/^graphContent|^graphPresentation|^cartesianLayout/.test(key)){
+        if(isDerivedPresentationKey(key)){
           return;
         }
         if(PANEL_LAYOUT_DATASET_KEYS.has(key)){
@@ -2195,6 +2293,7 @@
     };
 
     const captureState = () => {
+      if(disposed){ return null; }
       if(layoutTabId && !elementsBelongToLayoutTab(elements, layoutTabId)){
         debugLog('Debug: componentLayout captureState skipped tab-owner mismatch', {
           component: componentName,
@@ -2203,7 +2302,6 @@
         });
         return null;
       }
-      runAspectLockPolicy('capture-state', { phase: 'capture' });
       const hasManualPanelSizing = elements.tablePanel?.dataset?.panelManualWidth === 'true'
         || elements.graphPanel?.dataset?.panelManualWidth === 'true';
       // Once a responsive split has been restored, its requested fraction is the
@@ -2218,17 +2316,49 @@
           panelState.workspaceSplit = { version: 1, tableFraction: currentTableFraction };
         }
       }
+      const currentFraction = panelState.workspaceSplit?.tableFraction;
+      rememberExpandedSplit(currentFraction);
+      const workspace = panelState.workspaceSplit ? { ...panelState.workspaceSplit } : null;
+      if(workspace && (currentFraction === 0 || currentFraction === 1)
+        && panelState.lastExpandedTableFraction !== null){
+        workspace.lastExpandedTableFraction = panelState.lastExpandedTableFraction;
+      }
       const normalizedSvgSnapshot = normalizeLiveResizableSnapshot(elements.svgBox, {
         style: cloneStyle(elements.svgBox),
         dataset: cloneDataset(elements.svgBox)
       }, 'svgBox');
+      const dataset = normalizedSvgSnapshot?.dataset;
+      if (dataset) {
+        // These are derived measurements, not persistent legend controls.
+        // Never reuse a previous rendered measurement as current evidence.
+        delete dataset.cartesianLegendOffsetX;
+        delete dataset.cartesianLegendOffsetY;
+        const svgs = elements.svgBox?.querySelectorAll?.('svg[data-cartesian-layout-complete="true"]') || [];
+        const matches = Array.from(svgs).filter(svg => layoutTabId
+          && svg.dataset.cartesianLayoutTabId === layoutTabId
+          && svg.dataset.graphFrameOwnerTabId === layoutTabId
+          && svg.dataset.graphFramePublication === 'committed'
+          && svg.dataset.cartesianLayoutComponent === componentName
+          && svg.dataset.cartesianPublicationGeneration === dataset.cartesianPublicationGeneration
+          && ['X','Y','Width','Height'].every(key => svg.dataset['cartesianPlot'+key] === dataset['cartesianPlot'+key]));
+        const legends = matches.length === 1 ? matches[0].querySelectorAll('[data-legend-drag-contract="1"]') : [];
+        const group = legends.length === 1 ? legends[0] : null;
+        const transforms = group?.transform?.baseVal;
+        const matrix = transforms?.numberOfItems === 1 ? transforms.getItem(0).matrix : null;
+        if (group?.dataset.fontTabId === layoutTabId && matrix
+          && matrix.a === 1 && matrix.b === 0 && matrix.c === 0 && matrix.d === 1
+          && [matrix.e,matrix.f,Number(dataset.cartesianPlotX),Number(dataset.cartesianPlotY)].every(Number.isFinite)) {
+          dataset.cartesianLegendOffsetX = String(matrix.e - Number(dataset.cartesianPlotX));
+          dataset.cartesianLegendOffsetY = String(matrix.f - Number(dataset.cartesianPlotY));
+        }
+      }
       const state = {
         version: 1,
         component: componentName,
         graphView: Shared.resizer?.getGraphViewState?.(layoutTabId)
           ? { ...Shared.resizer.getGraphViewState(layoutTabId) } : null,
         minSvgWidth: Number.isFinite(panelState.minSvgWidth) ? panelState.minSvgWidth : null,
-        workspace: panelState.workspaceSplit ? { ...panelState.workspaceSplit } : null,
+        workspace,
         svgBox: normalizedSvgSnapshot,
         tablePanel: {
           style: null,
@@ -2288,6 +2418,7 @@
       if(reset){
         const keys = Object.keys(element.dataset);
         keys.forEach(key => {
+          if(isDerivedPresentationKey(key)) return;
           if(!sanitizedMap || !Object.prototype.hasOwnProperty.call(sanitizedMap, key)){
             try{
               delete element.dataset[key];
@@ -2299,7 +2430,7 @@
       }
       if(!sanitizedMap){ return; }
       Object.entries(sanitizedMap).forEach(([key, value]) => {
-        if(PANEL_LAYOUT_DATASET_KEYS.has(key)){
+        if(isDerivedPresentationKey(key) || PANEL_LAYOUT_DATASET_KEYS.has(key)){
           return;
         }
         try{
@@ -2345,6 +2476,7 @@
         Object.keys(current).forEach(key => keys.add(key));
       }
       for(const key of keys){
+        if(isDerivedPresentationKey(key)) continue;
         if(options.reset !== true && !Object.prototype.hasOwnProperty.call(target, key)){
           continue;
         }
@@ -2365,6 +2497,13 @@
           ?? state?.workspace?.panelSplit?.tableFraction
       ) !== null;
       if(hasExplicitWorkspaceSplit){
+        const targetFraction = resolveWorkspaceTableFraction(state);
+        const targetExpanded = normalizeExpandedTableFraction(state?.workspace?.lastExpandedTableFraction)
+          ?? normalizeExpandedTableFraction(targetFraction);
+        if(panelState.lastExpandedTableFraction !== targetExpanded
+          || panelState.workspaceSplit?.tableFraction !== targetFraction){
+          return false;
+        }
         const currentTableFraction = captureWorkspaceTableFraction(elements.tablePanel, elements.graphPanel);
         if(!isVerticalPanelLayout(elements.tablePanel, elements.graphPanel)
           && (currentTableFraction === null || Math.abs(currentTableFraction - resolveWorkspaceTableFraction(state)) > 0.01)){
@@ -2392,10 +2531,22 @@
     };
 
     const applyState = (state, options = {}) => {
+      const ownerTabId = options.tabId || layoutTabId;
+      if(!ownsLayout() || (ownerTabId && !elementsBelongToLayoutTab(elements, ownerTabId))){
+        debugLog('Debug: componentLayout applyState skipped tab-owner mismatch or disposed layout', {
+          component: componentName,
+          tabId: ownerTabId || null,
+          ownerTabId: resolveElementsOwnerTabId(elements) || null,
+          reason: options.reason || null
+        });
+        return false;
+      }
       const resetStyles = options.resetStyles === true;
       const resetDataset = options.resetDataset === true;
       if(!state || typeof state !== 'object'){
         if(resetStyles || resetDataset){
+          panelState.workspaceSplit = null;
+          panelState.lastExpandedTableFraction = null;
           clearPanelLayoutProjection(elements.tablePanel, elements.graphPanel, elements.svgBox);
           applyDataset(elements.tablePanel, null, 'table', { reset: resetDataset });
           applyDataset(elements.graphPanel, null, 'graph', { reset: resetDataset });
@@ -2414,17 +2565,7 @@
         }
         return false;
       }
-      if((options.tabId || layoutTabId) && !elementsBelongToLayoutTab(elements, options.tabId || layoutTabId)){
-        debugLog('Debug: componentLayout applyState skipped tab-owner mismatch', {
-          component: componentName,
-          tabId: options.tabId || layoutTabId || null,
-          ownerTabId: resolveElementsOwnerTabId(elements) || null,
-          reason: options.reason || null
-        });
-        return false;
-      }
       const clonedState = state;
-      const ownerTabId = options.tabId || layoutTabId;
       const previousGraphView = Shared.resizer?.getGraphViewState?.(ownerTabId);
       const restoredGraphView = Shared.resizer?.restoreGraphViewState?.(ownerTabId, clonedState);
       const graphViewChanged = previousGraphView?.mode !== restoredGraphView?.mode
@@ -2440,9 +2581,12 @@
       if(Number.isFinite(clonedState.minSvgWidth)){
         updateMinSvgWidth(clonedState.minSvgWidth);
       }
-      panelState.workspaceSplit = resolveWorkspaceTableFraction(clonedState) === null
+      const restoredFraction = resolveWorkspaceTableFraction(clonedState);
+      panelState.workspaceSplit = restoredFraction === null
         ? null
-        : { version: 1, tableFraction: resolveWorkspaceTableFraction(clonedState) };
+        : { version: 1, tableFraction: restoredFraction };
+      panelState.lastExpandedTableFraction = normalizeExpandedTableFraction(clonedState.workspace?.lastExpandedTableFraction)
+        ?? normalizeExpandedTableFraction(restoredFraction);
       clearPanelLayoutProjection(elements.tablePanel, elements.graphPanel, elements.svgBox);
       applyDataset(elements.tablePanel, clonedState.tablePanel?.dataset, 'table', { reset: resetDataset });
       applyDataset(elements.graphPanel, clonedState.graphPanel?.dataset, 'graph', { reset: resetDataset });
@@ -2584,31 +2728,26 @@
       applyState,
       defaultState,
       destroy(){
-      if(panelState.resizeObserver){
+        if(disposed){ return; }
+        disposed = true;
         try{
-          panelState.resizeObserver.disconnect();
-        }catch(err){
-          console.error('Shared.componentLayout destroy observer error', err);
-          }
-          panelState.resizeObserver = null;
-          debugLog('Debug: componentLayout ResizeObserver disconnected', { component: componentName });
-        }
-        const resizeApi = elements.resizeTarget?.__sharedResizableBoxApi;
-      if(resizeApi && typeof resizeApi.destroy === 'function'){
-        try{
-          resizeApi.destroy({ reason: 'component-layout-destroy' });
-        }catch(err){
-          console.error('Shared.componentLayout destroy resizable box error', err);
-        }
-      }
-      if(panelDragResizerApi && typeof panelDragResizerApi.detach === 'function'){
-        try{
-          panelDragResizerApi.detach();
+          panelDragResizerApi?.detach();
         }catch(err){
           console.error('Shared.componentLayout destroy panel drag resizer error', err);
         }
-      }
-      const bucket = layoutRegistry[componentName];
+        try{
+          panelState.resizeObserver?.disconnect();
+        }catch(err){
+          console.error('Shared.componentLayout destroy observer error', err);
+        }
+        panelState.resizeObserver = null;
+        try{
+          ownedResizeApi?.destroy?.({ reason: 'component-layout-destroy' });
+        }catch(err){
+          console.error('Shared.componentLayout destroy resizable box error', err);
+        }
+        ownedResizeApi = null;
+        const bucket = layoutRegistry[componentName];
         if(bucket && bucket.__isTabScopedBucket === true){
           if(layoutTabId && bucket.tabs?.[layoutTabId] === layoutApi){
             delete bucket.tabs[layoutTabId];

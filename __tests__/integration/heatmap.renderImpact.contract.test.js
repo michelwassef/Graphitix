@@ -118,6 +118,10 @@ describe('Heatmap render-impact contract', () => {
     const view = document.getElementById('heatmapView');
     view.value = 'corr-columns';
     view.dispatchEvent(new Event('change', { bubbles: true }));
+    const significance = document.getElementById('heatmapShowSignificance');
+    expect(significance).toBeTruthy();
+    significance.checked = true;
+    significance.dispatchEvent(new Event('change', { bubbles: true }));
     expect(await waitFor(() => {
       const stats = heatmap.__getState?.()?.lastStats;
       return stats?.type === 'correlation'
@@ -130,8 +134,9 @@ describe('Heatmap render-impact contract', () => {
     correction.dispatchEvent(new Event('change', { bubbles: true }));
     expect(await waitFor(() => heatmap.__getState?.()?.lastStats?.significanceCorrection === 'bh')).toBe(true);
     const bhStats = heatmap.__getState().lastStats;
+    const rawPValues = bhStats.pairResults.map(result => result.rawPValue);
     const expectedHolm = window.Shared.stats.adjustPValues(
-      bhStats.pairResults.map(result => result.rawPValue),
+      rawPValues,
       { method: 'holm' }
     );
 
@@ -149,6 +154,7 @@ describe('Heatmap render-impact contract', () => {
     })).toBe(true);
 
     const holmStats = heatmap.__getState().lastStats;
+    expect(holmStats.pairResults.map(result => result.rawPValue)).toEqual(rawPValues);
     expect(holmStats.pairResults.map(result => result.adjustedPValue)).toEqual(expectedHolm);
   });
 });

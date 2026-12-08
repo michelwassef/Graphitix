@@ -1,6 +1,7 @@
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
+const { buildWorkspaceArchive, openWorkspaceArchive } = require('../helpers/archiveDriver');
 const { clickExampleButton } = require('../helpers/uiDriver');
 const { getComponentByType } = require('../../test-support/componentCatalog.js');
 
@@ -191,6 +192,53 @@ test.describe('Data-aware graph defaults', () => {
     });
     expect(order.select[0]).toBe('normal');
     expect(order.menu[0]).toBe('normal');
+  });
+
+  test('blank Line projects the Normal palette and its grid token without a user edit', async ({ page }) => {
+    await installLocalCdnOverrides(page);
+    await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+    await openComponentFromWelcome(page, { type: 'line', pageId: 'linePage' }, { first: true });
+    await expect.poll(() => page.evaluate(() => {
+      const tab = window.Main?.session?.getActiveTab?.();
+      const payload = window.Components?.line?.getPayload?.();
+      const select = document.querySelector('#linePage:not([hidden]) select[data-color-scheme-select="1"]');
+      const theme = window.Shared?.colorSchemes?.resolveThemeState?.('line', payload);
+      return {
+        savedScheme: tab?.payload?.config?.colorScheme || null,
+        liveScheme: payload?.config?.colorScheme || null,
+        picker: select?.value || null,
+        defaultGrid: payload?.config?.gridStyle?.color || null,
+        paletteGrid: theme?.gridColor || null
+      };
+    }), { timeout: 30_000 }).toEqual({
+      savedScheme: 'normal',
+      liveScheme: 'normal',
+      picker: 'normal',
+      defaultGrid: '#d4d4d4',
+      paletteGrid: '#d4d4d4'
+    });
+  });
+
+  test('blank Survival projects the Normal palette and its grid token without a user edit', async ({ page }) => {
+    await installLocalCdnOverrides(page);
+    await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+    await openComponentFromWelcome(page, { type: 'survival', pageId: 'survivalPage' }, { first: true });
+    await expect.poll(() => page.evaluate(() => {
+      const payload = window.Components?.survival?.getPayload?.();
+      const select = document.querySelector('#survivalPage:not([hidden]) select[data-color-scheme-select="1"]');
+      const theme = window.Shared?.colorSchemes?.resolveThemeState?.('survival', payload);
+      return {
+        liveScheme: payload?.config?.colorScheme || null,
+        picker: select?.value || null,
+        defaultGrid: payload?.config?.gridStyle?.color || null,
+        paletteGrid: theme?.gridColor || null
+      };
+    }), { timeout: 30_000 }).toEqual({
+      liveScheme: 'normal',
+      picker: 'normal',
+      defaultGrid: '#d4d4d4',
+      paletteGrid: '#d4d4d4'
+    });
   });
 
   for (const type of EXAMPLE_PALETTE_COMPONENTS) {
@@ -412,7 +460,23 @@ test.describe('Data-aware graph defaults', () => {
     });
   });
 
-  test('pasting ten points split across two labels into a blank tab selects Color vivid', async ({ page }) => {
+  for(const labelCase of ['no labels', 'identical labels', 'unique labels']){
+    test(`Scatter with ${labelCase} uses Grayscale`, async ({ page }) => {
+      await openBlankScatter(page);
+      const matrix = [['Sample', 'X', 'Y']];
+      for(let index = 0; index < 10; index += 1){
+        matrix.push([labelCase === 'no labels' ? '' : labelCase === 'identical labels' ? 'Group' : `Point ${index}`, index + 1, (index + 1) * 2]);
+      }
+      await pasteScatterMatrix(page, matrix);
+      await expectScatterPalette(page, {
+        canonicalScheme: 'grayscale', liveScheme: 'grayscale', overridden: false,
+        canonicalLabelColorCount: 0, liveLabelColorCount: 0,
+        select: 'grayscale', label: 'Grayscale', pointCount: 10, fills: ['#000000']
+      });
+    });
+  }
+
+  test('pasting ten points split across two labels into a blank tab selects Color normal', async ({ page }) => {
     await openBlankScatter(page);
     await expect.poll(() => page.evaluate(() => window.Components?.scatter?.getPayload?.()?.config?.colorSchemeUserOverride)).toBe(false);
     const matrix = [['Sample', 'X', 'Y']];
@@ -421,16 +485,63 @@ test.describe('Data-aware graph defaults', () => {
     }
     await pasteScatterMatrix(page, matrix);
     await expectScatterPalette(page, {
-      canonicalScheme: 'scientific',
-      liveScheme: 'scientific',
+      canonicalScheme: 'normal',
+      liveScheme: 'normal',
       overridden: false,
       canonicalLabelColorCount: 2,
       liveLabelColorCount: 2,
-      select: 'scientific',
-      label: 'Color (vivid)',
+      select: 'normal',
+      label: 'Color (normal)',
       pointCount: 10,
-      fills: ['#0000ff', '#ff0000']
+      fills: ['#1f77b4', '#e41a1c']
     });
+  });
+
+  test('Scatter sparse labels retain the compact legend heuristic', async ({ page }) => {
+    await openBlankScatter(page);
+    const matrix = [['Sample', 'X', 'Y'], ...Array.from({ length: 42 }, (_, index) => [`Group ${index % 21}`, index + 1, index + 2])];
+    await pasteScatterMatrix(page, matrix);
+    await expectScatterPalette(page, {
+      canonicalScheme: 'grayscale', liveScheme: 'grayscale', overridden: false,
+      canonicalLabelColorCount: 0, liveLabelColorCount: 0,
+      select: 'grayscale', label: 'Grayscale', pointCount: 42, fills: ['#000000']
+    });
+    await page.locator('#scatterPage:not([hidden]) .resizer-options-summary').click();
+    await page.locator('#scatterPage:not([hidden]) #scatterShowLegend').check();
+    await expect(page.locator('#scatterPlot').getByText('All points', { exact: true })).toBeVisible();
+    await expect(page.locator('#scatterPlot').getByText('Group 0', { exact: true })).toHaveCount(0);
+  });
+
+  test('Scatter automatic palettes survive data edits, sibling tabs and archive reopen', async ({ page }, testInfo) => {
+    test.setTimeout(90_000);
+    await openBlankScatter(page);
+    const ownerId = await page.evaluate(() => window.Main.session.getActiveTab().id);
+    const matrix = [['Sample', 'X', 'Y'], ...Array.from({ length: 42 }, (_, index) => [`Group ${index % 2}`, index + 1, index + 2])];
+    await pasteScatterMatrix(page, matrix);
+    const normalColors = await page.evaluate(() => window.Shared.colorSchemes.resolveCategoricalPaletteForType('scatter', { schemeId: 'normal' }));
+    const groupedExpected = {
+      canonicalScheme: 'normal', liveScheme: 'normal', overridden: false,
+      canonicalLabelColorCount: 2, liveLabelColorCount: 2,
+      select: 'normal', label: 'Color (normal)', pointCount: 42,
+      fills: [...new Set(normalColors.slice(0, 2).map(color => color.toLowerCase()))].sort()
+    };
+    await expectScatterPalette(page, groupedExpected);
+    const unlabeled = matrix.map((row, index) => index ? ['', row[1], row[2]] : row);
+    await pasteScatterMatrix(page, unlabeled);
+    await expectScatterPalette(page, {
+      canonicalScheme: 'grayscale', liveScheme: 'grayscale', overridden: false,
+      canonicalLabelColorCount: 0, liveLabelColorCount: 0,
+      select: 'grayscale', label: 'Grayscale', pointCount: 42, fills: ['#000000']
+    });
+    await pasteScatterMatrix(page, matrix);
+    await expectScatterPalette(page, groupedExpected);
+    await openComponentFromWelcome(page, { type: 'scatter', pageId: 'scatterPage' }, { loadExample: true });
+    await expect.poll(() => readActivePalette(page, { type: 'scatter', pageId: 'scatterPage' })).toEqual({ schemeId: 'grayscale', selected: 'grayscale' });
+    await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${ownerId}"]`).click();
+    await expectScatterPalette(page, groupedExpected);
+    const archive = await buildWorkspaceArchive(page);
+    await openWorkspaceArchive(page, archive, { filePath: testInfo.outputPath('scatter-palettes.graph'), componentType: 'scatter' });
+    await expectScatterPalette(page, groupedExpected);
   });
 
   test('an explicit Scatter palette choice remains selected after grouped data is pasted', async ({ page }) => {

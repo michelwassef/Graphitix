@@ -344,6 +344,16 @@ describe('fontControls legend border formatting', () => {
       }
     }, { tabId: 'tab-line-1', prune: true });
     expect(frame.getAttribute('stroke')).toBe('#0055aa');
+    for(let i=0;i<10;i++){
+      fontControls.importScopeStyles('line', {__legend__: {fontFamily:'Georgia'}},
+        {tabId:'tab-line-1',prune:false});
+      expect(restored.text.getAttribute('font-family')).toBe('Verdana');
+      fontControls.importScopeStyles('line', {__legend__: {fontFamily:'Arial'}},
+        {tabId:'tab-line-2',prune:false});
+      expect(restored.text.getAttribute('font-family')).toBe('Arial');
+      fontControls.importScopeStyles('line', {__legend__: {fontFamily:'Verdana'}},
+        {tabId:'tab-line-2',prune:false});
+    }
   });
 
 });

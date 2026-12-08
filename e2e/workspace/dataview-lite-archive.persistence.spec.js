@@ -1,7 +1,7 @@
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 
-test('lite archive preserves Raw plus replayable, materialized, and user-edited DataViews exactly', async ({ page }) => {
+test('lite archive preserves Raw plus replayable, materialized, and legacy edited DataViews exactly', async ({ page }) => {
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => (
@@ -86,8 +86,8 @@ test('lite archive preserves Raw plus replayable, materialized, and user-edited 
 
   expect(payload.data).toEqual([
     ['Gene', 'Value'],
-    ['A', '1'],
-    ['B', '3']
+    ['A', 1],
+    ['B', 3]
   ]);
   expect(payload.activeDataViewId).toBe('edited');
   expect(payload.dataViews.activeViewId).toBe('edited');
@@ -108,7 +108,7 @@ test('lite archive preserves Raw plus replayable, materialized, and user-edited 
   ]);
 });
 
-test('lite archive materializes descendants that predate a source-view edit', async ({ page }) => {
+test('lite archive preserves read-only descendants recomputed after a Raw edit', async ({ page }) => {
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => (
@@ -128,22 +128,31 @@ test('lite archive materializes descendants that predate a source-view edit', as
       title: 'Parent',
       transformOptions: { headerRows: 1, startCol: 1 }
     });
-    const child = manager.applyTransform({ type: 'multiply', value: 2 }, {
-      title: 'Child created before parent edit',
+    const child = manager.applyTransform({ type: 'multiply', factor: 2 }, {
+      title: 'Child',
       transformOptions: { headerRows: 1, startCol: 1 }
     });
     if (!parent?.ok || !child?.ok) {
       throw new Error('Unable to prepare DataView lineage fixture.');
     }
+    const parentBeforeEdit = parent.view.data.map(row => row.slice());
     const childBeforeEdit = child.view.data.map(row => row.slice());
 
     manager.activateView(parent.view.id);
-    manager.updateActiveData([
+    const editAccepted = manager.updateActiveData([
       ['Gene', 'Value'],
       ['A', 100],
       ['B', 200]
     ], { userMutation: true });
 
+    const rejected = manager.serialize({ includeData: true });
+    manager.activateView('raw');
+    const rawEditAccepted = manager.updateActiveData([
+      ['Gene', 'Value'],
+      ['A', 100],
+      ['B', 200]
+    ], { userMutation: true });
+    manager.activateView(child.view.id);
     const serialized = manager.serialize({ includeData: true });
     const parentRecord = serialized.views.find(view => view.id === parent.view.id);
     const childRecord = serialized.views.find(view => view.id === child.view.id);
@@ -167,7 +176,13 @@ test('lite archive materializes descendants that predate a source-view edit', as
     });
     return {
       payload: parsed.session.tabs[0].payload,
+      editAccepted,
+      rawEditAccepted,
+      parentBeforeEdit,
       childBeforeEdit,
+      rejectedParent: rejected.views.find(view => view.id === parent.view.id).data,
+      rejectedChild: rejected.views.find(view => view.id === child.view.id).data,
+      childId: child.view.id,
       replayableBeforeSave: {
         parent: parentRecord.replayable,
         child: childRecord.replayable
@@ -175,13 +190,18 @@ test('lite archive materializes descendants that predate a source-view edit', as
     };
   });
 
-  expect(result.replayableBeforeSave).toEqual({ parent: false, child: false });
+  expect(result.editAccepted).toBe(false);
+  expect(result.rawEditAccepted).toBe(true);
+  expect(result.rejectedParent).toEqual(result.parentBeforeEdit);
+  expect(result.rejectedChild).toEqual(result.childBeforeEdit);
+  expect(result.replayableBeforeSave).toEqual({ parent: true, child: true });
+  expect(result.payload.activeDataViewId).toBe(result.childId);
   const restoredParent = result.payload.dataViews.views.find(view => view.title === 'Parent');
-  const restoredChild = result.payload.dataViews.views.find(view => view.title === 'Child created before parent edit');
+  const restoredChild = result.payload.dataViews.views.find(view => view.title === 'Child');
   expect(restoredParent.data).toEqual([
     ['Gene', 'Value'],
-    ['A', 100],
-    ['B', 200]
+    ['A', 101],
+    ['B', 201]
   ]);
-  expect(restoredChild.data).toEqual(result.childBeforeEdit);
+  expect(restoredChild.data).toEqual([['Gene', 'Value'], ['A', 202], ['B', 402]]);
 });

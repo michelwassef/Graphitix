@@ -18,16 +18,16 @@ describe('chartStyle default graph sizing', () => {
     require('../../js/shared/chartStyle.js');
 
     const sizing = window.Shared.chartStyle.getDefaultGraphSize();
-    expect(sizing).toEqual({ width: 360, height: 360 });
+    expect(sizing).toEqual({ width: 300, height: 300 });
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: width + 1000 });
     expect(window.Shared.chartStyle.getDefaultGraphSize()).toEqual(sizing);
     expect(window.Shared.chartStyle.getSquareGraphSizing()).toMatchObject(sizing);
   });
 
   test.each([
-    [320, 900, 0.237037037], [640, 900, 0.474074074],
-    [1024, 900, 0.758518519], [1280, 900, 0.948148148],
-    [1920, 900, 1], [1920, 225, 0.5]
+    [320, 900, 0.28444444444444444], [640, 900, 0.5688888888888889],
+    [1024, 900, 0.9102222222222222], [1280, 900, 1],
+    [1920, 900, 1], [1920, 225, 0.6]
   ])('uses one viewing scale at browser size %i x %i', (width, height, expected) => {
     jest.resetModules();
     delete window.Shared;

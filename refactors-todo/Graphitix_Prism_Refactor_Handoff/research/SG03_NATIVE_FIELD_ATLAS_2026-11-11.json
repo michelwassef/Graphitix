@@ -1,0 +1,305 @@
+{
+  "schemaVersion": 1,
+  "evidenceLevel": "E1/native-record-location-only",
+  "fileCount": 183,
+  "nativeGraphSections": 250,
+  "semanticallyIndexed": 187,
+  "families": {
+    "bar": 64,
+    "strip": 77,
+    "series": 57,
+    "box": 28,
+    "violin": 6,
+    "pie": 12,
+    "unknown": 1,
+    "donut": 3,
+    "stacked": 2
+  },
+  "fieldRoles": {
+    "x.range": 187,
+    "x.scale": 187,
+    "x.numberFormat": 187,
+    "x.nativeLength": 187,
+    "x.gridEnabled": 187,
+    "x.tickTypography": 187,
+    "primaryY.range": 187,
+    "primaryY.scale": 187,
+    "primaryY.numberFormat": 187,
+    "primaryY.nativeLength": 187,
+    "primaryY.gridEnabled": 187,
+    "primaryY.tickTypography": 187,
+    "secondaryY.range": 187,
+    "secondaryY.scale": 187,
+    "secondaryY.numberFormat": 187,
+    "secondaryY.nativeLength": 187,
+    "graph.frameVisible": 187,
+    "text.typography": 974,
+    "plot.style": 597
+  },
+  "fieldStatuses": {
+    "decoded": 3163,
+    "partial": 1587
+  },
+  "anchoredFieldCount": 4750,
+  "fieldAnchorCount": 10229,
+  "anchoredDrawingGeometryCount": 2389,
+  "verifiedFieldAnchorCount": 10229,
+  "verifiedGeometryAnchorCount": 4778,
+  "fieldCoverageByFamily": {
+    "bar": {
+      "joinedGraphs": 38,
+      "fields": {
+        "x.range": 38,
+        "x.scale": 38,
+        "x.numberFormat": 38,
+        "x.nativeLength": 38,
+        "x.gridEnabled": 38,
+        "x.tickTypography": 38,
+        "primaryY.range": 38,
+        "primaryY.scale": 38,
+        "primaryY.numberFormat": 38,
+        "primaryY.nativeLength": 38,
+        "primaryY.gridEnabled": 38,
+        "primaryY.tickTypography": 38,
+        "secondaryY.range": 38,
+        "secondaryY.scale": 38,
+        "secondaryY.numberFormat": 38,
+        "secondaryY.nativeLength": 38,
+        "graph.frameVisible": 38,
+        "text.typography": 172,
+        "plot.style": 237
+      },
+      "statuses": {
+        "decoded": 646,
+        "partial": 409
+      },
+      "anchoredFields": 1055,
+      "fieldAnchors": 2403,
+      "anchoredDrawingGeometry": 726
+    },
+    "strip": {
+      "joinedGraphs": 60,
+      "fields": {
+        "x.range": 60,
+        "x.scale": 60,
+        "x.numberFormat": 60,
+        "x.nativeLength": 60,
+        "x.gridEnabled": 60,
+        "x.tickTypography": 60,
+        "primaryY.range": 60,
+        "primaryY.scale": 60,
+        "primaryY.numberFormat": 60,
+        "primaryY.nativeLength": 60,
+        "primaryY.gridEnabled": 60,
+        "primaryY.tickTypography": 60,
+        "secondaryY.range": 60,
+        "secondaryY.scale": 60,
+        "secondaryY.numberFormat": 60,
+        "secondaryY.nativeLength": 60,
+        "graph.frameVisible": 60,
+        "text.typography": 301,
+        "plot.style": 145
+      },
+      "statuses": {
+        "decoded": 1020,
+        "partial": 446
+      },
+      "anchoredFields": 1466,
+      "fieldAnchors": 3136,
+      "anchoredDrawingGeometry": 661
+    },
+    "series": {
+      "joinedGraphs": 48,
+      "fields": {
+        "x.range": 48,
+        "x.scale": 48,
+        "x.numberFormat": 48,
+        "x.nativeLength": 48,
+        "x.gridEnabled": 48,
+        "x.tickTypography": 48,
+        "primaryY.range": 48,
+        "primaryY.scale": 48,
+        "primaryY.numberFormat": 48,
+        "primaryY.nativeLength": 48,
+        "primaryY.gridEnabled": 48,
+        "primaryY.tickTypography": 48,
+        "secondaryY.range": 48,
+        "secondaryY.scale": 48,
+        "secondaryY.numberFormat": 48,
+        "secondaryY.nativeLength": 48,
+        "graph.frameVisible": 48,
+        "text.typography": 305,
+        "plot.style": 121
+      },
+      "statuses": {
+        "partial": 442,
+        "decoded": 800
+      },
+      "anchoredFields": 1242,
+      "fieldAnchors": 2572,
+      "anchoredDrawingGeometry": 589
+    },
+    "box": {
+      "joinedGraphs": 24,
+      "fields": {
+        "x.range": 24,
+        "x.scale": 24,
+        "x.numberFormat": 24,
+        "x.nativeLength": 24,
+        "x.gridEnabled": 24,
+        "x.tickTypography": 24,
+        "primaryY.range": 24,
+        "primaryY.scale": 24,
+        "primaryY.numberFormat": 24,
+        "primaryY.nativeLength": 24,
+        "primaryY.gridEnabled": 24,
+        "primaryY.tickTypography": 24,
+        "secondaryY.range": 24,
+        "secondaryY.scale": 24,
+        "secondaryY.numberFormat": 24,
+        "secondaryY.nativeLength": 24,
+        "graph.frameVisible": 24,
+        "text.typography": 100,
+        "plot.style": 70
+      },
+      "statuses": {
+        "decoded": 408,
+        "partial": 170
+      },
+      "anchoredFields": 578,
+      "fieldAnchors": 1270,
+      "anchoredDrawingGeometry": 242
+    },
+    "violin": {
+      "joinedGraphs": 4,
+      "fields": {
+        "x.range": 4,
+        "x.scale": 4,
+        "x.numberFormat": 4,
+        "x.nativeLength": 4,
+        "x.gridEnabled": 4,
+        "x.tickTypography": 4,
+        "primaryY.range": 4,
+        "primaryY.scale": 4,
+        "primaryY.numberFormat": 4,
+        "primaryY.nativeLength": 4,
+        "primaryY.gridEnabled": 4,
+        "primaryY.tickTypography": 4,
+        "secondaryY.range": 4,
+        "secondaryY.scale": 4,
+        "secondaryY.numberFormat": 4,
+        "secondaryY.nativeLength": 4,
+        "graph.frameVisible": 4,
+        "text.typography": 18,
+        "plot.style": 11
+      },
+      "statuses": {
+        "decoded": 68,
+        "partial": 29
+      },
+      "anchoredFields": 97,
+      "fieldAnchors": 211,
+      "anchoredDrawingGeometry": 41
+    },
+    "pie": {
+      "joinedGraphs": 10,
+      "fields": {
+        "x.range": 10,
+        "x.scale": 10,
+        "x.numberFormat": 10,
+        "x.nativeLength": 10,
+        "x.gridEnabled": 10,
+        "x.tickTypography": 10,
+        "primaryY.range": 10,
+        "primaryY.scale": 10,
+        "primaryY.numberFormat": 10,
+        "primaryY.nativeLength": 10,
+        "primaryY.gridEnabled": 10,
+        "primaryY.tickTypography": 10,
+        "secondaryY.range": 10,
+        "secondaryY.scale": 10,
+        "secondaryY.numberFormat": 10,
+        "secondaryY.nativeLength": 10,
+        "graph.frameVisible": 10,
+        "text.typography": 60,
+        "plot.style": 10
+      },
+      "statuses": {
+        "decoded": 170,
+        "partial": 70
+      },
+      "anchoredFields": 240,
+      "fieldAnchors": 490,
+      "anchoredDrawingGeometry": 100
+    },
+    "donut": {
+      "joinedGraphs": 2,
+      "fields": {
+        "x.range": 2,
+        "x.scale": 2,
+        "x.numberFormat": 2,
+        "x.nativeLength": 2,
+        "x.gridEnabled": 2,
+        "x.tickTypography": 2,
+        "primaryY.range": 2,
+        "primaryY.scale": 2,
+        "primaryY.numberFormat": 2,
+        "primaryY.nativeLength": 2,
+        "primaryY.gridEnabled": 2,
+        "primaryY.tickTypography": 2,
+        "secondaryY.range": 2,
+        "secondaryY.scale": 2,
+        "secondaryY.numberFormat": 2,
+        "secondaryY.nativeLength": 2,
+        "graph.frameVisible": 2,
+        "text.typography": 12,
+        "plot.style": 2
+      },
+      "statuses": {
+        "decoded": 34,
+        "partial": 14
+      },
+      "anchoredFields": 48,
+      "fieldAnchors": 98,
+      "anchoredDrawingGeometry": 20
+    },
+    "stacked": {
+      "joinedGraphs": 1,
+      "fields": {
+        "x.range": 1,
+        "x.scale": 1,
+        "x.numberFormat": 1,
+        "x.nativeLength": 1,
+        "x.gridEnabled": 1,
+        "x.tickTypography": 1,
+        "primaryY.range": 1,
+        "primaryY.scale": 1,
+        "primaryY.numberFormat": 1,
+        "primaryY.nativeLength": 1,
+        "primaryY.gridEnabled": 1,
+        "primaryY.tickTypography": 1,
+        "secondaryY.range": 1,
+        "secondaryY.scale": 1,
+        "secondaryY.numberFormat": 1,
+        "secondaryY.nativeLength": 1,
+        "graph.frameVisible": 1,
+        "text.typography": 6,
+        "plot.style": 1
+      },
+      "statuses": {
+        "decoded": 17,
+        "partial": 7
+      },
+      "anchoredFields": 24,
+      "fieldAnchors": 49,
+      "anchoredDrawingGeometry": 10
+    }
+  },
+  "limitations": [
+    "Source locations and cross-record agreement prove E1 decoding only, not Prism semantic precedence.",
+    "Color values overridden by compressed property trees are not assigned speculative PCFF origins.",
+    "Text style records are anchored as opaque run records, not independently writable font fields.",
+    "Native drawing coordinates retain unknown units; automatic values are not promoted to effective bounds.",
+    "No component projection, renderer certification, .graph recovery or native writer permission is asserted."
+  ]
+}

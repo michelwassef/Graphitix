@@ -344,10 +344,15 @@ describe('UI statistical presentation branches', () => {
 
   test('hist stats render descriptive, fit-diagnostic, comparison-note, and reporting branches', async () => {
     await activateWorkspace('hist');
-    document.getElementById('histLoadExample').click();
-    await flushAsyncWork(80);
-
-    const hist = window.Components?.hist;
+    const hist = window.Components.hist;
+    const tab=window.Main.session.getActiveTab();
+    const payload=hist.createEmptyPayload();
+    // Two small independent samples exercise the same GOF/KS branches
+    // without bootstrapping the 497-row demonstration dataset.
+    payload.data=[['Control','Treatment'],[1,3],[2,4],[3,5],[4,6],[5,7],[6,8],[7,10],[9,12]];
+    window.Main.session.assignTabPayload(tab,payload,{reason:'hist-stat-branch-fixture'});
+    await hist.loadFromPayload(payload,{tabId:tab.id,source:'hist-stat-branch-fixture'});
+    await hist.draw({tabId:tab.id,force:true,reason:'hist-stat-branch-fixture'});
     const histStatsResults = document.getElementById('histStatsResults');
     const goodnessOfFit = jest.spyOn(window.Shared.stats, 'goodnessOfFit');
     try{
@@ -373,7 +378,7 @@ describe('UI statistical presentation branches', () => {
       expect(goodnessOfFit).not.toHaveBeenCalled();
       expect(document.getElementById('histComputeStats').disabled).toBe(false);
       document.getElementById('histComputeStats').click();
-      await waitFor(() => /Normal fit diagnostics/i.test(histStatsResults?.textContent || ''));
+      expect(await waitFor(() => /Normal fit diagnostics/i.test(histStatsResults?.textContent || ''))).toBe(true);
       expect(goodnessOfFit).toHaveBeenCalled();
 
       const comparisonMode = document.getElementById('histStatsComparisonMode');

@@ -1,0 +1,168 @@
+{
+  "corpus": {
+    "unique_files_with_graphs": 181,
+    "files": 181
+  },
+  "observations": {
+    "pcff_streams": 227,
+    "graphs": 248,
+    "drawing_objects": 3328,
+    "objects_with_expanded_mirror": 3181,
+    "exact_coordinate_mirrors": 3181,
+    "exact_state_mirrors": 3181,
+    "axis_reference_graphs_checked": 248,
+    "segment_reference_vectors_match": 248,
+    "axis_segment_lower_bound_matches": 727,
+    "axis_segment_upper_bound_matches": 744,
+    "drawn_axis_references_match": 248,
+    "segment_ids_contiguous_zero_to_eight": 146,
+    "header_count": 248,
+    "header_code_equals_plus38": 248,
+    "header_code_equals_plus40": 248,
+    "pie_marker_present": 17,
+    "header_29_pie_bit": 18,
+    "pie_marker_and_header_bit": 17,
+    "nonpie_and_header_bit": 1,
+    "graph_axis_summaries": 744,
+    "axis_data_min_matches_drawn_min": 354,
+    "axis_data_max_matches_drawn_max": 18,
+    "legacy_or_short_object": 147,
+    "axis_segment_lower_bound_diff_half": 17
+  },
+  "object_kinds": {
+    "2": 958,
+    "8": 496,
+    "9": 862,
+    "10": 248,
+    "12": 322,
+    "14": 442
+  },
+  "object_layouts": [
+    {
+      "parent_bytes": 30,
+      "children_00db_bytes": [
+        210
+      ],
+      "count": 2911
+    },
+    {
+      "parent_bytes": 30,
+      "children_00db_bytes": [
+        12
+      ],
+      "count": 109
+    },
+    {
+      "parent_bytes": 30,
+      "children_00db_bytes": [
+        286
+      ],
+      "count": 270
+    },
+    {
+      "parent_bytes": 30,
+      "children_00db_bytes": [
+        150
+      ],
+      "count": 38
+    }
+  ],
+  "graph_kind_header_values": {
+    "0": 56,
+    "1": 46,
+    "2": 2,
+    "3": 87,
+    "4": 26,
+    "5": 26,
+    "6": 1,
+    "11": 4
+  },
+  "graph_kind_examples": {
+    "1": {
+      "source": "v10/controlled/C&RwKingFisher_Fig2-individual-bar-upper-only.prism",
+      "member": "graphs/6A2A0444-F57E-4C05-8434-1BA6F8FC00E6/data.bin"
+    },
+    "0": {
+      "source": "v10/controlled/axis-height-6cm.prism",
+      "member": "graphs/0646A988-4455-45DC-833B-2D62F759EDBB/data.bin"
+    },
+    "3": {
+      "source": "v10/controlled/axis-height-6cm.prism",
+      "member": "graphs/6862DD70-0039-4AB2-A491-CFA61F9A8415/data.bin"
+    },
+    "2": {
+      "source": "v10/controlled/grouped-bar-flipped.prism",
+      "member": "graphs/AE28FC59-51C1-4108-96A8-0D2C45A89928/data.bin"
+    },
+    "5": {
+      "source": "v10/controlled/individual-baseline-bar-20261027.prism",
+      "member": "graphs/7092CC33-3024-4C80-A6A5-A3C702137AC3/data.bin"
+    },
+    "6": {
+      "source": "v10/controlled/individual-baseline-bar-flipped.prism",
+      "member": "graphs/7092CC33-3024-4C80-A6A5-A3C702137AC3/data.bin"
+    },
+    "4": {
+      "source": "v10/controlled/individual-baseline-box-flipped.prism",
+      "member": "graphs/7092CC33-3024-4C80-A6A5-A3C702137AC3/data.bin"
+    },
+    "11": {
+      "source": "v10/controlled/individual-baseline-violin-flipped.prism",
+      "member": "graphs/7092CC33-3024-4C80-A6A5-A3C702137AC3/data.bin"
+    }
+  },
+  "axis_summary_vs_scale_mode": [
+    {
+      "0017_offset46": "0",
+      "00a5_offset64": "0",
+      "count": 709
+    },
+    {
+      "0017_offset46": "0",
+      "00a5_offset64": "None",
+      "count": 21
+    },
+    {
+      "0017_offset46": "1",
+      "00a5_offset64": "1",
+      "count": 1
+    },
+    {
+      "0017_offset46": "2",
+      "00a5_offset64": "2",
+      "count": 10
+    },
+    {
+      "0017_offset46": "0",
+      "00a5_offset64": "1",
+      "count": 3
+    }
+  ],
+  "axis_summary_scale_disagreements": [
+    {
+      "src": "v10/saveback/line-exchange-native.prism",
+      "member": "graphs/6F17C452-2A15-4927-A826-2FA3DABF89EB/data.bin",
+      "graph": "/8001[0]/8012[0]",
+      "axis_index": 1,
+      "summary_0017_offset46": 0,
+      "scale_00a5_offset64": 1
+    },
+    {
+      "src": "v10/saveback/scatter-exchange-native.prism",
+      "member": "graphs/6F17C452-2A15-4927-A826-2FA3DABF89EB/data.bin",
+      "graph": "/8001[0]/8012[0]",
+      "axis_index": 1,
+      "summary_0017_offset46": 0,
+      "scale_00a5_offset64": 1
+    },
+    {
+      "src": "v10/saveback/xy-individual-exchange-native.prism",
+      "member": "graphs/6862DD70-0039-4AB2-A491-CFA61F9A8415/data.bin",
+      "graph": "/8001[0]/8012[0]",
+      "axis_index": 1,
+      "summary_0017_offset46": 0,
+      "scale_00a5_offset64": 1
+    }
+  ],
+  "errors": []
+}

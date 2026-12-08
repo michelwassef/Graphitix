@@ -146,4 +146,46 @@ describe('Shared.dataTransforms', () => {
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/non-negative integer raw counts/i);
   });
+  test.each([
+    ['scatter',{viewMode:'2d',graphType:'scatter',tableFormat:'single'},['Label','X','Y'],['r1',10,100],['r1',1,100],['r1',10,2]],
+    ['scatter',{viewMode:'2d',graphType:'scatter',tableFormat:'grouped',replicates:2,xReplicates:true},['Label','X1','X2','Y1','Y2'],['r1',10,100,1000,10000],['r1',1,2,1000,10000],['r1',10,100,3,4]],
+    ['line',{viewMode:'2d',tableFormat:'grouped',replicates:2},['X','Y1','Y2'],[10,100,1000],[1,100,1000],[10,2,3]]
+  ])('%s scope respects the owner layout and leaves other cells untouched',(type,config,header,row,x,y)=>{
+    const api=window.Shared.dataTransforms,spec={type:'log',base:10,pseudoCount:0};
+    for(const [scope,expected] of [['x',x],['y',y]]){
+      const request=api.resolveRawXYTransformOptions(type,config,scope,spec);
+      expect(request.ok).toBe(true);
+      expect(api.applyTransform([header,row],spec,request.options).data).toEqual([header,expected]);
+    }
+  });
+
+  test('mixed-unit row normalization and duration X fail closed; invalid log domains become missing',()=>{
+    const api=window.Shared.dataTransforms,c={viewMode:'2d',graphType:'scatter'};
+    expect(api.resolveRawXYTransformOptions('scatter',c,'xy',{type:'normalizeRows'}).ok).toBe(false);
+    expect(api.resolveRawXYTransformOptions('scatter',{...c,xColumnFormat:{type:'duration'}},'x',{type:'log10'}).ok).toBe(false);
+    expect(api.rawXYTransformRoles('scatter',{...c,viewMode:'3d'})).toBeNull();
+    const spec={type:'log10'},request=api.resolveRawXYTransformOptions('scatter',c,'x',spec);
+    expect(api.applyTransform([['Label','X','Y'],['a',0,10],['b',-1,20]],spec,request.options).data).toEqual(
+      [['Label','X','Y'],['a','',10],['b','',20]]);
+  });
+
+  test('explicit missing-domain log10 recipe survives normalization and pipeline replay without changing legacy behavior',()=>{
+    const api=window.Shared.dataTransforms;
+    const matrix=[['Label','A','B'],['1',100,0],['2',-10,1],['3','',10]];
+    const scope={headerRows:1,startCol:1};
+    const legacy={type:'log',base:10,pseudoCount:0};
+    const spec={...legacy,invalidNumeric:'missing'};
+    const expected=[['Label','A','B'],['1',2,''],['2','',0],['3','',1]];
+    const result=api.applyTransform(matrix,spec,scope);
+    expect(result.ok).toBe(true);
+    expect(result.spec).toEqual(spec);
+    expect(result.data).toEqual(expected);
+    expect(api.applyTransform(matrix,result.spec,scope).data).toEqual(expected);
+    const pipeline=api.applyPipeline(matrix,[{type:'scale',factor:10},spec],scope);
+    expect(pipeline.ok).toBe(true);
+    expect(pipeline.steps[1].spec).toEqual(spec);
+    expect(pipeline.data).toEqual([['Label','A','B'],['1',3,''],['2','',1],['3','',2]]);
+    expect(api.applyTransform(matrix,legacy,scope).data).toEqual([['Label','A','B'],['1',2,0],['2',-10,0],['3','',1]]);
+  });
+
 });

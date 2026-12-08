@@ -106,7 +106,7 @@ describe('Histogram control owner isolation', () => {
       await flush(40);
       expect(goodnessOfFit).toHaveBeenCalled();
       expect(document.getElementById('histStatsResults')?.textContent || '').toMatch(/Normal fit diagnostics/i);
-      expect(component.__testHooks.getSession(tab.id).results.statsPanelModel.analysisSignature).toMatch(/^hist-stats-v1-/);
+      expect(component.__testHooks.getSession(tab.id).results.statsPanelModel.analysisSignature).toMatch(/^hist-stats-v4-[0-9a-f]+$/);
     }finally{
       goodnessOfFit.mockRestore();
     }

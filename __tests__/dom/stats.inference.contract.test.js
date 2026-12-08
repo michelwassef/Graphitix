@@ -32,6 +32,24 @@ describe('Shared statistical inference contract', () => {
     expect(inference.classifyPValue(0.101, fdrSpec)).toMatchObject({ meetsCriterion: false, token: 'No discovery' });
   });
 
+  test('graded figure labels use conventional bands without changing inferential decisions', () => {
+    const inference = window.Shared.statsInference;
+    const spec = inference.createDecisionSpec({ method: 'tukey', level: 0.05, valueKind: 'adjusted-p' });
+    for(const [p, token] of [[1,'ns'],[0.050001,'ns'],[0.05,'*'],[0.01,'**'],
+      [0.001,'***'],[0.0001,'****'],[0,'****']]){
+      expect(inference.formatSignificanceToken(p, spec, 'stars')).toBe(token);
+      expect(inference.formatSignificanceToken(p, spec, 'decision')).toBe(p <= 0.05 ? '*' : 'NS');
+      expect(inference.classifyPValue(p, spec).token).toBe(p <= 0.05 ? '*' : 'NS');
+    }
+    const fdr = inference.createDecisionSpec({ method: 'bh', level: 0.1 });
+    const strict = inference.createDecisionSpec({ method: 'holm', level: 0.01 });
+    expect(inference.formatSignificanceToken(0.004, fdr, 'stars')).toBe('Discovery');
+    expect(inference.formatSignificanceToken(0.02, strict, 'stars')).toBe('NS');
+    expect(inference.formatSignificanceToken(NaN, spec, 'stars')).toBe('');
+    expect(inference.normalizeSignificanceLabelMode('stars')).toBe('stars');
+    expect(inference.normalizeSignificanceLabelMode('unknown')).toBe('p');
+  });
+
   test('pre-analysis controls show alpha plus target FDR only when the selected analysis requires both', () => {
     const inference = window.Shared.statsInference;
     const host = document.createElement('div');
@@ -51,6 +69,68 @@ describe('Shared statistical inference contract', () => {
     expect(descriptive.querySelector('input')).toBeNull();
   });
 
+
+  test('detached, replaced and inactive inference fields cannot mutate an owner or invoke its callback', () => {
+    require('../../js/shared/componentLifecycle.js');
+    const previousMain = window.Main;
+    const tabs = [{id:'A', type:'box'}, {id:'B', type:'box'}];
+    let active = tabs[0];
+    const states = new Map(tabs.map(tab => [tab.id, {}]));
+    window.Main = {session: {
+      getActiveTab: () => active,
+      getTabById: id => tabs.find(tab => tab.id === id),
+      updateTabPayload: jest.fn(() => true)
+    }};
+    window.Shared.workspaceTabs = {
+      getSharedControlState: tab => states.get(tab.id),
+      ensureSharedControlState: tab => states.get(tab.id)
+    };
+    try {
+      const inference = window.Shared.statsInference;
+      const root = document.createElement('section');
+      root.dataset.workspaceTabId = 'A';
+      const host = root.appendChild(document.createElement('div'));
+      document.body.appendChild(root);
+      const onChange = jest.fn();
+      const controller = inference.mountControls(host, {
+        tabId: () => active.id, method:'bh', includeOverall:true, includeComparisons:true, onChange
+      });
+      const field = key => host.querySelector('[data-stats-inference-key="'+key+'"]');
+      const change = (input,value) => {
+        input.value = String(value);
+        input.dispatchEvent(new Event('change', {bubbles:true}));
+      };
+      const stale = field('alpha');
+      controller.refresh();
+      change(stale,.02);
+      expect(onChange).not.toHaveBeenCalled();
+      expect(states.get('A')).toEqual({});
+      const alpha = field('alpha');
+      const fdr = field('targetFdr');
+      active = tabs[1];
+      controller.refresh();
+      expect(host.dataset.statsInferenceTabId).toBe('A');
+      change(alpha,.03);
+      change(fdr,.04);
+      expect(states.get('A')).toEqual({});
+      expect(states.get('B')).toEqual({});
+      expect(onChange).not.toHaveBeenCalled();
+      active = tabs[0];
+      root.remove();
+      change(alpha,.03);
+      expect(states.get('A')).toEqual({});
+      document.body.appendChild(root);
+      controller.refresh();
+      change(field('alpha'),.01);
+      expect(inference.getAlpha({tabId:'A'})).toBe(.01);
+      expect(inference.getAlpha({tabId:'B'})).toBe(.05);
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({key:'alpha',tabId:'A'}));
+      controller.destroy();
+    } finally {
+      window.Main = previousMain;
+    }
+  });
 
   test('FDR-only analyses use a generic Target FDR label rather than implying a separate overall test', () => {
     const inference = window.Shared.statsInference;
@@ -173,4 +253,20 @@ describe('Shared statistical inference contract', () => {
     });
   });
 
+});
+
+// Source identities must not be interpreted as compact trace positions.
+describe('Dataset selection projection', () => {
+  test('preserves unavailable requests, sparse identities and explicit empty selections', () => {
+    jest.resetModules();
+    window.Shared = {};
+    global.Shared = window.Shared;
+    require('../../js/shared/statsInference.js');
+    const resolve = window.Shared.statsInference.resolveDatasetSelection;
+    expect(resolve([0,5], [0,1,5], true)).toEqual({ requested:new Set([0,1,5]), effective:new Set([0,5]) });
+    expect(resolve([0,5], [], true)).toEqual({ requested:new Set(), effective:new Set() });
+    expect(resolve([0,5], [], false)).toEqual({ requested:new Set([0,5]), effective:new Set([0,5]) });
+    delete global.Shared;
+    delete window.Shared;
+  });
 });

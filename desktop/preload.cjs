@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('desktop', {
   showSaveDialog: (options) => ipcRenderer.invoke('desktop:showSaveDialog', options),
   readFile: (filePath) => ipcRenderer.invoke('desktop:readFile', filePath),
   writeFile: (payload) => ipcRenderer.invoke('desktop:writeFile', payload),
+  commitPrismFile: (payload) => ipcRenderer.invoke('desktop:commitPrismFile', payload),
   onOpenGraphFile: (handler) => {
     if (typeof handler !== 'function') {
       return () => {};

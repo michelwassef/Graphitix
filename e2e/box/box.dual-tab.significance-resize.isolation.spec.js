@@ -286,7 +286,8 @@ async function readActiveBoxPayloadGeometryPlacement(page) {
       hasStatsGraphGeometry: !!payload?.config?.stats?.graphGeometry,
       hasLayoutBoxGeometry: !!payload?.layout?.boxGeometry,
       hasLayoutViewportGeometry: !!payload?.layout?.boxGeometry?.viewportGeometry,
-      hasLayoutGraphGeometry: !!payload?.layout?.boxGeometry?.graphGeometry
+      hasLayoutGraphGeometry: !!payload?.layout?.boxGeometry?.graphGeometry,
+      pointSizing: payload?.config?.pointSizing
     };
   });
 }
@@ -553,9 +554,10 @@ test('box resize persists geometry without rebuilding statistics', async ({ page
   expect(afterPersistence.payloadDirty).toBe(false);
   expect(payloadGeometry.hasStatsViewportGeometry).toBe(false);
   expect(payloadGeometry.hasStatsGraphGeometry).toBe(false);
-  expect(payloadGeometry.hasLayoutBoxGeometry).toBe(true);
-  expect(payloadGeometry.hasLayoutViewportGeometry).toBe(true);
-  expect(payloadGeometry.hasLayoutGraphGeometry).toBe(true);
+  expect(payloadGeometry.hasLayoutBoxGeometry).toBe(false);
+  expect(payloadGeometry.hasLayoutViewportGeometry).toBe(false);
+  expect(payloadGeometry.hasLayoutGraphGeometry).toBe(false);
+  expect(payloadGeometry.pointSizing).toEqual({ baseCategorySpanPx: expect.any(Number), baseValueSpanPx: expect.any(Number) });
   expect(resizeLogsBeforePayloadInspection.some(text => text.includes('skipped-drift'))).toBeFalsy();
   expect(resizeLogsBeforePayloadInspection.some(text => text.includes('box stats context signature updated'))).toBeFalsy();
   expect(resizeLogsBeforePayloadInspection.some(text => text.includes('box stats recompute'))).toBeFalsy();

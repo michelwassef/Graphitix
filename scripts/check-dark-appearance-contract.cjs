@@ -4,6 +4,7 @@
 // Standalone appearance/data-color contract; no build, DOM or test runner required.
 const assert = require('node:assert/strict');
 global.window = global;
+require('../js/shared/theme/themeCatalog.js');
 require('../js/shared/colorSchemes.js');
 const cs = global.Shared.colorSchemes;
 const clone = value => structuredClone(value);

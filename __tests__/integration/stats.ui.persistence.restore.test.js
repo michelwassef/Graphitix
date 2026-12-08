@@ -100,28 +100,44 @@ function getBoxNode(id){
     || document.getElementById(id);
 }
 
+async function calculateBoxOwnerStats(box, payload, reason){
+  const session=window.Main.session;
+  const tab=session.getActiveTab();
+  window.Shared.workspaceTabs.activateSession(tab,'box',{reason});
+  await box.activateTab(tab,{reason});
+  session.assignTabPayload(tab,payload,{reason});
+  await box.loadFromPayload(payload, { tab, tabId:tab.id, source:reason });
+  await box.draw({tab,tabId:tab.id,reason,force:true});
+  await waitForIntegrationOwnerReady({type:'box',expectedTabId:tab.id,requireMountedRoot:true,
+    condition:()=>{const state=box.__getState();return !state.drawScheduled&&!state.drawInProgress&&!state.statsComputationPending&&!!getBoxNode('boxPlot')?.querySelector('svg')&&getBoxNode('boxComputeStats')?.disabled===false;}});
+  getBoxNode('boxComputeStats').click();
+  try{
+    await waitFor(()=>/up to date/i.test(getBoxNode('boxStatsStatus')?.textContent || ''),{timeout:15000,interval:40});
+  }catch(error){
+    const state=box.__getState();
+    throw new Error('Box calculation failed: '+JSON.stringify({status:getBoxNode('boxStatsStatus')?.textContent,pending:state.statsComputationPending,contextVersion:state.statsContextVersion,lastRunVersion:state.statsLastRunVersion,tableFormat:state.tableFormat,selectedCols:[...state.selectedCols]}),{cause:error});
+  }
+  const result=box.__testHooks.getSession(tab.id,{create:false}).state.results;
+  expect({hasResults:result.hasResults,lastRunVersion:result.lastRunVersion,status:getBoxNode('boxStatsStatus')?.textContent}).toEqual({hasResults:true,lastRunVersion:expect.any(Number),status:expect.stringMatching(/up to date/i)});
+  expect(result.lastRunVersion).toBeGreaterThan(0);
+  return box.getPayload({tabId:tab.id});
+}
+
 async function prepareBoxStats(){
   await activateWorkspace('box');
-  await flushAsyncWork(20);
-  const box = window.Components?.box;
-  const state = box?.__getState?.();
-  state.hot.loadData([
+  const box = window.Components.box;
+  const payload = box.createEmptyPayload();
+  payload.data = [
     ['Control', 'Treatment A', 'Treatment B'],
     [10, 16, 23],
     [11, 17, 24],
     [12, 18, 25],
     [13, 19, 26],
     [14, 20, 27]
-  ]);
-  state.selectedCols = new Set([0, 1, 2]);
-  state.statsTest = 'parametric';
-  state.statsMode = 'all';
-  state.statsPaired = false;
-  state.statsPostHoc = 'tukey';
-  await box.draw();
-  await flushAsyncWork(20);
-  getBoxNode('boxComputeStats')?.click();
-  await flushAsyncWork(30);
+  ];
+  Object.assign(payload.config.stats,{selectedColumns:[0,1,2],selectionInitialized:true,
+    test:'parametric',mode:'all',paired:false,postHoc:'tukey'});
+  await calculateBoxOwnerStats(box,payload,'prepare-box-stats');
   return box;
 }
 
@@ -147,31 +163,8 @@ function createCrossedGroupedBoxPayload(box,rows){
     mode:'all'
   };
   payload.data=[groupHeader,conditionHeader,...rows.map(subject=>subject.flat())];
-  const cellData=Array.from({length:groupsCount},(_,group)=>
-    Array.from({length:conditionsCount},(_,condition)=>rows.map(subject=>subject[group][condition])));
-  const groupedData={
-    ok:true,groupsCount,conditionsCount,rowsWithData:rows.length,partialRowsSkipped:0,
-    groupLabels,conditionLabels,rows,cellData
-  };
-  const model=window.Shared.boxStatsModel.computeBoxStatsModel({
-    mode:'grouped',grouped:{analysis:'rowRandomMixed',data:groupedData}
-  });
-  expect(model.ok).toBe(true);
-  payload.config.stats={
-    ...payload.config.stats,
-    contextSignature:`row-random-sphericity-v1|crossed-fixture-v1|${model.repeatedMeasures.effects.group.f}`,
-    lastRunVersion:1,
-    report:model.report,
-    resultsModel:{
-      kind:'stats-panel',
-      children:model.tables.map(table=>({kind:'stats-table',...table}))
-    },
-    reportModel:{
-      kind:'stats-report',
-      title:'Reporting and reproducibility',
-      ...model.report
-    }
-  };
+  payload.config.stats.selectedColumns=Array.from({length:groupsCount*conditionsCount},(_,index)=>index);
+  payload.config.stats.selectionInitialized=true;
   return payload;
 }
 
@@ -240,8 +233,12 @@ async function prepareSurvivalStats(){
   coxToggle.dispatchEvent(new Event('change', { bubbles: true }));
   await flushAsyncWork(20);
   const survival = window.Components?.survival;
-  survival?.draw?.();
-  await flushAsyncWork(160);
+  await survival.draw();
+  await waitForIntegrationOwnerReady({type:'survival',
+    condition:()=>document.getElementById('survivalComputeStats')?.disabled===false});
+  document.getElementById('survivalComputeStats').click();
+  await waitForIntegrationOwnerReady({type:'survival',condition:()=>
+    /Survival Curve Comparisons|Pairwise Log-rank/i.test(document.getElementById('survivalStatsLogRank')?.textContent || '')});
   return survival;
 }
 
@@ -388,8 +385,7 @@ describe('UI stats persistence and restore', () => {
     await flushAsyncWork(20);
     const box=window.Components?.box;
     const currentPayload=createCrossedGroupedBoxPayload(box,fixture.rows);
-    await box.loadFromPayload(currentPayload,{source:'row-random-current-result-setup',skipDraw:true});
-    const savedPayload=JSON.parse(JSON.stringify(box.getPayload()));
+    const savedPayload=JSON.parse(JSON.stringify(await calculateBoxOwnerStats(box,currentPayload,'row-random-current-result-setup')));
     const activeTab=window.Main?.session?.getActiveTab?.();
     const session=box.__testHooks.getSession(activeTab?.id,{create:false});
     const methodToken='row-random-sphericity-v1';
@@ -427,9 +423,7 @@ describe('UI stats persistence and restore', () => {
     const secondRows=fixture.rows.map((subject,subjectIndex)=>subject.map((group,groupIndex)=>
       group.map(value=>value+(groupIndex===0?subjectIndex*3:0))));
     const secondPayload=createCrossedGroupedBoxPayload(box,secondRows);
-    await box.loadFromPayload(secondPayload,{
-      source:'crossed-repeated-second-owner-results',tab:secondTab,tabId:secondTab.id,skipDraw:true
-    });
+    await calculateBoxOwnerStats(box,secondPayload,'crossed-repeated-second-owner-results');
     const secondSession=box.__testHooks.getSession(secondTab.id,{create:false});
     const firstSpec=session.state.results.report?.analysisSpec
       || session.state.results.panelModel.reportModel?.analysisSpec;
@@ -487,7 +481,7 @@ describe('UI stats persistence and restore', () => {
     ['control-sidak-v2', { mode: 'reference', postHoc: 'dunnett' }],
     ['rank-differences-decimal-v1', { test: 'nonparametric', paired: true, postHoc: 'standard' }],
     ['paired-rank-biserial-v2', { test: 'nonparametric', paired: true, postHoc: 'standard', effectNonParametric: 'rankBiserial' }],
-    ['friedman-resampling-v2', { test: 'nonparametric', paired: true, postHoc: 'standard', resamplingMode: 'exact' }],
+    ['friedman-resampling-v3', { test: 'nonparametric', paired: true, postHoc: 'standard', resamplingMode: 'exact' }],
     ['outlier-screening-v2', { postHoc: 'standard', outlierMode: 'rout' }]
   ])('Box preserves historical values and requests recalculation for %s', async (versionToken, settings) => {
     const box = await prepareBoxStats();
@@ -583,38 +577,26 @@ describe('UI stats persistence and restore', () => {
   test.each(['plain', 'fusion', 'fusion-pairs'])('Box single-table reopen keeps paired historical results after a grouped Box tab was active (%s labels)', async labelKind => {
     const box = await prepareBoxStats();
     const Main = window.Main;
-    const liveBoxState = box.__getState();
-    if(labelKind !== 'plain'){
-      liveBoxState.hot.setDataAtCell(0, 2, 'BCR::ABL1');
-    }
-    liveBoxState.statsPaired = true;
-    liveBoxState.statsPairsText = labelKind === 'fusion-pairs' ? 'BCR::ABL1-Treatment A' : '3-2';
-    liveBoxState.statsCustomPairs = [{ ai: 2, bi: 1 }];
-    await box.draw();
-    await flushAsyncWork(20);
-    getBoxNode('boxComputeStats').click();
-    await flushAsyncWork(30);
+    const pairedPayload=JSON.parse(JSON.stringify(box.getPayload()));
+    // A nonconstant paired difference is required for a finite t statistic.
+    pairedPayload.data[2][2]=26;
+    if(labelKind !== 'plain') pairedPayload.data[0][2]='BCR::ABL1';
+    Object.assign(pairedPayload.config.stats,{paired:true,mode:'custom',postHoc:'standard',
+      pairsText:labelKind==='fusion-pairs'?'BCR::ABL1-Treatment A':'3-2',
+      customPairs:[{ai:2,bi:1}]});
+    await calculateBoxOwnerStats(box,pairedPayload,'paired-historical-result-setup');
     const targetTab = Main.session.getActiveTab();
     const targetSession = box.__testHooks.getSession(targetTab.id, { create: false });
     const savedPayload = JSON.parse(JSON.stringify(box.getPayload()));
     expect(savedPayload.config.stats.customPairs).toEqual([{ ai: 2, bi: 1 }]);
     delete savedPayload.config.stats.customPairs;
-    const currentGroupedConfig = savedPayload.config.grouped || {};
-    const legacyGroupedConfig = { replicatesPerGroup: currentGroupedConfig.replicatesPerGroup };
-    const currentGroupedJson = JSON.stringify(currentGroupedConfig);
-    const legacyGroupedJson = JSON.stringify(legacyGroupedConfig);
-    const currentSignature = targetSession?.state?.results?.signature;
-    const currentGroupedSignaturePart = `single|${currentGroupedJson}|`;
-    let legacySignature = typeof currentSignature === 'string'
-      ? currentSignature.split('|')
-          .filter(part => !/^(?:paired-rank-biserial-v\d+|box-statistical-inputs-v\d+)$/.test(part))
-          .join('|')
-      : currentSignature;
-    if(legacySignature?.includes(currentGroupedSignaturePart)){
-      legacySignature = legacySignature.replace(currentGroupedSignaturePart, `single|${legacyGroupedJson}|`);
-    }
-    legacySignature = legacySignature?.replace(/:\d+:[0-9a-f]+:[0-9a-f]+(?=;|$)/gi, '');
-    savedPayload.config.grouped = legacyGroupedConfig;
+    const currentSignature = targetSession.state.results.signature;
+    expect(currentSignature).toContain('box-statistical-inputs-v2');
+    // Simulate the documented pre-row-identity signature, preserving all
+    // other inputs, including labels containing the signature delimiters.
+    const legacySignature=currentSignature.replace('box-statistical-inputs-v2|','')
+      .replace(/:\d+:[0-9a-f]+:[0-9a-f]+(?=;|$)/gi,'');
+    expect(legacySignature).not.toBe(currentSignature);
     savedPayload.config.stats.contextSignature = legacySignature;
     if(savedPayload.config.stats.annotationModel){
       savedPayload.config.stats.annotationModel.signature = legacySignature;
@@ -792,6 +774,31 @@ describe('UI stats persistence and restore', () => {
     expectSingleReportPanel('heatmapStatsContent', 'heatmapStatsReportHost');
   }, 120000);
 
+  test('Pie invalidates unsigned or changed-input reports rather than re-signing saved output', async () => {
+    const pie = await preparePieStats();
+    const saved = JSON.parse(JSON.stringify(pie.getPayload()));
+    expect(saved.config.stats.lastRunSignature).toBeTruthy();
+    expect(saved.config.stats.resultsModel || saved.config.stats.reportModel).toBeTruthy();
+
+    const unsigned = JSON.parse(JSON.stringify(saved));
+    unsigned.config.stats.lastRunSignature = null;
+    pie.loadFromPayload(unsigned, { source: 'pie-unsigned-statistics', skipDraw: true });
+    await flushAsyncWork(20);
+    const rejectedUnsigned = pie.getPayload().config.stats;
+    expect(rejectedUnsigned.lastRunSignature).toBeNull();
+    expect(rejectedUnsigned.resultsModel).toBeNull();
+    expect(rejectedUnsigned.reportModel).toBeNull();
+
+    const changed = JSON.parse(JSON.stringify(saved));
+    changed.data[1][1] = Number(changed.data[1][1] || 0) + 5;
+    pie.loadFromPayload(changed, { source: 'pie-changed-observations', skipDraw: true });
+    await flushAsyncWork(20);
+    const rejectedChanged = pie.getPayload().config.stats;
+    expect(rejectedChanged.lastRunSignature).toBeNull();
+    expect(rejectedChanged.resultsModel).toBeNull();
+    expect(rejectedChanged.reportModel).toBeNull();
+  }, 120000);
+
   test('Pie restores v2/v3 report models with result tables and figure summaries', async () => {
     const pie = await preparePieStats();
     const legacyPayload = JSON.parse(JSON.stringify(pie.getPayload()));
@@ -873,7 +880,7 @@ describe('UI stats persistence and restore', () => {
     document.getElementById('survivalStatsLogRank').innerHTML = '';
     document.getElementById('survivalStatsHazardRatios').innerHTML = '';
     document.getElementById('survivalStatsCox').innerHTML = '';
-    survival.loadFromPayload(survivalPayload, { source: 'test-survival-cache-payload', skipDraw: true });
+    await survival.loadFromPayload(survivalPayload, { source: 'test-survival-cache-payload', skipDraw: true });
     expect(survival.restoreRenderCache(survivalCache)).toBe(true);
     await flushAsyncWork(20);
     expect(document.getElementById('survivalStatsLogRank')?.textContent || '').toMatch(/Survival Curve Comparisons|Pairwise Log-rank Comparisons/i);

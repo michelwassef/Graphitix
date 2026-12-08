@@ -1,0 +1,52 @@
+{
+  "source": "supplied historical E1 evidence versus rerun of shipping production importer; not code before/after",
+  "projectCount": 360,
+  "graphViews": 816,
+  "routingDifferencesComparedWithSuppliedEvidence": 1,
+  "differences": [
+    {
+      "project": "seeds/portfolio-overlay-graphs-in-a-layout/baseline.prism",
+      "graph_uuid": "0B1C26F2-057E-4043-8DAB-385633CCFDC6",
+      "historical_component": "line",
+      "current_component": "box",
+      "historical_origin": "series-connections",
+      "current_origin": "pcff-record"
+    }
+  ],
+  "before": {
+    "source_projects": 360,
+    "graph_views": 816,
+    "import_errors": 1,
+    "supported": 648,
+    "mapping_certainty": {
+      "blocked": 168,
+      "line-vs-points-only": 152,
+      "recomputed-validated-family": 5,
+      "typed-native-family": 399,
+      "unverified-or-source-table-fallback": 92
+    }
+  },
+  "after": {
+    "source_projects": 360,
+    "graph_views": 816,
+    "import_errors": 1,
+    "supported": 648,
+    "mapping_certainty": {
+      "blocked": 168,
+      "line-vs-points-only": 151,
+      "recomputed-validated-family": 5,
+      "typed-native-family": 400,
+      "unverified-or-source-table-fallback": 92
+    }
+  },
+  "browserEvidence": {
+    "histogram": "PASS bounded source edit + recompute + local .graph reopen",
+    "drug_response": "PASS Node source/LOG10(X) lineage only"
+  },
+  "missing": {
+    "Jest": "node_modules absent",
+    "nativeSourceBytesE4": "secure-origin Chromium navigation blocked by administrator",
+    "E3_all_atlas": "not run",
+    "E5": "not run"
+  }
+}

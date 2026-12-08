@@ -1,6 +1,7 @@
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
+const { waitForOwnerReady } = require('../../test-support/readiness');
 
 async function expectManualTabNavigation(page, listSelector, wrapperSelector, { verifyPanels = true, expectedRadii = null } = {}){
   const tabs = page.locator(`${listSelector} [role="tab"]`);
@@ -111,12 +112,31 @@ test('Box statistical summary tabs support manual keyboard activation', async ({
   });
 });
 
+async function loadPieMultipleComparisons(page, first) {
+  await openComponentFromWelcome(page, { type: 'pie', pageId: 'piePage' }, { first });
+  await page.evaluate(() => {
+    const owner = Main.session.getActiveTab();
+    const grid = Shared.hot.__tabTablePools.pie.byTab[owner.id].instance;
+    grid.loadData([['Category','Condition A','Condition B','Condition C'],
+      ['One',20,32,28],['Two',35,24,29],['Three',15,21,17]], {source:'edit',recordUndo:true});
+  });
+  const settings = page.getByRole('group', {name:'Analysis settings'});
+  for(const name of ['Condition A','Condition B','Condition C']){
+    await settings.getByRole('checkbox',{name,exact:true}).check();
+  }
+  await settings.getByRole('combobox',{name:'Comparison scope'}).selectOption('all');
+  await settings.getByRole('combobox',{name:'Choose test'}).selectOption('chi-square');
+  await waitForOwnerReady(page, {type:'pie',requireIdle:true});
+  await expect(page.locator('#pieComputeStats')).toBeEnabled();
+  await page.locator('#pieComputeStats').click();
+  await expect(page.locator('#pieStatsStatus'), await page.locator('#pieStatsResults').innerText()).toContainText('Statistics up to date.', {timeout: 5000});
+}
+
 test('Pie statistical summary tabs support manual keyboard activation', async ({ page }) => {
   test.setTimeout(90_000);
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
-  await openComponentFromWelcome(page, { type: 'pie', pageId: 'piePage' }, { first: true, loadExample: true });
-  await page.locator('#pieComputeStats').click();
+  await loadPieMultipleComparisons(page, true);
   const list = '#pieStatsResults .stats-summary-tabs__tablist';
   await expect(page.locator(list)).toBeVisible({ timeout: 35_000 });
   await expectManualTabNavigation(page, list, '#pieStatsResults .stats-summary-tabs', {
@@ -159,8 +179,7 @@ test('Pie summary-tab selection stays with its owner across same-type tabs', asy
   test.setTimeout(120_000);
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
-  await openComponentFromWelcome(page, { type: 'pie', pageId: 'piePage' }, { first: true, loadExample: true });
-  await page.locator('#pieComputeStats').click();
+  await loadPieMultipleComparisons(page, true);
   await expect(page.locator('#pieStatsResults .stats-summary-tabs__tablist')).toBeVisible({ timeout: 35_000 });
   const tabA = await page.evaluate(() => String(window.Main?.session?.getActiveTab?.()?.id || ''));
   await page.getByRole('tab', { name: 'Multiple comparisons' }).click();
@@ -169,8 +188,7 @@ test('Pie summary-tab selection stays with its owner across same-type tabs', asy
     window.Components?.pie?.__testHooks?.getSession?.(id)?.state?.stats?.resultsTab || ''
   ), tabA)).toBe('comparisons');
 
-  await openComponentFromWelcome(page, { type: 'pie', pageId: 'piePage' }, { first: false, loadExample: true });
-  await page.locator('#pieComputeStats').click();
+  await loadPieMultipleComparisons(page, false);
   const tabB = await page.evaluate(() => String(window.Main?.session?.getActiveTab?.()?.id || ''));
   await expect(page.locator('#pieStatsResults .stats-summary-tabs__tablist')).toBeVisible({ timeout: 35_000 });
   await expect(page.getByRole('tab', { name: 'Overall test summary' })).toHaveAttribute('aria-selected', 'true');

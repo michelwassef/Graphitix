@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { ensureGeneratedAssets } = require('../../scripts/generate-welcome-example-thumbnails.cjs');
+const { inspectPublicationTree } = require('../../scripts/pages-publication-contract.cjs');
 
 const desktopRoot = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(desktopRoot, '..');
@@ -238,6 +239,7 @@ function assertNoCdnDependencies() {
 
 async function main() {
   await ensureGeneratedAssets();
+  inspectPublicationTree(repoRoot, requiredEntries);
   fs.rmSync(targetRoot, { recursive: true, force: true });
   fs.mkdirSync(targetRoot, { recursive: true });
   requiredEntries.forEach(copyEntry);

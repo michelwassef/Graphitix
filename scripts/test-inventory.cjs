@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { parse } = require('espree');
 const { COMPONENT_CATALOG } = require('../test-support/componentCatalog.js');
 const { COMPONENT_RULES } = require('../test-support/impactMap.js');
 const {
@@ -19,7 +20,7 @@ const {
   validatePartialBootstrapReview
 } = require('../test-support/partialBootstrapReview.js');
 const { SCENARIO_CATALOG } = require('../test-support/scenarioCatalog.js');
-const { parseSkipPolicy } = require('../test-support/skipGovernance.js');
+const { parseSkipPolicy, isGovernedE2ESkip } = require('../test-support/skipGovernance.js');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const JEST_PROJECT_NAMES = Object.freeze(require('../jest.config.js').projects.map(project => project.displayName));
@@ -136,20 +137,113 @@ function collectJestFileReads(filePaths, rootDir = ROOT_DIR) {
   };
 }
 
-function collectLineMatches(filePaths, pattern, rootDir = ROOT_DIR) {
+function collectSkipDeclarations(filePaths, rootDir = ROOT_DIR) {
   const files = [];
   let count = 0;
   for (const relative of filePaths) {
-    const absolute = path.resolve(rootDir, relative);
-    const lines = fs.readFileSync(absolute, 'utf8').split(/\r?\n/);
+    const source = fs.readFileSync(path.resolve(rootDir, relative), 'utf8');
+    if (!/\btest\.skip\s*\(/.test(source)) continue;
+    const tree = parse(source, { ecmaVersion: 'latest', sourceType: 'module', loc: true, range: true });
+    const stringBindings = new Map();
+    for (const statement of tree.body) {
+      if (statement.type !== 'VariableDeclaration') continue;
+      for (const declaration of statement.declarations) {
+        if (declaration.id?.type === 'Identifier' && declaration.init?.type === 'Literal'
+          && typeof declaration.init.value === 'string') {
+          stringBindings.set(declaration.id.name, declaration.init.value);
+        }
+      }
+    }
+    const resolveString = node => node?.type === 'Literal' && typeof node.value === 'string'
+      ? node.value
+      : node?.type === 'Identifier' ? stringBindings.get(node.name) : undefined;
+    const containsPrivateWitnessCheck = (node) => {
+      if (!node || typeof node !== 'object') return false;
+      if (Array.isArray(node)) return node.some(containsPrivateWitnessCheck);
+      if (node.type === 'CallExpression' && node.callee?.type === 'Identifier'
+        && node.callee.name === 'privateWitnessUnavailable') return true;
+      return Object.entries(node).some(([key, value]) => key !== 'loc' && key !== 'range'
+        && containsPrivateWitnessCheck(value));
+    };
+    const isFlag = node => ['Identifier', 'MemberExpression'].includes(node?.type)
+      || (node?.type === 'UnaryExpression' && node.operator === '!' && isFlag(node.argument))
+      || (node?.type === 'BinaryExpression' && ['===', '!==', '==', '!='].includes(node.operator)
+        && [node.left, node.right].some(part => part?.type === 'Identifier')
+        && [node.left, node.right].some(part => part?.type === 'Literal'))
+      || (node?.type === 'CallExpression' && node.callee?.type === 'MemberExpression'
+        && node.callee.property?.name === 'includes' && node.callee.object?.type === 'ArrayExpression'
+        && node.callee.object.elements.length > 0
+        && node.callee.object.elements.every(part => part?.type === 'Literal' && typeof part.value === 'string'));
+    const isMissingFixturePredicate = node => {
+      return node?.type === 'CallExpression' && node.callee?.type === 'Identifier'
+        && node.callee.name === 'externalFixtureUnavailable'
+        && node.arguments.length >= 1 && node.arguments[0]?.type === 'Literal'
+        && typeof node.arguments[0].value === 'string'
+        && /^GRAPHITIX_[A-Z0-9_]+$/.test(node.arguments[0].value)
+        || node?.type === 'CallExpression' && node.callee?.type === 'Identifier'
+          && node.callee.name === 'externalFixtureUnavailable'
+          && node.arguments.length >= 1 && node.arguments[0]?.type === 'Identifier';
+    };
+    const containsExternalFixtureCheck = node => {
+      if (!node || typeof node !== 'object') return false;
+      if (Array.isArray(node)) return node.some(containsExternalFixtureCheck);
+      if (isMissingFixturePredicate(node)) return true;
+      return Object.entries(node).some(([key, value]) => key !== 'loc' && key !== 'range'
+        && containsExternalFixtureCheck(value));
+    };
+    const isWitnessKeyArgument = node => {
+      if (!node) return false;
+      if (node.type === 'Literal') return typeof node.value === 'string' && /^GRAPHITIX_[A-Z0-9_]+$/.test(node.value);
+      if (['Identifier', 'MemberExpression'].includes(node.type)) return true;
+      if (node.type === 'SpreadElement') return isWitnessKeyArgument(node.argument);
+      if (node.type === 'ArrayExpression') return node.elements.every(isWitnessKeyArgument);
+      if (node.type === 'ConditionalExpression') return isFlag(node.test)
+        && isWitnessKeyArgument(node.consequent) && isWitnessKeyArgument(node.alternate);
+      return false;
+    };
+    const isPrivateWitnessCall = node => node?.type === 'CallExpression'
+      && node.callee?.type === 'Identifier' && node.callee.name === 'privateWitnessUnavailable'
+      && node.arguments.length > 0 && node.arguments.every(isWitnessKeyArgument);
+    const isFixtureProvisioningCondition = node => {
+      if (isPrivateWitnessCall(node) || isMissingFixturePredicate(node)) return true;
+      if (!node || typeof node !== 'object') return false;
+      if (node.type === 'LogicalExpression' && node.operator === '||') {
+        return isFixtureProvisioningCondition(node.left) && isFixtureProvisioningCondition(node.right);
+      }
+      if (node.type === 'LogicalExpression' && node.operator === '&&') {
+        return isFlag(node.left) && isFixtureProvisioningCondition(node.right);
+      }
+      if (node.type === 'ConditionalExpression') {
+        return isFlag(node.test) && isFixtureProvisioningCondition(node.consequent)
+          && isFixtureProvisioningCondition(node.alternate);
+      }
+      return false;
+    };
     const matches = [];
-    lines.forEach((line, index) => {
-      if (!pattern.test(line)) return;
-      const text = line.trim();
-      matches.push({ line: index + 1, text, skipPolicy: parseSkipPolicy(text) });
-      pattern.lastIndex = 0;
-    });
-    if (matches.length > 0) {
+    function visit(node) {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) { node.forEach(visit); return; }
+      if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression'
+        && node.callee.object?.name === 'test' && !node.callee.computed
+        && node.callee.property?.name === 'skip') {
+        const text = source.slice(...node.range);
+        const reasonText = resolveString(node.arguments[1]);
+        matches.push({
+          line: node.loc.start.line,
+          text,
+          reasonText,
+          privateWitnessCheck: containsPrivateWitnessCheck(node.arguments[0]),
+          externalFixtureCheck: containsExternalFixtureCheck(node.arguments[0]),
+          fixtureProvisioningCondition: isFixtureProvisioningCondition(node.arguments[0]),
+          skipPolicy: parseSkipPolicy(text) || parseSkipPolicy(reasonText)
+        });
+      }
+      for (const [key, value] of Object.entries(node)) {
+        if (key !== 'loc' && key !== 'range') visit(value);
+      }
+    }
+    visit(tree);
+    if (matches.length) {
       count += matches.length;
       files.push({ file: relative, matches });
     }
@@ -344,7 +438,7 @@ function collectStaticInventory(rootDir = ROOT_DIR) {
       jestGeneratedArtifactReads: jestFileReads.generatedArtifacts,
       lifecycleSourceTextReads: lifecycleTextReads,
       conditionalSkips: countMatches([...jestFiles, ...e2eSpecs], /\btest\.skip\s*\(/g, rootDir),
-      skipDeclarations: collectLineMatches([...jestFiles, ...e2eSpecs], /\btest\.skip\s*\(/g, rootDir),
+      skipDeclarations: collectSkipDeclarations([...jestFiles, ...e2eSpecs], rootDir),
       fixmes: countMatches([...jestFiles, ...e2eSpecs], /\b(?:test|describe)\.fixme\s*\(/g, rootDir),
       fixedScratchPaths: collectFixedScratchPaths(e2eSpecs, rootDir),
       looseTestFixtures: collectLooseTestFixtures(rootDir),
@@ -521,15 +615,15 @@ function validateInventory(inventory) {
   }
   for (const fileRecord of staticData.patterns.skipDeclarations.files) {
     for (const match of fileRecord.matches) {
-      if (!/,\s*['"`][^'"`\r\n]+['"`]/.test(match.text)) {
+      if (!(match.reasonText || /,\s*['"`][^'"`\r\n]+['"`]/.test(match.text))) {
         failures.push(`conditional skip has no explicit reason: ${fileRecord.file}:${match.line}`);
       }
       if (!match.skipPolicy) {
         failures.push(`conditional skip has no governance metadata: ${fileRecord.file}:${match.line}`);
       }
       if (fileRecord.file.startsWith('e2e/')
-        && (!/browserName/.test(match.text) || !/chromium/i.test(match.text))) {
-        failures.push(`E2E skip is not explicitly Chromium-scoped: ${fileRecord.file}:${match.line}`);
+        && !isGovernedE2ESkip(match)) {
+        failures.push(`E2E skip lacks a governed browser or private-witness condition: ${fileRecord.file}:${match.line}`);
       }
     }
   }
@@ -627,6 +721,7 @@ if (require.main === module) {
 module.exports = {
   EXPECTED_COMPONENT_TYPES,
   collectStaticInventory,
+  collectSkipDeclarations,
   collectFrameworkDiscovery,
   findDuplicateJestProjectPaths,
   validateSuppressedFailurePolicy,

@@ -49,9 +49,11 @@ describe('semantic SVG composition contracts', () => {
     expectSource(scatter, 'scatter.js').toContain('errorBarFrag.appendChild(errorPath)');
   });
 
-  test('Survival censor paths retain series color projection without becoming curve-toolbar targets', () => {
+  test('Survival censor paths retain symbol color projection without becoming curve-toolbar targets', () => {
     const survival = source('js/components/survival.js');
     expectSource(survival, 'survival.js').toContain("'data-survival-censor-mark': '1'");
+    expectSource(survival, 'survival.js').toContain('stroke: group.symbolColor');
+    expectSource(survival, 'survival.js').toContain("type: 'line-marker'");
     expectSource(survival, 'survival.js').toContain("'[data-survival-series-color-target][data-group]'");
     expectSource(survival, 'survival.js').toContain(':not([data-survival-censor-mark="1"])');
   });

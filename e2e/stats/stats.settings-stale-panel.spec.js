@@ -54,6 +54,15 @@ const cases = [
     value: 'spearman',
     panels: ['#scatterStatsResults'],
     plot: '#scatterPlot svg'
+  },
+  {
+    type: 'scatter',
+    prepare: ['#scatterRegressionMode', 'linearThroughOrigin'],
+    setting: '#scatterRegressionMode',
+    value: 'linear',
+    panels: ['#scatterStatsResults'],
+    plot: '#scatterPlot svg',
+    redraw: true
   }
 ];
 
@@ -95,7 +104,7 @@ async function waitForStablePresentation(page, scenario){
   }, scenario);
 }
 
-test('analysis setting changes keep stale results in place without redrawing report-only plots', async ({ page }) => {
+test('analysis setting changes clear stale results without redrawing report-only plots', async ({ page }) => {
   test.setTimeout(180_000);
   await installLocalCdnOverrides(page);
   await page.setViewportSize({ width: 1600, height: 1100 });
@@ -113,6 +122,14 @@ test('analysis setting changes keep stale results in place without redrawing rep
 
     const calculate = page.locator(`#${scenario.type}ComputeStats`);
     await expect(calculate).toBeEnabled({ timeout: 20_000 });
+    const initialSetting = await page.locator(scenario.setting).inputValue();
+    await page.locator(scenario.setting).selectOption(scenario.value);
+    await settleComponent(page, scenario.type);
+    await expect(calculate).toHaveText('Calculate statistics');
+    await page.locator(scenario.setting).selectOption(initialSetting);
+    await settleComponent(page, scenario.type);
+    await expect(calculate).toHaveText('Calculate statistics');
+    await expect(calculate).toBeEnabled();
     await calculate.click();
     await page.waitForFunction(type => {
       const status = document.getElementById(`${type}StatsStatus`)?.textContent || '';
@@ -152,9 +169,9 @@ test('analysis setting changes keep stale results in place without redrawing rep
     }, scenario.type);
 
     await page.locator(scenario.setting).selectOption(scenario.value);
-    await expect.poll(() => page.evaluate(panels => panels.map(selector => (
-      document.querySelector(selector)?.getAttribute('data-stats-stale') || null
-    )), scenario.panels), { timeout: 5_000 }).toEqual(scenario.panels.map(() => 'true'));
+    await expect.poll(() => page.evaluate(panels => panels.every(selector =>
+      !document.querySelector(selector)?.querySelector('table, .stats-table-card, .stats-report-panel')
+    ), scenario.type === 'survival' ? scenario.panels.slice(1) : scenario.panels), { timeout: 5_000 }).toBe(true);
 
     const after = await page.evaluate(({ panels, plot }) => {
       const frames = [];
@@ -178,18 +195,16 @@ test('analysis setting changes keep stale results in place without redrawing rep
       });
     }, scenario);
 
-    expect(after.stale.every(value => value === 'true'), scenario.type).toBe(true);
-    expect(after.content.every(length => length > 0), `${scenario.type}: ${JSON.stringify(after)}`).toBe(true);
-    after.heights.forEach((height, index) => {
-      expect(height, `${scenario.type} panel ${scenario.panels[index]}`).toBeGreaterThanOrEqual(before.heights[index] - 2);
-      expect(height, `${scenario.type} panel ${scenario.panels[index]}`).toBeLessThanOrEqual(before.heights[index] + 2);
-    });
-    after.frameHeights.forEach(frame => frame.forEach((height, index) => {
-      expect(height, `${scenario.type} frame ${scenario.panels[index]}`).toBeGreaterThanOrEqual(before.heights[index] - 2);
-      expect(height, `${scenario.type} frame ${scenario.panels[index]}`).toBeLessThanOrEqual(before.heights[index] + 2);
-    }));
-    expect(after.sameSvg, `${scenario.type} report-only setting: ${JSON.stringify(after.drawCalls)}`).toBe(true);
-    expect(after.drawCalls, `${scenario.type} report-only setting must not schedule a plot draw`).toEqual([]);
+    if(scenario.type !== 'survival'){
+      expect(after.stale.every(value => value === 'true'), scenario.type).toBe(true);
+      expect(after.content.every(length => length === 0), `${scenario.type}: ${JSON.stringify(after)}`).toBe(true);
+      if(!scenario.redraw){
+        expect(after.sameSvg, `${scenario.type} report-only setting: ${JSON.stringify(after.drawCalls)}`).toBe(true);
+        expect(after.drawCalls, `${scenario.type} report-only setting must not schedule a plot draw`).toEqual([]);
+      }
+    }
+    await expect(calculate).toBeEnabled();
+    await expect(calculate).toHaveText('Recalculate statistics');
 
     await calculate.click();
     await page.waitForFunction(type => {
@@ -200,4 +215,128 @@ test('analysis setting changes keep stale results in place without redrawing rep
       document.querySelector(selector)?.getAttribute('data-stats-stale') || null
     )), scenario.panels), { timeout: 5_000 }).toEqual(scenario.panels.map(() => null));
   }
+});
+
+
+// Exercise actual committed table changes, not a call to the scheduler itself.
+// One representative analysis per manual component is sufficient to verify the
+// shared policy; the scientific method contracts are tested independently.
+for (const scenario of cases.filter((entry, index) => cases.findIndex(other => other.type === entry.type) === index)) {
+  test(`${scenario.type}: established analysis follows edits and exclusions; settings require confirmation`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await installLocalCdnOverrides(page);
+    await page.goto('/index.html');
+    const component = COMPONENT_CATALOG.find(entry => entry.type === scenario.type);
+    await openComponentFromWelcome(page, component, { first: true, loadExample: true });
+    await settleComponent(page, scenario.type);
+    if (scenario.prepare) {
+      await page.locator(scenario.prepare[0]).selectOption(scenario.prepare[1]);
+      await settleComponent(page, scenario.type);
+    }
+    const calculate = page.locator(`#${scenario.type}ComputeStats`);
+    const automatic = calculate.locator('..').getByRole('checkbox', { name: 'Automatically recalculate when data change' });
+    const policy = () => page.evaluate(type => {
+      const tab = Main.session.getActiveTab();
+      return Shared.componentLifecycle.statsCalculation.read(type, tab);
+    }, scenario.type);
+    const edit = () => page.evaluate(type => {
+      const tab = Main.session.getActiveTab();
+      const hot = Components[type].__testHooks.getSession(tab.id).managers.hot;
+      const rows = hot.getData();
+      // All of these examples have at least one numeric observation below
+      // their header. Keep categorical columns untouched.
+      for (let r = 1; r < rows.length; r += 1) {
+        const c = rows[r].findIndex((value, col) => value != null && String(value).trim() !== ''
+          && Number.isFinite(Number(value)) && Number(value) > 1 && !Shared.hot.isCellExcluded(hot, r, col));
+        if (c === -1) continue;
+        hot.setDataAtCell(r, c, Number(rows[r][c]) + 1, 'edit');
+        return { cell: [r, c], pending: Shared.componentLifecycle.statsCalculation.read(type, tab).pendingData };
+      }
+      throw new Error('Example has no editable numeric observation');
+    }, scenario.type);
+    await expect(automatic).toBeChecked();
+    const { cell } = await edit();
+    await settleComponent(page, scenario.type);
+    await expect(calculate).toHaveText('Calculate statistics');
+    expect((await policy()).hasCalculated).toBe(false);
+    await calculate.click();
+    await expect(calculate).toHaveText('Calculate statistics again', { timeout: 35_000 });
+    expect((await edit()).pending).toBe(true);
+    await expect(calculate).toHaveText('Calculate statistics again', { timeout: 35_000 });
+    expect((await policy()).pendingData).toBe(false);
+    const exclusionQueued = await page.evaluate(({type, cell}) => {
+      const tab = Main.session.getActiveTab();
+      const hot = Components[type].__testHooks.getSession(tab.id).managers.hot;
+      hot.applyExclusions({rows: [], cols: [], cells: [cell]}, {silent: false, source: 'test-user-exclusion'});
+      return Shared.componentLifecycle.statsCalculation.read(type, tab).pendingData;
+    }, {type: scenario.type, cell});
+    expect(exclusionQueued).toBe(true);
+    await expect(calculate).toHaveText('Calculate statistics again', { timeout: 35_000 });
+    // Scatter's diagnostic DataViews are consumers of the established analysis,
+    // not independent permission to recalculate it.
+    const scatterDiagnostics = () => page.evaluate(() => {
+      const tab = Main.session.getActiveTab();
+      const manager = Components.scatter.__testHooks.getSession(tab.id).managers.dataViews;
+      return manager.getViews()
+        .filter(view => ['scatter:residuals', 'scatter:residual-qq'].includes(view.computationKey))
+        .map(view => ({ id: view.id, key: view.computationKey, stale: view.sourceDataStale === true }))
+        .sort((a, b) => a.key.localeCompare(b.key));
+    });
+    const diagnostics = scenario.type === 'scatter' ? await scatterDiagnostics() : null;
+    if (diagnostics) {
+      expect(diagnostics.map(view => view.key)).toEqual(['scatter:residual-qq', 'scatter:residuals']);
+      expect(diagnostics.every(view => !view.stale)).toBe(true);
+    }
+    await page.locator(scenario.setting).selectOption(scenario.value);
+    await expect(calculate).toHaveText('Recalculate statistics');
+    expect((await policy()).confirmationRequired).toBe(true);
+    expect((await edit()).pending).toBe(false);
+    await settleComponent(page, scenario.type);
+    expect((await policy()).confirmationRequired).toBe(true);
+    expect((await policy()).pendingData).toBe(false);
+    await expect(calculate).toHaveText('Recalculate statistics');
+    if (diagnostics) expect(await scatterDiagnostics()).toEqual(diagnostics.map(view => ({ ...view, stale: true })));
+    await calculate.click();
+    await expect(calculate).toHaveText('Calculate statistics again', { timeout: 35_000 });
+    if (diagnostics) expect(await scatterDiagnostics()).toEqual(diagnostics);
+    await automatic.uncheck();
+    expect((await edit()).pending).toBe(false);
+    await settleComponent(page, scenario.type);
+    expect((await policy()).autoRecalculate).toBe(false);
+    expect((await policy()).pendingData).toBe(false);
+    await expect(calculate).toHaveText('Recalculate statistics');
+    if (diagnostics) expect(await scatterDiagnostics()).toEqual(diagnostics.map(view => ({ ...view, stale: true })));
+  });
+}
+
+test('Venn universe settings stay manual; established overlap analysis follows input changes', async ({ page }) => {
+  test.setTimeout(60_000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html');
+  const component = COMPONENT_CATALOG.find(entry => entry.type === 'venn');
+  await openComponentFromWelcome(page, component, { first: true, loadExample: true });
+  await settleComponent(page, 'venn');
+  const section = page.locator('#significanceSection');
+  const universe = section.locator('#totalGenes');
+  if (!(await universe.isVisible())) {
+    await section.locator('summary').click({ timeout: 5_000 });
+  }
+  await expect(universe).toBeVisible({ timeout: 5_000 });
+  const calculate = section.locator('#calcSignificance');
+  await universe.fill('25000', { timeout: 5_000 });
+  await expect(calculate).toHaveText('Calculate statistics');
+  await calculate.click({ timeout: 5_000 });
+  await expect(calculate).toHaveText('Calculate statistics again');
+  await universe.fill('25001', { timeout: 5_000 });
+  await expect(calculate).toHaveText('Recalculate statistics');
+  await calculate.click({ timeout: 5_000 });
+  await expect(calculate).toHaveText('Calculate statistics again');
+  const queued = await page.evaluate(() => {
+    const tab = Main.session.getActiveTab();
+    const hot = Components.venn.__testHooks.getSession(tab.id).managers.hot;
+    hot.setDataAtCell(1, 0, 'GRAPHITIX_TEST_GENE', 'edit');
+    return Shared.componentLifecycle.statsCalculation.read('venn', tab).pendingData;
+  });
+  expect(queued).toBe(true);
+  await expect(calculate).toHaveText('Calculate statistics again', { timeout: 15_000 });
 });

@@ -191,16 +191,18 @@ describe('cross-component statistical corrections', () => {
     expect(source).toContain('optionResolution.effectiveLabel');
     expect(statsModel).toContain('Friedman pairwise comparisons calibrated by a Monte Carlo maximum-statistic within-row permutation test');
     expect(source.includes("['rout','MAD + BH flags (keep all)']")).toBe(true);
-    expect(source.includes("'BH score cutoff:'")).toBe(true);
+    expect(source.includes("'BH score cutoff'")).toBe(true);
     expect(source.includes("'FDR q:'")).toBe(false);
-    expect(source).toContain('Rows-random repeated-measures model');
-    expect(source).toContain('Unreplicated three-factor ANOVA (ABC as error)');
+    const model = fs.readFileSync(path.join(__dirname, '../..', 'js/shared/boxStatsModel.js'), 'utf8');
+    expect(model).toContain("rowRandomMixed:{label:'Fully repeated two-way ANOVA',designs:['crossed']");
+    expect(model).toContain("threeWayAnova:{label:'Unreplicated three-factor ANOVA',designs:['fixedRow']");
+    expect(model).toContain('the three-way interaction is the error term');
   });
 
   test('Scatter coefficient tables preserve generic statistic and reference-distribution fields', () => {
     const source = fs.readFileSync(path.join(__dirname, '../..', 'js/components/scatter.js'), 'utf8');
     expect(source).toContain("statistic: formatMetricValue(stat?.statistic ?? stat?.zStatistic ?? stat?.tStatistic, 3)");
-    expect(source).toContain("statisticType: stat?.statisticLabel || (stat?.distribution === 'normal' ? 'z' : 't')");
+    expect(source).toContain("statisticType: regressionTools.parameterTestNotRequested(stat)?'Not requested':stat?.statisticLabel || (stat?.distribution === 'normal' ? 'z' : 't')");
     expect(source).toContain("{ key:'statistic', label:'Test statistic' }");
     expect(source).toContain("{ key:'statisticType', label:'Reference' }");
   });

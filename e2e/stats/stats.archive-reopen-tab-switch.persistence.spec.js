@@ -133,8 +133,10 @@ async function waitForStatsReady(page, componentCase) {
         coxToggle.checked = true;
         coxToggle.dispatchEvent(new Event('change', { bubbles: true }));
       }
-      window.Components?.survival?.draw?.();
+      return window.Components?.survival?.draw?.();
     });
+    await expect(page.locator('#survivalComputeStats')).toBeEnabled({ timeout: 25_000 });
+    await page.locator('#survivalComputeStats').click();
     await expect(page.locator('#survivalStatsLogRank')).toContainText(/Survival Curve Comparisons|Pairwise Log-rank/i, { timeout: 40_000 });
     await expect(page.locator('#survivalStatsCox')).toContainText(/Cox Model|Reporting and reproducibility/i, { timeout: 40_000 });
     return;

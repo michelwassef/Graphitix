@@ -51,6 +51,121 @@ async function activeRailState(page) {
   });
 }
 
+test('toolbar controls stay left-aligned even when the ribbon fits', async ({ page }) => {
+  await installLocalCdnOverrides(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true, loadExample: true });
+  const root = page.locator('#boxPage:not([hidden])');
+  const toolbar = root.locator('.workspace-toolbar');
+  const shell = toolbar.locator('.workspace-toolbar__section--active [data-toolbar-overflow-shell="1"]');
+  const leftGap = () => shell.evaluate(el => {
+    const viewport = el.querySelector('[data-toolbar-overflow-viewport="1"]');
+    const track = el.querySelector('[data-toolbar-overflow-track="1"]');
+    return track.getBoundingClientRect().left - viewport.getBoundingClientRect().left;
+  });
+
+  await expect(shell).toHaveAttribute('data-toolbar-overflow', '0');
+  await expect.poll(leftGap).toBeCloseTo(0, 0);
+  await page.setViewportSize({ width: 1320, height: 900 });
+  await toolbar.locator('.workspace-toolbar__tab', { hasText: /^Data$/ }).click();
+  await expect(shell).toHaveAttribute('data-toolbar-overflow', '1');
+  await expect.poll(leftGap).toBeCloseTo(0, 0);
+
+  await toolbar.locator('.workspace-toolbar__tab', { hasText: /^General$/ }).click();
+  await expect(shell).toHaveAttribute('data-toolbar-overflow', '0');
+  await expect.poll(leftGap).toBeCloseTo(0, 0);
+  await root.locator('#boxSvg [data-box-shape="body"][data-trace="1"]:not([data-summary-line])').first().dispatchEvent('click');
+  await expect(root.locator('.box-shape-controls')).toBeVisible();
+  await expect.poll(leftGap).toBeCloseTo(0, 0);
+  await page.setViewportSize({ width: 2600, height: 900 });
+  await expect(shell).toHaveAttribute('data-toolbar-overflow', '0');
+  await expect.poll(leftGap).toBeCloseTo(0, 0);
+  await toolbar.locator('.workspace-toolbar__tab', { hasText: /^Data$/ }).click();
+  await expect(shell).toHaveAttribute('data-toolbar-overflow', '0');
+  await expect.poll(leftGap).toBeCloseTo(0, 0);
+  await page.setViewportSize({ width: 1320, height: 900 });
+  await expect(shell).toHaveAttribute('data-toolbar-overflow', '1');
+  await expect.poll(leftGap).toBeCloseTo(0, 0);
+  await page.setViewportSize({ width: 2600, height: 900 });
+  await expect(shell).toHaveAttribute('data-toolbar-overflow', '0');
+  await expect.poll(leftGap).toBeCloseTo(0, 0);
+});
+
+async function expectFlush(button) {
+  await expect(button).toBeVisible();
+  const edge = await button.evaluate(el => {
+    const content = el.closest('.workspace-toolbar__content');
+    const outer = content.getBoundingClientRect();
+    const rect = el.getBoundingClientRect();
+    const previous = el.dataset.toolbarOverflowDirection === 'previous';
+    const style = getComputedStyle(el);
+    const outerStyle = getComputedStyle(content);
+    return {
+      edgeGap: Math.abs(previous ? rect.left - outer.left : outer.right - rect.right),
+      topGap: Math.abs(rect.top - outer.top),
+      bottomGap: Math.abs(outer.bottom - rect.bottom),
+      outerCornersMatch: previous
+        ? style.borderTopLeftRadius === outerStyle.borderTopLeftRadius && style.borderBottomLeftRadius === outerStyle.borderBottomLeftRadius
+        : style.borderTopRightRadius === outerStyle.borderTopRightRadius && style.borderBottomRightRadius === outerStyle.borderBottomRightRadius,
+      innerCornersSquare: previous
+        ? style.borderTopRightRadius === '0px' && style.borderBottomRightRadius === '0px'
+        : style.borderTopLeftRadius === '0px' && style.borderBottomLeftRadius === '0px'
+    };
+  });
+  expect(edge.edgeGap).toBeLessThan(0.5);
+  expect(edge.topGap).toBeLessThan(0.5);
+  expect(edge.bottomGap).toBeLessThan(0.5);
+  expect(edge.outerCornersMatch).toBe(true);
+  expect(edge.innerCornersSquare).toBe(true);
+}
+
+test('the Data ribbon reserves space only for available overflow directions', async ({ page }) => {
+  await installLocalCdnOverrides(page);
+  await page.setViewportSize({ width: 1320, height: 900 });
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true, loadExample: true });
+  const toolbar = page.locator('#boxPage:not([hidden]) .workspace-toolbar');
+  await toolbar.locator('.workspace-toolbar__tab', { hasText: 'Data' }).click();
+  const section = toolbar.locator('.workspace-toolbar__section--active');
+  const shell = section.locator('[data-toolbar-overflow-shell="1"]');
+  const viewport = shell.locator('[data-toolbar-overflow-viewport="1"]');
+  const previous = shell.locator('[data-toolbar-overflow-direction="previous"]');
+  const next = shell.locator('[data-toolbar-overflow-direction="next"]');
+  const geometry = () => shell.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    const view = el.querySelector('[data-toolbar-overflow-viewport="1"]');
+    const viewRect = view.getBoundingClientRect();
+    return {
+      leftGap: viewRect.left - rect.left,
+      rightGap: rect.right - viewRect.right,
+      scrollLeft: view.scrollLeft,
+      remaining: view.scrollWidth - view.clientWidth - view.scrollLeft
+    };
+  });
+
+  await expect(shell).toHaveAttribute('data-toolbar-overflow', '1');
+  await expectFlush(next);
+  await expect.poll(async () => (await geometry()).leftGap).toBeCloseTo(0, 0);
+  expect((await geometry()).rightGap).toBeGreaterThan(0);
+
+  await next.click();
+  await expectFlush(previous);
+  await expectFlush(next);
+  await expect.poll(async () => (await geometry()).leftGap).toBeGreaterThan(0);
+  await viewport.evaluate(el => { el.scrollLeft = el.scrollWidth; });
+  await expect.poll(async () => (await geometry()).rightGap).toBeCloseTo(0, 0);
+  await expect.poll(async () => (await geometry()).remaining).toBeLessThanOrEqual(1);
+  await expect(next).toBeHidden();
+  await expectFlush(previous);
+  await previous.click();
+  await expectFlush(next);
+  await viewport.evaluate(el => { el.scrollLeft = 0; });
+  await expect.poll(async () => (await geometry()).leftGap).toBeCloseTo(0, 0);
+  await expect(previous).toBeHidden();
+  expect((await geometry()).scrollLeft).toBe(0);
+});
+
 test('toolbar overflow keeps General and Data controls in one scrollable owner rail', async ({ page }) => {
   test.setTimeout(120_000);
   const issues = registerIssueCollectors(page);
@@ -184,7 +299,6 @@ test('format overflow reveals hidden panels and toolbar menus escape clipping', 
       shellHeight: shellRect.height,
       marginLeft: style.marginLeft,
       marginRight: style.marginRight,
-      borderRadius: style.borderRadius,
       boxShadow: style.boxShadow,
       filter: style.filter
     };
@@ -192,7 +306,7 @@ test('format overflow reveals hidden panels and toolbar menus escape clipping', 
   expect(scrollerStyle.buttonHeight).toBeCloseTo(scrollerStyle.shellHeight, 0);
   expect(scrollerStyle.marginLeft).toBe('0px');
   expect(scrollerStyle.marginRight).toBe('0px');
-  expect(scrollerStyle.borderRadius).toBe('0px');
+  await expectFlush(formatNext);
   expect(scrollerStyle.boxShadow).toBe('none');
   expect(scrollerStyle.filter).toBe('none');
 

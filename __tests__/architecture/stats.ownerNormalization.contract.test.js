@@ -112,7 +112,7 @@ describe('cross-component statistics ownership normalization', () => {
       /context\.owner\.advisor = advisor;/,
       /statsPanelModel: panelModel/,
       /if\(context\.owner && !context\.canUseLiveProjection\)\{\s*return false;/,
-      /if\(applySession && !canProjectOwner\)[\s\S]{0,900}inactive runtime snapshot stored without active projection/ ,
+      /if\(!isPieSessionActive\(applySession\)\)[\s\S]{0,900}inactive runtime snapshot stored without active projection/ ,
       /rememberPieStatsState\('advanced-toggle', \{ syncControls: false, session: ownerSession \}\)/,
       /rememberPieStatsState\('pie-advisor-toggle', \{ syncControls: false, session: advisorSession \}\)/,
       /requestPieStatsContextRefresh\('advisor-apply', \{ session: advisorSession \}\)/,

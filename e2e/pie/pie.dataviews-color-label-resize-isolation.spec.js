@@ -127,6 +127,11 @@ async function configurePieTab(page, variant) {
     if (!box || typeof window.Shared?.applyResizableBoxSize !== 'function') {
       throw new Error('Pie resizable graph box not ready');
     }
+    // A resize specifies unscaled scientific figure geometry, independently
+    // of the owner's viewing intent. Exercise both supported view modes.
+    if (variant.viewMode === 'manual') {
+      window.Shared.applyResizableBoxZoom(box, { level: 1, reason: 'e2e-pie-actual-size' });
+    }
     window.Shared.applyResizableBoxSize(box, {
       width: variant.size.width,
       height: variant.size.height,
@@ -201,6 +206,8 @@ async function snapshotPie(page) {
         resized: svgBox?.dataset?.resizerResized || '',
         layoutWidth: active?.layoutState?.svgBox?.style?.width || '',
         layoutHeight: active?.layoutState?.svgBox?.style?.height || '',
+        graphView: window.Shared?.resizer?.getGraphViewState?.(active?.id) || null,
+        zoom: svgBox?.__sharedResizableBoxApi?.getZoomLevel?.() || null,
         baseWidth: svgBox?.dataset?.resizerBaseWidth || '',
         baseHeight: svgBox?.dataset?.resizerBaseHeight || '',
         lastAxis: svgBox?.dataset?.resizerLastAxis || ''
@@ -240,8 +247,17 @@ function expectPieSnapshot(snapshot, expected) {
   expect(snapshot.activeViewTitle || snapshot.serializedActiveTitle).toBe(expected.viewTitle);
   expect(snapshot.viewTitles.concat(snapshot.serializedViewTitles)).toContain(expected.viewTitle);
   expect(snapshot.size.resized).toBe('true');
-  expectClose(snapshot.size.width, expected.size.width, 8, `${expected.label} graph width ${JSON.stringify(snapshot.size)}`);
-  expectClose(snapshot.size.height, expected.size.height, 8, `${expected.label} graph height ${JSON.stringify(snapshot.size)}`);
+  const { size } = snapshot;
+  expect(size.graphView?.mode).toBe(expected.viewMode);
+  expectClose(size.baseWidth, expected.size.width, 1, `${expected.label} canonical width`);
+  expectClose(size.baseHeight, expected.size.height, 1, `${expected.label} canonical height`);
+  expect(size.zoom).toBeGreaterThan(0);
+  if (expected.viewMode === 'manual') {
+    expect(size.graphView.zoomLevel).toBe(1);
+    expect(size.zoom).toBe(1);
+  }
+  expectClose(size.width, expected.size.width * size.zoom, 2, `${expected.label} projected width ${JSON.stringify(size)}`);
+  expectClose(size.height, expected.size.height * size.zoom, 2, `${expected.label} projected height ${JSON.stringify(size)}`);
   expect(snapshot.data[1][1]).toBeCloseTo(Number(expected.data[1][1]), 3);
   expect(snapshot.activeViewData[1][1]).toBeCloseTo(Number(expected.data[1][1]) + expected.numericOffset, 3);
   for (const [label, color] of Object.entries(expected.colors)) {
@@ -286,9 +302,10 @@ test('Pie DataViews, colors, labels, and finalized resize stay isolated across s
     colorScheme: 'grayscale',
     numericOffset: 0.111,
     size: { width: 720, height: 520 },
+    viewMode: 'manual',
     labelPositions: {
       title: { relX: 0.34, relY: 0.13 },
-      legend: { relX: 0.72, relY: 0.20 }
+      legend: { anchor: 'right-reserve', relX: 0.72, relY: 0.20 }
     },
     colors: {
       Apple: '#d62728',
@@ -317,9 +334,10 @@ test('Pie DataViews, colors, labels, and finalized resize stay isolated across s
     colorScheme: 'scientific',
     numericOffset: 0.222,
     size: { width: 610, height: 430 },
+    viewMode: 'fit',
     labelPositions: {
       title: { relX: 0.48, relY: 0.10 },
-      legend: { relX: 0.63, relY: 0.28 }
+      legend: { anchor: 'right-reserve', relX: 0.63, relY: 0.28 }
     },
     colors: {
       Protein: '#9467bd',

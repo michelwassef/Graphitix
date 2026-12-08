@@ -269,7 +269,7 @@
 - All 240 tests in `e2e/accessibility` passed serially in installed Chrome in 42.3 minutes, including the PCA menu readiness correction and font-family/font-size owner transitions. A later Venn keyboard/owner-return test raised current discovery to 241; the full matrix needs one final rerun. Firefox remains deferred as requested.
 - Manual assistive-technology review, remaining menu/grid states, the compact desktop grid-target exception, and per-rule cascade evidence remain open; estimated completion is about 87%.
 
-**Started:** 2026-10-07. **Updated:** 2026-10-11. **Plan:** [css-html-quality-roadmap.md](css-html-quality-roadmap.md)
+**Started:** 2026-10-07. **Updated:** 2026-10-11. Current follow-ups are tracked in [issues.txt](../issues.txt) under GTX-038 and GTX-044. The current CSS contract is in [ARCHITECTURE.md](../ARCHITECTURE.md).
 **Goal state:** active; completion requires all roadmap phases and the complete verification matrix.
 **Estimated completion:** about 87%, using a rough phase-weighted estimate; manual accessibility review, the compact desktop target-size exception, the selector-by-selector priority audit, and final evidence remain.
 **Current browser-test scope:** installed Google Chrome only (`PLAYWRIGHT_BROWSER_CHANNEL=chrome`); Firefox runs are deferred by the user's instruction.

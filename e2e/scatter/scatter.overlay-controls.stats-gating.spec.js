@@ -16,9 +16,8 @@ async function loadScatterExample(page) {
   }, null, { timeout: 20_000 });
 }
 
-// Trend line / stats-on-plot / summary-table checkboxes must be disabled until statistics are calculated,
-// matching line.js. After calculation they must become enabled.
-test('scatter trend line and stats-on-plot are disabled until statistics are calculated', async ({ page }) => {
+// Trend-line availability is gated by explicit statistics computation.
+test('scatter trend line requires explicit stats calculation and only toggles visibility', async ({ page }) => {
   test.setTimeout(120_000);
   const issues = registerIssueCollectors(page);
   await installLocalCdnOverrides(page);
@@ -34,9 +33,9 @@ test('scatter trend line and stats-on-plot are disabled until statistics are cal
   const showPlotStats = page.locator('#scatterPage:not([hidden]) #scatterShowPlotStats');
   const summaryTable = page.locator('#scatterPage:not([hidden]) #scatterShowFigureSummary');
 
-  // Before calculating statistics: both must be disabled (greyed out, unclickable).
-  await expect(showLine, 'Show trend line must be disabled before stats are calculated').toBeDisabled();
-  await expect(showPlotStats, 'Show stats on plot must be disabled before stats are calculated').toBeDisabled();
+  // Data alone must not enable the trend control before an explicit analysis.
+  await expect(showLine, 'Trend line must be disabled before statistics').toBeDisabled();
+  await expect(showPlotStats, 'Stats on plot must be disabled before results exist').toBeDisabled();
   await expect(summaryTable, 'Summary table must be disabled before stats are calculated').toBeDisabled();
   const disabledStyles = await page.evaluate(() => {
     return ['scatterShowPlotStats', 'scatterShowFigureSummary'].map(id => {
@@ -77,16 +76,99 @@ test('scatter trend line and stats-on-plot are disabled until statistics are cal
   expect(controlLayout.headingFont).toEqual(controlLayout.optionFont);
   expect(controlLayout.summaryBox).toEqual(controlLayout.plotBox);
 
-  // Calculate statistics.
-  await expect(page.locator('#scatterComputeStats')).toBeEnabled({ timeout: 20_000 });
-  await page.locator('#scatterComputeStats').click();
+  // Calculation comes exclusively from the dedicated statistics button.
+  const compute = page.locator('#scatterPage:not([hidden]) #scatterComputeStats');
+  await expect(compute).toBeEnabled();
+  await compute.click();
   await expect(page.locator('#scatterStatsStatus')).toContainText('Statistics up to date.', { timeout: 35_000 });
   await waitForComponentOwnerReady(page, 'scatter', { requireMountedRoot: true, requireIdle: true, timeout: 30_000 });
 
-  // After calculating statistics: both must be enabled.
+  // Once computed, results-dependent controls are also usable.
   await expect(showLine, 'Show trend line must be enabled after stats are calculated').toBeEnabled();
   await expect(showPlotStats, 'Show stats on plot must be enabled after stats are calculated').toBeEnabled();
   await expect(summaryTable, 'Summary table must be enabled after stats are calculated').toBeEnabled();
 
+  await page.locator('#scatterRegressionOverlayButton').click();
+  await showLine.check();
+  await expect(page.locator('#scatterPage:not([hidden]) #scatterPlot svg path[data-scatter-overlay="trend"]'))
+    .toHaveCount(1, { timeout: 30_000 });
+  await expect(page.locator('#scatterStatsStatus')).toContainText('Statistics up to date.');
+  await showLine.uncheck();
+  await expect(page.locator('#scatterPage:not([hidden]) #scatterPlot svg path[data-scatter-overlay="trend"]'))
+    .toHaveCount(0);
+  await expect(page.locator('#scatterStatsStatus')).toContainText('Statistics up to date.');
+
+  expect(issues.critical).toEqual([]);
+});
+
+// Regression: the owner callback previously reprojected saved checkbox state
+// before processing the native change event, so both grouped trends remained off.
+test('grouped Scatter overlay toggles preserve their owner and render each fit', async ({ page }) => {
+  test.setTimeout(120_000);
+  const issues = registerIssueCollectors(page);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'scatter', pageId: 'scatterPage' }, { first: true });
+  await page.evaluate(async () => {
+    const payload = window.Components.scatter.getPayload();
+    payload.data = [
+      ['Labels', 'Time', 'Drug', '', 'Vehicle', ''],
+      ['', 1, 11, 12, 34, 32],
+      ['', 2, 17, 19, 29, 27],
+      ['', 3, 25, 27, 21, 19],
+      ['', 4, 32, 31, 12, 14]
+    ];
+    Object.assign(payload.config, {
+      graphType: 'scatter', tableFormat: 'grouped', replicates: 2,
+      showGroupedReplicatePoints: true, showErrorBars: false
+    });
+    delete payload.config.prismXYPresentation;
+    delete payload.config.prismDatasetPresentation;
+    const tab = window.Main.session.getActiveTab();
+    window.Main.session.assignTabPayload(tab, payload, { reason: 'grouped-overlay-regression' });
+    await window.Components.scatter.loadFromPayload(payload, {
+      tabId: tab.id, reason: 'grouped-overlay-regression'
+    });
+  });
+  await waitForComponentOwnerReady(page, 'scatter', {
+    requireMountedRoot: true, requireIdle: true, timeout: 30_000
+  });
+  const line = page.locator('#scatterPage:not([hidden]) #scatterShowLine');
+  const confidence = page.locator('#scatterPage:not([hidden]) #scatterShowCI');
+  const trendPaths = page.locator('#scatterPage:not([hidden]) #scatterPlot svg path[data-scatter-overlay="trend"]');
+  const confidenceBands = page.locator('#scatterPage:not([hidden]) #scatterPlot svg path[data-scatter-overlay="confidence"]');
+  await expect(line).toBeDisabled();
+  await page.locator('#scatterComputeStats').click();
+  await expect(page.locator('#scatterStatsStatus')).toContainText('Statistics up to date.', { timeout: 35_000 });
+  await expect(line).toBeEnabled();
+  await page.locator('#scatterRegressionOverlayButton').click();
+  await line.check();
+  await expect(line).toBeChecked();
+  await expect(trendPaths).toHaveCount(2, { timeout: 30_000 });
+  await confidence.check();
+  await expect(confidence).toBeChecked();
+  await expect(confidenceBands).toHaveCount(2, { timeout: 30_000 });
+  const seriesOptions = page.locator('#scatterRegressionOverlayMenu [data-fit-curve-key]');
+  await expect(seriesOptions).toHaveCount(2);
+  const drug = page.locator('#scatterRegressionOverlayMenu [data-fit-curve-key="group:0"]');
+  const before = await page.evaluate(()=>Components.scatter.getPayload().config.stats);
+  await drug.uncheck();
+  await expect(trendPaths).toHaveCount(1, {timeout:30000});
+  await expect(confidenceBands).toHaveCount(1, {timeout:30000});
+  expect(await page.evaluate(()=>Components.scatter.getPayload().config.labelStyles['group:0'].fitCurveVisible)).toBe(false);
+  expect(await page.evaluate(()=>Components.scatter.getPayload().config.stats)).toEqual(before);
+  expect(await page.evaluate(()=>Shared.undoManager.undo())).toBe(true);
+  await expect(trendPaths).toHaveCount(2, {timeout:30000});
+  await expect(confidenceBands).toHaveCount(2, {timeout:30000});
+  await expect(drug).toBeChecked();
+  expect(await page.evaluate(()=>Shared.undoManager.redo())).toBe(true);
+  await expect(trendPaths).toHaveCount(1, {timeout:30000});
+  await expect(confidenceBands).toHaveCount(1, {timeout:30000});
+  await expect(drug).not.toBeChecked();
+  await drug.check();
+  await expect(trendPaths).toHaveCount(2, {timeout:30000});
+  await line.uncheck();
+  await expect(trendPaths).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.locator('#scatterStatsStatus')).toContainText('Statistics up to date.');
   expect(issues.critical).toEqual([]);
 });

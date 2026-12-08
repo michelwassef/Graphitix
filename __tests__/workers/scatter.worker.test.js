@@ -1,10 +1,17 @@
 // Tests for js/workers/scatter.worker.js
-// We provide jStat from the devDependency and a stub regressionTools,
-// then drive the worker through its onmessage handler.
+// Load the production numerical engine, then drive the worker through onmessage.
 
 const jStat = require('jstat');
+global.jStat=jStat.jStat||jStat;
 require('../../js/shared/stats.js');
+require('../../js/shared/scatterLowessModel.js');
+require('../../js/shared/regression.js');
+const regressionTools=global.Shared.regressionTools;
+const numericMoments=global.Shared.numericMoments;
+const scatterLowessModel=global.Shared.scatterLowessModel;
 const sharedStats = global.Shared.stats;
+require('../../js/shared/chartStyle.js');
+const chartStyle = global.Shared.chartStyle;
 const scatterDensityModel = require('../../js/shared/scatterDensityModel.js');
 
 function loadWorker() {
@@ -18,47 +25,7 @@ function loadWorker() {
   global.self = ctx;
   // Pre-inject jStat so ensureJStat() finds it without importScripts
   ctx.jStat = jStat;
-  // Minimal regression stub
-  ctx.Shared = {
-    stats: sharedStats,
-    scatterDensityModel,
-    regressionTools: {
-      fitRegression: (points, opts) => {
-        if (!points || points.length < 2) return null;
-        const n = points.length;
-        const xMean = points.reduce((s, p) => s + p.x, 0) / n;
-        const yMean = points.reduce((s, p) => s + p.y, 0) / n;
-        let num = 0, den = 0;
-        points.forEach(p => { const dx = p.x - xMean; num += dx * (p.y - yMean); den += dx * dx; });
-        const slope = den !== 0 ? num / den : 0;
-        const intercept = yMean - slope * xMean;
-        const mode = opts?.mode || 'linear';
-        return {
-          mode,
-          fitMethod: 'ols',
-          coefficients: [intercept, slope],
-          metrics: { r2: 0.99 },
-          residuals: null,
-          diagnostics: null,
-          coefficientStats: [],
-          summary: { slope, intercept, equation: null, parameters: null, primaryParameter: null },
-          intervals: null,
-          domain: null,
-          warnings: [],
-          forecast: null,
-          fitSpec: {}
-        };
-      },
-      sampleCurve: (model, opts) => {
-        const { minX, maxX, sampleCount = 10 } = opts || {};
-        if (!Number.isFinite(minX) || !Number.isFinite(maxX)) return [];
-        return Array.from({ length: sampleCount }, (_, i) => {
-          const x = minX + (maxX - minX) * i / (sampleCount - 1);
-          return { x, y: x };
-        });
-      }
-    }
-  };
+  ctx.Shared={stats:sharedStats,chartStyle,scatterDensityModel,regressionTools,numericMoments,scatterLowessModel};
 
   jest.resetModules();
   require('../../js/workers/scatter.worker.js');
@@ -81,6 +48,96 @@ describe('scatter.worker — scatter-stats', () => {
   let ctx;
 
   beforeEach(() => { ctx = loadWorker(); });
+
+  test.each(['linear','linearThroughOrigin','deming','orthogonal','lowess'])(
+    'production worker uses the same authoritative %s estimator',async mode=>{
+      const points=[9,2,12,4,15,7,11,19].map((y,i)=>({x:(i+1)*1e-12,y:y*1e-12}));
+      const fitSpec=mode==='deming'?{errorRatio:2.5}:mode==='lowess'?{span:.75}:{};
+      const expected=regressionTools.fitRegression(points,{mode,fitSpec});
+      const result=await send(ctx,'parity-'+mode,'scatter-stats',{points,regressionMode:mode,fitSpec});
+      expect(result.ok).toBe(true);
+      const actual=result.result;
+      expect(actual.regression.mode).toBe(mode);
+      expect(actual.regression.coefficients).toEqual(expected.coefficients||[]);
+      expect(actual.regression.metrics).toEqual(expected.metrics);
+      expect(actual.r2).toBe(expected.metrics.r2);
+    });
+
+  test('log-response residual contract survives worker serialization',async()=>{
+    const points=[2.1,3.9,7.5,10.8,22.4,3.9,7.6,11.3,18.6,34.5].map((y,i)=>({x:2+i%5,y}));
+    points.push({x:1,y:100},{x:3,y:0});
+    const fitSpec={range:{minX:2,maxX:6}};
+    const expected=regressionTools.fitRegression(points,{mode:'exponential',fitSpec});
+    const message=await send(ctx,'residual-contract','scatter-stats',{points,regressionMode:'exponential',fitSpec});
+    expect(message.ok).toBe(true);
+    const actual=message.result.regression;
+    expect(actual.residualContract).toEqual(expected.residualContract);
+    expect(actual.diagnostics).toEqual(expected.diagnostics);
+    expect(actual.intervals.kind).toBe('conditional-median-confidence');
+    const restored=JSON.parse(JSON.stringify(actual));
+    points.forEach(point=>expect(regressionTools.projectResidualObservation(restored,point)).toEqual(regressionTools.projectResidualObservation(expected,point)));
+  });
+
+  test.each(['doseResponse3pl','doseResponse4pl','doseResponse5pl','onePhaseDecay'])(
+    '%s worker transports the full computed profile and derived parameter status',async mode=>{
+      const fixture=require('../fixtures/summary-regression-oracle.json');
+      const points=fixture.nonlinear[mode].groups.flatMap(([x,ys])=>ys.map(y=>({x,y})));
+      const fitSpec={parameterConfidenceMethod:'profile-likelihood',
+        ...(mode==='doseResponse4pl'?{parameters:{Bottom:{fixed:true,value:0}}}:{})};
+      const expected=regressionTools.fitRegression(points,{mode,fitSpec});
+      const message=await send(ctx,'profile-'+mode,'scatter-stats',{points,regressionMode:mode,fitSpec});
+      expect(message.ok).toBe(true);
+      const actual=message.result.regression;
+      expect(actual.profileLikelihood).toEqual(expected.profileLikelihood);
+      expect(actual.coefficientStats).toEqual(expected.coefficientStats);
+      expect(actual.fittedParameterNames).toEqual(expected.fittedParameterNames);
+      expect(actual.freeParameterNames).toEqual(expected.freeParameterNames);
+      expect(actual.intervals).toEqual(expected.intervals);
+      expect(actual.summary).toEqual(expected.summary);
+      expect(actual.metrics).toEqual(expected.metrics);
+      expect(message.result.m).toEqual(regressionTools.projectRegressionMetrics(expected).m);
+      // The exact same compact persisted scientific records must be produced
+      // after worker execution as after execution on the main thread.
+      const persisted=model=>JSON.parse(JSON.stringify(regressionTools.createSummary(model)));
+      expect(persisted(actual)).toEqual(persisted(expected));
+    });
+
+  test('worker preserves a partially identified curve without inventing parameter estimates',async()=>{
+    const points=Array.from({length:13},(_,i)=>({x:(i-6)*.5,y:(i<=6?100:0)+Math.sin(i*2)}));
+    const fitSpec={parameterConfidenceMethod:'profile-likelihood'};
+    const expected=regressionTools.fitRegression(points,{mode:'doseResponse4pl',fitSpec});
+    const message=await send(ctx,'partial','scatter-stats',{points,regressionMode:'doseResponse4pl',fitSpec});
+    expect(message.ok).toBe(true);
+    const model=message.result.regression;
+    expect(model.profileLikelihood.status).toBe('partial');
+    expect(model.coefficientStats).toEqual(expected.coefficientStats);
+    expect(model.coefficientStats.some(row=>row.estimateStatus==='representative')).toBe(true);
+    expect(model.intervals).toBeNull();
+    expect(message.result.curveSamples.length).toBeGreaterThan(1);
+    expect(regressionTools.projectRegressionMetrics(model)).toEqual(regressionTools.projectRegressionMetrics(expected));
+  });
+
+  test('worker uses the corrected sigmoid domain and representative fit outcome',async()=>{
+    const {cases}=require('../fixtures/regression-sigmoid-domain-oracle.json');
+    for(const name of ['3PL steep rising','5PL rising','competitive binding','enzyme inhibition']){
+      const oracle=cases.find(row=>row.name===name);
+      const points=oracle.groups.flatMap(([x,ys])=>ys.map(y=>({x,y})));
+      const expected=regressionTools.fitRegression(points,{mode:oracle.mode});
+      const message=await send(ctx,name,'scatter-stats',{points,regressionMode:oracle.mode});
+      expect(message.ok).toBe(true);
+      expect(message.result.regression.coefficients).toEqual(expected.coefficients);
+      expect(Math.abs(message.result.regression.metrics.sse-oracle.sse)).toBeLessThan(1e-8);
+      expect(message.result.regression.coefficientStats).toEqual(expected.coefficientStats);
+    }
+    const x=[.2,.4,.8,1.5,2.5,4,6,9,13,18],y=[4.3,8.8,16.8,28.1,42.3,58.5,73.3,86.2,94.1,98.2];
+    const points=x.map((x,i)=>({x,y:y[i]}));
+    const message=await send(ctx,'descriptive','scatter-stats',{points,regressionMode:'doseResponse5pl'});
+    expect(message.ok).toBe(true);
+    expect(message.result.regression.fitOutcome.covariance).toBe('unavailable');
+    expect(message.result.regression.summary.primaryParameter).toBeNull();
+    expect(message.result.regression.coefficientStats.every(row=>row.estimateStatus==='representative')).toBe(true);
+    expect(message.result.curveSamples.length).toBeGreaterThan(1);
+  });
 
   test('unknown action returns ok:false', async () => {
     const msg = await send(ctx, '0', 'unknown', {});

@@ -3,15 +3,22 @@
 
   const ZIP_SCRIPT_URL = '../../libs/jszip.min.js';
   const Shared = ctx.Shared = ctx.Shared || {};
+  if (!Shared.delimitedText) ctx.importScripts('../shared/delimitedText.js');
   if (!Shared.graphArchiveSchema) {
     ctx.importScripts('../shared/graphArchiveSchema.js');
   }
   if (!Shared.dataViewPersistence) {
     ctx.importScripts('../shared/dataViewPersistence.js');
   }
+  if (!Shared.prismCapabilities) {
+    ctx.importScripts('../shared/prismCapabilities.js');
+  }
+  if (!Shared.prismDocument) {
+    ctx.importScripts('../shared/prismDocument.js');
+  }
   const archiveSchema = Shared.graphArchiveSchema;
   const ARCHIVE_FORMAT = 'venn-graph-archive';
-  const ARCHIVE_VERSION = 3;
+  const ARCHIVE_VERSION = 4;
   const DEFAULT_TAB_TITLE = 'Workspace';
   const DEFAULT_THRESHOLD_BYTES = 1024 * 1024;
   const DEFAULT_LEVEL = 1;
@@ -97,6 +104,10 @@
     }
   }
 
+  async function prepareSourceArchive(options, tabs) {
+    return Shared.prismDocument.prepareArchiveSources(options.sourceDocuments, options.sourceAssets, tabs);
+  }
+
   function remapRuntimeWorkspaceString(value, targetTabId) {
     const target = String(targetTabId || '').trim();
     if (!target || typeof value !== 'string') {
@@ -139,66 +150,6 @@
       return value;
     }
     return rehomeTabScopedArchiveState(cloneValue(value), targetTabId);
-  }
-
-  function escapeCsvCell(value) {
-    const text = value == null ? '' : String(value);
-    if (text.includes('"') || text.includes(',') || text.includes('\n') || text.includes('\r')) {
-      return '"' + text.replace(/"/g, '""') + '"';
-    }
-    return text;
-  }
-
-  function rowsToCsv(rows) {
-    if (!Array.isArray(rows) || !rows.length) {
-      return '';
-    }
-    const lines = new Array(rows.length);
-    for (let i = 0; i < rows.length; i += 1) {
-      const row = rows[i];
-      if (Array.isArray(row)) {
-        const cells = new Array(row.length);
-        for (let j = 0; j < row.length; j += 1) {
-          cells[j] = escapeCsvCell(row[j]);
-        }
-        lines[i] = cells.join(',');
-      } else {
-        lines[i] = escapeCsvCell(row);
-      }
-    }
-    return lines.join('\r\n');
-  }
-
-  function buildRawDataExport(data) {
-    if (Array.isArray(data)) {
-      const isMatrix = data.length === 0 || data.every(item => Array.isArray(item));
-      if (isMatrix) {
-        return { mode: 'matrix', csvText: rowsToCsv(data) };
-      }
-      const lines = new Array(data.length);
-      for (let i = 0; i < data.length; i += 1) {
-        lines[i] = escapeCsvCell(data[i]);
-      }
-      return { mode: 'vector', csvText: lines.join('\r\n') };
-    }
-    if (data && typeof data === 'object') {
-      const keys = Object.keys(data);
-      const rows = new Array(keys.length + 1);
-      rows[0] = ['field', 'value'];
-      for (let i = 0; i < keys.length; i += 1) {
-        const key = keys[i];
-        const raw = data[key];
-        const value = (raw !== null && typeof raw === 'object')
-          ? JSON.stringify(raw)
-          : String(raw == null ? '' : raw);
-        rows[i + 1] = [key, value];
-      }
-      return { mode: 'object', csvText: rowsToCsv(rows) };
-    }
-    if (data === undefined) {
-      return { mode: 'none', csvText: '' };
-    }
-    return { mode: 'value', csvText: escapeCsvCell(String(data)) };
   }
 
   function stripRawDataFromPayload(payload) {
@@ -372,6 +323,7 @@
     const JSZip = ensureZip();
     const zip = new JSZip();
     const seenFolders = new Set();
+    const sourceArchive = await prepareSourceArchive(options, tabs);
     let compressedCsvCount = 0;
 
     const manifest = {
@@ -382,8 +334,17 @@
       fileName: archiveName,
       activeIndex,
       tabCount: tabs.length,
+      projectDetails: options.projectDetails || [],
       tabs: []
     };
+    if (sourceArchive.length) {
+      manifest.sourceSchemaVersion = 1;
+      manifest.sourceDocuments = sourceArchive.map(source => ({
+        ...source.metadata,
+        assetPath: source.path
+      }));
+      sourceArchive.forEach(source => zip.file(source.path, source.bytes));
+    }
 
     for (let index = 0; index < tabs.length; index += 1) {
       const tab = tabs[index] || {};
@@ -405,10 +366,19 @@
       const payloadWithCanonicalRawData = rawPayload && Array.isArray(archiveRawData)
         ? { ...payloadData, data: archiveRawData }
         : payloadData;
-      const rawData = buildRawDataExport(archiveRawData);
+      const rawData = archiveSchema.buildRawDataExport(archiveRawData);
       const csvText = rawData.csvText || '';
+      const rawCellTypes = rawData.mode === 'matrix'
+        ? archiveSchema.encodeMatrixCellTypes(archiveRawData) : null;
       const rawCsvByteLength = estimateUtf8Bytes(csvText);
-      const payloadMode = resolvePayloadModeFromByteLength(rawCsvByteLength, payloadPolicy);
+      // CSV compaction has a lossless typed codec only for matrices. Other
+      // payload shapes must retain their JSON snapshot rather than reopening
+      // numeric/vector/object values as CSV strings.
+      const payloadMode = rawData.mode === 'matrix'
+        ? resolvePayloadModeFromByteLength(rawCsvByteLength, payloadPolicy) : 'full';
+      if(rawData.mode !== 'matrix'){
+        archiveSchema.assertJsonStableRawData(archiveRawData);
+      }
       const payloadForArchive = payloadMode === 'lite' ? buildLitePayload(payloadWithCanonicalRawData) : payloadWithCanonicalRawData;
       const config = stripRawDataFromPayload(payloadWithCanonicalRawData);
       const exclusions = rawPayload && Object.prototype.hasOwnProperty.call(rawPayload, 'exclusions')
@@ -419,31 +389,27 @@
       const hasUiState = !!(tab?.uiState && typeof tab.uiState === 'object' && Object.keys(tab.uiState).length > 0);
 
       const tabFiles = archiveSchema.buildTabFileMap(folderPath, {
+        rawCellTypes: rawCellTypes !== null,
         preview: hasPreview,
         renderCache: hasArchiveRenderCache,
         uiState: hasUiState
       });
-      const tabManifest = {
+      const { manifest: tabManifest, record: tabRecord } = archiveSchema.buildTabRecords(tab, payloadData, {
         index,
         title: tabTitle,
-        type: typeof tab.type === 'string' ? tab.type : (typeof payloadData?.type === 'string' ? payloadData.type : null),
         folder: folderPath,
         runtimeTabId,
         rawDataMode: rawData.mode,
         payloadMode,
         files: tabFiles
-      };
-
-      zip.file(tabManifest.files.tab, JSON.stringify({
-        title: tabManifest.title,
-        type: tabManifest.type,
-        runtimeTabId: tabManifest.runtimeTabId || null,
-        matrixSignatures: Array.isArray(tab?.matrixSignatures) ? tab.matrixSignatures : [],
-        rawDataMode: tabManifest.rawDataMode,
-        payloadMode: tabManifest.payloadMode,
-        files: tabManifest.files
-      }));
+      });
+      zip.file(tabManifest.files.tab, JSON.stringify(tabRecord));
       zip.file(tabManifest.files.payload, JSON.stringify(payloadForArchive));
+      if(tabManifest.files.rawCellTypes){
+        zip.file(tabManifest.files.rawCellTypes, JSON.stringify(rawCellTypes), {
+          compression: 'DEFLATE', compressionOptions: { level: 1 }
+        });
+      }
       const rawCsvOptions = options.compressionMode === 'adaptive'
         && rawCsvByteLength >= (Number.isFinite(options.compressThresholdBytes) ? options.compressThresholdBytes : DEFAULT_THRESHOLD_BYTES)
         ? {

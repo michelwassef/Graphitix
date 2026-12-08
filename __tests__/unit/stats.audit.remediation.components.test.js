@@ -182,4 +182,38 @@ describe('Statistical audit remediation — component contracts', () => {
     expect(parsed.stats.scannedRows).toBe(20_054);
     expect(parsed.stats.resourceLimited).toBe(false);
   });
+  test('Surface reports retained vertices and only nonblank invalid coordinate rows', async () => {
+    const surface = window.Components.surface;
+    const state = surface.__getState();
+    const rows = [
+      ['X', 'Y', 'Z'], [0, 0, 100], [0, 1, -100], [1, 0, 3], [1, 1, 4],
+      [0, 0, 1], [0, 1, 0], ['', '', ''], [' ', null, '  '], [2, 2, ''], ['bad', 1, 2]
+    ];
+    state.axisMap = { x: 0, y: 1, z: 2 };
+    state.hot = { getIncludedDataMatrix: () => rows, countCols: () => 3 };
+    const parsed = await surface.__testHooks.parseSurfaceTable();
+    expect(parsed.points.map(point => point.z)).toEqual([1, 0, 3, 4]);
+    expect(parsed.ranges.z).toEqual({ min: 0, max: 4 });
+    expect(parsed.stats).toMatchObject({ vertexCount: 4, faceCount: 2, zMin: 0, zMax: 4,
+      skipped: 2, rawRowCount: 10, scannedRows: 10, resourceLimited: false });
+    expect(rows[1]).toEqual([0, 0, 100]);
+    expect(rows[2]).toEqual([0, 1, -100]);
+  });
+
+  test.each(['exponential','power'])('%s inverse prediction solves the actual fitted response equation',mode=>{
+    const hooks=window.Components.scatter.__testHooks;
+    const points=[3,5,8,13,22,35].map((y,i)=>({x:i+1,y}));
+    const model=hooks.fitScatterRegressionModel(points,{mode});
+    const y=model.predict(3.2);
+    // Use the real enrichment/report pipeline, not a second inverse formula.
+    model.fitSpec={...model.fitSpec,inversePredictY:[y,0,-1,null,'']};
+    hooks.enrichScatterRegressionModel(points,model);
+    const inverse=model.derived.inversePredictions;
+    expect(inverse).toHaveLength(3);
+    expect(inverse[0].x).toBeCloseTo(3.2,12);
+    expect(inverse[1].x).toBeNaN();
+    expect(inverse[2].x).toBeNaN();
+    expect(model.diagnostics.residualScale).toBe('log Y');
+  });
+
 });

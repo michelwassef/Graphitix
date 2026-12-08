@@ -133,6 +133,17 @@ if (!global.ResizeObserver) {
   global.ResizeObserver = RO;
 }
 
+// jsdom does not calculate layout intersections. Integration tests exercise
+// application ownership, while real viewport observation is covered in Chromium.
+if (!global.IntersectionObserver) {
+  global.IntersectionObserver = class IntersectionObserverStub {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords() { return []; }
+  };
+}
+
 // URL.createObjectURL stub for export flows
 if (!global.URL) global.URL = {};
 if (!global.URL.createObjectURL) {

@@ -243,6 +243,7 @@ describe('axisControls — thickness wheel commit', () => {
     axis.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     const chip = host.querySelector('.shared-border-style-chip');
     expect(chip).toBeTruthy();
+    expect(host.querySelector('.axis-controls-panel__field--style input[type="number"]').min).toBe('0.25');
 
     for(let i = 0; i < 3; i += 1){
       chip.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -100 }));
@@ -263,6 +264,102 @@ describe('axisControls — thickness wheel commit', () => {
     expect(thickness).toBe(1);
     recorded[0].apply(recorded[0].to, 'redo');
     expect(thickness).toBe(1.75);
+  });
+
+  test('a Prism minimum rejects an unrepresentable width and accepts the exact native minimum', () => {
+    jest.resetModules();
+    delete window.Shared;
+    require('../../js/shared/workspaceToolbarAccess.js');
+    require('../../js/shared/workspaceToolbar.js');
+    require('../../js/shared/styleUndo.js');
+
+    const recorded = [];
+    window.Shared.undoManager = { recordStateChange: entry => recorded.push(entry) };
+    const ownerTabs = [
+      { id: 'tab-a', type: 'box', prismBinding: { sourceFormat: 'prism', savebackProof: {
+        axisThicknessSupported: true, prismAxisThicknessPoints: 1
+      } } },
+      { id: 'tab-b', type: 'box' }
+    ];
+    let activeTabId = 'tab-a';
+    window.Main.session.getActiveTab = () => ({ id: activeTabId });
+    window.Main.session.workspaceState = { tabs: ownerTabs };
+    window.Shared.prismCodec = { capabilities: { axisThickness: {
+      pointRange: { min: 0.5 }, importCalibration: { slope: 0.9576, intercept: 0.9592 }
+    } } };
+    require('../../js/shared/axisControls.js');
+
+    const host = document.createElement('div');
+    host.className = 'font-toolbar-host';
+    host.dataset.fontToolbarScope = 'test';
+    document.body.appendChild(host);
+    const ownerRoot = document.createElement('div');
+    ownerRoot.dataset.workspaceTabId = 'tab-a';
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const axis = document.createElementNS(svg.namespaceURI, 'line');
+    svg.appendChild(axis);
+    ownerRoot.appendChild(svg);
+    document.body.appendChild(ownerRoot);
+    const localRoot = document.createElement('div');
+    localRoot.dataset.workspaceTabId = 'tab-b';
+    const localSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const localAxis = document.createElementNS(localSvg.namespaceURI, 'line');
+    localSvg.appendChild(localAxis);
+    localRoot.appendChild(localSvg);
+    document.body.appendChild(localRoot);
+
+    let thickness = 1.9168;
+    let localThickness = 2;
+    const minimumMessage = "Prism's minimum is 1.4380 px (0.5 pt).";
+    window.Shared.axisControls.registerAxisElement(axis, {
+      axis: 'y', scopeId: 'test', tabId: 'tab-a',
+      getThickness: () => thickness,
+      getColor: () => '#000000',
+      onThicknessChange: value => { thickness = value; },
+      onColorChange: () => {}
+    });
+    window.Shared.axisControls.registerAxisElement(localAxis, {
+      axis: 'y', scopeId: 'test', tabId: 'tab-b',
+      getThickness: () => localThickness,
+      getColor: () => '#000000',
+      onThicknessChange: value => { localThickness = value; },
+      onColorChange: () => {}
+    });
+
+    axis.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    const input = host.querySelector('.axis-controls-panel__field--style input[type="number"]');
+    expect(input.min).toBe('1.438');
+    expect(input.step).toBe('any');
+    expect(input.dataset.wheelStep).toBe('0.25');
+    expect(input.title).toBe(minimumMessage);
+    expect(input.value).toBe('1.9168');
+    expect(input.validity.valid).toBe(true);
+
+    input.value = '1';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(thickness).toBe(1.9168);
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(input.validationMessage).toBe(minimumMessage);
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(thickness).toBe(1.9168);
+    expect(input.value).toBe('1.9168');
+    expect(input.hasAttribute('aria-invalid')).toBe(false);
+    expect(recorded).toHaveLength(0);
+
+    input.value = '1.438';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(thickness).toBe(1.438);
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0].from).toBe(1.9168);
+    expect(recorded[0].to).toBe(1.438);
+
+    activeTabId = 'tab-b';
+    localAxis.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(input.min).toBe('0.25');
+    expect(input.step).toBe('0.25');
+    expect(input.title).toBe('');
+    expect(input.value).toBe('2');
   });
 });
 
@@ -634,3 +731,60 @@ describe('axisControls — axis length wheel gesture', () => {
 
 });
 
+
+test('ordinary additional marks can create and clear a stroke-free shading endpoint', () => {
+  jest.resetModules();
+  delete window.Shared;
+  document.body.innerHTML = '';
+  require('../../js/shared/workspaceToolbarAccess.js');
+  require('../../js/shared/workspaceToolbar.js');
+  require('../../js/shared/axisControls.js');
+  const { axisControls, axisExtras } = window.Shared;
+  const host = document.createElement('div');
+  host.className = 'font-toolbar-host';
+  host.dataset.fontToolbarScope = 'test';
+  document.body.appendChild(host);
+  const owner = document.createElement('div');
+  owner.dataset.workspaceTabId = 'tab-a';
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const axis = document.createElementNS(svg.namespaceURI, 'line');
+  svg.appendChild(axis);
+  owner.appendChild(svg);
+  document.body.appendChild(owner);
+  let entries = [];
+  axisControls.registerAxisElement(axis, {
+    axis: 'y', scopeId: 'test', tabId: 'tab-a',
+    getThickness: () => 1, getColor: () => '#000000',
+    onThicknessChange: () => {}, onColorChange: () => {},
+    getAdditionalTicks: () => entries,
+    onAdditionalTickAdd: () => entries.push(axisExtras.sanitizeEntry({ value: -1 })),
+    onAdditionalTickChange: (_axis, index, entry) => {
+      entries[index] = axisExtras.sanitizeEntry({ ...entries[index], ...entry });
+    },
+    onAdditionalTickRemove: (_axis, index) => entries.splice(index, 1)
+  });
+  axis.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  const find = selector => host.querySelector(selector);
+  find('.axis-controls-panel__button--additional-ticks').click();
+  find('.axis-controls-panel__button--add-extra').click();
+  expect(find('input[aria-label="Shade end"]').disabled).toBe(true);
+  find('.axis-controls-panel__extra-row label:nth-of-type(2) input').click();
+  find('.axis-controls-panel__shade-toggle input').click();
+  const endpoint = find('input[aria-label="Shade end"]');
+  expect(endpoint.disabled).toBe(false);
+  endpoint.value = '1';
+  endpoint.dispatchEvent(new Event('change', { bubbles: true }));
+  expect(entries[0]).toMatchObject({ value: -1, shadeEnd: 1, shadeToNext: true, showLine: false });
+  const rectangles = [];
+  axisExtras.renderShading({ entries, axis: 'y', axisMin: -2, axisMax: 2,
+    plotStart: 0, plotEnd: 100, toPixel: value => value * 25 + 50,
+    addRect: rect => rectangles.push(rect) });
+  expect(rectangles).toHaveLength(1);
+  expect(rectangles[0]).toMatchObject({ y: 25, height: 50, width: 100 });
+  const clear = find('input[aria-label="Shade end"]');
+  clear.value = '';
+  clear.dispatchEvent(new Event('change', { bubbles: true }));
+  expect(entries[0]).not.toHaveProperty('shadeEnd');
+  axisControls.close('test-cleanup');
+  document.body.innerHTML = '';
+});

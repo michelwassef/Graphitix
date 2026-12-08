@@ -1,0 +1,182 @@
+'use strict';
+
+const { setupHotAggridBindingFixture } = require('../../test-support/hotAggridBindingSuite');
+
+describe('HOT editor matrix ownership and revisions (GTX-049)', () => {
+  const fixture = setupHotAggridBindingFixture();
+  const active = [];
+  const create = (label, overrides = {}) => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const hot = window.Shared.hot.createStandardTable(container, { rows: 2, cols: 3 }, () => {}, {
+      debugLabel: label,
+      ...overrides
+    });
+    active.push({ hot, container });
+    return hot;
+  };
+  afterEach(() => {
+    active.splice(0).forEach(({ hot, container }) => {
+      hot.destroy();
+      container.remove();
+    });
+  });
+  const revision = hot => hot.getSourceData().__graphitixMatrixRevision;
+
+  test('every public whole-matrix read shares one immutable snapshot, not editor storage', () => {
+    const hot = create('ownership-read');
+    hot.loadData([['id', 'value'], ['row', 7]]);
+    const read = hot.getSourceData();
+    expect(hot.getData()).toBe(read);
+    expect(hot._data).toBe(read);
+    expect(Object.isFrozen(read)).toBe(true);
+    expect(Object.isFrozen(read[1])).toBe(true);
+    expect(Reflect.set(read[1], 1, 70)).toBe(false);
+    expect(Reflect.set(read, 1, ['tampered'])).toBe(false);
+    expect(hot.getDataAtCell(1, 1)).toBe(7);
+
+    const before = revision(hot);
+    hot.setDataAtCell(1, 1, 8, 'edit');
+    const next = hot.getSourceData();
+    expect(next).not.toBe(read);
+    expect(read[1][1]).toBe(7); // retained snapshots never follow live edits
+    expect(next[1][1]).toBe(8);
+    expect(revision(hot)).toBeGreaterThan(before);
+  });
+
+  test('input adoption detaches mutable matrices, while known-immutable sources remain unchanged', () => {
+    const source = [['id', 'value'], ['row', 4]];
+    const a = create('ownership-a');
+    const b = create('ownership-b');
+    a.loadData(source);
+    b.loadData(source);
+    source[1][1] = 41;
+    expect(a.getDataAtCell(1, 1)).toBe(4);
+    expect(b.getDataAtCell(1, 1)).toBe(4);
+    a.setDataAtCell(1, 1, 13, 'edit');
+    expect(b.getDataAtCell(1, 1)).toBe(4);
+
+    const settings = [['id', 'value'], ['row', 5]];
+    a.updateSettings({ data: settings });
+    settings[1][1] = 55;
+    expect(a.getDataAtCell(1, 1)).toBe(5);
+
+    const initial = [['id', 'value'], ['row', 6]];
+    const seeded = create('ownership-seeded', { data: initial });
+    initial[1][1] = 66;
+    expect(seeded.getDataAtCell(1, 1)).toBe(6);
+
+    const immutable = Object.freeze([
+      Object.freeze(['id', 'value']), Object.freeze(['row', 9])
+    ]);
+    b.loadData(immutable);
+    b.alter('insert_col_left', 1, 1, 'header-menu');
+    expect(immutable[1]).toEqual(['row', 9]);
+    expect(b.getDataAtCell(1, 2)).toBe(9);
+  });
+
+  test('nested values are detached in inputs, authorized writes and all public cell reads', () => {
+    const source = [['id', 'meta'], ['row', { nested: { value: 2 }, tags: ['x'] }]];
+    const hot = create('ownership-nested');
+    hot.loadData(source);
+    source[1][1].nested.value = 19;
+    expect(hot.getDataAtCell(1, 1).nested.value).toBe(2);
+    const read = hot.getSourceData();
+    expect(Object.isFrozen(read[1][1])).toBe(true);
+    expect(Object.isFrozen(read[1][1].nested)).toBe(true);
+    expect(Reflect.set(read[1][1].nested, 'value', 99)).toBe(false);
+    expect(hot.getDataAtRow(1)[1].nested.value).toBe(2);
+    expect(hot.getData(1, 1, 1, 1)[0][0].nested.value).toBe(2);
+
+    const replacement = { nested: { value: 5 } };
+    hot.setDataAtCell(1, 1, replacement, 'edit');
+    replacement.nested.value = 50;
+    expect(hot.getDataAtCell(1, 1).nested.value).toBe(5);
+    expect(read[1][1].nested.value).toBe(2);
+  });
+
+
+  test('frozen cells with hidden mutable properties or accessors are not borrowed', () => {
+    const hidden = { count: 2 };
+    const external = { count: 3 };
+    const cell = {};
+    Object.defineProperty(cell, 'hidden', { value: hidden, enumerable: false });
+    Object.defineProperty(cell, 'dynamic', { enumerable: true, get: () => external.count });
+    Object.freeze(cell);
+    const row = Object.freeze(['row', cell]);
+    const hot = create('ownership-hidden');
+    hot.loadData(Object.freeze([Object.freeze(['id', 'meta']), row]));
+    hidden.count = 20;
+    external.count = 30;
+
+    const read = hot.getDataAtCell(1, 1);
+    expect(read.hidden.count).toBe(2);
+    expect(read.dynamic).toBe(3);
+    expect(Object.isFrozen(read)).toBe(true);
+    expect(Object.isFrozen(read.hidden)).toBe(true);
+    expect(Reflect.set(read.hidden, 'count', 100)).toBe(false);
+  });
+
+  test('AG Grid column value access and editing use the same guarded cell contract', () => {
+    const hot = create('ownership-column-def');
+    hot.loadData([['id', 'meta'], ['row', { n: 2 }]]);
+    const column = fixture.capturedGridOptions.columnDefs.find(def => def.colId === 'c1');
+    expect(column).toBeTruthy();
+    const params = { data: { __rowIndex: 1 }, node: { rowIndex: 1 } };
+    const inspected = column.valueGetter(params);
+    expect(inspected).toEqual({ n: 2 });
+    expect(Reflect.set(inspected, 'n', 99)).toBe(false);
+    expect(hot.getDataAtCell(1, 1)).toEqual({ n: 2 });
+
+    const incoming = { n: 5 };
+    const before = revision(hot);
+    expect(column.valueSetter({ ...params, newValue: incoming })).toBe(true);
+    incoming.n = 50;
+    expect(hot.getDataAtCell(1, 1)).toEqual({ n: 5 });
+    expect(revision(hot)).toBeGreaterThan(before);
+  });
+
+  test('automatic column capacity does not materialize ragged source rows', () => {
+    const hot = create('ownership-spare-capacity');
+    const source = [['Label', 'Value'], ['A', 1], [], ['', null]];
+    hot.loadData(source, { structureOperation: 'hydrate' });
+    const before = hot.getSourceData();
+    const beforeCols = hot.countCols();
+    const beforeRevision = revision(hot);
+    hot.alter('insert_col_end', beforeCols - 1, 7, 'autoGrow');
+    expect(hot.countCols()).toBe(beforeCols + 7);
+    expect(hot.getSourceData()).toEqual(before);
+    expect(hot.getSourceData()).toEqual(source);
+    expect(revision(hot)).toBe(beforeRevision);
+    // Capacity is still usable: an explicit edit materializes a real value.
+    hot.setDataAtCell(2, beforeCols, 42, 'edit');
+    expect(hot.getDataAtCell(2, beforeCols)).toBe(42);
+    expect(revision(hot)).toBeGreaterThan(beforeRevision);
+  });
+
+  test('row/column edits, paste, undo/redo and legacy replacement advance coherent revisions', () => {
+    const hot = create('ownership-structural');
+    hot.loadData([['id', 'value'], ['row', 3]]);
+    const expectAdvance = mutation => {
+      const before = revision(hot);
+      mutation();
+      expect(revision(hot)).toBeGreaterThan(before);
+      expect(hot.getSourceData().__graphitixMatrixSignature).toContain(`cols${hot.countCols()}`);
+    };
+    expectAdvance(() => hot.alter('insert_col_left', 1, 1, 'header-menu'));
+    expectAdvance(() => hot.alter('remove_col', 1, 1, 'header-menu'));
+    expectAdvance(() => hot.alter('insert_row_below', 1, 1, 'header-menu'));
+    expectAdvance(() => hot.alter('remove_row', 2, 1, 'header-menu'));
+    expectAdvance(() => hot.populateFromArray(1, 1, [[8]], undefined, undefined, undefined, 'edit'));
+    expectAdvance(() => hot.setDataAtCell(1, 1, 9, 'edit'));
+    expectAdvance(() => expect(hot.undo()).toBe(true));
+    expect(hot.getDataAtCell(1, 1)).toBe(8);
+    expectAdvance(() => expect(hot.redo()).toBe(true));
+    expect(hot.getDataAtCell(1, 1)).toBe(9);
+
+    const replacement = [['id', 'value'], ['row', 12]];
+    expectAdvance(() => { hot._data = replacement; });
+    replacement[1][1] = 120;
+    expect(hot.getDataAtCell(1, 1)).toBe(12);
+  });
+});

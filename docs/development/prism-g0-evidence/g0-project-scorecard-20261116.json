@@ -1,0 +1,1047 @@
+{
+  "schema": "graphitix-prism-g0-v1",
+  "scope": "G0 real-seed project acceptance; E1 is structural inspection; E2 requires a hash-verified mounted-browser receipt. E3–E5 are NOT inferred.",
+  "stageMeaning": {
+    "E1": "native graph recognized and structurally representable",
+    "E2": "correct browser owner, source identity and live graph rendered",
+    "E3": "independent Prism numerical AND visual parity",
+    "E4": "source edit, recalculation, same-component isolation and canonical .graph reopen",
+    "E5": "native Prism opened/saved/reopened the modified project"
+  },
+  "projects": [
+    {
+      "seed": "user-example-prism-file-rich",
+      "relativeFile": "seeds/user-example-prism-file-rich/baseline.prism",
+      "sha256": "0630cccaa281e264b6e352715386e798eeea05627e544e5ad40fc3dc95c9a483",
+      "nativeGraphs": 2,
+      "nativeAnalyses": 2,
+      "importErrors": [],
+      "graphs": [
+        {
+          "graphId": "40F5908D-0D04-42F5-A257-3C00BCB526D5",
+          "title": "Data 1",
+          "component": "scatter",
+          "nativeSourceTableIds": [
+            "82D830DB-75CF-47F1-B8D7-BB2D4C3C68FB"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "PASS",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": {
+            "kind": "original-project-mounted-Chromium",
+            "checks": [
+              {
+                "script": "scripts/test-prism-atlas-derived-xy-browser.py",
+                "scriptSha256": "7325f9deadbad1e004b695545cc50a1bc5016fed6c64d985c4f29ab6f84197fe",
+                "outputLog": "g1-rich-power10-lifecycle.log",
+                "outputSha256": "26577d70008f82ecf3cba7a94a2709dded27b9c1342280544e6029aab625d4b8"
+              }
+            ],
+            "observed": "Both original XY and derived graphs publish actual point marks; derived view computes 2 native-parameter 4PL fits, imports code-2 native power-of-ten tick labels, source edits, same-component sibling, .graph reopen",
+            "E3Restriction": "normalized full native visual geometry/annotation parity not certified",
+            "E4Restriction": "no independently scoped edit/recalculation/reopen for this graph"
+          }
+        },
+        {
+          "graphId": "999221ED-A41B-4FAC-9DD3-E4B7D8D9920E",
+          "title": "Transform of Data 1",
+          "component": "scatter",
+          "nativeSourceTableIds": [
+            "82D830DB-75CF-47F1-B8D7-BB2D4C3C68FB"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "PASS",
+            "E3": "NOT_TESTED",
+            "E4": "PASS",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": {
+            "kind": "original-project-mounted-Chromium",
+            "checks": [
+              {
+                "script": "scripts/test-prism-atlas-derived-xy-browser.py",
+                "scriptSha256": "7325f9deadbad1e004b695545cc50a1bc5016fed6c64d985c4f29ab6f84197fe",
+                "outputLog": "g1-rich-power10-lifecycle.log",
+                "outputSha256": "26577d70008f82ecf3cba7a94a2709dded27b9c1342280544e6029aab625d4b8"
+              }
+            ],
+            "observed": "Both original XY and derived graphs publish actual point marks; derived view computes 2 native-parameter 4PL fits, imports code-2 native power-of-ten tick labels, source edits, same-component sibling, .graph reopen",
+            "E3Restriction": "normalized full native visual geometry/annotation parity not certified",
+            "E4Restriction": null
+          }
+        }
+      ]
+    },
+    {
+      "seed": "user-confidence-bands",
+      "relativeFile": "seeds/user-confidence-bands/baseline.prism",
+      "sha256": "6c249b2ca9ffb9a42d45cf359906d5941aac689453097a22de37ef17e205eefe",
+      "nativeGraphs": 1,
+      "nativeAnalyses": 1,
+      "importErrors": [],
+      "graphs": [
+        {
+          "graphId": "BD0EACC1-D6A4-468E-A514-CA68F699BE1C",
+          "title": "Data 1",
+          "component": "scatter",
+          "nativeSourceTableIds": [],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "PASS",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": {
+            "kind": "authentic-native-numerical-plus-live-Chromium",
+            "checks": [
+              {
+                "script": "scripts/test-prism-atlas-one-phase-decay.cjs",
+                "scriptSha256": "2f8699c01d4986ea58023fe9b819e916e319cacb748ed8a2c367548b767e2af2",
+                "outputLog": "confidence-bands-test-prism-atlas-one-phase-decay.cjs.log",
+                "outputSha256": "d170dd800a5044d68f61a68d1d1fbb103fd090742a129efae2e89ea0a9e92d21"
+              },
+              {
+                "script": "scripts/test-prism-atlas-one-phase-decay-browser.py",
+                "scriptSha256": "a43d43fb8df502dd637a83f31474528375ae1f22de38a5dca12e5f044ed4f98a",
+                "outputLog": "title-test.log",
+                "outputSha256": "ccdc7fca49de702b66856fb09ef5fa0d23b99df16b050c3e1ad3ecde11b88e40"
+              }
+            ],
+            "observed": "37 original observations; one-phase profile inference, plotted curve+band; data edit & .graph reopen; original graph title Data 1",
+            "E4Restriction": "same-component sibling-owner isolation NOT tested by this fixture; E4 deliberately NOT_TESTED",
+            "E3Restriction": "independent native pixel/normalized-geometry oracle missing"
+          }
+        }
+      ]
+    },
+    {
+      "seed": "user-drug-response",
+      "relativeFile": "seeds/user-drug-response/baseline.prism",
+      "sha256": "4b125b09bdb771836588424481a12bc38b02c73bd82c57a8ecba692bb44ea186",
+      "nativeGraphs": 2,
+      "nativeAnalyses": 2,
+      "importErrors": [],
+      "graphs": [
+        {
+          "graphId": "40F5908D-0D04-42F5-A257-3C00BCB526D5",
+          "title": "Data 1",
+          "component": "scatter",
+          "nativeSourceTableIds": [
+            "82D830DB-75CF-47F1-B8D7-BB2D4C3C68FB"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "999221ED-A41B-4FAC-9DD3-E4B7D8D9920E",
+          "title": "Transform of Data 1",
+          "component": "scatter",
+          "nativeSourceTableIds": [
+            "82D830DB-75CF-47F1-B8D7-BB2D4C3C68FB"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "PASS",
+            "E3": "NOT_TESTED",
+            "E4": "PASS",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": {
+            "kind": "authentic-native-profile-numerical-plus-live-Chromium",
+            "checks": [
+              {
+                "script": "scripts/test-prism-atlas-4pl-profile.cjs",
+                "scriptSha256": "aae97c93c832142a478f0f23f5df8ac0619cbd98b4168358e808623a65bdec80",
+                "outputLog": "test-prism-atlas-4pl-profile.cjs.log",
+                "outputSha256": "2a32e7a83dc39de1d7caf966587a12c4c40b55898332e846067166c8616acbb2"
+              },
+              {
+                "script": "scripts/test-prism-atlas-4pl-profile-browser.py",
+                "scriptSha256": "cbfdf57509256a9f9de380501e731da4332e82f4c7cdfcd5e3a6c63e2cf60d70",
+                "outputLog": "test-prism-atlas-4pl-profile-browser.py.log",
+                "outputSha256": "07119361531d3724a4ed1a9bcfedb943534e10f18cba1ac22d7e0b2c0447e55a"
+              }
+            ],
+            "observed": "2 native 4PL series; 4 profile intervals per series; source edit recomputed; independent same-component owner; .graph reopened",
+            "E3Restriction": "comparison of normalized native graph geometry and colors not certified"
+          }
+        }
+      ]
+    },
+    {
+      "seed": "user-e-distances-copie",
+      "relativeFile": "seeds/user-e-distances-copie/baseline.prism",
+      "sha256": "9e6f1aa1d9a31c0f2b19df22a7e07fbea69147f7628ddb39e98f33ae68a88e9e",
+      "nativeGraphs": 4,
+      "nativeAnalyses": 4,
+      "importErrors": [],
+      "graphs": [
+        {
+          "graphId": "F1B583E5-1846-47FF-945B-1921D48280AE",
+          "title": "Data 1",
+          "component": "scatter",
+          "nativeSourceTableIds": [],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "PASS",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": {
+            "kind": "genuine-four-XY-source-owner-live-Chromium",
+            "checks": [
+              {
+                "script": "scripts/test-prism-g0-multigraph-browser.py",
+                "scriptSha256": "d02515727c0a1b48a4e7d9741bbb4e935716ebb757da1893c8bb357559ce7edc",
+                "outputLog": "g1-four-forward-lifecycle.log",
+                "outputSha256": "b6fbdf1a9415d48e518ec34c29985c5837edd47820ba3f3b8362e1160af01763"
+              }
+            ],
+            "observed": "Data 1: actual independent source tab with 248 display rows, computed OLS result and SVG; Data 4 edited/recomputed with other three unchanged; saved .graph reopened with all four results and data intact",
+            "E4Restriction": "source edit was performed on Data 4 only; other three were checked for isolation and persistence but not each independently edited",
+            "E3Restriction": "no independent normalized native visual oracle"
+          }
+        },
+        {
+          "graphId": "88050907-88CC-4617-90D2-3142FA83B9A8",
+          "title": "Data 2",
+          "component": "scatter",
+          "nativeSourceTableIds": [],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "PASS",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": {
+            "kind": "genuine-four-XY-source-owner-live-Chromium",
+            "checks": [
+              {
+                "script": "scripts/test-prism-g0-multigraph-browser.py",
+                "scriptSha256": "d02515727c0a1b48a4e7d9741bbb4e935716ebb757da1893c8bb357559ce7edc",
+                "outputLog": "g1-four-forward-lifecycle.log",
+                "outputSha256": "b6fbdf1a9415d48e518ec34c29985c5837edd47820ba3f3b8362e1160af01763"
+              }
+            ],
+            "observed": "Data 2: actual independent source tab with 248 display rows, computed OLS result and SVG; Data 4 edited/recomputed with other three unchanged; saved .graph reopened with all four results and data intact",
+            "E4Restriction": "source edit was performed on Data 4 only; other three were checked for isolation and persistence but not each independently edited",
+            "E3Restriction": "no independent normalized native visual oracle"
+          }
+        },
+        {
+          "graphId": "34763538-C40A-40CA-A3C6-09ABE5FDFCE7",
+          "title": "Data 3",
+          "component": "scatter",
+          "nativeSourceTableIds": [],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "PASS",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": {
+            "kind": "genuine-four-XY-source-owner-live-Chromium",
+            "checks": [
+              {
+                "script": "scripts/test-prism-g0-multigraph-browser.py",
+                "scriptSha256": "d02515727c0a1b48a4e7d9741bbb4e935716ebb757da1893c8bb357559ce7edc",
+                "outputLog": "g1-four-forward-lifecycle.log",
+                "outputSha256": "b6fbdf1a9415d48e518ec34c29985c5837edd47820ba3f3b8362e1160af01763"
+              }
+            ],
+            "observed": "Data 3: actual independent source tab with 248 display rows, computed OLS result and SVG; Data 4 edited/recomputed with other three unchanged; saved .graph reopened with all four results and data intact",
+            "E4Restriction": "source edit was performed on Data 4 only; other three were checked for isolation and persistence but not each independently edited",
+            "E3Restriction": "no independent normalized native visual oracle"
+          }
+        },
+        {
+          "graphId": "6E197D3B-21A4-4D01-B001-F4CF6FE4F713",
+          "title": "Data 4",
+          "component": "scatter",
+          "nativeSourceTableIds": [],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "PASS",
+            "E3": "NOT_TESTED",
+            "E4": "PASS",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": {
+            "kind": "genuine-four-XY-source-owner-live-Chromium-edit-isolation-checkpoint-reopen",
+            "checks": [
+              {
+                "script": "scripts/test-prism-g0-multigraph-browser.py",
+                "scriptSha256": "d02515727c0a1b48a4e7d9741bbb4e935716ebb757da1893c8bb357559ce7edc",
+                "outputLog": "g1-four-forward-lifecycle.log",
+                "outputSha256": "b6fbdf1a9415d48e518ec34c29985c5837edd47820ba3f3b8362e1160af01763"
+              }
+            ],
+            "observed": "Data 4: actual independent source tab with 248 display rows, computed OLS result and SVG; Data 4 edited/recomputed with other three unchanged; saved .graph reopened with all four results and data intact",
+            "E4Restriction": null,
+            "E3Restriction": "no independent normalized native visual oracle"
+          }
+        }
+      ]
+    },
+    {
+      "seed": "user-figure-pnas",
+      "relativeFile": "seeds/user-figure-pnas/baseline.prism",
+      "sha256": "84a7d5c11967ce52aa0f21b23cf07ae99e64d9f95318befafeb87653d586e102",
+      "nativeGraphs": 4,
+      "nativeAnalyses": 1,
+      "importErrors": [],
+      "graphs": [
+        {
+          "graphId": "463C209C-B9D6-4943-B2F3-A180F14689E8",
+          "title": "EZH2/EZH1 ratio versus MKI67",
+          "component": "scatter",
+          "nativeSourceTableIds": [
+            "0A61995C-4219-4D4A-B67A-5943B3F2371E"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "PASS",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": {
+            "kind": "original-project-mounted-Chromium",
+            "checks": [
+              {
+                "script": "scripts/test-prism-g1-pnas-owners-browser.py",
+                "scriptSha256": "7f0f9f32cf28a3b8b17963797af9df96874c3dda10dd3da0a8ab57c1743a6500",
+                "outputLog": "g1-pnas-four-owner-e2.log",
+                "outputSha256": "85b16baafffc1238c939c5e7a8a72f91e9b25ee2347202a4fcb0919e6e5baa41"
+              }
+            ],
+            "observed": "Four independent original PNAS Scatter owners, each with native title/source binding and 27 plotted marks",
+            "E3Restriction": "normalized full native visual geometry/annotation parity not certified",
+            "E4Restriction": "no independently scoped edit/recalculation/reopen for this graph"
+          }
+        },
+        {
+          "graphId": "65715B38-83A7-480C-9DC1-8AA4DF21E61C",
+          "title": "EZH2 versus MKI67",
+          "component": "scatter",
+          "nativeSourceTableIds": [
+            "22770996-79CC-4E2A-A349-444227488A24"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "PASS",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": {
+            "kind": "original-project-mounted-Chromium",
+            "checks": [
+              {
+                "script": "scripts/test-prism-g1-pnas-owners-browser.py",
+                "scriptSha256": "7f0f9f32cf28a3b8b17963797af9df96874c3dda10dd3da0a8ab57c1743a6500",
+                "outputLog": "g1-pnas-four-owner-e2.log",
+                "outputSha256": "85b16baafffc1238c939c5e7a8a72f91e9b25ee2347202a4fcb0919e6e5baa41"
+              }
+            ],
+            "observed": "Four independent original PNAS Scatter owners, each with native title/source binding and 27 plotted marks",
+            "E3Restriction": "normalized full native visual geometry/annotation parity not certified",
+            "E4Restriction": "no independently scoped edit/recalculation/reopen for this graph"
+          }
+        },
+        {
+          "graphId": "0D1A6FEE-7434-4E71-AAD4-0B9CC6CBE1D6",
+          "title": "EZH1 versus MKI67",
+          "component": "scatter",
+          "nativeSourceTableIds": [
+            "0FFC0DBA-5A67-4128-8DED-E8FD1069214C"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "PASS",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": {
+            "kind": "original-project-mounted-Chromium",
+            "checks": [
+              {
+                "script": "scripts/test-prism-g1-pnas-owners-browser.py",
+                "scriptSha256": "7f0f9f32cf28a3b8b17963797af9df96874c3dda10dd3da0a8ab57c1743a6500",
+                "outputLog": "g1-pnas-four-owner-e2.log",
+                "outputSha256": "85b16baafffc1238c939c5e7a8a72f91e9b25ee2347202a4fcb0919e6e5baa41"
+              }
+            ],
+            "observed": "Four independent original PNAS Scatter owners, each with native title/source binding and 27 plotted marks",
+            "E3Restriction": "normalized full native visual geometry/annotation parity not certified",
+            "E4Restriction": "no independently scoped edit/recalculation/reopen for this graph"
+          }
+        },
+        {
+          "graphId": "1902D884-7D60-435F-9E6A-C9F29ABC7AF7",
+          "title": "EZH2/EZH1 ratio versus MKI67 bulk",
+          "component": "scatter",
+          "nativeSourceTableIds": [
+            "F4EF954A-AE46-4F11-A3A4-B2E8630484FA"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "PASS",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": {
+            "kind": "original-project-mounted-Chromium",
+            "checks": [
+              {
+                "script": "scripts/test-prism-g1-pnas-owners-browser.py",
+                "scriptSha256": "7f0f9f32cf28a3b8b17963797af9df96874c3dda10dd3da0a8ab57c1743a6500",
+                "outputLog": "g1-pnas-four-owner-e2.log",
+                "outputSha256": "85b16baafffc1238c939c5e7a8a72f91e9b25ee2347202a4fcb0919e6e5baa41"
+              }
+            ],
+            "observed": "Four independent original PNAS Scatter owners, each with native title/source binding and 27 plotted marks",
+            "E3Restriction": "normalized full native visual geometry/annotation parity not certified",
+            "E4Restriction": "no independently scoped edit/recalculation/reopen for this graph"
+          }
+        }
+      ]
+    },
+    {
+      "seed": "user-testnew2",
+      "relativeFile": "seeds/user-testnew2/baseline.prism",
+      "sha256": "ed4609bd30a55cde0bb88ba0b1160eabbafee9de9231d481e633d936dc3761c5",
+      "nativeGraphs": 6,
+      "nativeAnalyses": 5,
+      "importErrors": [],
+      "graphs": [
+        {
+          "graphId": "F54790FC-AAFD-4738-A982-87B9FCFDE845",
+          "title": "essential genes",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "1ECF3E55-B184-4E43-91F3-418FAA8B100B"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "6EF48421-45F4-48CD-941E-B737BCF6B92C",
+          "title": "common depleted essential genes",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "2FAD2FB3-E233-4E05-A29A-DF763755A71E"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "7E5276E1-2E2D-48A8-9167-24A56CEEDDD1",
+          "title": "non targeting",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "15447036-1EC9-4A99-9E73-A34036973FAD"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "BEA52103-AF92-40C3-9A1B-EAF4CDE3300B",
+          "title": "common depleted essential genes - fusion of replicates",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "98017020-50F2-4267-9B79-E5AC942BAEEC"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "F94E6C25-A911-4261-8242-9642FD8B602D",
+          "title": "non targeting fusion repl",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "6A33F9C9-C50C-432C-BF46-E5DC46204E1E"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "3DF3FA05-DAA0-4A4B-98B6-8DF8118934F7",
+          "title": "common depleted essential genes - fusion of replicates",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "6DFB1885-8B51-46BD-AB0C-5112322EB051"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        }
+      ]
+    },
+    {
+      "seed": "user-orc6-roc-analysis",
+      "relativeFile": "seeds/user-orc6-roc-analysis/baseline.prism",
+      "sha256": "a9c704c7c07f1c9e345972e964e01cc328953bdc42acf0303870013bd18c9b5d",
+      "nativeGraphs": 6,
+      "nativeAnalyses": 3,
+      "importErrors": [],
+      "graphs": [
+        {
+          "graphId": "D07C9571-C3D7-408F-8E48-39F05A279C19",
+          "title": "ORC6",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "CB0DDD4E-CBD9-41D1-A37A-A8CB6808B403"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "461AB105-1EC4-4B0F-BA58-D074B76425A1",
+          "title": "ROC curve: ROC of ORC6-resi-Ki67",
+          "component": "roc",
+          "nativeSourceTableIds": [],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "2199209A-0776-460D-8831-3DF2A4B683B2",
+          "title": "ORC6-resi-metagene",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "34E28CCB-3499-458B-8AF1-67CA8F3F376E"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "7A0231E0-A531-494E-9231-5CA1436D52B6",
+          "title": "ROC curve: ROC of ORC6-resi-metagene",
+          "component": "roc",
+          "nativeSourceTableIds": [],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "FFF37303-AFE3-46CD-A599-B83055CEB35A",
+          "title": "ORC6-resi-Ki67",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "39204F2A-103B-42B5-8F71-626164FA205B"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "95539D4D-395A-4316-8CB0-526FBBBD5A0D",
+          "title": "ROC curve: ROC of ORC6-resi-Ki67",
+          "component": "roc",
+          "nativeSourceTableIds": [],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        }
+      ]
+    },
+    {
+      "seed": "user-survival-baseline-20261026",
+      "relativeFile": "seeds/user-survival-baseline-20261026/baseline.prism",
+      "sha256": "b3ecf2b1052ceadb770fc932389b06c2bdc033a43cc4b79e1a17320ca49c57c6",
+      "nativeGraphs": 1,
+      "nativeAnalyses": 1,
+      "importErrors": [],
+      "graphs": [
+        {
+          "graphId": "1F1E3DE6-AB0C-4E76-BC8B-BC12D6DB5E7E",
+          "title": "Survival proportions: Survival of Three groups",
+          "component": "survival",
+          "nativeSourceTableIds": [],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        }
+      ]
+    },
+    {
+      "seed": "user-multiple-graph-types-merged",
+      "relativeFile": "seeds/user-multiple-graph-types-merged/baseline.prism",
+      "sha256": "1143b0f2ce544292013ca4b278ffd99bfa6d4e5bb11b586c43333cf72ff95490",
+      "nativeGraphs": 19,
+      "nativeAnalyses": 3,
+      "importErrors": [],
+      "graphs": [
+        {
+          "graphId": "A0BC1044-98F8-46D1-837E-CC35EBE5B609",
+          "title": "Data 1",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "333ACE16-1AEE-493B-ABA1-A9D7041A3551"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "1A3BBCFB-DFBA-4C4B-B332-A13EF26C7921",
+          "title": "area-fills",
+          "component": "scatter",
+          "nativeSourceTableIds": [
+            "63104FB6-9213-4D49-8EA0-4921BB240D23"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "7CCAE06B-868F-4259-AFE0-8C6C5512FCE0",
+          "title": "rainbow",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "2B040A5C-6AD6-469B-933D-7AD503E951E2"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "A7B233F9-26F8-4E42-9690-1EE0D3D62A45",
+          "title": "*Mitotic Index",
+          "component": "line",
+          "nativeSourceTableIds": [
+            "F0514380-B88B-4378-8E7B-00D6C50785E7"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "3306834E-1472-4B84-A661-29CF01847265",
+          "title": "*Column animals (Gerbils removed)",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "EB5CAA0E-43A9-4C69-9D03-F815B64C27E6"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "CBDA645F-A0CD-4AA0-A7AE-CF02C03DFE71",
+          "title": "*Grouped animals (custom spacing)",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "23FF2548-5843-41BF-9803-E3E0679D0267"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "ECE8B0D2-72A9-4439-B1FA-BCB3406258AE",
+          "title": "*Grouped animals (No White Gerbils)",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "8107DBB6-779C-4894-BE92-9A8B9721F1F0"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "13537F8D-C4C8-44EA-87F4-164CF947DB6F",
+          "title": "*Grouped animals (White Gerbils removed)",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "8107DBB6-779C-4894-BE92-9A8B9721F1F0"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "0E902695-EE05-4EF2-9929-C06BFF3794FB",
+          "title": "*Grouped animals (Interleaved)",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "23FF2548-5843-41BF-9803-E3E0679D0267"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "A4581B4E-C531-4913-B673-9CBD228E7FE4",
+          "title": "*Grouped animals (wide)",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "23FF2548-5843-41BF-9803-E3E0679D0267"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "CD72CE0B-D64E-458E-BAE4-E12D4706B656",
+          "title": "*Grouped animals (Separated)",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "23FF2548-5843-41BF-9803-E3E0679D0267"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "217E451A-0B4A-4E5E-B15D-A45BE58A60E2",
+          "title": "*Grouped animals (Annotations)",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "23FF2548-5843-41BF-9803-E3E0679D0267"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "048D6254-2E85-407A-93ED-AFAD10BEB8AC",
+          "title": "*Column animals (No Gerbils)",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "EB5CAA0E-43A9-4C69-9D03-F815B64C27E6"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "EE607770-60CB-4CE0-B2F3-4B440CDF87A4",
+          "title": "*Column animals (wide)",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "C15BC32D-2F35-4185-9EC5-93B9E3C449F3"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "C51473D0-BB3C-425E-8BF7-5223F89D46CC",
+          "title": "*Column animals (custom spacing)",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "C15BC32D-2F35-4185-9EC5-93B9E3C449F3"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "2EB7C2AA-8517-48D0-8E60-B4B413A3BD34",
+          "title": "*Column animals (custom spacing non-uniform)",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "C15BC32D-2F35-4185-9EC5-93B9E3C449F3"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "D513B8FD-866B-4E5F-89FC-79EE2DB8FB5A",
+          "title": "*Column animals",
+          "component": "box",
+          "nativeSourceTableIds": [
+            "C15BC32D-2F35-4185-9EC5-93B9E3C449F3"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "566A14A4-5B54-4FC5-9B17-A3C1A0152D94",
+          "title": "*Transform of Data 1",
+          "component": "scatter",
+          "nativeSourceTableIds": [
+            "D4E4B071-A066-4FB8-A89B-A1CAA7B5FDAA"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        },
+        {
+          "graphId": "3907A166-F917-433F-B5F3-F8348E768F2B",
+          "title": "drug-response",
+          "component": "scatter",
+          "nativeSourceTableIds": [
+            "D4E4B071-A066-4FB8-A89B-A1CAA7B5FDAA"
+          ],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "PASS",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        }
+      ]
+    },
+    {
+      "seed": "portfolio-grid-lines",
+      "relativeFile": "seeds/portfolio-grid-lines/baseline.prism",
+      "sha256": "bf29ea009897b647d58dc010f8d536b3186b4d29213ca213db065bf872b48e9c",
+      "nativeGraphs": 1,
+      "nativeAnalyses": 1,
+      "importErrors": [
+        {
+          "code": null,
+          "message": "Failed to import Prism file"
+        }
+      ],
+      "graphs": [
+        {
+          "graphId": "546B8CD8-3C58-4E13-A337-E114AFD6787F",
+          "title": "Multiple comparisons",
+          "component": null,
+          "nativeSourceTableIds": [],
+          "unsupportedReason": null,
+          "stages": {
+            "E1": "FAIL",
+            "E2": "NOT_TESTED",
+            "E3": "NOT_TESTED",
+            "E4": "NOT_TESTED",
+            "E5": "NOT_TESTED"
+          },
+          "browserEvidence": null
+        }
+      ]
+    }
+  ]
+}

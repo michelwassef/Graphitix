@@ -4,6 +4,7 @@
   if(!Shared.styleUndo && typeof require === 'function'){
     try{ require('./styleUndo.js'); }catch(err){}
   }
+  if(!Shared.statsInference && typeof require === 'function') require('./statsInference.js');
   const significanceControls = Shared.significanceControls = Shared.significanceControls || {};
   const SIGNIFICANCE_CONTROLS_DEFAULT_SCOPE = '__global__';
 
@@ -186,10 +187,12 @@
     const hasLabelMode = !!(labelModeField && labelModeSelect && config.getLabelMode);
     if(labelModeField){ labelModeField.hidden = !hasLabelMode; }
     if(hasLabelMode){
-      labelModeSelect.value = config.getLabelMode() === 'decision' ? 'decision' : 'p';
+      labelModeSelect.value = Shared.statsInference.normalizeSignificanceLabelMode(config.getLabelMode());
     }
 
+    const numericLabels = !hasLabelMode || labelModeSelect.value === 'p';
     const hasPScientificMode = !!(pScientificToggleInput && (config.getPScientific || config.onPScientificChange));
+    if(pScientificField) pScientificField.hidden = !hasPScientificMode || !numericLabels;
     if(hasPScientificMode){
       const pScientificRaw = config.getPScientific ? config.getPScientific() : false;
       pScientificToggleInput.checked = sanitizeScientificValue(pScientificRaw);
@@ -206,7 +209,7 @@
     }
 
     const hasPDecimals = !!(pDecimalsField && pDecimalsInput && (config.getPDecimals || config.onPDecimalsChange));
-    if(pDecimalsField){ pDecimalsField.hidden = !hasPDecimals; }
+    if(pDecimalsField){ pDecimalsField.hidden = !hasPDecimals || !numericLabels; }
     if(hasPDecimals){
       const pDecimalsRaw = config.getPDecimals ? config.getPDecimals() : 2;
       pDecimalsInput.value = String(sanitizeDecimalsValue(pDecimalsRaw));
@@ -601,14 +604,16 @@
     labelModeSelect.className = 'additional-line-controls-panel__input additional-line-controls-panel__input--select significance-controls-panel__input significance-controls-panel__input--select significance-controls-panel__input--square';
     labelModeSelect.dataset.significanceLabelMode = '1';
     labelModeSelect.dataset.undoIgnore = '1';
-    labelModeSelect.append(new Option('Decision (* / NS; D / ND for FDR)', 'decision'), new Option('P-value', 'p'));
+    labelModeSelect.append(new Option('Decision (* / NS; D / ND for FDR)', 'decision'),
+      new Option('Stars (ns to ****)', 'stars'), new Option('P-value', 'p'));
+    labelModeSelect.options[1].title = 'Conventional thresholds: 0.05, 0.01, 0.001, 0.0001. Other alpha levels and FDR use decision labels.';
     labelModeField.append(labelModeCaption, labelModeSelect);
     row.appendChild(labelModeField);
     labelModeSelect.addEventListener('change', () => {
       const config = activeConfig;
       if(!config?.onLabelModeChange){ return; }
       const previous = config.getLabelMode();
-      const next = labelModeSelect.value === 'decision' ? 'decision' : 'p';
+      const next = Shared.statsInference.normalizeSignificanceLabelMode(labelModeSelect.value);
       config.onLabelModeChange(next);
       syncPanelInputsFromConfig(config);
       recordSignificanceStateChange(config, 'label-mode', previous, next, value => config.onLabelModeChange(value));

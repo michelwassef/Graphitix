@@ -134,9 +134,15 @@ for (const type of ['line', 'scatter']) {
       const component = window.Components[type];
       const id = window.Main.session.workspaceState.activeTabId;
       const owner = type === 'line' ? component.__testHooks.getActiveSession() : component.__testHooks.getSession(id);
-      const data = owner.managers.hot.getData();
-      data.slice(1).forEach((row, index) => { row[type === 'line' ? 0 : 1] = index % 2 + 1; });
-      owner.managers.hot.loadData(data);
+      const hot = owner.managers.hot;
+      const column = type === 'line' ? 0 : 1;
+      const data = hot.getData().map(row => row.slice());
+      data.slice(1).forEach((row, index) => { row[column] = index % 2 + 1; });
+      hot.loadData(data, { source: 'advisor-test-edit', recordUndo: true });
+      const values = new Set(hot.getData().slice(1).map(row => row[column]).filter(Number.isFinite));
+      if (values.size !== 2 || !values.has(1) || !values.has(2)) {
+        throw new Error('Distinct-X fixture was not committed');
+      }
     }, type);
     const advisor = page.locator(`#${type}Page:not([hidden]) .stats-advisor`);
     await advisor.locator('.stats-advisor__toggle').click();
@@ -194,8 +200,8 @@ test('Box grouped advice distinguishes crossed subjects from independent repeate
   const apply = advisor.getByRole('button', { name: 'Apply recommendation' });
   await answer('groupedGoal', 'interaction');
   await answer('groupedRepeated', 'withinGroups');
-  await expect(apply).toBeDisabled();
-  await expect(advisor.locator('.stats-advisor__summary')).toContainText('exactly two conditions');
+  await expect(apply).toBeEnabled();
+  await expect(advisor.locator('.stats-advisor__summary')).toContainText('REML');
   await answer('groupedRepeated', 'yes');
   await expect(apply).toBeEnabled();
   await answer('groupedGoal', 'perCondition');
@@ -284,7 +290,14 @@ test('ROC bootstrap guidance requires replication in both matched outcome classe
       classes.get(key).push(row);
     });
     const [first, second] = [...classes.values()];
-    owner.managers.hot.loadData([header, first[0], second[0], second[1]]);
+    owner.managers.hot.loadData([header, first[0], second[0], second[1]], {
+      source: 'advisor-test-edit', recordUndo: true
+    });
+    const committed = owner.managers.hot.getData().slice(1)
+      .filter(row => row[label] != null && String(row[label]).trim() !== '');
+    if (committed.length !== 3 || new Set(committed.map(row => String(row[label]))).size !== 2) {
+      throw new Error('Two-class bootstrap fixture was not committed');
+    }
   });
   await waitForComponentOwnerReady(page, 'roc', { requireIdle: true });
   const advisor = page.locator('#rocPage:not([hidden]) .stats-advisor');

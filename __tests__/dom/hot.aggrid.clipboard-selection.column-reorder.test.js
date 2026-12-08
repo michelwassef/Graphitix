@@ -525,6 +525,55 @@ describe('Shared.hot AG Grid clipboard + selection behaviors', () => {
     expect(moveEvents[0][6]).toBe('box-graph-dataset-reorder');
   });
 
+  test('vendor column previews and a rejected linked permutation do not publish analysis changes', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const schedule = jest.fn();
+    const afterColumnMove = jest.fn();
+    const hot = fixture.createTable(container, {rows:2,cols:3}, schedule, {
+      debugLabel:'ag-rejected-linked-column-order',
+      data:[['A','B','C'],[1,2,3]], hotOptions:{afterColumnMove}
+    });
+    let displayed = Array.from({length:hot.countCols()},(_,index)=>'c'+index);
+    const original = displayed.slice();
+    const moved = {api:hot.gridApi,source:'api',finished:true};
+    hot.columnApi = {
+      getAllDisplayedColumns:()=>displayed.map(id=>({getColId:()=>id})),
+      applyColumnState:({state,applyOrder})=>{
+        if(applyOrder) displayed=state.map(entry=>entry.colId);
+        fixture.capturedGridOptions.onColumnMoved(moved);
+        return true;
+      }
+    };
+    const previousMain = window.Main;
+    const previousAlert = window.alert;
+    const reject = jest.fn(()=>false);
+    window.Main = {...previousMain,session:{...previousMain?.session,
+      isLinkedTableSource:()=>true,reorderLinkedSourceColumns:reject}};
+    window.alert = jest.fn();
+    try{
+      schedule.mockClear();
+      afterColumnMove.mockClear();
+      fixture.capturedGridOptions.onColumnMoved({...moved,source:'uiColumnMoved',finished:false});
+      const order=Array.from({length:hot.countCols()},(_,index)=>index);
+      order.splice(0,3,1,2,0);
+      expect(hot.applyColumnOrder(order)).toBe(false);
+      expect(reject).toHaveBeenCalledTimes(1);
+      expect(displayed).toEqual(original);
+      expect(hot.getDataAtCell(0,0)).toBe('A');
+      expect(hot.getDataAtCell(0,1)).toBe('B');
+      expect(hot.getDataAtCell(0,2)).toBe('C');
+      // Delayed vendor notifications must also be projection-only.
+      fixture.capturedGridOptions.onColumnMoved(moved);
+      await new Promise(resolve=>window.requestAnimationFrame(resolve));
+      expect(afterColumnMove).not.toHaveBeenCalled();
+      expect(schedule).not.toHaveBeenCalled();
+    }finally{
+      window.Main=previousMain;
+      window.alert=previousAlert;
+    }
+  });
+
   test('column reorder commit records undo/redo steps', async () => {
     const Shared = global.window.Shared;
     const undoManager = Shared.undoManager;

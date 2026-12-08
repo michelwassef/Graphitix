@@ -87,6 +87,29 @@ describe('Heatmap tab context isolation', () => {
     }
   });
 
+  test('empty Heatmap preserves its default sample extent and value visibility across activation', async () => {
+    const Main = window.Main;
+    await handleGraphSelection(Main, 'heatmap');
+    const heatmap = window.Components.heatmap;
+    const tab = Main.tabs.getActiveTab();
+    const capture = () => {
+      const hot = heatmap.__testHooks.getSession(tab.id).managers.hot;
+      expect(hot.countCols()).toBeGreaterThan(6);
+      const header = hot.getSourceData()[0];
+      const payload = heatmap.getPayload({ tab, tabId: tab.id });
+      return { header: header.filter(value => value != null && String(value).trim() !== ''),
+        showValues: payload.config.showValues, override: payload.config.showValuesUserOverride };
+    };
+    const expected = { header: ['Row labels', 'Sample 1', 'Sample 2', 'Sample 3', 'Sample 4', 'Sample 5'],
+      showValues: true, override: false };
+    expect(capture()).toEqual(expected);
+    Main.tabs.handleAddTabClick();
+    await flush();
+    await handleGraphSelection(Main, 'box');
+    await activateTabById(Main, tab.id, 'test-empty-heatmap-return');
+    expect(capture()).toEqual(expected);
+  });
+
   test('heatmap restores tab-scoped non-payload state when switching between heatmap tabs', async () => {
     const Main = window.Main;
     await handleGraphSelection(Main, 'heatmap');
@@ -342,6 +365,38 @@ describe('Heatmap tab context isolation', () => {
     }, 80);
     expect(settled).toBe(true);
     expect(heatmap.__testHooks.getDrawRuntime(tabA.id)?.requestOptions).toBeNull();
+  });
+
+  test('a render checkpoint cannot commit after its Heatmap owner is disposed', async () => {
+    const Main = window.Main;
+    await handleGraphSelection(Main, 'heatmap');
+    const heatmap = window.Components.heatmap;
+    const tab = Main.tabs.getActiveTab();
+    document.getElementById('heatmapLoadExample').click();
+    const owner = heatmap.__testHooks.getSession(tab.id);
+    expect(await waitFor(() => !!owner.cache.renderRuntime.lastRenderModel, 80)).toBe(true);
+    await waitForHeatmapOwner(tab.id);
+    const runtime = owner.cache.renderRuntime;
+    expect(runtime.lastRenderModel).toBeTruthy();
+    expect(runtime.lastViewOptions).toBeTruthy();
+    const model = JSON.parse(JSON.stringify(runtime.lastRenderModel));
+    const viewOptions = runtime.lastViewOptions;
+    const svg = owner.refs.svg;
+    expect(svg).toBeTruthy();
+    const before = svg.innerHTML;
+    let release, entered;
+    const checkpoint = new Promise(resolve => { release = resolve; });
+    const reached = new Promise(resolve => { entered = resolve; });
+    const pending = heatmap.__testHooks.renderModelWithView(model, viewOptions, owner, {
+      meta: { tabId: tab.id, drawToken: owner.timers.drawRuntime.token },
+      execution: { isCurrent: () => true, checkpoint: () => { entered(); return checkpoint; } }
+    });
+    await reached;
+    expect(heatmap.disposeTab(tab, { tabId: tab.id, reason: 'test-render-checkpoint-dispose' })).toBe(true);
+    release();
+    expect(await pending).toBe(false);
+    expect(svg.innerHTML).toBe(before);
+    expect(heatmap.__testHooks.getSession(tab.id)).toBeNull();
   });
 
   test('disposing a Heatmap tab releases its owner session', async () => {

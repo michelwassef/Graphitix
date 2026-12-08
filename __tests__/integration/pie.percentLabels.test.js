@@ -99,8 +99,8 @@ describe('Pie percentage labels', () => {
       expectedColumn: 2
     });
     expect(gof).toHaveLength(1);
-    expect(gof[0]).toContain("Cohen's w =");
-    expect(gof[0]).not.toContain("Cramer's V =");
+    expect(gof[0]).toContain("Cohen's w (Pearson \u03c7\u00b2) = 0.408");
+    expect(gof[0]).not.toMatch(/Cram[ée]r's V/);
 
     const contingency = hooks.buildPlotStatsLines(dataModel, {
       scope: 'all',
@@ -110,7 +110,7 @@ describe('Pie percentage labels', () => {
       yatesCorrection: false
     });
     expect(contingency).toHaveLength(1);
-    expect(contingency[0]).toContain("Cramer's V =");
+    expect(contingency[0]).toContain("Cram\u00e9r's V (Pearson \u03c7\u00b2) = 0.211");
   });
 
   test('shared radial percentage auto-fit shrinks to the narrowest slice', () => {
@@ -147,6 +147,14 @@ describe('Pie percentage labels', () => {
     expect(layout.placements).toHaveLength(4);
     expect(layout.fontSize).toBeLessThan(12);
     expect(layout.fontSize).toBeGreaterThan(0);
+  });
+
+  test('native Prism Pie imports retain the 12 o’clock start orientation', () => {
+    const hooks = window.Components?.pie?.__testHooks;
+    expect(hooks?.resolvePrismPieStartAngle).toEqual(expect.any(Function));
+    expect(hooks.resolvePrismPieStartAngle({ pieSlices: [{ index: 0 }] })).toBe('-90');
+    expect(hooks.resolvePrismPieStartAngle({ startAngle: 0, pieSlices: [{ index: 0 }] })).toBe('0');
+    expect(hooks.resolvePrismPieStartAngle({})).toBeNull();
   });
 
   test('pie draw renders percentage labels in a dedicated top layer with one common font size', async () => {
@@ -200,6 +208,128 @@ describe('Pie percentage labels', () => {
     percentLabels.forEach(node => {
       expect(node.parentNode).toBe(labelLayer);
     });
+  });
+
+  test('imported radial dimensions publish overflow around the canonical frame', async () => {
+    await activateWorkspace('pie');
+    setFixedPiePlotDimensions(300, 240);
+    const component = window.Components.pie;
+    component.loadFromPayload({
+      type: 'pie',
+      data: [['Category', 'Y1'], ['non-responsive', 4254], ['responsive', 289]],
+      config: {
+        title: '', chartType: 'pie', prismRadialDiameterPx: 288,
+        showLegend: true, showPercents: false, fontSize: '12'
+      }
+    });
+    const tabId = window.Main.tabs.getActiveTab().id;
+    await component.draw({ force: true, tabId });
+    await flushAsyncWork(10);
+
+    const svg = document.querySelector('#piePlot svg');
+    const frame = component.__testHooks.resolveDrawableFrame(document.getElementById('piePlot'));
+    const baseHeight = Number(svg.dataset.graphContentBaseHeight);
+    const baseWidth = Number(svg.dataset.graphContentBaseWidth);
+    expect(baseHeight).toBeCloseTo(Math.floor(frame.height), 3);
+    expect(baseWidth).toBeCloseTo(Math.floor(frame.width), 3);
+    expect(Number(svg.dataset.graphContentReserveBottom)).toBeCloseTo(
+      Number(svg.getAttribute('height')) - baseHeight, 3
+    );
+    expect(Number(svg.dataset.graphContentReserveBottom)).toBeGreaterThan(0);
+    const box = svg.closest('.svgbox');
+    expect(box.dataset.graphContentEnvelope).toBe('true');
+    expect(parseFloat(box.style.getPropertyValue('--graph-content-extra-bottom'))).toBeGreaterThan(0);
+
+    const trace = svg.querySelector('[data-pie-trace]');
+    const path = trace.getAttribute('d');
+    const center = /^M ([\d.e+-]+) ([\d.e+-]+)/i.exec(path);
+    const radius = Number(/A ([\d.e+-]+)/i.exec(path)[1]);
+    expect(radius * 2).toBeCloseTo(288, 5);
+    expect(Number(center[2]) - radius).toBeGreaterThanOrEqual(0);
+    expect(Number(center[2]) + radius).toBeLessThan(Number(svg.getAttribute('height')));
+    // Imported size needs only its diameter plus title/label space.
+    expect(Number(svg.getAttribute('height'))).toBeLessThan(450);
+  });
+
+  test('omits all-zero categories from the radial projection', async () => {
+    await activateWorkspace('pie');
+    setFixedPiePlotDimensions(760, 360);
+
+    window.Components.pie.loadFromPayload({
+      type: 'pie',
+      data: [
+        ['Category', 'Observed'],
+        ['A', 25],
+        ['B', 29],
+        ['C', 7],
+        ['D', 2],
+        ['E', 0]
+      ],
+      config: {
+        title: 'Round trip pie',
+        chartType: 'pie',
+        showPercents: false,
+        showLegend: true,
+        fontSize: '12'
+      }
+    });
+    const activeTab = window.Main.tabs.getActiveTab();
+    await window.Components.pie.draw({ force: true, reason: 'pie-zero-category-test', tabId: activeTab?.id });
+    await flushAsyncWork(10);
+
+    const svg = document.querySelector('#piePlot svg');
+    expect(svg).toBeTruthy();
+    expect(svg.querySelectorAll('[data-pie-trace]').length).toBe(4);
+    expect(svg.querySelector('[data-pie-trace-label="E"]')).toBeNull();
+    expect(Array.from(svg.querySelectorAll('text')).map(node => node.textContent)).not.toContain('E');
+  });
+
+  test('keeps Prism outer borders independent of slice strokes and category legend colors', async () => {
+    await activateWorkspace('pie');
+    setFixedPiePlotDimensions(760, 360);
+
+    window.Components.pie.loadFromPayload({
+      type: 'pie',
+      data: [
+        ['Category', 'Observed'],
+        ['A', 25],
+        ['B', 29],
+        ['C', 7],
+        ['D', 2]
+      ],
+      config: {
+        title: 'Outer border',
+        chartType: 'pie',
+        showLegend: true,
+        borderWidth: 0,
+        outerBorderEnabled: true,
+        outerBorderColor: '#0000ff',
+        outerBorderWidth: 5,
+        fontSize: '12'
+      }
+    });
+    const activeTab = window.Main.tabs.getActiveTab();
+    await window.Components.pie.draw({ force: true, reason: 'pie-outer-border-test', tabId: activeTab?.id });
+    await flushAsyncWork(10);
+
+    const svg = document.querySelector('#piePlot svg');
+    const borders = svg.querySelectorAll('[data-pie-outer-border="true"]');
+    expect(borders).toHaveLength(1);
+    expect(borders[0].getAttribute('stroke')).toBe('#0000ff');
+    expect(Number(borders[0].getAttribute('stroke-width'))).toBe(5);
+    const slices = Array.from(svg.querySelectorAll('[data-pie-trace]'));
+    expect(slices).toHaveLength(4);
+    expect(slices.every(node => !node.hasAttribute('stroke'))).toBe(true);
+    const colorsByCategory = new Map(slices.map(node => [
+      node.getAttribute('data-pie-trace-label'), node.getAttribute('fill')
+    ]));
+    expect(new Set(colorsByCategory.values()).size).toBe(4);
+    const swatches = Array.from(svg.querySelectorAll('[data-legend-swatch="1"]'));
+    expect(swatches).toHaveLength(4);
+    for(const swatch of swatches){
+      expect(colorsByCategory.has(swatch.getAttribute('data-legend-key'))).toBe(true);
+      expect(swatch.getAttribute('fill')).toBe(colorsByCategory.get(swatch.getAttribute('data-legend-key')));
+    }
   });
 
   test('stacked axis tick length change preserves the manual tick interval', async () => {

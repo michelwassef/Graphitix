@@ -9,6 +9,21 @@ describe('Box significance whisker modes', () => {
     hooks = window.Components?.box?.__testHooks;
   });
 
+  test('grouped annotation projection uses physical cell identity and screen order',()=>{
+    const model={mode:'grouped',sourceConditionCount:4,groupCount:8,
+      pairs:[{ai:1,bi:5,p:.01},{ai:1,bi:3,p:.02},{ai:0,bi:3,p:.03}]};
+    const traces=[{groupIndex:1,replicateIndex:3},{groupIndex:0,replicateIndex:3},
+      {groupIndex:0,replicateIndex:1},{groupIndex:1,replicateIndex:1}];
+    const projected=hooks.projectStatsAnnotationModel(model,traces,i=>[40,30,10,20][i]);
+    expect(projected.order).toEqual([2,3,1,0]);
+    expect(projected.model.pairs.map(({ai,bi,p,cellA,cellB})=>({ai,bi,p,cellA,cellB}))).toEqual([
+      {ai:0,bi:1,p:.01,cellA:1,cellB:5},{ai:0,bi:2,p:.02,cellA:1,cellB:3}
+    ]);
+    expect(model.pairs[0]).toEqual({ai:1,bi:5,p:.01});
+    const duplicated=hooks.projectStatsAnnotationModel(model,[...traces,traces[2]]);
+    expect(duplicated.model.pairs).toEqual([]);
+  });
+
   test('fixed whiskers keep equal end ticks (vertical)', () => {
     expect(hooks).toBeDefined();
     const geom = hooks.buildSignificanceBracketGeometry({
@@ -124,10 +139,12 @@ describe('Box significance whisker modes', () => {
     expect(subset.leftOuter - subset.inner).toBeCloseTo(all.leftOuter - all.inner, 6);
   });
 
-  test('p-value labels use threshold text in normal mode', () => {
+  test('graph p-value labels use the canonical three-decimal reporting policy', () => {
     expect(hooks).toBeDefined();
-    expect(hooks.formatSignificanceLabel(0.0001, 'p', { scientific: false, decimals: 2 })).toBe('<0.01');
-    expect(hooks.formatSignificanceLabel(0.0123, 'p', { scientific: false, decimals: 2 })).toBe('0.01');
+    expect(hooks.formatSignificanceLabel(0.0001, 'p', { scientific: false, decimals: 2 })).toBe('< 0.001');
+    expect(hooks.formatSignificanceLabel(0.0123, 'p', { scientific: false, decimals: 2 })).toBe('0.012');
+    expect(hooks.formatSignificanceLabel(0.049, 'p', { scientific: false, decimals: 2 })).toBe('0.049');
+    expect(hooks.formatSignificanceLabel(0.004, 'p', { scientific: false, decimals: 2 })).toBe('0.004');
   });
 
   test('p-value labels use scientific notation when enabled', () => {
@@ -672,5 +689,43 @@ describe('Box significance whisker modes', () => {
       key: 'significance-label',
       storeKey: 'heatmap::significance-label'
     })).toBe(false);
+  });
+
+  test('one-sample effect and Hodges–Lehmann shifts survive the table-to-figure projection', () => {
+    const compute = (settings) => window.Shared.boxStatsModel.computeBoxStatsModel({
+      statsMode: 'all',
+      statsTest: 'parametric',
+      statsCiLevel: 0.90,
+      statsEffectParametric: 'cohenD',
+      statsEffectNonParametric: 'rankBiserial',
+      selection: [
+        { index:0, label:'A', values:[1, 2, 3, 4, 5, 6] },
+        { index:1, label:'B', values:[10, 11, 12, 13, 14, 15] }
+      ],
+      ...settings
+    });
+    const oneSample = compute({ statsMode:'oneSample', selection:[{ index:0, label:'A', values:[1, 2, 3, 4, 5, 6] }] });
+    const oneSampleSummary = hooks.buildFigureSummary(oneSample, oneSample.report);
+    const oneSampleText = JSON.stringify(oneSampleSummary.sections.find(section => section.key === 'results').rows);
+    expect(oneSample.report.analysisSpec.primaryEffect).toBe("Cohen's d (d_z)");
+    expect(oneSampleText).toContain("Effect (Cohen's d (d_z))");
+    expect(oneSampleText).toContain('90% CI');
+
+    const oneSided = compute({ statsMode:'oneSample', statsAlternative:'greater',
+      selection:[{ index:0, label:'A', values:[3, 4, 5, 6, 7, 8] }] });
+    const oneSidedText = JSON.stringify(hooks.buildFigureSummary(oneSided, oneSided.report).sections.find(section => section.key === 'results').rows);
+    expect(oneSidedText).toContain('90% one-sided CI');
+    const rankOneSample = compute({ statsMode:'oneSample', statsTest:'nonparametric', statsNonParametricVariant:'wilcoxon',
+      selection:[{ index:0, label:'A', values:[3, 4, 5, 6, 7, 8] }] });
+    const rankOneSampleText = JSON.stringify(hooks.buildFigureSummary(rankOneSample, rankOneSample.report).sections.find(section => section.key === 'results').rows);
+    expect(rankOneSampleText).toContain('Hodges–Lehmann shift');
+    expect(rankOneSampleText).toContain('Effect (Rank-biserial (signed ranks vs H₀))');
+
+    const rank = compute({ statsTest:'nonparametric', statsNonParametricVariant:'mannWhitney' });
+    const rankSummary = hooks.buildFigureSummary(rank, rank.report);
+    const rankText = JSON.stringify(rankSummary.sections.find(section => section.key === 'results').rows);
+    expect(rankText).toContain('Hodges–Lehmann shift (A-B)');
+    expect(rankText).toContain('90% CI');
+    expect(rankText).not.toContain('mean difference =');
   });
 });

@@ -36,7 +36,8 @@ function createContext(overrides = {}) {
     fastClonePayload: value => (value == null ? value : JSON.parse(JSON.stringify(value))),
     getActiveTab: jest.fn(() => workspaceState.tabs[0]),
     persistActiveTabState: jest.fn(),
-    clearSessionDirty: jest.fn()
+    clearSessionDirty: jest.fn(),
+    markTabCoverageSaved: jest.fn(() => ({ status: 'saved', savedTabIds: ['tab-1'] }))
   };
   return {
     Shared: window.Shared,

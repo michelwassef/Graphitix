@@ -26,7 +26,10 @@
     'normalizerows',
     'normalizecolumns',
     'rnaseqnormalizedlog',
-    'rna-seq-normalized-log'
+    'rna-seq-normalized-log',
+    'descriptivestatistics',
+    'columnstatistics',
+    'rowstatistics'
   ]);
 
   function isTransformSpecReplayable(transformSpec){
@@ -57,7 +60,323 @@
     return isTransformSpecReplayable(view.transformSpec);
   }
 
+  // A "replayable" flag only describes the recipe, not the provenance of a
+  // particular saved matrix. Only the manager's actual transform execution
+  // produces a replay proof. An archive may omit a matrix only while its
+  // source, recipe and result still match that proof. This is a full-content,
+  // non-cryptographic integrity check; it is not an authentication mechanism.
+  const PROOF_VERSION = 1;
+  const PROVEN_GENERIC_TYPES = new Set([
+    'identity', 'scale', 'multiply', 'divide', 'add', 'subtract', 'log',
+    'log2', 'log10', 'custom', 'formula', 'cpm', 'centerrows', 'centercolumns',
+    'normalizerows', 'normalizecolumns', 'rnaseqnormalizedlog', 'rna-seq-normalized-log'
+  ]);
+
+  function isProvenGenericRecipe(spec){
+    if(!isTransformSpecReplayable(spec)) return false;
+    const type = String(spec.type || '').trim().toLowerCase();
+    return type === 'pipeline'
+      ? Array.isArray(spec.specs) && spec.specs.length > 0
+        && spec.specs.every(isProvenGenericRecipe)
+      : PROVEN_GENERIC_TYPES.has(type);
+  }
+
+  function fingerprint(value){
+    // 128-bit full-content checksum. Numeric cells are mixed as IEEE-754
+    // words rather than repeatedly allocating decimal strings. Empty/typed
+    // cells, row lengths and column order all contribute to the digest.
+    // Structured cells cannot be certified for compact replay by this codec.
+    if(!Array.isArray(value)) return null;
+    let a = 2166136261, b = 2246822519, c = 3266489917, d = 668265263;
+    const numberBits = new DataView(new ArrayBuffer(8));
+    const mix = code => {
+      a = Math.imul(a ^ code, 16777619);
+      b = Math.imul(b ^ code, 2246822519);
+      c = Math.imul(c ^ code, 3266489917);
+      d = Math.imul(d ^ code, 668265263);
+    };
+    const put = cell => {
+      if(cell === null){ mix(0); return true; }
+      if(cell === undefined){ mix(1); return true; }
+      if(typeof cell === 'number'){
+        mix(2);
+        numberBits.setFloat64(0, cell, true);
+        mix(numberBits.getUint32(0, true));
+        mix(numberBits.getUint32(4, true));
+        return true;
+      }
+      if(typeof cell === 'string'){
+        mix(3); mix(cell.length);
+        for(let i = 0; i < cell.length; i += 1) mix(cell.charCodeAt(i));
+        return true;
+      }
+      if(typeof cell === 'boolean'){ mix(cell ? 4 : 5); return true; }
+      return false;
+    };
+    mix(0x44565031); // 'DVP1': this checksum is not HOT's display signature.
+    mix(value.length);
+    for(const row of value){
+      if(!Array.isArray(row)) return null;
+      mix(row.length);
+      for(let j = 0; j < row.length; j += 1){
+        if(!Object.prototype.hasOwnProperty.call(row, j) || !put(row[j])) return null;
+      }
+    }
+    return [a, b, c, d].map(n => (n >>> 0).toString(16).padStart(8, '0')).join('');
+  }
+
+  function recipeFingerprint(spec, options){
+    if(!isProvenGenericRecipe(spec) || !isObject(options)) return null;
+    try{
+      // Transform specs/options are already normalized JSON descriptors at
+      // the manager boundary; JSON equality is stable across .graph reopen.
+      return JSON.stringify([spec, options]);
+    }catch(_err){ return null; }
+  }
+
+  function createReplayProof(sourceData, resultData, spec, options){
+    const recipe = recipeFingerprint(spec, options);
+    if(!recipe) return null;
+    const source = fingerprint(sourceData);
+    const output = fingerprint(resultData);
+    if(!source || !output) return null;
+    return { version: PROOF_VERSION, source, output, recipe };
+  }
+
+  function verifyReplayProof(sourceData, view){
+    const proof = view?.replayProof;
+    if(!proof || proof.version !== PROOF_VERSION || !isViewReplayable(view)) return false;
+    const recipe = recipeFingerprint(view.transformSpec, view.transformOptions);
+    if(!recipe || recipe !== proof.recipe) return false;
+    return fingerprint(sourceData) === proof.source
+      && fingerprint(view.data) === proof.output;
+  }
+
+  // One deterministic recomputation contract for active DataViews, inactive
+  // linked workspace payloads, and .graph archive hydration. No UI or tab
+  // owner lives here: callers supply the changed source and keep ownership.
+  function replayTransform(sourceData, view, sourceView = null){
+    const transforms = Shared.dataTransforms;
+    if(!transforms || !isViewReplayable(view) || !Array.isArray(sourceData)){
+      return null;
+    }
+    const spec = view.transformSpec;
+    const options = { ...view.transformOptions,
+      sourceExclusions: sourceView?.exclusions ? { ...sourceView.exclusions } : null };
+    const type = String(spec.type || '').trim().toLowerCase();
+    if(type === 'pipeline'){
+      return typeof transforms.applyPipeline === 'function'
+        ? transforms.applyPipeline(sourceData, spec.specs, options) : null;
+    }
+    return typeof transforms.applyTransform === 'function'
+      ? transforms.applyTransform(sourceData, spec, options) : null;
+  }
+
+  // Keep the historical matrix for recovery, but do not certify obsolete
+  // Heatmap numerical results as current merely because revisions agree.
+  const HEATMAP_NUMERICAL_VERSION = 2;
+  persistence.HEATMAP_NUMERICAL_VERSION = HEATMAP_NUMERICAL_VERSION;
+  const REGRESSION_RESIDUAL_VERSION=1;
+  persistence.REGRESSION_RESIDUAL_VERSION=REGRESSION_RESIDUAL_VERSION;
+
+  function hasCurrentNumericalContract(view){
+    const spec = view?.transformSpec;
+    if(!spec) return true;
+    if(spec.runtimeOnly===true&&['residuals','qq-residuals'].includes(spec.type)){
+      return spec.numericalVersion===REGRESSION_RESIDUAL_VERSION;
+    }
+    if(spec.type === 'heatmapCorrelationMatrix'){
+      return spec.method==='spearman' || spec.numericalVersion === HEATMAP_NUMERICAL_VERSION;
+    }
+    if(spec.type !== 'heatmapMaterialized') return true;
+    if(spec.numericalVersion === HEATMAP_NUMERICAL_VERSION) return true;
+    const state = spec.dataTransformState;
+    if(!state) return false;
+    const adjust = state.adjust || {};
+    return !state.filters?.sdEnabled && !adjust.normalizeRows && !adjust.normalizeColumns
+      && !(adjust.centerRowsMode || adjust.centerRows || adjust.centerColumnsMode || adjust.centerColumns);
+  }
+
+  function recomputeDependents(sourceViews, changedViewId, options = {}){
+    if(!Array.isArray(sourceViews)){
+      return { views: [], refreshed: [], unavailable: [] };
+    }
+    // Work on records, never on another tab's in-memory view objects.
+    const views = sourceViews.map(view => isObject(view) ? { ...view } : view);
+    const byId = new Map();
+    views.forEach(view => {
+      if(isObject(view) && typeof view.id === 'string' && view.id){
+        if(byId.has(view.id)) throw new Error('Duplicate data view identity.');
+        byId.set(view.id, view);
+      }
+    });
+    const rawView = findRawView({ views });
+    // Older archives may identify Raw by its position or kind rather than
+    // the literal id. Resolve the canonical 'raw' reference without changing
+    // the archived record or confusing it with a derived dependency.
+    if(rawView && !byId.has('raw')) byId.set('raw', rawView);
+    const sourceId = String(changedViewId || 'raw');
+    const refreshed = [];
+    const unavailable = [];
+    const resolved = new Set();
+    const resolving = new Set();
+    const visiting = new Set();
+    const lineage = new Map();
+    const affected = new Set();
+
+    // Validate the whole owner-local dependency graph, not just paths that
+    // happen to lead to the edited source. A deleted source or cycle must
+    // never authorize a previously cached value after archive restoration.
+    // Keep invalid records (and their matrices) for recovery; only mark their
+    // computed state stale. Unrelated, healthy branches remain untouched.
+    function inspect(view){
+      if(!view) return { valid: false, affected: false };
+      if(view === rawView) return { valid: true, affected: false };
+      if(lineage.has(view.id)) return lineage.get(view.id);
+      if(visiting.has(view.id)) return { valid: false, affected: false };
+      visiting.add(view.id);
+      const parentId = String(view.sourceViewId || 'raw');
+      const parent = byId.get(parentId);
+      const upstream = inspect(parent);
+      visiting.delete(view.id);
+      const status = {
+        valid: upstream.valid,
+        affected: parentId === sourceId || upstream.affected || !upstream.valid || !hasCurrentNumericalContract(view)
+      };
+      lineage.set(view.id, status);
+      if(status.affected) affected.add(view.id);
+      return status;
+    }
+    views.forEach(view => { if(isObject(view)) inspect(view); });
+
+    function resolve(id){
+      if(resolved.has(id) || resolving.has(id)) return;
+      const view = byId.get(id);
+      if(!view) return;
+      resolving.add(id);
+      const parentId = String(view.sourceViewId || 'raw');
+      if(affected.has(parentId)) resolve(parentId);
+      const source = byId.get(parentId);
+      const sourceData = lineage.get(id)?.valid === true
+        && source && source.sourceDataStale !== true && Array.isArray(source.data)
+        ? source.data : null;
+      let result = null;
+      const replayable = isViewReplayable(view);
+      // A matching revision number does not certify a child of a stale or
+      // missing source. In particular, a restored archive can contain a
+      // previously valid child whose parent analysis was invalidated later.
+      const sourceIsCurrent = sourceData !== null;
+      const cacheCurrent = sourceIsCurrent && options.reuseCurrent === true
+        && replayable && view.sourceDataStale !== true
+        // A signed cache cannot be trusted merely because revisions match:
+        // imported or edited archives may contain different source bytes.
+        && (!view.replayProof || verifyReplayProof(sourceData, view))
+        && Array.isArray(view.data)
+        && Number.isSafeInteger(source?.revision)
+        && view.sourceDatasetRevision === source.revision;
+      // Materialized analyses cannot be replayed here. Preserve their bytes
+      // only when the parent is still valid and any recorded parent revision
+      // agrees. Older archives without a revision stamp retain their data;
+      // a known mismatch is never silently treated as a current result.
+      const materializedRevisionMatches = !Number.isSafeInteger(view.sourceDatasetRevision)
+        || (Number.isSafeInteger(source?.revision) && view.sourceDatasetRevision === source.revision);
+      const preservedMaterialized = sourceIsCurrent && materializedRevisionMatches
+        && options.preserveMaterialized === true && !replayable && hasCurrentNumericalContract(view)
+        && view.sourceDataStale !== true && Array.isArray(view.data);
+      if(cacheCurrent || preservedMaterialized){
+        resolving.delete(id);
+        resolved.add(id);
+        return;
+      }
+      if(sourceData && replayable){
+        try{ result = replayTransform(sourceData, view, source); }catch(_err){ result = null; }
+      }
+      if(result?.ok === true && Array.isArray(result.data)){
+        view.data = result.data;
+        view.replayProof = createReplayProof(sourceData, result.data, view.transformSpec, view.transformOptions);
+        view.summary = result.summary || view.summary || null;
+        view.sourceDataStale = false;
+        view.sourceDatasetRevision = Number.isSafeInteger(source?.revision) ? source.revision : null;
+        view.revision = (Number.isSafeInteger(view.revision) ? view.revision : 0) + 1;
+        refreshed.push(id);
+      }else{
+        // An unsupported analysis is *not* a transform. It cannot be
+        // certified by retaining Prism's or Graphitix's previous result.
+        view.sourceDataStale = true;
+        view.replayProof = null;
+        unavailable.push(id);
+      }
+      resolving.delete(id);
+      resolved.add(id);
+    }
+    views.forEach(view => {
+      if(isObject(view) && affected.has(view.id)) resolve(view.id);
+    });
+    return { views, refreshed, unavailable };
+  }
+
+  // Validate the actual owner-local source chain before a derived result is
+  // published or its matrix is omitted from a lightweight archive. A stale
+  // flag on only the immediate parent is insufficient: the parent may itself
+  // reference a stale, replaced, or missing upstream computation.
+  function isViewLineageCurrent(sourceViews, viewId){
+    if(!Array.isArray(sourceViews)) return false;
+    const rawView = findRawView({ views: sourceViews });
+    if(!rawView) return false;
+    const byId = new Map();
+    for(const view of sourceViews){
+      if(!isObject(view)) continue;
+      const id = String(view.id || '').trim();
+      if(!id) continue;
+      if(byId.has(id)) return false;
+      byId.set(id, view);
+    }
+    if(!byId.has('raw')) byId.set('raw', rawView);
+    let current = byId.get(String(viewId || 'raw'));
+    const seen = new Set();
+    while(current){
+      if(seen.has(current) || current.sourceDataStale === true || !Array.isArray(current.data) || !hasCurrentNumericalContract(current)){
+        return false;
+      }
+      if(current === rawView) return true;
+      seen.add(current);
+      const parent = byId.get(String(current.sourceViewId || 'raw'));
+      if(!parent) return false;
+      if(Number.isSafeInteger(current.sourceDatasetRevision)
+        && (!Number.isSafeInteger(parent.revision)
+          || current.sourceDatasetRevision !== parent.revision)){
+        return false;
+      }
+      current = parent;
+    }
+    return false;
+  }
+
+  function verifyComputedViewOutput(views, view, expected){
+    const source = findRawView({ views });
+    const replayable = expected?.replayable === true;
+    if(!source || source.readOnly === true || !expected || view?.kind !== 'derived' || view.readOnly !== false
+      || view.replayable !== replayable || view.replayProof != null
+      || view.sourceViewId !== source.id || view.computationKey !== expected.computationKey
+      || view.transformSpec?.type !== expected.transformType
+      // Legacy component-generated views need not carry the runtimeOnly
+      // stamp. They are still non-replayable, and must be independently
+      // verified by an explicit caller-supplied computation contract.
+      || (replayable ? !isViewReplayable(view) : expected.runtimeOnly === false
+        ? view.transformSpec.runtimeOnly === true || isTransformSpecReplayable(view.transformSpec)
+        : view.transformSpec.runtimeOnly !== true)
+      || !Number.isSafeInteger(view.sourceDatasetRevision)
+      || !isViewLineageCurrent(views, view.id) || !views.includes(view)) return false;
+    const data = expected.data;
+    return Array.isArray(data) && data.length > 1 && data.length === view.data.length
+      && data.every((row, index) => Array.isArray(row) && Array.isArray(view.data[index])
+        && row.length === view.data[index].length
+        && Array.from(row).every((cell, column) => Object.hasOwn(row, column)
+          && Object.hasOwn(view.data[index], column) && cell === view.data[index][column]));
+  }
+
   function resolveRawViewIndex(views){
+    let rawIndex = -1;
     for(let index = 0; index < views.length; index += 1){
       const view = views[index];
       if(!isObject(view)){
@@ -66,10 +385,20 @@
       const kind = String(view.kind || '').trim().toLowerCase();
       const id = String(view.id || '').trim().toLowerCase();
       if(kind === 'raw' || id === 'raw'){
-        return index;
+        if(rawIndex >= 0) throw new Error('Duplicate Raw data view identity.');
+        rawIndex = index;
       }
     }
-    return views.findIndex(isObject);
+    if(rawIndex >= 0) return rawIndex;
+    // Only an unstamped legacy source may use positional identity. A known
+    // computation is never Raw, even when its actual source is missing.
+    const index = views.findIndex(isObject);
+    if(index < 0) return -1;
+    const first = views[index];
+    const kind = String(first.kind || '').trim().toLowerCase();
+    return !kind && !first.sourceViewId && !first.transformSpec
+      && !first.computationKey && first.sourceDatasetRevision == null
+      ? index : -1;
   }
 
   function createReplayContext(serializedDataViews){
@@ -108,10 +437,23 @@
       context.memo.set(index, false);
       return false;
     }
+    // An unnamed derived record has no stable identity for replay; the
+    // archive must retain its bytes for possible recovery after hydration.
+    if(typeof view.id !== 'string' || !view.id.trim()
+      || !isViewLineageCurrent(context.views, view.id)){
+      context.memo.set(index, false);
+      return false;
+    }
     if(!isViewReplayable(view)){
       const retained = Array.isArray(view.data);
       context.memo.set(index, retained);
       return retained;
+    }
+    const parentIndex = context.byId.get(String(view.sourceViewId || 'raw'));
+    const parent = parentIndex == null ? null : context.views[parentIndex];
+    if(!parent || !verifyReplayProof(parent.data, view)){
+      context.memo.set(index, false);
+      return false;
     }
 
     visiting.add(index);
@@ -187,21 +529,16 @@
 
   function findRawView(serializedDataViews){
     const views = Array.isArray(serializedDataViews?.views) ? serializedDataViews.views : [];
-    for(let index = 0; index < views.length; index += 1){
-      const view = views[index];
-      if(!isObject(view)){
-        continue;
-      }
-      const kind = String(view.kind || '').trim().toLowerCase();
-      const id = String(view.id || '').trim().toLowerCase();
-      if(kind === 'raw' || id === 'raw'){
-        return view;
-      }
-    }
-    // DataViews v1 payloads did not always stamp kind/id consistently. The
-    // restore contract already treats the first serialized view as Raw when
-    // no explicit Raw record exists, so persistence must use the same rule.
-    return views.find(isObject) || null;
+    const index = resolveRawViewIndex(views);
+    return index >= 0 ? views[index] : null;
+  }
+
+  // An ordinary Raw-only table can use the compact matrix payload. A
+  // computed primary must retain its read-only identity even without any
+  // secondary analysis views.
+  function shouldPersistDataViews(serializedDataViews){
+    const views = serializedDataViews?.views;
+    return Array.isArray(views) && (views.length > 1 || views[0]?.readOnly === true);
   }
 
   function resolveRawDataForPersistence(serializedDataViews, fallbackData){
@@ -209,12 +546,20 @@
     return Array.isArray(rawView?.data) ? rawView.data : fallbackData;
   }
 
+  persistence.createReplayProof = createReplayProof;
+  persistence.verifyReplayProof = verifyReplayProof;
+  persistence.isViewLineageCurrent = isViewLineageCurrent;
+  persistence.verifyComputedViewOutput = verifyComputedViewOutput;
+  persistence.replayTransform = replayTransform;
+  persistence.recomputeDependents = recomputeDependents;
   persistence.findRawView = findRawView;
+  persistence.resolveRawViewIndex = resolveRawViewIndex;
   persistence.isTransformSpecReplayable = isTransformSpecReplayable;
   persistence.isViewReplayable = isViewReplayable;
   persistence.shouldRetainDataInLiteArchive = shouldRetainDataInLiteArchive;
   persistence.prepareDataViewsForLiteArchive = prepareDataViewsForLiteArchive;
   persistence.stripAllDataViewMatrices = stripAllDataViewMatrices;
+  persistence.shouldPersistDataViews = shouldPersistDataViews;
   persistence.resolveRawDataForPersistence = resolveRawDataForPersistence;
 
   if(typeof module !== 'undefined' && module.exports){

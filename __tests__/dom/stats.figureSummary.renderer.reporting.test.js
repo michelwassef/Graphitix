@@ -127,7 +127,7 @@ describe('statsFigureSummary renderer reporting contracts', () => {
     expect(format('Friedman; Q = 15.814; df = 5; p = 0.00042')).toBe('Friedman; Q = 15.81; df = 5; p < 0.001');
     expect(format('0.000427', { label:'Q' })).toBe('0.000427');
     expect(format('15.814', { label:'Q' })).toBe('15.81');
-    expect(format('q = 0.000427; adjusted q = 0.0123456')).toBe('q < 0.001; adjusted q = 0.012346');
+    expect(format('q = 0.000427; adjusted q = 0.0123456')).toBe('q < 0.001; adjusted q = 0.012');
     expect(format('0.000427', { label:'q-value' })).toBe('< 0.001');
     expect(format('q = 1.2; p = -0.1')).toBe('q = unavailable (invalid probability); p = unavailable (invalid probability)');
   });
@@ -143,15 +143,15 @@ describe('statsFigureSummary renderer reporting contracts', () => {
     expect(format('r = 0.9979; R² = 0.9957; p = 0.0488; RMSE = 1.5892', {
       section:'results',
       figureRole:'effect'
-    })).toBe('r = 0.998; R² = 0.996; p = 0.0488; RMSE = 1.59');
+    })).toBe('r = 0.998; R² = 0.996; p = 0.049; RMSE = 1.59');
     expect(format('p = 0.0272; p = 0.0057; p = 0.10', {
       section:'results',
       figureRole:'test'
-    })).toBe('p = 0.0272; p = 0.0057; p = 0.1');
+    })).toBe('p = 0.027; p = 0.006; p = 0.1');
     expect(format('p = 0.04996; q = 0.999', {
       section:'results',
       figureRole:'test'
-    })).toBe('p = 0.04996; q = 0.999');
+    })).toBe('p < 0.05; q = 0.999');
     expect(format('p < 0.00001; p = -0.2; p = 1.4', {
       section:'results',
       figureRole:'test'
@@ -171,7 +171,7 @@ describe('statsFigureSummary renderer reporting contracts', () => {
     expect(format('p = 0.99996', {
       section:'results',
       figureRole:'test'
-    })).toBe('p = 0.99996');
+    })).toBe('p > 0.999');
     expect(format('p = 0.00000000000123', {
       section:'results',
       figureRole:'test'
@@ -192,7 +192,7 @@ describe('statsFigureSummary renderer reporting contracts', () => {
       label:"Effect (Cohen's d)",
       section:'results',
       figureRole:'effect'
-    })).toBe('-3.34');
+    })).toBe('-3.338');
     expect(format('-1.000', {
       label:'Effect (Rank-biserial r)',
       section:'results',
@@ -242,7 +242,7 @@ describe('statsFigureSummary renderer reporting contracts', () => {
     expect(format('Pearson χ² = 40.1367; p = 0.0149', {
       section:'results',
       figureRole:'effect'
-    })).toBe('Pearson χ² = 40.14; p = 0.0149');
+    })).toBe('Pearson χ² = 40.14; p = 0.015');
     expect(format('VC 0.5 mg, VC 1.0 mg; α = 0.05', {
       section:'analysis',
       figureRole:'analysis'
@@ -254,7 +254,7 @@ describe('statsFigureSummary renderer reporting contracts', () => {
     expect(format('r = 0.9979; 95% CI [0.9975, 0.9982]; p < 0.001', {
       section:'results',
       figureRole:'association'
-    })).toBe('r = 0.9980; 95% CI [0.9975, 0.9982]; p < 0.001');
+    })).toBe('r = 0.9979; 95% CI [0.9975, 0.9982]; p < 0.001');
     expect(format('95% CI [0.00012, 0.00018]', {
       section:'results',
       figureRole:'effect'
@@ -337,7 +337,7 @@ describe('statsFigureSummary renderer reporting contracts', () => {
     })).toBe(true);
   });
 
-  test('primary series and overlap families are complete even when they exceed the compact row budget', () => {
+  test('compact series and overlap families disclose their full size without cherry-picking', () => {
     let tabId = harness.installWorkspace('tab-a', 'line');
     require('../../js/shared/statsFigureSummary.js');
     const line = window.Shared.statsFigureSummary.normalizeModel({
@@ -357,8 +357,10 @@ describe('statsFigureSummary renderer reporting contracts', () => {
       }
     }, tabId, 'line');
     expect(line.sections[0].rows.map(row => row.label)).toEqual([
-      'Analysis', 'Inference', 'Mean reaction time', 'Median reaction time', '25th percentile', '75th percentile'
+      'Analysis', 'Inference', 'Series results'
     ]);
+    expect(line.sections[0].rows[2].value).toContain('4 series analyzed separately');
+    expect(line.sections[0].rows[2].value).toContain('complete statistical report');
 
     tabId = harness.installWorkspace('tab-a', 'venn');
     const venn = window.Shared.statsFigureSummary.normalizeModel({
@@ -366,17 +368,17 @@ describe('statsFigureSummary renderer reporting contracts', () => {
         sections: [
           { key:'analysis', rows:[{ label:'Analysis', value:'4 overlap tests', figureRole:'analysis' }] },
           { key:'results', rows:[
-            { label:'A ∩ B', value:'observed overlap = 14; p = 0.01', figureRole:'effect' },
-            { label:'A ∩ C', value:'observed overlap = 12; p = 0.02', figureRole:'effect' },
-            { label:'B ∩ C', value:'observed overlap = 10; p = 0.03', figureRole:'effect' },
-            { label:'A ∩ B ∩ C', value:'observed overlap = 8; p = 0.04', figureRole:'effect' }
+            { label:'A ∩ B', value:'observed overlap = 14; p = 0.01', figureRole:'comparison' },
+            { label:'A ∩ C', value:'observed overlap = 12; p = 0.02', figureRole:'comparison' },
+            { label:'B ∩ C', value:'observed overlap = 10; p = 0.03', figureRole:'comparison' },
+            { label:'A ∩ B ∩ C', value:'observed overlap = 8; p = 0.04', figureRole:'comparison' }
           ] }
         ]
       }
     }, tabId, 'venn');
-    expect(venn.sections[0].rows.map(row => row.label)).toEqual([
-      'Analysis', 'Key result', 'A ∩ C', 'B ∩ C', 'A ∩ B ∩ C'
-    ]);
+    expect(venn.sections[0].rows.map(row => row.label)).toEqual(['Analysis', 'Comparisons']);
+    expect(venn.sections[0].rows[1].value).toContain('4 comparisons evaluated');
+    expect(venn.sections[0].rows[1].value).toContain('complete statistical report');
   });
 
   test('figure projection is deliberately compact and keeps only key statistical rows', () => {
@@ -415,12 +417,12 @@ describe('statsFigureSummary renderer reporting contracts', () => {
     };
     expect(window.Shared.statsFigureSummary.renderForTab(tabId, { reportModel, componentType:'survival' })).toBe(true);
     const rows = [...harness.svg.querySelectorAll('text[data-stats-summary-role="label"]')].map(node => node.textContent.trim());
-    expect(rows.length).toBeGreaterThan(5);
-    expect(rows).toContain('Analysis');
-    expect(rows).toContain('Log-rank');
-    expect(rows).toContain('HR: Drug A vs Control');
-    expect(rows).toContain('Control');
-    expect(rows).toContain('Drug B');
+    expect(rows).toEqual(['Analysis', 'Inference', 'Overall tests', 'Groups', 'HR: Drug A vs Control']);
+    expect(harness.svg.textContent).toContain('Log-rank');
+    expect(harness.svg.textContent).toContain('Cox overall model');
+    expect(harness.svg.textContent).toContain('3 survival groups evaluated');
+    expect(harness.svg.textContent).toContain('complete statistical report');
+    expect(harness.svg.textContent).toContain('HR = 0.61');
     expect(harness.svg.textContent).not.toContain('PH diagnostic scope');
     expect(harness.svg.textContent).toContain('Statistical summary');
   });
@@ -452,10 +454,11 @@ describe('statsFigureSummary renderer reporting contracts', () => {
     };
     expect(window.Shared.statsFigureSummary.renderForTab(tabId, { reportModel, componentType:'scatter' })).toBe(true);
     const rows = [...harness.svg.querySelectorAll('text[data-stats-summary-role="label"]')].map(node => node.textContent.trim());
-    expect(rows).toEqual(['Analysis', 'Inference', 'Diagnostics', 'Key result', 'Intercept']);
+    expect(rows).toEqual(['Analysis', 'Inference', 'Key result', 'Diagnostics']);
     expect(harness.svg.textContent).toContain('Association: n = 569');
     expect(harness.svg.textContent).toContain('Regression: Slope = 6.88');
-    expect(harness.svg.textContent).toContain('Intercept');
+    expect(harness.svg.textContent).toContain('runs p = 0.23');
+    expect(reportModel.figureSummary.sections[1].rows.find(row => row.label === 'Intercept').value).toContain('-5.2324');
   });
 
   test('publication table uses a restrained title rule and row separators without vertical grid lines', () => {

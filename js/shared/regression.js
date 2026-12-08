@@ -1,7 +1,125 @@
 (function(global){
   'use strict';
   const Shared = global.Shared = global.Shared || {};
+  if(!Shared.numericMoments){
+    if(typeof require === 'function') Shared.numericMoments = require('./numericMoments.js');
+    else if(typeof global.importScripts === 'function') global.importScripts('../shared/numericMoments.js');
+  }
+  if(!Shared.stats?.gaussianRegressionCriteria){
+    if(typeof require==='function') require('./stats.js');
+    else if(typeof global.importScripts==='function') global.importScripts('../shared/stats.js');
+  }
   const regressionTools = Shared.regressionTools = Shared.regressionTools || {};
+
+  regressionTools.resolveXYSourceRow = function(analysis, row){
+    const physical = analysis?.toPhysicalRow?.(row);
+    return Number.isInteger(physical) && physical >= 0 ? physical : row;
+  };
+
+  regressionTools.readXYObservationRow = function(analysis, layout, columns, series, row){
+    const values = analysis.data?.[row] || [];
+    const label = values[layout.labelCol] ? String(values[layout.labelCol]).trim() : '';
+    const sourceRow = regressionTools.resolveXYSourceRow(analysis, row);
+    const missing = value => value == null || value === '';
+    const numericAt = col => missing(values[col]) ? NaN : Shared.dataTransforms.toFiniteNumber(values[col]);
+    const readColumns = indices => indices.map(col => ({ col, value: numericAt(col) }))
+      .filter(entry => Number.isFinite(entry.value));
+    if(!layout.grouped){
+      const x = numericAt(layout.xCol);
+      const y = numericAt(layout.yCol);
+      const reason = missing(values[layout.xCol]) ? 'scatter:missingX'
+        : !Number.isFinite(x) ? 'scatter:nonNumericX'
+        : missing(values[layout.yCol]) ? 'scatter:missingY'
+        : !Number.isFinite(y) ? 'scatter:nonNumericY' : null;
+      return { reason, observations: reason ? [] : [{
+        x, y, label, pointName: label, plotObjectId: series.plotObjectIdAt(0),
+        sourceRow, sourceColumn: analysis.toPhysicalColumn?.(layout.yCol) ?? layout.yCol
+      }] };
+    }
+    const xReplicates = readColumns(columns.x).map(entry => entry.value);
+    if(!xReplicates.length){
+      return { reason: 'scatter-grouped:missingXReplicates', observations: [] };
+    }
+    const x = xReplicates.reduce((sum, value) => sum + value, 0) / xReplicates.length;
+    const observations = [];
+    for(const group of columns.groups){
+      const entries = readColumns(group.columns);
+      if(!entries.length) continue;
+      const groupLabel = (group.label && String(group.label).trim()) || `Series ${group.index + 1}`;
+      observations.push({
+        seriesId: `group:${group.index}`, datasetIndex: group.index,
+        plotObjectId: series.plotObjectIdAt(group.index), nativeDatasetId: series.nativeDatasetIdAt(group.index),
+        label: groupLabel, series: groupLabel, pointName: label || groupLabel,
+        x, sourceRow, xReplicates: xReplicates.slice(),
+        replicates: entries.map(entry => entry.value),
+        replicateIndices: entries.map(entry => entry.col - group.startCol),
+        sourceColumns: entries.map(entry => analysis.toPhysicalColumn?.(entry.col) ?? entry.col)
+      });
+    }
+    return { reason: observations.length ? null : 'scatter-grouped:noReplicates', observations };
+  };
+
+  // Exact ordered observation identity, shared by the XY result consumers.
+  // No rounding, aggregation, delimiter concatenation or presentation fields.
+  // Retain the existing raw tuple so valid Scatter v3 archives remain readable.
+  // A row carries original coordinates and its actual replicate slots. The
+  // analysis unit is independent of the graph's marker and axis presentation.
+  regressionTools.projectXYObservationRows = function(rows, unit){
+    if(unit !== 'mean' && unit !== 'individual') throw new RangeError('Unsupported XY observation unit');
+    const finite = value => value == null || typeof value === 'boolean'
+      || (typeof value === 'string' && !value.trim()) ? NaN : Number(value);
+    return (rows || []).flatMap((row, index) => {
+      if(!row) return [];
+      const x = finite(row.x);
+      if(!Number.isFinite(x)) return [];
+      const sourceRow = row.sourceRow ?? row.rowIndex ?? index + 1;
+      if(!Array.isArray(row.replicates)){
+        const y = finite(row.y);
+        return Number.isFinite(y) ? [{ ...row, x, y, sourceRow }] : [];
+      }
+      const slots = row.replicates.flatMap((value, i) => {
+        const y = finite(value);
+        return Number.isFinite(y) ? [{ y, replicateIndex: row.replicateIndices?.[i] ?? i,
+          sourceColumn: row.sourceColumns?.[i] ?? null }] : [];
+      });
+      if(!slots.length) return [];
+      if(unit === 'mean'){
+        return [{ ...row, x, sourceRow, y: slots.reduce((sum, slot) => sum + slot.y, 0) / slots.length,
+          replicates: slots.map(slot => slot.y), replicateIndices: slots.map(slot => slot.replicateIndex),
+          sourceColumns: slots.map(slot => slot.sourceColumn) }];
+      }
+      const { replicates, replicateIndices, sourceColumns, ...metadata } = row;
+      return slots.map(slot => ({ ...metadata, x, sourceRow, ...slot }));
+    });
+  };
+
+  regressionTools.xyObservationIdentity = function xyObservationIdentity(point){
+    if(!point) return null;
+    const key = [point.x, point.y, point.sourceRow ?? null, point.sourceColumn ?? null,
+      point.replicateIndex ?? null, point.xReplicates ?? null];
+    if(Array.isArray(point.replicates)) key.push([point.replicates, point.replicateIndices ?? null, point.sourceColumns ?? null]);
+    if(point.moments){
+      key.push('entered-summary-moments-v1', point.moments.n, point.moments.mean,
+        point.moments.M2, point.sourceRowId ?? null);
+    }
+    return key;
+  };
+
+  // One label per R² definition, so no consumer can present McFadden's
+  // likelihood-based pseudo-R² as variance explained.
+  regressionTools.r2Label = function r2Label(metrics, options = {}){
+    const kind = typeof metrics?.r2Kind === 'string' ? metrics.r2Kind : null;
+    if(kind === 'mcfadden'){
+      return options.short === true ? 'pseudo-R²' : 'McFadden pseudo-R²';
+    }
+    if(kind === 'uncentered'){
+      return options.short === true ? 'uncentered R²' : 'Uncentered R²';
+    }
+    if(kind === 'pseudo'){
+      return options.short === true ? 'pseudo-R²' : 'Pseudo-R²';
+    }
+    return 'R²';
+  };
   const jStatLib = global.jStat;
   const debugNs = 'shared-regression';
   const regressionDebugEnabled = () => (typeof Shared.isDebugEnabled === 'function' ? !!Shared.isDebugEnabled() : true);
@@ -69,7 +187,6 @@
   };
 
 
-  const hasMatrixOps = !!(jStatLib && typeof jStatLib.transpose === 'function' && typeof jStatLib.multiply === 'function');
 
   const hasFiniteVector = (vector) => (
     Array.isArray(vector) && vector.length > 0 && vector.every(value => Number.isFinite(value))
@@ -157,50 +274,22 @@
   };
 
   const summarizeResiduals = (residuals) => {
-    if(!Array.isArray(residuals) || residuals.length === 0){
-      return { mean: NaN, sd: NaN, min: NaN, max: NaN };
-    }
-    const mean = residuals.reduce((sum,val)=>sum+val,0)/residuals.length;
-    const variance = residuals.length > 1
-      ? residuals.reduce((sum,val)=>sum+Math.pow(val-mean,2),0)/(residuals.length-1)
-      : 0;
-    return {
-      mean,
-      sd: residuals.length > 1 ? Math.sqrt(Math.max(variance, 0)) : 0,
-      min: Math.min(...residuals),
-      max: Math.max(...residuals)
-    };
+    const moments=Shared.numericMoments.collect(residuals);
+    return {mean:Shared.numericMoments.mean(moments),
+      sd:moments.count===1?0:Math.sqrt(Shared.numericMoments.variance(moments)),
+      min:moments.count?moments.min:NaN,max:moments.count?moments.max:NaN};
   };
 
-  const computeResidualDiagnostics = (residuals) => {
-    if(!Array.isArray(residuals) || residuals.length < 3){
-      return {
-        skewness: NaN,
-        kurtosis: NaN,
-        jarqueBera: NaN,
-        jarqueBeraP: NaN
-      };
-    }
-    const n = residuals.length;
-    const mean = residuals.reduce((sum,val)=>sum+val,0)/n;
-    const centered = residuals.map(val => val - mean);
-    const variance = centered.reduce((sum,val)=>sum+val*val,0)/(n-1);
-    const sd = Math.sqrt(Math.max(variance, 0));
-    if(sd === 0){
-      return {
-        skewness: 0,
-        kurtosis: 3,
-        jarqueBera: 0,
-        jarqueBeraP: 1
-      };
-    }
-    const skewness = centered.reduce((sum,val)=>sum+Math.pow(val/sd,3),0)/n;
-    const kurtosis = centered.reduce((sum,val)=>sum+Math.pow(val/sd,4),0)/n;
-    const jarqueBera = (n/6) * (Math.pow(skewness,2) + Math.pow(kurtosis-3,2)/4);
-    const jbP = chiSquareUpperTailPValue(jarqueBera, 2);
-    const diagnostics = { skewness, kurtosis, jarqueBera, jarqueBeraP: jbP };
-    console.debug('Debug:', debugNs, 'residual diagnostics', diagnostics);
-    return diagnostics;
+  // Population central moments define the Jarque-Bera statistic.
+  // Excess kurtosis is used consistently across model and report paths.
+  const computeResidualDiagnostics = (residuals, gaussian) => {
+    const n=residuals.length;
+    const shape=n>=3?Shared.numericMoments.shape(residuals):null;
+    const skewness=shape?.skewness??NaN;
+    const kurtosis=shape?shape.kurtosis-3:NaN;
+    const jarqueBera=gaussian&&shape?n/6*(skewness**2+kurtosis**2/4):NaN;
+    return {skewness,kurtosis,jarqueBera,
+      jarqueBeraP:Number.isFinite(jarqueBera)?chiSquareUpperTailPValue(jarqueBera,2):NaN};
   };
 
   const computeRunsTestFromResiduals = (residuals) => {
@@ -278,133 +367,318 @@
 
   regressionTools.computeRunsTestFromResiduals = computeRunsTestFromResiduals;
 
-  const computeLackOfFitTest = ({ points, predictions, parameterCount }) => {
-    if(!Array.isArray(points) || !Array.isArray(predictions) || points.length !== predictions.length){
-      return {
-        available: false,
-        hasReplicates: false,
-        ssPureError: NaN,
-        ssLackOfFit: NaN,
-        dfPureError: NaN,
-        dfLackOfFit: NaN,
-        fStatistic: NaN,
-        pValue: NaN,
-        message: 'Points/predictions mismatch.'
-      };
+  // The within-X and between-X sums of squares are orthogonal. Computing
+  // both directly on the fitted response avoids subtractive cancellation.
+  const computeLackOfFitTest = (rows, parameterCount) => {
+    const groups=new Map();
+    for(const row of rows){
+      if(!groups.has(row.x)) groups.set(row.x,Shared.numericMoments.create());
+      Shared.numericMoments.add(groups.get(row.x),row.residual);
     }
-    const clean = [];
-    for(let i = 0; i < points.length; i += 1){
-      const pt = points[i] || {};
-      const x = Number(pt.x);
-      const y = Number(pt.y);
-      const pred = Number(predictions[i]);
-      if(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(pred)){
-        clean.push({ x, y, pred });
-      }
+    const dfPureError=rows.length-groups.size,dfLackOfFit=groups.size-parameterCount;
+    const result={available:false,hasReplicates:dfPureError>0,dfPureError,dfLackOfFit,
+      ssPureError:NaN,ssLackOfFit:NaN,fStatistic:NaN,pValue:NaN,message:null};
+    if(!(dfPureError>0)||!(dfLackOfFit>0)){
+      result.message=dfPureError<=0?'Lack-of-fit requires replicated X values.':'Insufficient degrees of freedom for lack-of-fit testing.';
+      return result;
     }
-    const n = clean.length;
-    if(n < 4){
-      return {
-        available: false,
-        hasReplicates: false,
-        ssPureError: NaN,
-        ssLackOfFit: NaN,
-        dfPureError: NaN,
-        dfLackOfFit: NaN,
-        fStatistic: NaN,
-        pValue: NaN,
-        message: 'Need at least four observations for lack-of-fit testing.'
-      };
+    let ssPureError=0,ssLackOfFit=0;
+    for(const group of groups.values()){
+      ssPureError+=group.M2;
+      ssLackOfFit+=group.count*Shared.numericMoments.mean(group)**2;
     }
-    const groups = new Map();
-    clean.forEach(row => {
-      const key = String(row.x);
-      let bucket = groups.get(key);
-      if(!bucket){
-        bucket = { x: row.x, ys: [] };
-        groups.set(key, bucket);
-      }
-      bucket.ys.push(row.y);
-    });
-    const grouped = Array.from(groups.values());
-    const uniqueXCount = grouped.length;
-    const hasReplicates = grouped.some(group => group.ys.length > 1);
-    if(!hasReplicates){
-      return {
-        available: false,
-        hasReplicates: false,
-        ssPureError: NaN,
-        ssLackOfFit: NaN,
-        dfPureError: 0,
-        dfLackOfFit: NaN,
-        fStatistic: NaN,
-        pValue: NaN,
-        message: 'Lack-of-fit requires replicated X values.'
-      };
+    Object.assign(result,{ssPureError,ssLackOfFit});
+    if(!(ssPureError>0)||!Number.isFinite(ssPureError)||!Number.isFinite(ssLackOfFit)){
+      result.message='Lack-of-fit requires positive, estimable pure-error variance.';
+      return result;
     }
-    const pCount = Number.isFinite(parameterCount) ? Math.max(1, Math.round(parameterCount)) : NaN;
-    const dfPureError = n - uniqueXCount;
-    const dfLackOfFit = Number.isFinite(pCount) ? uniqueXCount - pCount : NaN;
-    if(!(dfPureError > 0) || !(dfLackOfFit > 0)){
-      return {
-        available: false,
-        hasReplicates,
-        ssPureError: NaN,
-        ssLackOfFit: NaN,
-        dfPureError,
-        dfLackOfFit,
-        fStatistic: NaN,
-        pValue: NaN,
-        message: 'Insufficient degrees of freedom for lack-of-fit testing.'
-      };
-    }
-    let ssPureError = 0;
-    grouped.forEach(group => {
-      const meanY = group.ys.reduce((sum, value) => sum + value, 0) / group.ys.length;
-      group.ys.forEach(value => {
-        const delta = value - meanY;
-        ssPureError += delta * delta;
-      });
-    });
-    const sse = clean.reduce((sum, row) => {
-      const delta = row.y - row.pred;
-      return sum + (delta * delta);
-    }, 0);
-    let ssLackOfFit = sse - ssPureError;
-    if(ssLackOfFit < 0 && Math.abs(ssLackOfFit) < 1e-10){
-      ssLackOfFit = 0;
-    }
-    const msPure = ssPureError / dfPureError;
-    const msLack = ssLackOfFit / dfLackOfFit;
-    const fStatistic = msPure > 0 ? (msLack / msPure) : (msLack > 0 ? Infinity : 0);
-    const pValue = Number.isFinite(fStatistic) ? fUpperTailPValue(fStatistic, dfLackOfFit, dfPureError) : NaN;
-    return {
-      available: Number.isFinite(fStatistic) && Number.isFinite(pValue),
-      hasReplicates,
-      ssPureError,
-      ssLackOfFit,
-      dfPureError,
-      dfLackOfFit,
-      fStatistic,
-      pValue,
-      message: null
-    };
+    const fStatistic=(ssLackOfFit/dfLackOfFit)/(ssPureError/dfPureError);
+    const pValue=fUpperTailPValue(fStatistic,dfLackOfFit,dfPureError);
+    return {...result,fStatistic,pValue,available:Number.isFinite(fStatistic)&&Number.isFinite(pValue)};
   };
 
-  const buildExtendedRegressionDiagnostics = ({ residuals, points, predictions, parameterCount }) => {
-    const base = computeResidualDiagnostics(residuals);
-    const runs = computeRunsTestFromResiduals(residuals);
-    const lackOfFit = computeLackOfFitTest({ points, predictions, parameterCount });
-    const diagnostics = {
-      ...base,
-      runsTest: runs,
-      lackOfFit
-    };
-    regressionDebug('extended diagnostics', {
-      hasRuns: !!runs?.available,
-      hasLackOfFit: !!lackOfFit?.available
+  // Koenker's studentized Breusch-Pagan statistic uses an intercept and
+  // one fitted-response regressor. Normalize before squaring residuals.
+  const computeHeteroscedasticity=(rows)=>{
+    if(rows.length<4) return null;
+    const origin=rows[0].fitted;
+    let scale=0,fitScale=0;
+    for(const row of rows){
+      scale=Math.max(scale,Math.abs(row.residual));
+      fitScale=Math.max(fitScale,Math.abs(row.fitted-origin));
+    }
+    if(!(scale>0)||!(fitScale>0)) return null;
+    const moments=Shared.numericMoments.createPair();
+    for(const row of rows) Shared.numericMoments.addPair(moments,(row.fitted-origin)/fitScale,(row.residual/scale)**2);
+    const r=Shared.numericMoments.correlation(moments);
+    if(!Number.isFinite(r)) return null;
+    const statistic=rows.length*r*r;
+    return {statistic,pValue:chiSquareUpperTailPValue(statistic,1),df:1,method:'koenker'};
+  };
+
+  // Straight-line OLS only: use normalized design/residual coordinates
+  // and do not substitute internal residuals for unavailable deleted ones.
+  const computeLinearInfluence=(rows,throughOrigin)=>{
+    const n=rows.length,p=throughOrigin?1:2;
+    if(n<=p+1) return null;
+    const origin=throughOrigin?0:rows[0].x;
+    let xScale=0,rScale=0;
+    for(const row of rows){
+      xScale=Math.max(xScale,Math.abs(row.x-origin));
+      rScale=Math.max(rScale,Math.abs(row.residual));
+    }
+    if(!(xScale>0)||!Number.isFinite(xScale)||!(rScale>0)||!Number.isFinite(rScale)) return null;
+    const xs=rows.map(row=>(row.x-origin)/xScale);
+    const rs=rows.map(row=>row.residual/rScale);
+    const moments=Shared.numericMoments.collect(xs);
+    const center=throughOrigin?0:Shared.numericMoments.mean(moments);
+    const xx=throughOrigin?xs.reduce((sum,x)=>sum+x*x,0):moments.M2;
+    const sse=rs.reduce((sum,r)=>sum+r*r,0);
+    if(!(xx>0)||!(sse>0)) return null;
+    const mse=sse/(n-p);
+    const leverageThreshold=2*p/n,cooksThreshold=4/n,dffitsThreshold=2*Math.sqrt(p/n);
+    let maxLeverage=0,maxCooksDistance=NaN,maxAbsStudentized=NaN,maxDffits=NaN,influentialCount=0;
+    const maxFinite=(a,b)=>Number.isFinite(b)?(Number.isFinite(a)?Math.max(a,b):b):a;
+    for(let i=0;i<n;i++){
+      const h=(throughOrigin?0:1/n)+(xs[i]-center)**2/xx;
+      maxLeverage=Math.max(maxLeverage,h);
+      if(!(h>=0&&h<1)){ if(h>=leverageThreshold) influentialCount++;continue; }
+      const remaining=1-h,r=rs[i];
+      const cook=r*r*h/(p*mse*remaining**2);
+      const deleted=(sse-r*r/remaining)/(n-p-1);
+      const external=deleted>0?r/Math.sqrt(deleted*remaining):NaN;
+      const dffits=external*Math.sqrt(h/remaining);
+      maxCooksDistance=maxFinite(maxCooksDistance,cook);
+      maxAbsStudentized=maxFinite(maxAbsStudentized,Math.abs(external));
+      maxDffits=maxFinite(maxDffits,Math.abs(dffits));
+      if(h>leverageThreshold||cook>cooksThreshold||Math.abs(external)>3||Math.abs(dffits)>dffitsThreshold) influentialCount++;
+    }
+    return {leverageThreshold,cooksThreshold,dffitsThreshold,maxLeverage,maxCooksDistance,
+      maxAbsStudentized,maxDffits,influentialCount};
+  };
+
+  const responseInDomain=(mode,point)=> mode==='exponential'?point.y>0:
+    mode==='power'?point.x>0&&point.y>0:
+    mode==='logistic'?point.y===0||point.y===1:true;
+  const pointInFitRange=(point,range)=>Number.isFinite(point?.x)&&Number.isFinite(point?.y)
+    &&(!Number.isFinite(range?.minX)||point.x>=range.minX)
+    &&(!Number.isFinite(range?.maxX)||point.x<=range.maxX);
+  const isLogResponse=mode=>mode==='exponential'||mode==='power';
+  const logResponsePrediction=(basis,x)=>basis.logIntercept+basis.slope*(basis.logX?Math.log(x):x);
+  const exactFittedRow=(rows,x)=>{
+    let low=0,high=rows.length-1;
+    while(low<=high){
+      const mid=(low+high)>>>1,row=rows[mid];
+      if(row.x===x) return row;
+      if(row.x<x) low=mid+1;else high=mid-1;
+    }
+    return null;
+  };
+
+  // A residual is a projection of the fitted observations, never a new
+  // fit or extrapolated curve sample. The compact contract is part of the
+  // owner-local fitted result and travels through worker/archive transport.
+  regressionTools.projectResidualObservation = (model,point)=>{
+    const contract=model?.residualContract;
+    if(!contract||model.ok===false||!pointInFitRange(point,contract.range)
+      ||!responseInDomain(model.mode,point)) return null;
+    const {x,y}=point;
+    const basis=model.predictionBasis;
+    let observed=y,fitted,residual;
+    if(contract.scale==='log Y'){
+      if(basis?.kind!=='log-response') return null;
+      observed=Math.log(y);fitted=logResponsePrediction(basis,x);
+      residual=observed-fitted;
+    }else if(contract.fittedAtX){
+      const row=exactFittedRow(contract.fittedAtX,x);
+      if(!row) return null;
+      fitted=row.fitted;
+      residual=row.observed===y&&Number.isFinite(row.residual)?row.residual:y-fitted;
+    }else if(basis){
+      fitted=predictFromBasis(basis,x);
+      if(basis.kind==='scaled-linear'){
+        residual=((y-basis.yOrigin)/basis.yScale-basis.yCenter
+          -basis.slope*((x-basis.xOrigin)/basis.xScale-basis.xCenter))*basis.yScale;
+      }else if(basis.kind==='centered-linear'){
+        residual=((y-basis.yOrigin)-basis.yCenter)-basis.slope*((x-basis.xOrigin)-basis.xCenter);
+      }else residual=y-fitted;
+    }else return null;
+    return [observed,fitted,residual].every(Number.isFinite)?{x,observed,fitted,residual}:null;
+  };
+  regressionTools.residualColumnLabel=model=>model?.residualContract?.scale==='log Y'?'Log-Y residual':'Residual';
+
+  const computeResidualQqSeries = (points, regressionModel) => {
+    const finitePoints = Array.isArray(points) ? points.filter(pt => Number.isFinite(pt?.x) && Number.isFinite(pt?.y)) : [];
+    if(!finitePoints.length || !regressionModel?.residualContract?.normalQQ){
+      return [];
+    }
+    const sortedResiduals = finitePoints.map((pt, index) => ({
+      label: pt.label != null ? String(pt.label) : `Point ${index + 1}`,
+      residual: regressionTools.projectResidualObservation(regressionModel,pt)?.residual
+    })).filter(entry => Number.isFinite(entry.residual)).sort((a, b) => a.residual - b.residual);
+    const jStatApi = jStatLib;
+    return sortedResiduals.map((entry, index) => {
+      const prob = (index + 0.375) / (sortedResiduals.length + 0.25);
+      const theoretical = (jStatApi?.normal && typeof jStatApi.normal.inv === 'function')
+        ? jStatApi.normal.inv(prob, 0, 1)
+        : NaN;
+      return {
+        label: entry.label,
+        theoretical,
+        residual: entry.residual
+      };
     });
-    return diagnostics;
+  };
+
+  regressionTools.buildResidualsMatrix = (points, regressionModel) => {
+    points = Array.isArray(points) ? points : [];
+    if(!points.length || !regressionModel){
+      return [];
+    }
+    const rows = [['Label','X',regressionTools.residualColumnLabel(regressionModel)]];
+    points.forEach((point, index) => {
+      const x = Number(point?.x);
+      const y = Number(point?.y);
+      if(!Number.isFinite(x) || !Number.isFinite(y)){
+        return;
+      }
+      const projected=regressionTools.projectResidualObservation(regressionModel,point);
+      if(!projected) return;
+      const residual=projected.residual;
+      const label = point?.label != null && String(point.label).trim() !== ''
+        ? String(point.label)
+        : `Point ${index + 1}`;
+      rows.push([label, x, residual]);
+    });
+    return rows;
+  };
+
+  regressionTools.buildGroupedResidualsMatrix = (points, groupedSeriesStats) => {
+    points = Array.isArray(points) ? points : [];
+    const seriesStats = Array.isArray(groupedSeriesStats) ? groupedSeriesStats : [];
+    if(!points.length || !seriesStats.length){
+      return [];
+    }
+    const modelsById = new Map();
+    seriesStats.forEach(entry => {
+      const regressionModel = entry?.stats?.regression;
+      if(regressionModel && entry?.id != null){
+        modelsById.set(String(entry.id), regressionModel);
+      }
+    });
+    if(!modelsById.size){
+      return [];
+    }
+    const labels=new Set([...modelsById.values()].map(regressionTools.residualColumnLabel));
+    if(labels.size!==1) return [];
+    const rows = [['Label','X',[...labels][0],'Group','Dataset ID']];
+    points.forEach((point, index) => {
+      const x = Number(point?.x);
+      const y = Number(point?.y);
+      if(!Number.isFinite(x) || !Number.isFinite(y)){
+        return;
+      }
+      const groupLabel = (point?.series != null && String(point.series).trim() !== '')
+        ? String(point.series).trim()
+        : ((point?.label != null && String(point.label).trim() !== '')
+          ? String(point.label).trim()
+          : '');
+      const model = modelsById.get(String(point?.seriesId ?? ''));
+      if(!model){
+        return;
+      }
+      const projected=regressionTools.projectResidualObservation(model,point);
+      if(!projected) return;
+      const residual=projected.residual;
+      const label = point?.pointName != null && String(point.pointName).trim() !== ''
+        ? String(point.pointName).trim()
+        : `Point ${index + 1}`;
+      rows.push([label, x, residual, groupLabel || `Series ${index + 1}`, point.seriesId]);
+    });
+    return rows;
+  };
+
+  regressionTools.buildResidualQqMatrix = (points, regressionModel) => {
+    if(!regressionModel) return [];
+    const qqSeries = computeResidualQqSeries(points, regressionModel);
+    if(!qqSeries.length) return [];
+    const rows = [['Label','Theoretical quantile',regressionTools.residualColumnLabel(regressionModel)]];
+    qqSeries.forEach(entry => {
+      rows.push([entry.label, entry.theoretical, entry.residual]);
+    });
+    return rows;
+  };
+
+  regressionTools.buildGroupedResidualQqMatrix = (groupedSeriesStats) => {
+    const models=(Array.isArray(groupedSeriesStats)?groupedSeriesStats:[]).map(entry=>entry?.stats?.regression);
+    const labels=new Set(models.map(regressionTools.residualColumnLabel));
+    if(labels.size!==1||models.some(model=>!model?.residualContract?.normalQQ)){
+      return [];
+    }
+    const rows = [['Label','Theoretical quantile',[...labels][0],'Group','Dataset ID']];
+    (Array.isArray(groupedSeriesStats) ? groupedSeriesStats : []).forEach((entry, index) => {
+      const label = (entry?.label != null && String(entry.label).trim() !== '')
+        ? String(entry.label).trim()
+        : `Series ${index + 1}`;
+      const model = entry?.stats?.regression || null;
+      const qqSeries = computeResidualQqSeries(entry?.points, model);
+      qqSeries.forEach(item => {
+        rows.push([item.label, item.theoretical, item.residual, label, entry?.id ?? null]);
+      });
+    });
+    return rows;
+  };
+
+  const attachResidualContract=(model,points,range)=>{
+    const log=isLogResponse(model.mode),forecast=regressionTools.isForecastModel(model.mode);
+    let gaussian=regressionTools.usesOrdinaryResidualInference(model);
+    const family=log?'lognormal':model.mode==='logistic'?'bernoulli':forecast?'forecast':
+      gaussianMeanModels.has(model.mode)&&model.fitMethod==='ols'?'gaussian':'descriptive';
+    const contract={scale:log?'log Y':'original Y',family,normalQQ:gaussian,
+      range:{minX:range?.minX??null,maxX:range?.maxX??null},
+      curveTarget:log?'conditional median':model.mode==='logistic'?'event probability':forecast?'forecast':'fitted response',
+      diagnosticReason:gaussian?null:'Ordinary Gaussian regression diagnostics are not validated for this fitted model.'};
+    const admitted=points.filter(point=>pointInFitRange(point,range)&&responseInDomain(model.mode,point));
+    // For non-serializable predictors keep only exact fitted X values,
+    // not a second fit or approximate curve interpolation.
+    if(forecast) contract.fittedAtX=model.inSampleResidualRows;
+    else if(!model.predictionBasis){
+      const unique=new Map();
+      for(const point of admitted){
+        if(!unique.has(point.x)) unique.set(point.x,{x:point.x,fitted:model.predict(point.x)});
+      }
+      contract.fittedAtX=[...unique.values()].sort((a,b)=>a.x-b.x);
+    }
+    model.residualContract=contract;
+    delete model.inSampleResidualRows;
+    const rows=admitted.map(point=>regressionTools.projectResidualObservation(model,point)).filter(Boolean);
+    const residuals=rows.map(row=>row.residual);
+    contract.sampleSize=rows.length;
+    if(gaussian&&rows.length!==model.metrics.sampleSize){
+      gaussian=false;
+      contract.normalQQ=false;
+      contract.diagnosticReason="Fitted residual observations are incomplete.";
+    }
+    const existing=model.diagnostics||{};
+    const diagnostics={...existing,...computeResidualDiagnostics(residuals,gaussian),
+      residualScale:contract.scale,normalQQ:gaussian,reason:contract.diagnosticReason,
+      runsTest:null,lackOfFit:null,heteroscedasticity:null,reset:null,influence:null};
+    if(gaussian){
+      const ordered=rows.slice().sort((a,b)=>a.x-b.x);
+      diagnostics.runsTest=computeRunsTestFromResiduals(ordered.map(row=>row.residual));
+      diagnostics.lackOfFit=computeLackOfFitTest(rows,resolveModelParameterCount(model));
+      diagnostics.heteroscedasticity=computeHeteroscedasticity(rows);
+      diagnostics.reset=model.mode==='linear'?regressionTools.computeLinearReset(admitted):null;
+      if(model.mode==='linear'||model.mode==='linearThroughOrigin'){
+        diagnostics.influence=computeLinearInfluence(rows,model.mode==='linearThroughOrigin');
+      }
+      diagnostics.note='Jarque-Bera and Koenker tests are asymptotic; runs use increasing X order. Nonlinear lack-of-fit inference is approximate. Interpret with residual plots and model assumptions.';
+    }
+    model.diagnostics=diagnostics;
+    // Original-scale SSE/RMSE remain descriptive. The residual summary
+    // uses the fitted response scale.
+    if(log) model.residuals=summarizeResiduals(residuals);
+    if(model.intervals&&log) model.intervals.kind='conditional-median-confidence';
   };
 
   const clampPositiveInt = (value, { min = 1, max = 120, fallback = 1 } = {}) => {
@@ -534,20 +808,32 @@
     return count ? total / count : NaN;
   };
 
-  const computeAverageSpacing = (values) => {
-    if(!Array.isArray(values) || values.length < 2){
-      return NaN;
+  // Time-series models operate on one observation per equally spaced step.
+  // Sort a detached view; never aggregate replicates or fill missing steps.
+  regressionTools.inspectForecastTimeAxis = function(points){
+    const fail = reason => ({ ok: false, reason });
+    if(!Array.isArray(points) || points.length < 3){
+      return fail('Forecasting requires regularly spaced time points.');
     }
-    let total = 0;
-    let count = 0;
-    for(let i = 1; i < values.length; i++){
-      const delta = values[i] - values[i - 1];
-      if(Number.isFinite(delta)){
-        total += delta;
-        count++;
-      }
+    if(points.some(point => !Number.isFinite(point?.x) || !Number.isFinite(point?.y))){
+      return fail('Forecasting requires finite X and Y values.');
     }
-    return count ? total / count : NaN;
+    const sorted = points.slice().sort((a,b) => a.x - b.x);
+    if(sorted.some((point,index) => index > 0 && point.x === sorted[index-1].x)){
+      return fail('Forecast unavailable: repeated X values. Use one observation per time point (mean per row if appropriate), or choose a different model.');
+    }
+    const first = sorted[0].x;
+    const last = sorted[sorted.length-1].x;
+    const step = (last-first)/(sorted.length-1);
+    // Relative tolerance with a small allowance for representational error.
+    // Cap the latter so a missing step cannot be accepted at large offsets.
+    const tolerance = Math.min(step*0.01, Math.max(step*1e-7,
+      Number.EPSILON*Math.max(Math.abs(first),Math.abs(last),step)*8));
+    if(!Number.isFinite(step) || !(step>0) || sorted.slice(1).some((point,index) =>
+      Math.abs(point.x-sorted[index].x-step)>tolerance)){
+      return fail('Forecast unavailable: X values must be regularly spaced. Check missing or excluded time points and the time axis.');
+    }
+    return { ok: true, points: sorted, step };
   };
 
   const linearInterpolateSamples = (samples, x) => {
@@ -574,14 +860,18 @@
     return NaN;
   };
 
-  const buildCoefficientStats = ({ coefficients, xtxInv, residuals, alpha, termLabels, degreesOfFreedom }) => {
-    if(!coefficients || !xtxInv || !residuals){
+  const residualSumSquares = residuals => ({
+    n: residuals.length,
+    sse: residuals.reduce((sum, value) => sum + value * value, 0)
+  });
+
+  const buildCoefficientStats = ({ coefficients, xtxInv, residuals, residualMoments, alpha, termLabels, degreesOfFreedom }) => {
+    if(!coefficients || !xtxInv || (!residuals && !residualMoments)){
       return [];
     }
     const coeffCount = coefficients.length;
-    const variance = residuals.length > coeffCount
-      ? residuals.reduce((sum,val)=>sum+val*val,0) / Math.max(residuals.length - coeffCount, 1)
-      : NaN;
+    const moments = residualMoments || residualSumSquares(residuals);
+    const variance = moments.n > coeffCount ? moments.sse / (moments.n - coeffCount) : NaN;
     if(!Number.isFinite(variance)){
       return [];
     }
@@ -615,16 +905,17 @@
     return stats;
   };
 
-  const buildCoefficientCovariance = ({ xtxInv, residuals, coefficientCount }) => {
-    if(!Array.isArray(xtxInv) || !Array.isArray(residuals)){
+  const buildCoefficientCovariance = ({ xtxInv, residuals, residualMoments, coefficientCount }) => {
+    if(!Array.isArray(xtxInv) || (!Array.isArray(residuals) && !residualMoments)){
       return null;
     }
     const paramCount = Number.isFinite(coefficientCount) ? Math.max(1, Math.round(coefficientCount)) : xtxInv.length;
-    const dof = residuals.length - paramCount;
+    const moments = residualMoments || residualSumSquares(residuals);
+    const dof = moments.n - paramCount;
     if(!(dof > 0)){
       return null;
     }
-    const variance = residuals.reduce((sum, value) => sum + (value * value), 0) / dof;
+    const variance = moments.sse / dof;
     if(!Number.isFinite(variance)){
       return null;
     }
@@ -645,16 +936,18 @@
     xtxInv,
     coefficients,
     residuals,
+    residualMoments,
     domain,
     alpha,
     basisBuilder,
     transform,
     sampleCount = 120
   }) => {
-    if(!xtxInv || !coefficients || !residuals || !domain){
+    if(!xtxInv || !coefficients || (!residuals && !residualMoments) || !domain){
       return { samples: [], summary: null, degreesOfFreedom: NaN, tCritical: NaN };
     }
-    const dof = residuals.length - coefficients.length;
+    const moments = residualMoments || residualSumSquares(residuals);
+    const dof = moments.n - coefficients.length;
     if(dof <= 0){
       return { samples: [], summary: null, degreesOfFreedom: dof, tCritical: NaN };
     }
@@ -662,8 +955,7 @@
     const tCritical = (tDist && typeof tDist.inv === 'function')
       ? tDist.inv(1 - alpha/2, dof)
       : NaN;
-    const sumSquares = residuals.reduce((sum,val)=>sum+val*val,0);
-    const sigmaSq = sumSquares / Math.max(dof, 1);
+    const sigmaSq = moments.sse / dof;
     if(!Number.isFinite(sigmaSq) || !Number.isFinite(tCritical)){
       return { samples: [], summary: null, degreesOfFreedom: dof, tCritical };
     }
@@ -968,121 +1260,176 @@
     return { coefficients, xtxInv, rank, conditionNumber, method: 'qr-pivoted', permutation };
   };
 
-  const computeLinearModel = ({ points, xVals, yVals, sst, alpha, domain }) => {
-    let xtxInv = null;
-    let beta = null;
-    if(hasMatrixOps){
-      const design = points.map(pt => [1, pt.x]);
-      const yMatrix = yVals.map(val => [val]);
-      const solved = solveLeastSquares(design, yMatrix);
-      xtxInv = solved.xtxInv;
-      beta = solved.coefficients;
-      if(!beta){
-        console.warn('Linear regression matrix inversion failed; falling back to analytic estimates');
+  const solveFrequencyLeastSquares = (design, yVals, frequencies = null) => {
+    if(!frequencies) return solveLeastSquares(design, yVals.map(value => [value]));
+    const roots = frequencies.map(Math.sqrt);
+    return solveLeastSquares(design.map((row, index) => row.map(value => value * roots[index])),
+      yVals.map((value, index) => [value * roots[index]]));
+  };
+
+  const LINEAR_WEIGHT_METHODS = Object.freeze({
+    wls:'1/y^2', wls_y:'1/y', wls_y2:'1/y^2', wls_x:'1/x', wls_x2:'1/x^2'
+  });
+  const fitRelativeRegressionWeights = (points, method) => {
+    const key = LINEAR_WEIGHT_METHODS[method];
+    if(!key) return points.map(()=>1);
+    const axis = key.includes('x') ? 'x' : 'y';
+    const magnitudes = points.map(point=>Math.abs(point[axis]));
+    let minimum = Infinity;
+    for(const value of magnitudes){
+      if(!(value > 0) || !Number.isFinite(value)) return null;
+      minimum = Math.min(minimum,value);
+    }
+    const weights = magnitudes.map(value => (minimum/value)**(key.endsWith('^2') ? 2 : 1));
+    return weights.every(value => Number.isFinite(value) && value > 0) ? weights : null;
+  };
+
+  const huberResidualWeights=(residuals,k=1.345)=>{
+    const n=residuals.length;
+    if(!n||!residuals.every(Number.isFinite)||!(k>0)||!Number.isFinite(k)) return null;
+    const ordered=residuals.map(Math.abs).sort((a,b)=>a-b);
+    const middle=Math.floor(n/2);
+    const scale=(n%2?ordered[middle]:ordered[middle-1]/2+ordered[middle]/2)/0.6744897501960817;
+    if(!Number.isFinite(scale)) return null;
+    if(scale===0) return ordered[n-1]===0?residuals.map(()=>1):null;
+    return residuals.map(value=>value===0?1:Math.min(1,k*scale/Math.abs(value)));
+  };
+
+  // All raw straight-line fits use one conditioned design, including the
+  // through-origin model. Relative weights are normalized before accumulation.
+  // This compact, serializable numerical basis is the prediction authority
+  // for both live and rehydrated fits. Raw coefficients remain for reporting.
+  const predictFromBasis=(basis,x)=>{
+    if(!basis||!Number.isFinite(x)) return NaN;
+    switch(basis.kind){
+    case 'scaled-linear': return basis.yOrigin+basis.yScale*(basis.yCenter+basis.slope*((x-basis.xOrigin)/basis.xScale-basis.xCenter));
+    case 'centered-linear': return basis.yOrigin+(basis.yCenter+basis.slope*((x-basis.xOrigin)-basis.xCenter));
+    case 'scaled-polynomial': return evaluatePolynomial(basis.coefficients,(x-basis.center)/basis.scale);
+    case 'lowess': return Shared.scatterLowessModel?.predictFromSamples(basis.samples,x)??NaN;
+    case 'log-response': return !basis.logX||x>0?Math.exp(logResponsePrediction(basis,x)):NaN;
+    default: return NaN;
+    }
+  };
+  regressionTools.predictFromBasis=predictFromBasis;
+  // The null and fitted sums of squares must use the same response scale.
+  const gaussianModelTest = (nullSse, residualSse, df1, df2, responseScale='Y') => {
+    const test=computeGroupedExtraSumSquaresF(nullSse,df1+df2,residualSse,df2);
+    return test ? {modelF:test.fStatistic,modelP:test.pValue,modelDf1:test.df1,
+      modelDf2:test.df2,modelTestScale:responseScale} : {};
+  };
+
+  const computeLinearModel = ({points, alpha, domain, method='ols', mode='linear'}) => {
+    const throughOrigin = mode === 'linearThroughOrigin';
+    const n = points.length, k = throughOrigin ? 1 : 2;
+    if(n < Math.max(2,k)) return null;
+    const baseWeights = fitRelativeRegressionWeights(points,method);
+    if(!baseWeights) return null;
+    const xOrigin = throughOrigin ? 0 : points[0].x;
+    const yOrigin = throughOrigin ? 0 : points[0].y;
+    let xScale = 0, yScale = 0;
+    for(const point of points){
+      xScale = Math.max(xScale,Math.abs(point.x-xOrigin));
+      yScale = Math.max(yScale,Math.abs(point.y-yOrigin));
+    }
+    if(!(xScale > 0) || !Number.isFinite(xScale) || !Number.isFinite(yScale)) return null;
+    if(yScale === 0) yScale=1;
+    const xs=points.map(point=>(point.x-xOrigin)/xScale);
+    const ys=points.map(point=>(point.y-yOrigin)/yScale);
+    const solve = weights => {
+      if(throughOrigin){
+        let xx=0, xy=0;
+        for(let i=0;i<n;i++){ xx+=weights[i]*xs[i]*xs[i]; xy+=weights[i]*xs[i]*ys[i]; }
+        return xx>0 ? {xCenter:0,yCenter:0,slope:xy/xx,inverse:[[1/xx]]} : null;
       }
-    }else{
-      console.debug('Debug:', debugNs, 'matrix operations unavailable; using analytic fallback');
-    }
-    const fallbackSlopeIntercept = () => {
-      const xMean = jStatLib.mean(xVals);
-      const yMean = jStatLib.mean(yVals);
-      const numerator = xVals.reduce((sum, xv, idx) => sum + (xv - xMean) * (yVals[idx] - yMean), 0);
-      const denominator = xVals.reduce((sum, xv) => sum + Math.pow(xv - xMean, 2), 0);
-      const slopeVal = denominator === 0 ? 0 : numerator / denominator;
-      const interceptVal = yMean - slopeVal * xMean;
-      return { slopeVal, interceptVal };
+      const m=Shared.numericMoments.createPair();
+      for(let i=0;i<n;i++) Shared.numericMoments.addPair(m,xs[i],ys[i],weights[i]);
+      if(!(m.M2X>0) || !(m.weight>0)) return null;
+      return {xCenter:m.originX+m.centerX,yCenter:m.originY+m.centerY,
+        slope:m.C/m.M2X,inverse:[[1/m.weight,0],[0,1/m.M2X]]};
     };
-    let resolvedCoefficients;
-    if(beta){
-      resolvedCoefficients = beta;
-    }else{
-      const fallback = fallbackSlopeIntercept();
-      resolvedCoefficients = [fallback.interceptVal, fallback.slopeVal];
-    }
-    if(!hasFiniteVector(resolvedCoefficients)){
-      const fallback = fallbackSlopeIntercept();
-      resolvedCoefficients = [fallback.interceptVal, fallback.slopeVal];
-      xtxInv = null;
-      regressionDebug('linear regression fallback applied after non-finite coefficients');
-    }
-    const slope = resolvedCoefficients[1];
-    const intercept = resolvedCoefficients[0];
-    const predictions = xVals.map(x => intercept + slope * x);
-    const residuals = predictions.map((pred, idx) => yVals[idx] - pred);
-    const sse = residuals.reduce((sum,val)=>sum+val*val,0);
-    const r2 = sst === 0 ? 1 : 1 - (sse / sst);
-    const diagnostics = buildExtendedRegressionDiagnostics({
-      residuals,
-      points,
-      predictions,
-      parameterCount: resolvedCoefficients.length
-    });
-    const coefficientStats = xtxInv
-      ? buildCoefficientStats({
-          coefficients: resolvedCoefficients,
-          xtxInv,
-          residuals,
-          alpha,
-          termLabels: ['Intercept','Slope'],
-          degreesOfFreedom: points.length - resolvedCoefficients.length
-        })
-      : [];
-    const coefficientCovariance = xtxInv
-      ? buildCoefficientCovariance({
-          xtxInv,
-          residuals,
-          coefficientCount: resolvedCoefficients.length
-        })
-      : null;
-    const intervalInfo = xtxInv
-      ? buildIntervalSamples({
-          xtxInv,
-          coefficients: resolvedCoefficients,
-          residuals,
-          domain,
-          alpha,
-          sampleCount: 120
-        })
-      : { samples: [], summary: null, degreesOfFreedom: NaN, tCritical: NaN };
-    const summary = {
-      intercept,
-      slope,
-      equation: formatLinearEquation(intercept, slope),
-      parameters: {
-        Intercept: intercept,
-        Slope: slope
-      },
-      primaryParameter: {
-        label: 'Slope',
-        value: slope
+    const residualFor = (fit,i) => (ys[i]-fit.yCenter)-fit.slope*(xs[i]-fit.xCenter);
+    let weights=baseWeights, fit=solve(weights);
+    if(!fit) return null;
+    const warnings=[];
+    if(method==='huber'){
+      // Standard Huber T IRLS with MAD about zero for the residual scale.
+      // Convergence is measured in dimensionless fitted-response units.
+      let converged=false;
+      for(let iteration=0;iteration<200;iteration++){
+        const residuals=xs.map((_,i)=>residualFor(fit,i));
+        weights=huberResidualWeights(residuals);
+        if(!weights) return null;
+        if(residuals.every(value=>value===0)){converged=true;break;}
+        const next=solve(weights);
+        if(!next) return null;
+        let delta=0;
+        for(const x of xs){
+          delta=Math.max(delta,Math.abs((next.yCenter+next.slope*(x-next.xCenter))-
+            (fit.yCenter+fit.slope*(x-fit.xCenter))));
+        }
+        fit=next;
+        if(delta<=1e-10){converged=true;break;}
       }
-    };
-    return {
-      coefficients: resolvedCoefficients,
-      metrics: {
-        sampleSize: points.length,
-        predictors: 1,
-        sse,
-        sst,
-        r2,
-        adjR2: points.length > 2 ? 1 - (1 - r2) * ((points.length - 1) / (points.length - 2)) : r2,
-        rmse: Math.sqrt(sse / points.length),
-        mae: residuals.reduce((sum,val)=>sum+Math.abs(val),0)/points.length
-      },
-      residuals: summarizeResiduals(residuals),
-      predictions,
-      diagnostics,
-      coefficientStats,
-      coefficientCovariance,
-      intervals: intervalInfo.summary ? {
-        alpha,
-        tCritical: intervalInfo.tCritical,
-        degreesOfFreedom: intervalInfo.degreesOfFreedom,
-        samples: intervalInfo.samples,
-        summary: intervalInfo.summary
-      } : null,
-      summary
-    };
+      if(!converged) return null;
+      warnings.push('Huber M-estimate; conventional OLS uncertainty, information criteria and significance tests are not reported.');
+    }
+    const slope=fit.slope*(yScale/xScale);
+    const centerX=xOrigin+fit.xCenter*xScale;
+    const centerY=yOrigin+fit.yCenter*yScale;
+    const intercept=throughOrigin?0:centerY-slope*centerX;
+    if(!Number.isFinite(slope)||!Number.isFinite(intercept)) return null;
+    const basis=x=>((x-xOrigin)/xScale)-fit.xCenter;
+    const predictionBasis={kind:"scaled-linear",xOrigin,yOrigin,xScale,yScale,xCenter:fit.xCenter,yCenter:fit.yCenter,slope:fit.slope};
+    const predict=x=>predictFromBasis(predictionBasis,x);
+    const residuals=xs.map((_,i)=>residualFor(fit,i)*yScale);
+    const predictions=points.map(point=>predict(point.x));
+    if(predictions.some(value=>!Number.isFinite(value))) return null;
+    const sse=residuals.reduce((sum,value)=>sum+value*value,0);
+    const weightedSSE=residuals.reduce((sum,value,i)=>sum+weights[i]*value*value,0);
+    const sst=throughOrigin ? points.reduce((sum,point)=>sum+point.y*point.y,0)
+      : Shared.numericMoments.collect(points,point=>point.y).M2;
+    const r2=sst>0&&Number.isFinite(sst)&&Number.isFinite(sse)?1-sse/sst:NaN;
+    const df=n-k;
+    const coefficients=throughOrigin?[slope]:[intercept,slope];
+    const labels=throughOrigin?['Slope']:['Intercept','Slope'];
+    const predictorWeights=method==='wls_x'||method==='wls_x2';
+    const inferenceAvailable=(method==='ols'||predictorWeights)&&df>0&&weightedSSE>0&&Number.isFinite(weightedSSE);
+    if(LINEAR_WEIGHT_METHODS[method]){
+      warnings.push('Relative inverse variance weighting ('+LINEAR_WEIGHT_METHODS[method]+'); weights are normalized by their maximum.');
+      if(!predictorWeights) warnings.push('Response-dependent weights: conventional fixed-weight coefficient inference is not validated.');
+      else warnings.push('Coefficient inference assumes the selected relative weights are the true inverse error variances. Prediction bands and ordinary OLS diagnostics are not reported.');
+    }
+    if(method==='ols'&&!inferenceAvailable) warnings.push('Coefficient inference requires positive estimated residual variance and residual degrees of freedom.');
+    const slopeInverse=fit.inverse[k-1][k-1];
+    const rawInverse=throughOrigin ? [[slopeInverse/xScale/xScale]] : [
+      [fit.inverse[0][0]+(centerX/xScale)**2*slopeInverse,-(centerX/xScale)*slopeInverse/xScale],
+      [-(centerX/xScale)*slopeInverse/xScale,slopeInverse/xScale/xScale]
+    ];
+    const residualMoments={n,sse:weightedSSE};
+    const coefficientStats=inferenceAvailable?buildCoefficientStats({
+      coefficients,xtxInv:rawInverse,residualMoments,alpha,termLabels:labels,degreesOfFreedom:df
+    }):coefficients.map((estimate,i)=>({term:labels[i],estimate,standardError:NaN,tStatistic:NaN,pValue:NaN,ciLow:NaN,ciHigh:NaN}));
+    const coefficientCovariance=inferenceAvailable?buildCoefficientCovariance({
+      xtxInv:rawInverse,residualMoments,coefficientCount:k
+    }):null;
+    const intervals=method==='ols'&&inferenceAvailable?buildIntervalSamples({
+      xtxInv:fit.inverse,coefficients:throughOrigin?[fit.slope*yScale]:[centerY,fit.slope*yScale],
+      residualMoments,domain,alpha,basisBuilder:x=>throughOrigin?[basis(x)]:[1,basis(x)]
+    }):null;
+    const summary={intercept,slope,equation:throughOrigin?'y = '+formatEquationNumber(slope)+'x':formatLinearEquation(intercept,slope),
+      parameters:throughOrigin?{Slope:slope,Intercept:0}:{Intercept:intercept,Slope:slope},
+      primaryParameter:{label:'Slope',value:slope}};
+    return {mode,fitMethod:method,coefficients,predict,predictionBasis,predictions,domain,summary,coefficientStats,coefficientCovariance,warnings,
+      metrics:{sampleSize:n,predictors:1,parameterCount:k,residualDf:df,degreesOfFreedom:df,
+        sse,weightedSSE,syx:method==='ols'&&df>0?Math.sqrt(sse/df):NaN,
+        sst,r2,r2Kind:throughOrigin?'uncentered':null,
+        ...(method==='ols'&&inferenceAvailable?gaussianModelTest(sst,sse,1,df):{}),
+        adjR2:method==='ols'&&df>0&&Number.isFinite(r2)?1-(1-r2)*(throughOrigin?n:n-1)/df:NaN,
+        rmse:Math.sqrt(sse/n),mae:residuals.reduce((sum,value)=>sum+Math.abs(value),0)/n,
+        inferenceAvailable,aic:NaN,aicc:NaN,bic:NaN},
+      residuals:summarizeResiduals(residuals),
+      intervals:intervals?.summary?{...intervals,alpha,confidenceLevel:(1-alpha)*100}:null,
+      derived:{xIntercept:slope!==0?-intercept/slope:NaN}};
   };
 
   const binomialCoefficient = (n, k) => {
@@ -1122,7 +1469,7 @@
         const normalizedX = normalizeX(pt.x);
         return Array.from({ length: degree + 1 }, (_, power) => Math.pow(normalizedX, power));
       });
-      const solved = solveLeastSquares(normalizedDesign, yVals.map(value => [value]));
+      const solved = solveFrequencyLeastSquares(normalizedDesign, yVals);
       if(!solved.coefficients || !solved.xtxInv){
         return null;
       }
@@ -1134,17 +1481,12 @@
         return null;
       }
       const coefficients = coefficientsMatrix.map(row => row[0]);
-      const predictNormalized = x => evaluatePolynomial(normalizedCoefficients, normalizeX(x));
+      const predictionBasis={kind:"scaled-polynomial",center,scale,coefficients:normalizedCoefficients};
+      const predictNormalized = x => predictFromBasis(predictionBasis,x);
       const predictions = xVals.map(predictNormalized);
       const residuals = predictions.map((pred, idx) => yVals[idx] - pred);
       const sse = residuals.reduce((sum,val)=>sum+val*val,0);
       const r2 = sst === 0 ? 1 : 1 - (sse / sst);
-      const diagnostics = buildExtendedRegressionDiagnostics({
-        residuals,
-        points,
-        predictions,
-        parameterCount: coefficients.length
-      });
       const termLabels = coefficients.map((_, idx) => idx === 0 ? 'Intercept' : formatPolynomialPowerLabel(idx));
       const coefficientStats = buildCoefficientStats({
         coefficients,
@@ -1199,10 +1541,11 @@
       }
       return {
         coefficients,
-        normalizedCoefficients,
+        normalizedCoefficients,predictionBasis,
         metrics: {
           sampleSize: points.length,
           predictors: degree,
+          ...gaussianModelTest(sst,sse,degree,points.length-degree-1),
           sse,
           sst,
           r2,
@@ -1214,7 +1557,7 @@
         residuals: summarizeResiduals(residuals),
         predictions,
         predict: predictNormalized,
-        diagnostics,
+
         coefficientStats,
         coefficientCovariance,
         intervals: intervalInfo.summary ? {
@@ -1238,6 +1581,50 @@
     }
     const bounded = Math.max(-308, Math.min(308, exponent));
     return Math.pow(10, bounded);
+  };
+
+  // Unlike the stabilized sigmoid evaluator, an actual concentration or its
+  // confidence limit must not be clamped to a different numeric value.
+  const concentrationFromLog10 = value => {
+    const result = Math.pow(10, value);
+    return Number.isFinite(value) && Number.isFinite(result) && result > 0 ? result : NaN;
+  };
+
+  // A concentration is a monotone transformation of the fitted log
+  // coordinate, not a second fitted parameter. Preserve its identification
+  // status and distinguish a mathematical limit from numeric overflow.
+  const deriveConcentrationRow = source => {
+    const estimate=concentrationFromLog10(source.estimate);
+    const ciLow=concentrationFromLog10(source.ciLow);
+    const ciHigh=concentrationFromLog10(source.ciHigh);
+    const se=Math.LN10*estimate*source.standardError;
+    let confidenceStatus=source.confidenceStatus;
+    if(source.confidenceMethod==='profile-likelihood'&&!source.fixed){
+      const statuses=String(confidenceStatus||'').split('/');
+      const transformStatus=(status,value,side)=>{
+        if(status==='ok'&&!Number.isFinite(value)) return 'not-representable';
+        if(status==='unbounded'&&side==='lower') return 'zero-limit';
+        return status||'unavailable';
+      };
+      confidenceStatus=[
+        transformStatus(statuses[0],ciLow,'lower'),
+        transformStatus(statuses[1],ciHigh,'upper')
+      ].join('/');
+    }else if(!source.fixed&&Number.isFinite(source.ciLow)&&Number.isFinite(source.ciHigh)
+      &&(!Number.isFinite(ciLow)||!Number.isFinite(ciHigh))){
+      confidenceStatus='not-representable';
+    }
+    return {term:'IC50',derived:true,estimate,
+      standardError:Number.isFinite(se)?se:NaN,tStatistic:NaN,pValue:NaN,
+      ciLow,ciHigh,confidenceMethod:source.confidenceMethod,confidenceStatus,
+      ...(source.fixed?{fixed:true}:{}),
+      ...(source.estimateStatus?{estimateStatus:source.estimateStatus}:{})};
+  };
+
+  const appendConcentrationProfile = (profile,row) => {
+    if(!profile) return;
+    profile.derived=Number.isFinite(row.ciLow)&&Number.isFinite(row.ciHigh)
+      ? [{term:row.term,estimate:row.estimate,lower:row.ciLow,upper:row.ciHigh}]:[];
   };
 
   const isLikelyBinaryResponse = (points) => {
@@ -1271,8 +1658,49 @@
     return rounded.size <= 4 && boundaryRatio >= 0.8;
   };
 
+  const normalizeDoseResponseXScale = value => {
+    const normalized = String(value || '').trim().toLowerCase();
+    return normalized === 'raw-concentration' || normalized === 'concentration'
+      ? 'raw-concentration'
+      : 'log10';
+  };
+
+  const buildDoseResponseInitialVector = initialValues => {
+    if(!initialValues || typeof initialValues !== 'object') return null;
+    const source = Array.isArray(initialValues)
+      ? {
+          bottom: initialValues[0],
+          top: initialValues[1],
+          logIC50: initialValues[2],
+          hillSlope: initialValues[3]
+        }
+      : initialValues;
+    const bottom = Number(source.bottom ?? source.Bottom);
+    const top = Number(source.top ?? source.Top);
+    const ic50 = Number(source.IC50 ?? source.ic50);
+    const logIC50 = Number(source.logIC50 ?? source.LogIC50);
+    const hillSlope = Number(source.hillSlope ?? source.HillSlope);
+    const resolvedLogIC50 = Number.isFinite(logIC50)
+      ? logIC50
+      : (Number.isFinite(ic50) && ic50 > 0 ? Math.log10(ic50) : NaN);
+    if(!Number.isFinite(bottom) || !Number.isFinite(top)
+      || !Number.isFinite(resolvedLogIC50) || !Number.isFinite(hillSlope)
+      || top <= bottom){
+      return null;
+    }
+    return [bottom,top,resolvedLogIC50,hillSlope];
+  };
+
+  const transformDoseResponseX = (x, xScale = 'log10') => {
+    const numeric = Number(x);
+    if(!Number.isFinite(numeric)) return NaN;
+    if(normalizeDoseResponseXScale(xScale) !== 'raw-concentration') return numeric;
+    // Zero is the exact limiting log coordinate, not a small positive dose.
+    return numeric > 0 ? Math.log10(numeric) : (numeric === 0 ? -Infinity : NaN);
+  };
+
   const evaluateDoseResponse4PL = (params, x) => {
-    if(!params || !Number.isFinite(x)){
+    if(!params || (!Number.isFinite(x) && x !== -Infinity)){
       return NaN;
     }
     const bottom = Number(params.bottom);
@@ -1286,36 +1714,15 @@
     if(!Number.isFinite(span)){
       return NaN;
     }
-    const exponent = (logIC50 - x) * hillSlope;
-    const powTerm = safePow10(exponent);
-    if(!Number.isFinite(powTerm)){
-      return NaN;
+    if(x === -Infinity){
+      return hillSlope > 0 ? bottom : hillSlope < 0 ? top : bottom + span / 2;
     }
-    const denominator = 1 + powTerm;
-    if(!Number.isFinite(denominator) || denominator === 0){
-      return NaN;
-    }
-    return bottom + (span / denominator);
+    if(hillSlope===0) return bottom+span/2;
+    const exponent=(logIC50-x)*hillSlope*Math.LN10;
+    const e=Math.exp(-Math.abs(exponent));
+    const fraction=exponent>=0?e/(1+e):1/(1+e);
+    return bottom+span*fraction;
   };
-
-  const decodeDoseResponseVector = (vector) => {
-    const bottom = Number(vector?.[0]);
-    const logSpanRaw = Number(vector?.[1]);
-    const logIC50 = Number(vector?.[2]);
-    const hillSlopeRaw = Number(vector?.[3]);
-    const logSpan = Number.isFinite(logSpanRaw) ? Math.max(-40, Math.min(40, logSpanRaw)) : 0;
-    const span = Math.exp(logSpan);
-    const top = bottom + span;
-    const hillSlope = Number.isFinite(hillSlopeRaw) ? Math.max(-12, Math.min(12, hillSlopeRaw)) : 0;
-    return { bottom, top, span, logIC50, hillSlope };
-  };
-
-  const toDoseResponseParamVector = (params) => [
-    Number(params?.bottom),
-    Number(params?.top),
-    Number(params?.logIC50),
-    Number(params?.hillSlope)
-  ];
 
   const fromDoseResponseParamVector = (vector) => ({
     bottom: Number(vector?.[0]),
@@ -1324,192 +1731,20 @@
     hillSlope: Number(vector?.[3])
   });
 
-  const normalizeDoseResponseParamVector = (vector) => {
-    const normalized = Array.isArray(vector) ? vector.slice(0,4) : [NaN, NaN, NaN, NaN];
-    while(normalized.length < 4){
-      normalized.push(0);
+  // Analytic derivatives in physical bottom/top/log-concentration/hill
+  // coordinates; exact zero concentration has its limiting derivative.
+  const doseResponseGradient=(params,x)=>{
+    const span=params.top-params.bottom;
+    if(x===-Infinity){
+      if(params.hillSlope===0) return [NaN,NaN,NaN,NaN];
+      return params.hillSlope>0?[1,0,0,0]:[0,1,0,0];
     }
-    if(normalized[1] <= normalized[0]){
-      normalized[1] = normalized[0] + 1e-6;
-    }
-    return normalized;
+    const q=1/(1+safePow10((params.logIC50-x)*params.hillSlope));
+    const common=-span*Math.LN10*q*(1-q);
+    return [1-q,q,common*params.hillSlope,common*(params.logIC50-x)];
   };
 
-  const computeDoseResponseSse = (vector, points) => {
-    const params = decodeDoseResponseVector(vector);
-    if(!Number.isFinite(params.bottom) || !Number.isFinite(params.top) || !Number.isFinite(params.logIC50) || !Number.isFinite(params.hillSlope)){
-      return { sse: Infinity, predictions: [], params };
-    }
-    const predictions = new Array(points.length);
-    let sse = 0;
-    for(let i = 0; i < points.length; i++){
-      const point = points[i];
-      const prediction = evaluateDoseResponse4PL(params, point.x);
-      if(!Number.isFinite(prediction)){
-        return { sse: Infinity, predictions: [], params };
-      }
-      const residual = point.y - prediction;
-      predictions[i] = prediction;
-      sse += residual * residual;
-    }
-    return { sse, predictions, params };
-  };
-
-  const computeDoseResponseGradient = (vector, points) => {
-    const gradient = new Array(vector.length).fill(0);
-    for(let idx = 0; idx < vector.length; idx++){
-      const baseValue = Number(vector[idx]);
-      const step = Math.max(1e-5, Math.abs(baseValue) * 1e-4);
-      const plus = vector.slice();
-      const minus = vector.slice();
-      plus[idx] = baseValue + step;
-      minus[idx] = baseValue - step;
-      const plusEval = computeDoseResponseSse(plus, points).sse;
-      const minusEval = computeDoseResponseSse(minus, points).sse;
-      if(Number.isFinite(plusEval) && Number.isFinite(minusEval)){
-        const rawGradient = (plusEval - minusEval) / (2 * step);
-        gradient[idx] = Number.isFinite(rawGradient)
-          ? Math.max(-1e6, Math.min(1e6, rawGradient))
-          : 0;
-      }
-    }
-    return gradient;
-  };
-
-  const fitDoseResponseByAdam = ({ points, initialVector, maxIterations = 450 }) => {
-    let vector = Array.isArray(initialVector) ? initialVector.slice(0,4) : [0,0,0,0];
-    while(vector.length < 4){
-      vector.push(0);
-    }
-    const beta1 = 0.9;
-    const beta2 = 0.999;
-    const epsilon = 1e-8;
-    const m = [0,0,0,0];
-    const v = [0,0,0,0];
-    let learningRate = 0.08;
-    let bestEval = computeDoseResponseSse(vector, points);
-    let bestVector = vector.slice();
-    let stallCount = 0;
-    let iteration = 0;
-    for(iteration = 1; iteration <= maxIterations; iteration++){
-      const currentEval = computeDoseResponseSse(vector, points);
-      if(currentEval.sse < bestEval.sse){
-        bestEval = currentEval;
-        bestVector = vector.slice();
-        stallCount = 0;
-      }else{
-        stallCount += 1;
-      }
-      const gradient = computeDoseResponseGradient(vector, points);
-      const nextVector = vector.slice();
-      let gradNormSq = 0;
-      for(let idx = 0; idx < gradient.length; idx++){
-        const g = gradient[idx];
-        gradNormSq += g * g;
-        m[idx] = beta1 * m[idx] + (1 - beta1) * g;
-        v[idx] = beta2 * v[idx] + (1 - beta2) * (g * g);
-        const mHat = m[idx] / (1 - Math.pow(beta1, iteration));
-        const vHat = v[idx] / (1 - Math.pow(beta2, iteration));
-        const step = learningRate * (mHat / (Math.sqrt(vHat) + epsilon));
-        nextVector[idx] = vector[idx] - step;
-      }
-      const nextEval = computeDoseResponseSse(nextVector, points);
-      if(nextEval.sse <= currentEval.sse || !Number.isFinite(currentEval.sse)){
-        vector = nextVector;
-        if(nextEval.sse < bestEval.sse){
-          bestEval = nextEval;
-          bestVector = vector.slice();
-          stallCount = 0;
-        }
-        learningRate = Math.min(0.2, learningRate * 1.015);
-      }else{
-        learningRate = Math.max(1e-4, learningRate * 0.5);
-      }
-      if(gradNormSq < 1e-12){
-        break;
-      }
-      if(learningRate <= 1e-4 && stallCount > 70){
-        break;
-      }
-      if(stallCount > 160){
-        break;
-      }
-    }
-    return {
-      vector: bestVector,
-      sse: bestEval.sse,
-      predictions: bestEval.predictions,
-      params: bestEval.params,
-      iterations: iteration,
-      converged: stallCount <= 240
-    };
-  };
-
-  const approximateDoseResponseGradientAtX = (parameterVector, x) => {
-    const gradient = new Array(4).fill(0);
-    const baseVector = normalizeDoseResponseParamVector(parameterVector);
-    for(let idx = 0; idx < gradient.length; idx++){
-      const baseValue = baseVector[idx];
-      const step = Math.max(1e-6, Math.abs(baseValue) * 1e-4);
-      const plus = baseVector.slice();
-      const minus = baseVector.slice();
-      plus[idx] = baseValue + step;
-      minus[idx] = baseValue - step;
-      const plusAdjusted = normalizeDoseResponseParamVector(plus);
-      const minusAdjusted = normalizeDoseResponseParamVector(minus);
-      const plusPrediction = evaluateDoseResponse4PL(fromDoseResponseParamVector(plusAdjusted), x);
-      const minusPrediction = evaluateDoseResponse4PL(fromDoseResponseParamVector(minusAdjusted), x);
-      if(Number.isFinite(plusPrediction) && Number.isFinite(minusPrediction)){
-        gradient[idx] = (plusPrediction - minusPrediction) / (2 * step);
-      }
-    }
-    return gradient;
-  };
-
-  const estimateDoseResponseCovariance = ({ points, params, sse, alpha }) => {
-    const parameterVector = normalizeDoseResponseParamVector(toDoseResponseParamVector(params));
-    const parameterCount = parameterVector.length;
-    const dof = points.length - parameterCount;
-    if(!hasMatrixOps || dof <= 0){
-      return {
-        covariance: null,
-        standardErrors: new Array(parameterCount).fill(NaN),
-        sigmaSq: NaN,
-        tCritical: NaN,
-        degreesOfFreedom: dof
-      };
-    }
-    const jacobian = points.map(point => approximateDoseResponseGradientAtX(parameterVector, point.x));
-    const information = solveLeastSquares(jacobian, new Array(points.length).fill(0));
-    if(!information?.xtxInv || information.rank < parameterCount){
-      return {
-        covariance: null,
-        standardErrors: new Array(parameterCount).fill(NaN),
-        sigmaSq: NaN,
-        tCritical: NaN,
-        degreesOfFreedom: dof
-      };
-    }
-    const sigmaSq = sse / Math.max(dof, 1);
-    const covariance = information.xtxInv.map(row => row.map(value => Number.isFinite(value) ? value * sigmaSq : NaN));
-    const standardErrors = covariance.map((row, idx) => {
-      const variance = row?.[idx];
-      return Number.isFinite(variance) && variance >= 0 ? Math.sqrt(variance) : NaN;
-    });
-    const tDist = jStatLib?.studentt;
-    const tCritical = (tDist && typeof tDist.inv === 'function' && dof > 0)
-      ? tDist.inv(1 - alpha / 2, dof)
-      : NaN;
-    return {
-      covariance,
-      standardErrors,
-      sigmaSq,
-      tCritical,
-      degreesOfFreedom: dof
-    };
-  };
-
-  const buildDoseResponseIntervals = ({ params, covariance, sigmaSq, tCritical, domain, sampleCount = 200 }) => {
+  const buildDoseResponseIntervals = ({ params, covariance, sigmaSq, tCritical, domain, includeZero = false, sampleCount = 200 }) => {
     if(!covariance || !Number.isFinite(sigmaSq) || !Number.isFinite(tCritical)){
       return { samples: [], summary: null };
     }
@@ -1518,20 +1753,22 @@
     if(!Number.isFinite(minX) || !Number.isFinite(maxX) || minX === maxX){
       return { samples: [], summary: null };
     }
-    const parameterVector = normalizeDoseResponseParamVector(toDoseResponseParamVector(params));
-    const step = (maxX - minX) / Math.max(sampleCount - 1, 1);
+    const positiveCount = sampleCount - Number(includeZero);
+    const step = (maxX - minX) / Math.max(positiveCount - 1, 1);
     const samples = [];
     let ciMin = Infinity;
     let ciMax = -Infinity;
     let piMin = Infinity;
     let piMax = -Infinity;
     for(let idx = 0; idx < sampleCount; idx++){
-      const x = idx === sampleCount - 1 ? maxX : (minX + (step * idx));
+      const positiveIndex = idx - Number(includeZero);
+      const x = positiveIndex < 0 ? -Infinity
+        : idx === sampleCount - 1 ? maxX : minX + step * positiveIndex;
       const y = evaluateDoseResponse4PL(params, x);
       if(!Number.isFinite(y)){
         continue;
       }
-      const gradient = approximateDoseResponseGradientAtX(parameterVector, x);
+      const gradient=doseResponseGradient(params,x);
       let meanVariance = 0;
       for(let i = 0; i < gradient.length; i++){
         const row = covariance[i] || [];
@@ -1567,18 +1804,78 @@
     return { samples, summary };
   };
 
-  const computeDoseResponse4PLModel = ({ points, alpha, domain }) => {
-    if(!Array.isArray(points) || points.length < 4){
+  const doseResponseSlopeTailObjective = (points,params,fixedCenter,frequencySample,direction) => {
+    const [bottom,top,center]=params;
+    const left=direction<0?top:bottom;
+    const right=direction<0?bottom:top;
+    const weight=i=>frequencySample?.frequencies[i]??1;
+    const error=(point,i,prediction)=>weight(i)*(point.y-prediction)**2;
+    if(fixedCenter){
+      return points.reduce((sum,point,i)=>sum+error(point,i,point.x<center?left:
+        point.x>center?right:bottom+(top-bottom)/2),0);
+    }
+    // With a free center, it can approach any observed finite X at rate
+    // O(1/|slope|), giving any intermediate response at that X in the limit.
+    // Plateau endpoints are also attainable as limits of such sequences.
+    // Group exact duplicate X values before selecting the middle response.
+    const groups=[];
+    points.forEach((point,i)=>{
+      let group=groups.at(-1);
+      if(!group||group.x!==point.x){
+        group={x:point.x,observations:[],weight:0,sum:0,leftSS:0,rightSS:0};
+        groups.push(group);
+      }
+      group.observations.push([point,i]);
+      group.weight+=weight(i);
+      group.sum+=weight(i)*point.y;
+      group.leftSS+=error(point,i,left);
+      group.rightSS+=error(point,i,right);
+    });
+    const suffix=new Array(groups.length+1).fill(0);
+    for(let i=groups.length-1;i>=0;i--) suffix[i]=suffix[i+1]+groups[i].rightSS;
+    let prefix=0,best=Infinity;
+    for(let i=0;i<groups.length;i++){
+      const group=groups[i];
+      if(Number.isFinite(group.x)){
+        const middle=Math.max(bottom,Math.min(top,group.sum/group.weight));
+        const middleSS=group.observations.reduce((sum,[point,j])=>sum+error(point,j,middle),0);
+        best=Math.min(best,prefix+middleSS+suffix[i+1]);
+      }
+      prefix+=group.leftSS;
+    }
+    return best;
+  };
+
+  const computeDoseResponse4PLModel = ({ points, alpha, domain, xScale = 'log10', initialValues = null,
+    parameterConfidenceMethod = 'wald', method = 'ols', frequencySample, parameters = {} }) => {
+    const fixedValues = doseResponseFixedValues(parameters);
+    if(!fixedValues) return null;
+    const fixedMask = fixedValues.map(Number.isFinite);
+    const parameterCount = fixedMask.filter(fixed => !fixed).length;
+    if(!Array.isArray(points) || points.length < Math.max(2, parameterCount) || !parameterCount){
       return null;
     }
-    const sortedByX = points.slice().sort((a,b) => a.x - b.x);
-    const xVals = sortedByX.map(pt => pt.x);
+    const normalizedXScale = normalizeDoseResponseXScale(xScale);
+    const modelPoints = points.map(point => ({
+      ...point,
+      x: transformDoseResponseX(point.x, normalizedXScale)
+    }));
+    if(modelPoints.some(point => Number.isNaN(point.x))){
+      return null;
+    }
+    const sortedByX = modelPoints.slice().sort((a,b) => a.x - b.x);
+    const sortedFrequencySample = frequencySample ? { ...frequencySample,
+      frequencies: sortedByX.map(point => point.moments.n) } : undefined;
+    const finitePoints = sortedByX.filter(point => Number.isFinite(point.x));
+    if(new Set(finitePoints.map(point => point.x)).size < 2) return null;
+    const xVals = finitePoints.map(pt => pt.x);
     const yVals = sortedByX.map(pt => pt.y);
     const yMin = Math.min(...yVals);
     const yMax = Math.max(...yVals);
-    const spanGuess = Math.max(yMax - yMin, 1e-6);
+    const responseScale=nonlinearResponseScale(sortedByX);
+    const spanGuess=Math.max(yMax-yMin,responseScale*1e-6);
     const yMid = yMin + (spanGuess / 2);
-    const xNearMid = sortedByX.reduce((best, point) => {
+    const xNearMid = finitePoints.reduce((best, point) => {
       const distance = Math.abs(point.y - yMid);
       if(!best || distance < best.distance){
         return { x: point.x, distance };
@@ -1591,45 +1888,62 @@
       : sortedXOnly[Math.floor(sortedXOnly.length / 2)];
     const meanX = jStatLib.mean(xVals);
     const meanY = jStatLib.mean(yVals);
-    const slopeNumerator = xVals.reduce((sum, value, idx) => sum + ((value - meanX) * (yVals[idx] - meanY)), 0);
+    const finiteMeanY = jStatLib.mean(finitePoints.map(point => point.y));
+    const slopeNumerator = xVals.reduce((sum, value, idx) => sum + ((value - meanX) * (finitePoints[idx].y - finiteMeanY)), 0);
     const slopeDenominator = xVals.reduce((sum, value) => sum + Math.pow(value - meanX, 2), 0);
     const linearSlope = slopeDenominator !== 0 ? slopeNumerator / slopeDenominator : 0;
     const hillSeed = linearSlope <= 0 ? -1 : 1;
-    const logSpanGuess = Math.log(spanGuess);
     const seedCenter = Number.isFinite(xNearMid?.x) ? xNearMid.x : (Number.isFinite(medianX) ? medianX : meanX);
     const initialVectors = [
-      [yMin, logSpanGuess, seedCenter, hillSeed],
-      [yMin - (0.1 * spanGuess), Math.log(spanGuess * 1.2), seedCenter, hillSeed],
-      [yMin, logSpanGuess, medianX, hillSeed * 0.5],
-      [yMin, logSpanGuess, meanX, hillSeed],
-      [yMin, logSpanGuess, seedCenter, -hillSeed]
+      [yMin,yMin+spanGuess,seedCenter,hillSeed],
+      [yMin-0.1*spanGuess,yMin+1.1*spanGuess,seedCenter,hillSeed],
+      [yMin,yMin+spanGuess,medianX,hillSeed*0.5],
+      [yMin,yMin+spanGuess,meanX,hillSeed],
+      [yMin,yMin+spanGuess,seedCenter,-hillSeed]
     ].filter(vector => vector.every(value => Number.isFinite(value)));
+    const nativeInitial = buildDoseResponseInitialVector(initialValues);
+    if(nativeInitial){
+      initialVectors.unshift(nativeInitial);
+    }
     if(!initialVectors.length){
-      initialVectors.push([yMin, logSpanGuess, 0, hillSeed]);
+      initialVectors.push([yMin,yMin+spanGuess,0,hillSeed]);
     }
+    // Within-cell SS is constant during optimization. Compare the variable
+    // part directly so very large within-cell variation cannot change the
+    // selected solution through floating-point cancellation.
+    const objective = candidate => sortedFrequencySample ? candidate.objectiveSse : candidate.sse;
     let bestFit = null;
-    initialVectors.forEach(initial => {
-      const fit = fitDoseResponseByAdam({ points: sortedByX, initialVector: initial, maxIterations: 450 });
-      if(!bestFit || fit.sse < bestFit.sse){
-        bestFit = fit;
-      }
+    initialVectors.forEach(initial=>{
+      const fit=fitDoseResponseWithSharedOptimizer({points:sortedByX,starting:initial,
+        frequencySample:sortedFrequencySample, fixedValues});
+      if(fit&&(!bestFit||objective(fit)<objective(bestFit))) bestFit=fit;
     });
-    if(!bestFit || !Number.isFinite(bestFit.sse)){
-      return null;
-    }
-    const params = bestFit.params || decodeDoseResponseVector(bestFit.vector);
+    if(!bestFit||!Number.isFinite(bestFit.sse)) return null;
+    const profileRequested=parameterConfidenceMethod==='profile-likelihood';
+    const profileEligible=profileRequested&&String(method).toLowerCase()==='ols';
+    const refinementVerified=bestFit.converged;
+    const params=fromDoseResponseParamVector(bestFit.params);
     const predictions = Array.isArray(bestFit.predictions) ? bestFit.predictions : sortedByX.map(pt => evaluateDoseResponse4PL(params, pt.x));
     const residuals = predictions.map((prediction, idx) => sortedByX[idx].y - prediction);
-    const sse = residuals.reduce((sum, value) => sum + (value * value), 0);
-    const sst = yVals.reduce((sum, value) => sum + Math.pow(value - meanY, 2), 0);
-    const rmse = Math.sqrt(sse / sortedByX.length);
-    const mae = residuals.reduce((sum, value) => sum + Math.abs(value), 0) / sortedByX.length;
+    const observationCount = sortedFrequencySample?.n ?? sortedByX.length;
+    const sse = sortedFrequencySample ? bestFit.sse : residuals.reduce((sum, value) => sum + (value * value), 0);
+    const sst = sortedFrequencySample ? sortedFrequencySample.sst : yVals.reduce((sum, value) => sum + Math.pow(value - meanY, 2), 0);
+    const rmse = Math.sqrt(sse / observationCount);
+    const mae = sortedFrequencySample ? NaN : residuals.reduce((sum, value) => sum + Math.abs(value), 0) / sortedByX.length;
     const r2 = sst === 0 ? 1 : 1 - (sse / sst);
-    const parameterCount = 4;
-    const adjR2 = sortedByX.length > parameterCount
-      ? 1 - ((1 - r2) * ((sortedByX.length - 1) / (sortedByX.length - parameterCount)))
+    const adjR2 = observationCount > parameterCount
+      ? 1 - ((1 - r2) * ((observationCount - 1) / (observationCount - parameterCount)))
       : r2;
-    const covarianceInfo = estimateDoseResponseCovariance({ points: sortedByX, params, sse, alpha });
+    // The shared constrained optimizer operates in bottom/log-span/center/hill
+    // coordinates. Transform its inferential covariance to physical plateaus.
+    const inference=bestFit.inference;
+    const physicalCovariance=inference?.available?inference.covariance:null;
+    const covarianceInfo={
+      covariance:physicalCovariance,
+      standardErrors:physicalCovariance?.map((row,i)=>Math.sqrt(row[i])),
+      sigmaSq:inference?.sigmaSq??NaN,degreesOfFreedom:inference?.dof??observationCount-parameterCount,
+      tCritical:inference?.available?jStatLib.studentt.inv(1-alpha/2,inference.dof):NaN
+    };
     const standardErrors = covarianceInfo.standardErrors || [NaN, NaN, NaN, NaN];
     const tCritical = covarianceInfo.tCritical;
     const degreesOfFreedom = covarianceInfo.degreesOfFreedom;
@@ -1637,53 +1951,122 @@
     const estimates = [params.bottom, params.top, params.logIC50, params.hillSlope];
     const coefficientStats = terms.map((term, idx) => {
       const estimate = estimates[idx];
-      const standardError = standardErrors[idx];
-      const tStatistic = Number.isFinite(standardError) && standardError !== 0
-        ? estimate / standardError
-        : NaN;
-      const pValue = (Number.isFinite(tStatistic) && degreesOfFreedom > 0)
-        ? studentTTwoSidedPValue(tStatistic, degreesOfFreedom)
-        : NaN;
+      const fixed = fixedMask[idx];
+      const standardError = fixed ? NaN : standardErrors[idx];
       const ciHalfWidth = Number.isFinite(tCritical) && Number.isFinite(standardError)
         ? tCritical * standardError
         : NaN;
       return {
         term,
         estimate,
+        fixed,
         standardError,
-        tStatistic,
-        pValue,
+        tStatistic:NaN,
+        pValue:NaN,
+        confidenceMethod:'wald',
+        confidenceStatus:fixed?'fixed':Number.isFinite(standardError)?'approximate':'unavailable',
         ciLow: Number.isFinite(ciHalfWidth) ? estimate - ciHalfWidth : NaN,
         ciHigh: Number.isFinite(ciHalfWidth) ? estimate + ciHalfWidth : NaN
       };
     });
-    const logIC50Stat = coefficientStats.find(entry => entry.term === 'LogIC50') || null;
-    const ic50Value = safePow10(params.logIC50);
-    const ic50StandardError = Number.isFinite(logIC50Stat?.standardError) && Number.isFinite(ic50Value)
-      ? Math.log(10) * ic50Value * logIC50Stat.standardError
-      : NaN;
-    coefficientStats.push({
-      term: 'IC50',
-      estimate: ic50Value,
-      standardError: ic50StandardError,
-      tStatistic: Number.isFinite(logIC50Stat?.tStatistic) ? logIC50Stat.tStatistic : NaN,
-      pValue: Number.isFinite(logIC50Stat?.pValue) ? logIC50Stat.pValue : NaN,
-      ciLow: Number.isFinite(logIC50Stat?.ciLow) ? safePow10(logIC50Stat.ciLow) : NaN,
-      ciHigh: Number.isFinite(logIC50Stat?.ciHigh) ? safePow10(logIC50Stat.ciHigh) : NaN
-    });
+    const profileLikelihood = profileRequested
+      ? (profileEligible && refinementVerified && bestFit.converged
+        ? computeNonlinearProfileLikelihood({
+            points: sortedByX,
+            fit: { params: estimates, sse, objectiveSse: sortedFrequencySample ? bestFit.objectiveSse : sse,
+              converged:true,parameterScales:nonlinearParameterScales(sortedByX,terms),inference: {
+              dof: degreesOfFreedom,
+              available: !!covarianceInfo.covariance,
+              parameterIdentification:inference?.parameterIdentification,
+              covariance: covarianceInfo.covariance
+            } },
+            alpha, labels: terms, frequencySample: sortedFrequencySample, fixedMask,
+            refitAt: ({ index, value, starting, retry }) => {
+              const constrained=fixedValues.map((fixed,i)=>i===index?value:fixed);
+              const seeds=retry?[starting,...initialVectors.map(vector=>vector.map((v,i)=>i===index?value:v))]:[starting];
+              let best=null;
+              for(const seed of seeds){
+                const candidate=fitDoseResponseWithSharedOptimizer({points:sortedByX,starting:seed,
+                  fixedValues:constrained,frequencySample:sortedFrequencySample,skipInference:true});
+                if(candidate&&(!best||objective(candidate)<objective(best))) best=candidate;
+              }
+              return best;
+            },
+            unboundedTailObjective: (index,direction)=>index===3
+              ? doseResponseSlopeTailObjective(sortedByX,estimates,fixedMask[2],sortedFrequencySample,direction)
+              : null
+          })
+        : { method: 'extra-sum-of-squares-F', available: false, status:'unavailable',
+            confidenceLevel: (1 - alpha) * 100, parameters: [],
+            reason: profileEligible
+              ? 'The 4PL optimum could not be verified by the shared constrained optimizer.'
+              : 'Profile-likelihood intervals require ordinary least squares.' })
+      : null;
+    if(profileRequested){
+      coefficientStats.forEach((row, index) => {
+        const entry = profileLikelihood?.parameters?.[index];
+        row.ciLow = entry?.lowerStatus === 'ok' ? entry.lower : NaN;
+        row.ciHigh = entry?.upperStatus === 'ok' ? entry.upper : NaN;
+        row.confidenceMethod = 'profile-likelihood';
+        row.confidenceStatus = entry ? `${entry.lowerStatus}/${entry.upperStatus}` : 'unavailable';
+        if(!row.fixed && row.confidenceStatus!=='ok/ok'){
+          row.estimateStatus='representative';
+          row.standardError=NaN;
+        }
+      });
+    }
+    if(!profileRequested&&!covarianceInfo.covariance){
+      coefficientStats.forEach(row=>{if(!row.fixed) row.estimateStatus='representative';});
+    }
+    const logIC50Stat = coefficientStats.find(entry => entry.term === 'LogIC50');
+    const ic50Stat=deriveConcentrationRow(logIC50Stat);
+    const ic50Value=ic50Stat.estimate;
+    coefficientStats.push(ic50Stat);
+    appendConcentrationProfile(profileLikelihood,ic50Stat);
+    const includeZero = normalizedXScale === 'raw-concentration'
+      && (domain ? domain.minX === 0 : sortedByX[0].x === -Infinity);
+    const modelDomain = domain && normalizedXScale === 'raw-concentration'
+      ? {
+          minX: includeZero ? Math.min(...xVals) : transformDoseResponseX(domain.minX, normalizedXScale),
+          maxX: transformDoseResponseX(domain.maxX, normalizedXScale)
+        }
+      : domain;
     const intervals = buildDoseResponseIntervals({
       params,
       covariance: covarianceInfo.covariance,
       sigmaSq: covarianceInfo.sigmaSq,
       tCritical,
-      domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) }
+      domain: modelDomain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) },
+      includeZero
     });
+    const displayIntervals = normalizedXScale === 'raw-concentration' && intervals?.samples?.length
+      ? {
+          ...intervals,
+          samples: intervals.samples.map(sample => ({
+            ...sample,
+            x: sample.x === -Infinity ? 0 : Math.pow(10, sample.x)
+          }))
+        }
+      : intervals;
     const warnings = [];
+    if(!Number.isFinite(ic50Value)){
+      warnings.push('Derived IC50 is outside the representable numeric range; use the fitted LogIC50.');
+    }else if(logIC50Stat && Number.isFinite(logIC50Stat.ciLow) && Number.isFinite(logIC50Stat.ciHigh)
+      && !(Number.isFinite(ic50Stat.ciLow) && Number.isFinite(ic50Stat.ciHigh))){
+      warnings.push('Derived IC50 confidence limits are outside the representable numeric range; use the LogIC50 limits.');
+    }
     if(!bestFit.converged){
       warnings.push('Dose-response optimization did not fully converge; interpret IC50 with caution.');
     }
     if(!covarianceInfo.covariance){
-      warnings.push('IC50 confidence intervals are unavailable because the covariance matrix could not be estimated.');
+      warnings.push('Local covariance-based uncertainty is unavailable: '+(inference?.reason||'The covariance matrix could not be estimated.'));
+    }
+    if(coefficientStats.some(row=>row.estimateStatus==='representative')){
+      warnings.push('Representative fitted values describe the curve but are not established inferential estimates. Incomplete profile limits are not replaced with Wald limits.');
+    }
+    if(!profileRequested) warnings.push('Wald intervals are local approximations; they do not establish global parameter identifiability.');
+    if(profileRequested && profileLikelihood?.status !== 'complete'){
+      warnings.push(`4PL profile-likelihood intervals ${profileLikelihood?.status || 'unavailable'}: ${profileLikelihood?.reason || 'One or more confidence limits are not established.'}`);
     }
     regressionDebug('dose-response 4PL fit', {
       sampleSize: sortedByX.length,
@@ -1698,33 +2081,47 @@
       mode: 'doseResponse4pl',
       coefficients: [params.bottom, params.top, params.logIC50, params.hillSlope],
       metrics: {
-        sampleSize: sortedByX.length,
-        predictors: 4,
+        sampleSize: observationCount,
+        parameterCount, degreesOfFreedom, converged:bestFit.converged===true,
+        inferenceAvailable:!!covarianceInfo.covariance,
+        predictors: NaN,
+        syx:degreesOfFreedom>0?Math.sqrt(sse/degreesOfFreedom):NaN,
+        ...(sortedFrequencySample ? { summaryPointCount: sortedByX.length,
+          distinctXCount: sortedFrequencySample.distinctX, parameterCount, degreesOfFreedom,
+          conditionNumber: inference?.conditionNumber } : {}),
         sse,
         sst,
         r2,
-        adjR2,
+        adjR2: sortedFrequencySample ? NaN : adjR2,
         rmse,
         mae,
         iterations: bestFit.iterations
       },
-      residuals: summarizeResiduals(residuals),
-      predictions,
-      predict: (x) => evaluateDoseResponse4PL(params, x),
-      diagnostics: computeResidualDiagnostics(residuals),
+      residuals: sortedFrequencySample ? summarizeFrequencyResiduals(sortedByX, predictions, observationCount)
+        : summarizeResiduals(residuals),
+      predictions: sortedFrequencySample ? modelPoints.map(point => evaluateDoseResponse4PL(params, point.x)) : predictions,
+      predict: (x) => evaluateDoseResponse4PL(params, transformDoseResponseX(x, normalizedXScale)),
+      xScale: normalizedXScale,
+      diagnostics:{inferenceAvailable:!!covarianceInfo.covariance,
+        inferenceReason:inference?.reason||null, parameterIdentification:inference?.parameterIdentification||'not-assessed',
+        jacobianRank:inference?.rank,
+        conditionNumber:inference?.conditionNumber},
       coefficientStats,
       coefficientCovariance: covarianceInfo.covariance || null,
-      intervals: intervals.summary ? {
+      ...(profileRequested ? {profileLikelihood} : {}),
+      intervals: displayIntervals.summary && (!profileRequested||profileLikelihood?.status==='complete') ? {
         alpha,
         tCritical,
         degreesOfFreedom,
-        samples: intervals.samples,
-        summary: intervals.summary
+        samples: displayIntervals.samples,
+        summary: displayIntervals.summary
       } : null,
       summary: {
         intercept: params.bottom,
         slope: params.hillSlope,
-        equation: `y = ${formatEquationNumber(params.bottom)} + ${formatEquationNumber(params.top - params.bottom)}/[1 + exp(ln(10) × (${formatEquationNumber(params.logIC50)} − x) × ${formatEquationNumber(params.hillSlope)})]`,
+        equation: normalizedXScale === 'raw-concentration'
+          ? `y = ${formatEquationNumber(params.bottom)} + ${formatEquationNumber(params.top - params.bottom)}/[1 + (${formatEquationNumber(ic50Value)}/x)^${formatEquationNumber(params.hillSlope)}]`
+          : `y = ${formatEquationNumber(params.bottom)} + ${formatEquationNumber(params.top - params.bottom)}/[1 + exp(ln(10) × (${formatEquationNumber(params.logIC50)} − x) × ${formatEquationNumber(params.hillSlope)})]`,
         parameters: {
           Bottom: params.bottom,
           Top: params.top,
@@ -1733,7 +2130,7 @@
           IC50: ic50Value,
           Span: params.top - params.bottom
         },
-        primaryParameter: {
+        primaryParameter: ic50Stat.estimateStatus==='representative'||!Number.isFinite(ic50Value)?null:{
           label: 'IC50',
           value: ic50Value
         }
@@ -1928,13 +2325,16 @@
       deviance:-2*ll,
       nullDeviance:-2*nullLl,
       r2:pseudoR2,
+      // McFadden's pseudo-R² is not the proportion of variance explained by a
+      // linear fit; label it for what it is wherever it is displayed.
+      r2Kind:'mcfadden',
       adjR2:NaN,
       logLoss:-ll/n,
       iterations:iteration+1,
       converged,
       inferenceAvailable:!!inferenceAvailable,
-      aic:-2*ll+4,
-      bic:-2*ll+2*Math.log(n)
+      ...Shared.stats.informationCriteria({family:'bernoulli',sampleSize:n,meanParameterCount:2,
+        nuisanceParameterCount:0,logLikelihood:inferenceAvailable?ll:NaN,aiccSupported:false})
     };
     const publicMetrics = diagnosticOnly
       ? {
@@ -1944,7 +2344,7 @@
           nullDeviance:NaN,
           r2:NaN,
           adjR2:NaN,
-          aic:NaN,
+          aic:NaN,aicc:NaN,
           bic:NaN
         }
       : diagnosticMetrics;
@@ -1957,7 +2357,6 @@
       metrics:publicMetrics,
       residuals:summarizeResiduals(residuals), predictions, predict,
       diagnostics:{
-        ...buildExtendedRegressionDiagnostics({residuals,points:logisticPoints,predictions,parameterCount:2}),
         inferenceAvailable: !!inferenceAvailable,
         inferenceReason: inferenceAvailable ? null : 'Ordinary logistic maximum-likelihood inference is unavailable because the fit did not converge or separation was detected.'
       },
@@ -1970,7 +2369,7 @@
   };
 
   const computeExponentialModel = ({ points, alpha, domain }) => {
-    const filtered = points.filter(pt => pt.y > 0);
+    const filtered = points.filter(pt => responseInDomain('exponential',pt));
     const warnings = [];
     if(filtered.length < points.length){
       warnings.push('Exponential regression discards non-positive Y values for log transform.');
@@ -1987,7 +2386,7 @@
     };
     const design = filtered.map(pt => [1, pt.x]);
     const solved = solveLeastSquares(design, logY.map(val => [val]));
-    if(!solved.coefficients){
+    if(!solved.coefficients||solved.rank!==2){
       return null;
     }
     const [logA, b] = solved.coefficients;
@@ -1999,12 +2398,6 @@
     const sst = filteredY.reduce((sum, val) => sum + Math.pow(val - meanY, 2), 0);
     const sse = residualsOriginal.reduce((sum,val)=>sum+val*val,0);
     const r2 = sst === 0 ? 1 : 1 - (sse / sst);
-    const diagnostics = buildExtendedRegressionDiagnostics({
-      residuals: residualsOriginal,
-      points: filtered,
-      predictions,
-      parameterCount: solved.coefficients.length
-    });
     const coefficientStatsLog = buildCoefficientStats({
       coefficients: solved.coefficients,
       xtxInv: solved.xtxInv,
@@ -2039,10 +2432,16 @@
     const predictExp = (x) => Math.exp(logA + b * x);
     return {
       coefficients: [a, b],
+      predictionBasis:{kind:"log-response",logIntercept:logA,slope:b,logX:false},
       domain: domainEffective,
       metrics: {
         sampleSize: filtered.length,
-        predictors: 1,
+        parameterCount:2,predictors: 1,
+        ...Shared.stats.gaussianRegressionCriteria({family:'lognormal-regression',sampleSize:filtered.length,
+          meanParameterCount:2,sse:residualsLog.reduce((sum,value)=>sum+value*value,0),
+          logJacobian:-logY.reduce((sum,value)=>sum+value,0)}),
+        ...gaussianModelTest(Shared.numericMoments.collect(logY).M2,
+          residualsLog.reduce((sum,value)=>sum+value*value,0),1,filtered.length-2,'log Y'),
         sse,
         sst,
         r2,
@@ -2053,7 +2452,7 @@
       residuals: summarizeResiduals(residualsOriginal),
       predictions,
       predict: predictExp,
-      diagnostics,
+
       coefficientStats: coefficientStatsLog,
       coefficientCovariance: coefficientCovarianceLog,
       intervals: intervalInfo.summary ? {
@@ -2081,7 +2480,7 @@
   };
 
   const computePowerModel = ({ points, alpha, domain }) => {
-    const filtered = points.filter(pt => pt.x > 0 && pt.y > 0);
+    const filtered = points.filter(pt => responseInDomain('power',pt));
     const warnings = [];
     if(filtered.length < points.length){
       warnings.push('Power regression discards non-positive X or Y values for log transform.');
@@ -2102,7 +2501,7 @@
     const logY = filteredY.map(val => Math.log(val));
     const design = filtered.map(pt => [1, Math.log(pt.x)]);
     const solved = solveLeastSquares(design, logY.map(val => [val]));
-    if(!solved.coefficients){
+    if(!solved.coefficients||solved.rank!==2){
       return null;
     }
     const [logA, b] = solved.coefficients;
@@ -2114,12 +2513,6 @@
     const sst = filteredY.reduce((sum, val) => sum + Math.pow(val - meanY, 2), 0);
     const sse = residualsOriginal.reduce((sum,val)=>sum+val*val,0);
     const r2 = sst === 0 ? 1 : 1 - (sse / sst);
-    const diagnostics = buildExtendedRegressionDiagnostics({
-      residuals: residualsOriginal,
-      points: filtered,
-      predictions,
-      parameterCount: solved.coefficients.length
-    });
     const coefficientStatsLog = buildCoefficientStats({
       coefficients: solved.coefficients,
       xtxInv: solved.xtxInv,
@@ -2152,13 +2545,19 @@
       }
     });
     const a = Math.exp(logA);
-    const predictPower = (x) => (x > 0 ? a * Math.pow(x, b) : NaN);
+    const predictPower = (x) => (x > 0 ? Math.exp(logA+b*Math.log(x)) : NaN);
     return {
       coefficients: [a, b],
+      predictionBasis:{kind:"log-response",logIntercept:logA,slope:b,logX:true},
       domain: domainEffective,
       metrics: {
         sampleSize: filtered.length,
-        predictors: 1,
+        parameterCount:2,predictors: 1,
+        ...Shared.stats.gaussianRegressionCriteria({family:'lognormal-regression',sampleSize:filtered.length,
+          meanParameterCount:2,sse:residualsLog.reduce((sum,value)=>sum+value*value,0),
+          logJacobian:-logY.reduce((sum,value)=>sum+value,0)}),
+        ...gaussianModelTest(Shared.numericMoments.collect(logY).M2,
+          residualsLog.reduce((sum,value)=>sum+value*value,0),1,filtered.length-2,'log Y'),
         sse,
         sst,
         r2,
@@ -2169,7 +2568,7 @@
       residuals: summarizeResiduals(residualsOriginal),
       predictions,
       predict: predictPower,
-      diagnostics,
+
       coefficientStats: coefficientStatsLog,
       coefficientCovariance: coefficientCovarianceLog,
       intervals: intervalInfo.summary ? {
@@ -2196,14 +2595,15 @@
     };
   };
 
-  const fitAutoregressiveSeries = (values, order) => {
+  const fitAutoregressiveSeries = (values, order, holdBack = order) => {
     const p = Math.max(0, Math.round(Number(order) || 0));
-    if(!Array.isArray(values) || values.length <= p){
+    const start=Math.max(p,holdBack);
+    if(!Array.isArray(values) || !Number.isSafeInteger(start) || values.length-start<=p+1){
       return null;
     }
     const design = [];
     const target = [];
-    for(let time = p; time < values.length; time += 1){
+    for(let time = start; time < values.length; time += 1){
       const row = [1];
       for(let lag = 1; lag <= p; lag += 1){
         row.push(values[time - lag]);
@@ -2212,13 +2612,13 @@
       target.push([values[time]]);
     }
     const solved = solveLeastSquares(design, target);
-    if(!solved.coefficients){
+    if(!solved.coefficients || solved.rank!==p+1){
       return null;
     }
     const coefficients = solved.coefficients;
     const residuals = [];
     const predictions = [];
-    for(let time = p; time < values.length; time += 1){
+    for(let time = start; time < values.length; time += 1){
       let prediction = coefficients[0];
       for(let lag = 1; lag <= p; lag += 1){
         prediction += coefficients[lag] * values[time - lag];
@@ -2251,45 +2651,32 @@
   };
 
   const autoSelectArimaOrder = (series, options = {}) => {
-    if(!Array.isArray(series) || series.length < 4){
-      return { p: 0, d: 0, criterion: NaN };
-    }
-    const maxP = Math.max(0, Math.min(Number(options.maxP) || 2, 5));
-    const maxD = Math.max(0, Math.min(Number(options.maxD) || 2, 2));
-    const criterion = options.criterion === 'aic' ? 'aic' : 'bic';
-    let best = null;
-    for(let d = 0; d <= maxD; d += 1){
-      const values = differenceSeries(series, d).series;
-      if(values.length < 2){
-        continue;
-      }
-      for(let p = 0; p <= maxP; p += 1){
-        const fit = fitAutoregressiveSeries(values, p);
-        if(!fit || !fit.residuals.length){
-          continue;
-        }
-        const nEff = fit.residuals.length;
-        const sse = fit.residuals.reduce((sum, value) => sum + value * value, 0);
-        const sigmaSq = sse / nEff;
-        if(!Number.isFinite(sigmaSq) || sigmaSq <= 0){
-          continue;
-        }
-        const estimatedParameterCount = fit.coefficients.length + 1;
-        const logLikelihood = -0.5 * nEff * (Math.log(2 * Math.PI) + Math.log(sigmaSq) + 1);
-        const aic = 2 * estimatedParameterCount - 2 * logLikelihood;
-        const bic = Math.log(nEff) * estimatedParameterCount - 2 * logLikelihood;
-        const score = criterion === 'aic' ? aic : bic;
-        console.debug('Debug:', debugNs, 'autoSelectArimaOrder candidate', { p, d, estimatedParameterCount, aic, bic, score });
-        if(!best || score < best.score){
-          best = { p, d, score, aic, bic, criterion };
-        }
+    const maxP=Number.isSafeInteger(options.maxP)?Math.max(0,Math.min(options.maxP,5)):2;
+    const maxD=Number.isSafeInteger(options.maxD)?Math.max(0,Math.min(options.maxD,2)):2;
+    const criterion=options.criterion==='aic'?'aic':'bic';
+    const holdBack=maxP+maxD;
+    if(series.length-holdBack<3) return null;
+    let best=null;
+    // Condition on the SAME initial original observations for every (p,d).
+    // Differencing at each retained time is a translation of Y_t given its
+    // history (unit Jacobian); this is a conditional, not exact ARIMA likelihood.
+    for(let d=0;d<=maxD;d++){
+      const values=differenceSeries(series,d).series;
+      for(let p=0;p<=maxP;p++){
+        const fit=fitAutoregressiveSeries(values,p,holdBack-d);
+        if(!fit) continue;
+        const sse=fit.residuals.reduce((sum,value)=>sum+value*value,0);
+        const info=Shared.stats.gaussianRegressionCriteria({family:'conditional-gaussian-ar',sse,
+          sampleSize:fit.residuals.length,meanParameterCount:fit.coefficients.length});
+        const score=info[criterion];
+        if(Number.isFinite(score)&&(!best||score<best.score)) best={p,d,holdBack,score,criterion};
       }
     }
-    return best || { p: 0, d: 0, criterion: NaN };
+    return best;
   };
 
-  const computeArimaModel = ({ points, alpha, domain, forecast }) => {
-    const sorted = points.slice().sort((a,b)=>a.x - b.x);
+  const computeArimaModel = ({ timeAxis, alpha, domain, forecast }) => {
+    const { points: sorted, step: spacing } = timeAxis;
     if(sorted.length < 4){
       return null;
     }
@@ -2302,9 +2689,9 @@
     const selection = autoTune ? autoSelectArimaOrder(yVals, forecastOptions) : null;
     if(autoTune){
       if(selection){
-        warnings.push(`Auto-selected ARIMA order = ${selection.p}, differencing order = ${selection.d} using ${(forecastOptions.criterion === 'aic' ? 'AIC' : 'BIC')}.`);
+        warnings.push('Auto-selected conditional AR order (p) = '+selection.p+', differencing (d) = '+selection.d+' using '+selection.criterion.toUpperCase()+' on identical original time points (holdback = '+selection.holdBack+').');
       }else{
-        warnings.push('Automatic ARIMA search retained manual order.');
+        warnings.push('Automatic autoregressive order search retained manual order.');
       }
     }
     const pRaw = Number.isInteger(forecastOptions.p) ? forecastOptions.p : 1;
@@ -2312,7 +2699,9 @@
     const p = selection ? selection.p : Math.max(0, Math.min(pRaw, forecastOptions.maxP || 5));
     const d = selection ? selection.d : Math.max(0, Math.min(dRaw, forecastOptions.maxD || 2));
     const diffSeries = differenceSeries(yVals, d).series;
-    const autoregression = fitAutoregressiveSeries(diffSeries, p);
+    const holdBack=selection?.holdBack??(p+d);
+    const start=holdBack-d;
+    const autoregression = fitAutoregressiveSeries(diffSeries,p,start);
     if(!autoregression){
       return null;
     }
@@ -2322,7 +2711,8 @@
     const fitted = [];
     const residuals = [];
     const actualForResiduals = [];
-    for(let time = p; time < diffSeries.length; time += 1){
+    const inSampleResidualRows=[];
+    for(let time = start; time < diffSeries.length; time += 1){
       const actualIndex = time + d;
       const predictedDifference = autoregression.predictions[time];
       const predictedActual = reconstructIntegratedValue(predictedDifference, yVals.slice(0, actualIndex), d);
@@ -2330,8 +2720,9 @@
         continue;
       }
       fitted[actualIndex] = predictedActual;
-      residuals.push(yVals[actualIndex] - predictedActual);
+      residuals.push(diffSeries[time]-predictedDifference);
       actualForResiduals.push(yVals[actualIndex]);
+      inSampleResidualRows.push({x:xVals[actualIndex],observed:yVals[actualIndex],fitted:predictedActual,residual:diffSeries[time]-predictedDifference});
     }
     const nEff = residuals.length;
     if(!nEff){
@@ -2346,12 +2737,11 @@
     const mape = computeMeanAbsolutePercentageError(actualForResiduals, fittedForErrors);
     const smape = computeSymmetricMAPE(actualForResiduals, fittedForErrors);
     const estimatedParameterCount = coefficients.length + 1;
-    const logLikelihood = sigmaSq > 0
-      ? -0.5 * nEff * (Math.log(2 * Math.PI) + Math.log(sigmaSq) + 1)
-      : NaN;
-    const aic = Number.isFinite(logLikelihood) ? (2 * estimatedParameterCount) - (2 * logLikelihood) : NaN;
-    const bic = Number.isFinite(logLikelihood) ? (Math.log(nEff) * estimatedParameterCount) - (2 * logLikelihood) : NaN;
-    const spacing = computeAverageSpacing(xVals);
+    const info=Shared.stats.gaussianRegressionCriteria({family:'conditional-gaussian-ar',sse,
+      sampleSize:nEff,meanParameterCount:coefficients.length});
+    const {aic,bic}=info;
+    info.likelihood.holdBack=holdBack;
+    info.likelihood.firstObservation=holdBack;
     const lastX = xVals[xVals.length - 1];
     const levelHistory = yVals.slice();
     const diffHistory = diffSeries.slice();
@@ -2378,7 +2768,8 @@
         return null;
       }
       levelHistory.push(predictedActual);
-      const x = Number.isFinite(spacing) ? lastX + spacing * h : lastX + h;
+      const x = lastX + spacing * h;
+      if(!Number.isFinite(x) || !(x > (forecastPoints.at(-1)?.x ?? lastX))) return null;
       const variance = forecastVariances[h - 1] ?? sigmaSq;
       const stdErr = Math.sqrt(Math.max(variance, 0));
       const ciLow = predictedActual - zCritical * stdErr;
@@ -2386,7 +2777,6 @@
       forecastPoints.push({ x, y: predictedActual, lower: ciLow, upper: ciHigh, stdErr });
       intervalSamples.push({ x, y: predictedActual, ciLow, ciHigh, piLow: ciLow, piHigh: ciHigh });
     }
-    const diagnostics = computeResidualDiagnostics(residuals);
     const residualSummary = summarizeResiduals(residuals);
     const fittedMean = actualForResiduals.reduce((sum, value) => sum + value, 0) / nEff;
     const sst = actualForResiduals.reduce((sum, value) => sum + Math.pow(value - fittedMean, 2), 0);
@@ -2435,6 +2825,7 @@
     return {
       coefficients,
       mode: 'arima',
+      inSampleResidualRows,
       metrics: {
         sampleSize: sorted.length,
         predictors: p,
@@ -2446,12 +2837,12 @@
         mae,
         mape,
         smape,
-        aic,
-        bic,
+        ...info,
+        selectionCriterion:selection?.criterion||"manual",selectionScore:selection?.score??NaN,
         horizon
       },
       residuals: residualSummary,
-      diagnostics,
+
       domain: modelDomain,
       intervals,
       predict,
@@ -2605,8 +2996,8 @@
     return best;
   };
 
-  const computeHoltWintersModel = ({ points, alpha, domain, forecast }) => {
-    const sorted = points.slice().sort((a,b)=>a.x - b.x);
+  const computeHoltWintersModel = ({ timeAxis, alpha, domain, forecast }) => {
+    const { points: sorted, step: spacing } = timeAxis;
     if(sorted.length < 4){
       return null;
     }
@@ -2616,7 +3007,7 @@
     const meanY = jStatLib.mean(yVals);
     const sst = yVals.reduce((sum, val) => sum + Math.pow(val - meanY, 2), 0);
     const forecastOptions = forecast || {};
-    const seasonLength = clampPositiveInt(forecastOptions.seasonLength, { min: 2, max: Math.max(2, Math.floor(sorted.length / 2)), fallback: 12 });
+    const seasonLength = forecastOptions.seasonLength;
     const horizon = clampPositiveInt(forecastOptions.horizon, { min: 1, max: 120, fallback: Math.max(1, Math.round(sorted.length * 0.25)) });
     const autoTune = !!forecastOptions.autoTune;
     const tuned = autoTune ? autoTuneHoltWinters(yVals, seasonLength, forecastOptions) : null;
@@ -2657,7 +3048,6 @@
     const zCritical = (jStatLib?.normal && typeof jStatLib.normal.inv === 'function')
       ? jStatLib.normal.inv(1 - alpha/2, 0, 1)
       : 1.96;
-    const spacing = computeAverageSpacing(xVals);
     const lastX = xVals[xVals.length - 1];
     const forecastPoints = [];
     const intervalSamples = [];
@@ -2675,11 +3065,11 @@
       const stdErr = sigma * inflation;
       const ciLow = forecastValue - zCritical * stdErr;
       const ciHigh = forecastValue + zCritical * stdErr;
-      const x = Number.isFinite(spacing) ? lastX + spacing * h : lastX + h;
+      const x = lastX + spacing * h;
+      if(!Number.isFinite(x) || !(x > (forecastPoints.at(-1)?.x ?? lastX))) return null;
       forecastPoints.push({ x, y: forecastValue, lower: ciLow, upper: ciHigh, stdErr, seasonal });
       intervalSamples.push({ x, y: forecastValue, ciLow, ciHigh, piLow: ciLow, piHigh: ciHigh });
     }
-    const diagnostics = computeResidualDiagnostics(residuals);
     const seasonalsPreview = execution.seasonals.slice(0, Math.min(seasonLength, 6));
     const parameters = {
       Level: execution.level,
@@ -2737,6 +3127,7 @@
     });
     return {
       mode: 'holtWinters',
+      inSampleResidualRows:sorted.slice(seasonLength).map((point,i)=>({x:point.x,observed:point.y,fitted:fitted[i+seasonLength],residual:residuals[i]})),
       coefficients: [],
       metrics: {
         sampleSize: sorted.length,
@@ -2757,7 +3148,7 @@
         horizon
       },
       residuals: residualSummary,
-      diagnostics,
+
       domain: modelDomain,
       intervals,
       predict,
@@ -2861,7 +3252,6 @@
     const sst = pointY.reduce((sum, val) => sum + Math.pow(val - meanY, 2), 0);
     const sse = residuals.reduce((sum,val)=>sum+val*val,0);
     const r2 = sst === 0 ? 1 : 1 - (sse / sst);
-    const diagnostics = computeResidualDiagnostics(residuals);
     const parameterMap = { Knots: unique.length };
     if(Number.isFinite(domain?.minX)) parameterMap['Domain min'] = domain.minX;
     if(Number.isFinite(domain?.maxX)) parameterMap['Domain max'] = domain.maxX;
@@ -2891,7 +3281,7 @@
       residuals: summarizeResiduals(residuals),
       predictions,
       predict,
-      diagnostics,
+
       coefficientStats: [],
       intervals: null,
       summary,
@@ -2907,79 +3297,47 @@
     return Math.max(fallback, numeric);
   };
 
-  const resolveWeightedResidualScale = (residuals) => {
-    if(!Array.isArray(residuals) || !residuals.length){
-      return NaN;
+  // A common additive response offset is not a measure of variation.
+  // Midrange arithmetic avoids overflow for opposite-signed finite extrema.
+  // A constant response still has a finite normalization scale; model
+  // admission, not the coordinate transform, decides its estimability.
+  const nonlinearResponseCoordinates=points=>{
+    let lower=Infinity,upper=-Infinity;
+    for(const point of points){
+      lower=Math.min(lower,point.y);
+      upper=Math.max(upper,point.y);
     }
-    const sortedAbs = residuals.map(val => Math.abs(val)).sort((a,b)=>a-b);
-    const middle = Math.floor(sortedAbs.length / 2);
-    const mad = sortedAbs.length % 2 === 0
-      ? (sortedAbs[middle - 1] + sortedAbs[middle]) / 2
-      : sortedAbs[middle];
-    const robustScale = Number.isFinite(mad) ? mad * 1.4826 : NaN;
-    if(Number.isFinite(robustScale) && robustScale > 0){
-      return robustScale;
-    }
-    const variance = residuals.length > 1
-      ? residuals.reduce((sum,val)=>sum + val * val,0) / (residuals.length - 1)
-      : 0;
-    return Math.sqrt(Math.max(variance, 0));
+    const origin=lower/2+upper/2;
+    const scale=Math.max(Math.abs(lower-origin),Math.abs(upper-origin))||Math.abs(origin)||1;
+    return {origin,scale};
+  };
+  const nonlinearResponseScale=points=>nonlinearResponseCoordinates(points).scale;
+
+  const RESPONSE_PARAMETERS=new Set(['Bottom','Top','Y0','Plateau','Lower','Upper','Baseline','Amplitude','Bmax','Vmax']);
+  const X_PARAMETERS=new Set(['Center','Sigma','X0','Kd','Km','IC50']);
+  const nonlinearParameterScales=(points,labels)=>{
+    const y=nonlinearResponseScale(points);
+    let x=0;
+    for(const point of points) if(Number.isFinite(point.x)) x=Math.max(x,Math.abs(point.x));
+    x=x||1;
+    return labels.map(label=>RESPONSE_PARAMETERS.has(label)?y
+      :label==='NS'?y/x:X_PARAMETERS.has(label)?x:label==='K'?1/x:1);
   };
 
-  const buildRegressionWeights = ({ points, method, options, residuals }) => {
-    const count = Array.isArray(points) ? points.length : 0;
-    const resolvedMethod = typeof method === 'string' ? method.toLowerCase() : 'ols';
-    const weights = new Array(count).fill(1);
-    if(resolvedMethod === 'wls'){
-      const manual = Array.isArray(options?.weights) ? options.weights : null;
-      for(let i = 0; i < count; i++){
-        const manualWeight = Number(manual?.[i]);
-        if(Number.isFinite(manualWeight) && manualWeight > 0){
-          weights[i] = manualWeight;
-          continue;
-        }
-        const yMagnitude = Math.abs(Number(points[i]?.y));
-        const denom = Math.max(yMagnitude, 1e-6);
-        weights[i] = 1 / (denom * denom);
-      }
-    }else if(resolvedMethod === 'huber' && Array.isArray(residuals) && residuals.length === count){
-      const huberK = Number.isFinite(Number(options?.huberK)) ? Number(options.huberK) : 1.345;
-      const scale = resolveWeightedResidualScale(residuals);
-      if(Number.isFinite(scale) && scale > 0){
-        for(let i = 0; i < count; i++){
-          const r = Math.abs(residuals[i]);
-          const threshold = huberK * scale;
-          weights[i] = r <= threshold ? 1 : (threshold / Math.max(r, 1e-12));
-        }
-      }
-    }
-    return weights;
-  };
-
-  const computeJacobianNumeric = ({ points, params, predictFromParams }) => {
-    const paramCount = params.length;
-    const jacobian = new Array(points.length);
-    for(let i = 0; i < points.length; i++){
-      const x = points[i].x;
-      const row = new Array(paramCount).fill(0);
-      for(let pIdx = 0; pIdx < paramCount; pIdx++){
-        const base = params[pIdx];
-        const step = Math.max(1e-6, Math.abs(base) * 1e-4);
-        const plus = params.slice();
-        const minus = params.slice();
-        plus[pIdx] = base + step;
-        minus[pIdx] = base - step;
-        const yPlus = predictFromParams(plus, x);
-        const yMinus = predictFromParams(minus, x);
-        if(Number.isFinite(yPlus) && Number.isFinite(yMinus)){
-          row[pIdx] = (yPlus - yMinus) / (2 * step);
-        }else{
-          row[pIdx] = 0;
-        }
-      }
-      jacobian[i] = row;
-    }
-    return jacobian;
+  // Differentiate in conditioned coordinates, including one-sided finite
+  // differences where a parameter is on a bound.
+  const computeJacobianNumeric = ({ points, params, predictFromParams, bounds }) => {
+    const lower=bounds?.lower||[],upper=bounds?.upper||[];
+    return points.map(point=>params.map((base,index)=>{
+      const h=Math.cbrt(Number.EPSILON)*Math.max(1,Math.abs(base));
+      const plus=params.slice(),minus=params.slice();
+      plus[index]=Math.min(base+h,upper[index]??Infinity);
+      minus[index]=Math.max(base-h,lower[index]??-Infinity);
+      const width=plus[index]-minus[index];
+      if(!(width>0)) return 0;
+      const a=predictFromParams(plus,point.x),b=predictFromParams(minus,point.x);
+      return (a-b)/width;
+    }));
   };
 
   const applyParameterBounds = (params, bounds) => {
@@ -3017,13 +3375,16 @@
       : null
   );
 
-  const computeNonlinearInference = ({ points, params, residuals, weights, jacobian, freeIndices, method, converged, bounds }) => {
+  const computeNonlinearInference = ({ points, params, residuals, weights, jacobian, freeIndices, method, converged, bounds, frequencySample }) => {
     const parameterCount = Array.isArray(params) ? params.length : 0;
     const freeCount = Array.isArray(freeIndices) ? freeIndices.length : 0;
-    const dof = Array.isArray(residuals) ? residuals.length - freeCount : NaN;
+    const dof = Array.isArray(residuals) ? (frequencySample?.n ?? residuals.length) - freeCount : NaN;
     const resolvedMethod = typeof method === 'string' ? method.toLowerCase() : 'ols';
     if(!converged){
-      return { available: false, reason: 'Optimization did not converge.', covariance: null, sigmaSq: NaN, dof, rank: 0, conditionNumber: Infinity, method: resolvedMethod };
+      return { available: false, reason: 'Optimization did not converge.', parameterIdentification: 'not-assessed', covariance: null, sigmaSq: NaN, dof, rank: 0, conditionNumber: Infinity, method: resolvedMethod };
+    }
+    if(resolvedMethod!=='ols'){
+      return {available:false,reason:resolvedMethod==='huber'?'Conventional coefficient inference and prediction intervals are not validated for Huber M-estimation.':'Conventional fixed-weight inference is not validated for response-dependent weights.',covariance:null,sigmaSq:NaN,dof,rank:0,conditionNumber:NaN,method:resolvedMethod};
     }
     if(!freeCount){
       return { available: false, reason: 'All parameters were fixed; inferential covariance is not defined.', covariance: null, sigmaSq: NaN, dof, rank: 0, conditionNumber: Infinity, method: resolvedMethod };
@@ -3033,28 +3394,30 @@
     }
     const lower = Array.isArray(bounds?.lower) ? bounds.lower : [];
     const upper = Array.isArray(bounds?.upper) ? bounds.upper : [];
-    const activeBound = freeIndices.find(index => {
-      const value = Number(params[index]);
-      const lo = Number(lower[index]);
-      const hi = Number(upper[index]);
-      const tolerance = Math.max(1e-8, Math.abs(value) * 1e-7);
-      return (Number.isFinite(lo) && Math.abs(value - lo) <= tolerance)
-        || (Number.isFinite(hi) && Math.abs(value - hi) <= tolerance);
-    });
+    const boundSide = index => {
+      const value=params[index];
+      const tolerance=Math.max(1e-8,Math.abs(value)*1e-7);
+      if(Number.isFinite(lower[index])&&Math.abs(value-lower[index])<=tolerance) return 'lower';
+      if(Number.isFinite(upper[index])&&Math.abs(value-upper[index])<=tolerance) return 'upper';
+      return null;
+    };
+    const activeBound=freeIndices.find(index=>boundSide(index)!==null);
     if(activeBound !== undefined){
-      return { available: false, reason: `Parameter ${activeBound + 1} is active on a bound; ordinary Wald inference is unavailable.`, covariance: null, sigmaSq: NaN, dof, rank: 0, conditionNumber: Infinity, method: resolvedMethod };
+      return { available: false, reason: `Parameter ${activeBound + 1} is active on a bound; ordinary Wald inference is unavailable.`, parameterIdentification:'boundary-limited', activeBoundIndex:activeBound, activeBoundSide:boundSide(activeBound), covariance: null, sigmaSq: NaN, dof, rank: 0, conditionNumber: Infinity, method: resolvedMethod };
     }
 
     const weightedDesign = jacobian.map((row, rowIndex) => {
-      const weight = resolvedMethod === 'ols' ? 1 : Math.max(Number(weights?.[rowIndex]) || 0, 0);
+      const weight = frequencySample ? frequencySample.frequencies[rowIndex]
+        : resolvedMethod === 'ols' ? 1 : Math.max(Number(weights?.[rowIndex]) || 0, 0);
       const rootWeight = Math.sqrt(weight);
-      return freeIndices.map(index => (Number(row?.[index]) || 0) * rootWeight);
+      return freeIndices.map(index => row[index] * rootWeight);
     });
     const information = solveLeastSquares(weightedDesign, weightedDesign.map(() => [0]));
     if(!information.xtxInv || information.rank < freeCount){
       return {
         available: false,
         reason: 'The final nonlinear Jacobian is rank deficient; parameters are not identifiable.',
+        parameterIdentification:'rank-deficient',
         covariance: null,
         sigmaSq: NaN,
         dof,
@@ -3064,40 +3427,20 @@
       };
     }
 
-    let covarianceFree = null;
-    let sigmaSq = NaN;
-    if(resolvedMethod === 'huber'){
-      const robustScale = resolveWeightedResidualScale(residuals);
-      sigmaSq = Number.isFinite(robustScale) ? robustScale * robustScale : NaN;
-      const meat = Array.from({ length: freeCount }, () => new Array(freeCount).fill(0));
-      for(let rowIndex = 0; rowIndex < residuals.length; rowIndex += 1){
-        const scoreResidual = (Number(weights?.[rowIndex]) || 0) * residuals[rowIndex];
-        const jacobianRow = freeIndices.map(index => Number(jacobian[rowIndex]?.[index]) || 0);
-        for(let row = 0; row < freeCount; row += 1){
-          for(let col = 0; col < freeCount; col += 1){
-            meat[row][col] += jacobianRow[row] * jacobianRow[col] * scoreResidual * scoreResidual;
-          }
-        }
-      }
-      const bread = information.xtxInv;
-      const sandwichLeft = multiplyPlainMatrices(bread, meat);
-      covarianceFree = sandwichLeft ? multiplyPlainMatrices(sandwichLeft, bread) : null;
-      if(covarianceFree){
-        covarianceFree = scaleMatrix(covarianceFree, residuals.length / dof);
-      }
-    }else{
-      const weightedSse = residuals.reduce((sum, residual, index) => {
-        const weight = resolvedMethod === 'wls' ? Math.max(Number(weights?.[index]) || 0, 0) : 1;
-        return sum + weight * residual * residual;
-      }, 0);
-      sigmaSq = weightedSse / dof;
-      covarianceFree = scaleMatrix(information.xtxInv, sigmaSq);
+    const residualSse=residuals.reduce((sum,residual,index)=>sum+(frequencySample?.frequencies[index]??1)*residual*residual,0);
+    const sigmaSq=(residualSse+(frequencySample?.withinSS??0))/dof;
+    if(information.conditionNumber>=1/Math.sqrt(Number.EPSILON)){
+      return {available:false,reason:'The scaled nonlinear Jacobian is too ill-conditioned for reliable local covariance.',
+        parameterIdentification:'ill-conditioned',covariance:null,sigmaSq,dof,rank:information.rank,
+        conditionNumber:information.conditionNumber,method:resolvedMethod};
     }
+    const covarianceFree=scaleMatrix(information.xtxInv,sigmaSq);
     const covariance = expandFreeParameterMatrix(covarianceFree, parameterCount, freeIndices);
     if(!covariance || !Number.isFinite(sigmaSq)){
       return {
         available: false,
         reason: 'The final nonlinear covariance could not be computed.',
+        parameterIdentification:'locally-identified',
         covariance: null,
         sigmaSq,
         dof,
@@ -3109,6 +3452,7 @@
     return {
       available: true,
       reason: null,
+      parameterIdentification:'locally-identified',
       covariance,
       sigmaSq,
       dof,
@@ -3118,7 +3462,69 @@
     };
   };
 
-  const fitNonlinearLeastSquares = ({ points, initialParams, predictFromParams, bounds, fixedMask, method, options }) => {
+  // The optimizer and its inferential Jacobian use dimensionless coordinates.
+  // Restore physical units once, including full coefficient covariance.
+  const fitNonlinearLeastSquares=({points,initialParams,predictFromParams,bounds,fixedMask,method,options,frequencySample,parameterScales})=>{
+    const {origin:responseOrigin,scale:responseScale}=nonlinearResponseCoordinates(points);
+    if(!Number.isFinite(responseOrigin)||!Number.isFinite(responseScale)||!(responseScale>0)) return null;
+    const scales=parameterScales||initialParams.map(()=>1);
+    if(scales.length!==initialParams.length||scales.some(value=>!(value>0)||!Number.isFinite(value))) return null;
+    const locked=initialParams.map((_,i)=>fixedMask?.[i]===true);
+    const physicalBounds=bounds||{};
+    // Anchor each optimizer coordinate at its admitted physical seed.
+    // Finite differences, damping and step convergence depend on changes in
+    // dimensionless parameters, not the arbitrary magnitude of a baseline.
+    const decode=vector=>applyParameterBounds(vector.map((value,i)=>locked[i]
+      ?initialParams[i]:initialParams[i]+value*scales[i]),physicalBounds);
+    const normalizedPoints=points.map(point=>({...point,y:(point.y-responseOrigin)/responseScale}));
+    const normalizedBounds={
+      lower:scales.map((scale,i)=>Number.isFinite(physicalBounds.lower?.[i])?(physicalBounds.lower[i]-initialParams[i])/scale:-Infinity),
+      upper:scales.map((scale,i)=>Number.isFinite(physicalBounds.upper?.[i])?(physicalBounds.upper[i]-initialParams[i])/scale:Infinity)
+    };
+    const normalizedFrequency=frequencySample?{...frequencySample,
+      withinSS:frequencySample.withinSS/responseScale/responseScale}:undefined;
+    const resolvedMethod=String(method||'ols').toLowerCase();
+    // Match straight-line relative weighting: normalize to maximum 1 and
+    // reject a zero denominator instead of replacing it by a physical-unit floor.
+    let normalizedWeights=null;
+    if(resolvedMethod==='wls'&&!frequencySample){
+      if(options?.weights!=null){
+        const weights=options.weights;
+        if(!Array.isArray(weights)||weights.length!==points.length||!weights.every(v=>Number.isFinite(v)&&v>0)) return null;
+        const max=weights.reduce((a,b)=>Math.max(a,b),0);
+        normalizedWeights=weights.map(v=>v/max);
+      }else normalizedWeights=fitRelativeRegressionWeights(points,resolvedMethod);
+      if(!normalizedWeights||!normalizedWeights.every(v=>Number.isFinite(v)&&v>0)) return null;
+    }
+    const weightsFor=residuals=>normalizedFrequency?.frequencies||normalizedWeights||
+      (resolvedMethod==='huber'?huberResidualWeights(residuals,options?.huberK??1.345):points.map(()=>1));
+    const fit=solveScaledNonlinearLeastSquares({
+      points:normalizedPoints,initialParams:initialParams.map(()=>0),
+      predictFromParams:(vector,x)=>(predictFromParams(decode(vector),x)-responseOrigin)/responseScale,
+      bounds:normalizedBounds,fixedMask:locked,method:resolvedMethod,options,
+      frequencySample:normalizedFrequency,weightsFor
+    });
+    if(!fit) return null;
+    const restoreSse=value=>value*responseScale*responseScale;
+    const inference=fit.inference?{...fit.inference,
+      sigmaSq:restoreSse(fit.inference.sigmaSq),
+      covariance:fit.inference.covariance?.map((row,i)=>row.map((value,j)=>value*scales[i]*scales[j]))||null
+    }:null;
+    if(inference?.available&&(!Number.isFinite(inference.sigmaSq)
+      ||!inference.covariance?.every(row=>row.every(Number.isFinite)))){
+      Object.assign(inference,{available:false,reason:'Uncertainty exceeds the representable numerical range.',covariance:null});
+    }
+    const params=decode(fit.params);
+    return {...fit,params,parameterScales:scales.slice(),responseScale,
+      sse:restoreSse(fit.sse),objectiveSse:restoreSse(fit.objectiveSse),
+      predictions:fit.predictions.map(value=>responseOrigin+value*responseScale),
+      residuals:fit.residuals.map(value=>value*responseScale),
+      weights:fit.weights.slice(),
+      jacobian:fit.jacobian?.map(row=>row.map((value,i)=>value*responseScale/scales[i]))||null,
+      inference};
+  };
+
+  const solveScaledNonlinearLeastSquares = ({ points, initialParams, predictFromParams, bounds, fixedMask, method, options, frequencySample, weightsFor }) => {
     const maxIterations = Math.max(30, Math.min(2000, Number(options?.maxIterations) || 450));
     const tolerance = Number.isFinite(Number(options?.tolerance)) ? Math.max(Number(options.tolerance), 1e-12) : 1e-8;
     const resolvedMethod = typeof method === 'string' ? method.toLowerCase() : 'ols';
@@ -3138,12 +3544,14 @@
     if(!freeIndices.length){
       const predictions = points.map(pt => predictFromParams(params, pt.x));
       const residuals = predictions.map((pred, idx) => points[idx].y - pred);
-      const weights = buildRegressionWeights({ points, method: resolvedMethod, options, residuals });
-      const sse = residuals.reduce((sum, residual, idx) => sum + ((weights[idx] || 1) * residual * residual), 0);
-      const jacobian = computeJacobianNumeric({ points, params, predictFromParams });
+      const weights = weightsFor(residuals);
+      if(!weights) return null;
+      const sse = residuals.reduce((sum, residual, idx) => sum + (weights[idx] * residual * residual), 0);
+      const jacobian = computeJacobianNumeric({ points, params, predictFromParams, bounds });
       return {
         params: params.slice(),
-        sse,
+        sse: sse + (frequencySample?.withinSS ?? 0),
+        objectiveSse: sse,
         residuals,
         predictions,
         weights,
@@ -3152,85 +3560,116 @@
         iterations: 1,
         freeParameterCount: 0,
         freeIndices,
-        inference: computeNonlinearInference({ points, params, residuals, weights, jacobian, freeIndices, method: resolvedMethod, converged: true, bounds })
+        inference: options?.skipInference === true ? null : computeNonlinearInference({ points, params, residuals, weights, jacobian, freeIndices, method: resolvedMethod, converged: true, bounds, frequencySample })
       };
     }
 
     for(iteration = 1; iteration <= maxIterations; iteration += 1){
       const predictions = points.map(pt => predictFromParams(params, pt.x));
       const residuals = predictions.map((pred, idx) => points[idx].y - pred);
-      const weights = buildRegressionWeights({ points, method: resolvedMethod, options, residuals });
-      const sse = residuals.reduce((sum, residual, idx) => sum + ((weights[idx] || 1) * residual * residual), 0);
-      if(sse < best.sse){
+      const weights = weightsFor(residuals);
+      if(!weights) return null;
+      const sse = residuals.reduce((sum, residual, idx) => sum + (weights[idx] * residual * residual), 0);
+      if(resolvedMethod==='huber'||sse < best.sse){
         best = { params: params.slice(), sse, residuals: residuals.slice(), predictions: predictions.slice(), weights: weights.slice() };
       }
-      const jacobian = computeJacobianNumeric({ points, params, predictFromParams });
-      const freeCount = freeIndices.length;
+      const jacobian = computeJacobianNumeric({ points, params, predictFromParams, bounds });
+      if(!Number.isFinite(sse)||!jacobian.every(row=>freeIndices.every(index=>Number.isFinite(row[index])))) break;
       const lmDesign = [];
       const lmTarget = [];
       for(let rowIndex = 0; rowIndex < points.length; rowIndex += 1){
         const weight = Math.max(Number(weights[rowIndex]) || 0, 0);
         const rootWeight = Math.sqrt(weight);
         const row = jacobian[rowIndex];
-        lmDesign.push(freeIndices.map(index => (Number(row[index]) || 0) * rootWeight));
+        lmDesign.push(freeIndices.map(index => row[index] * rootWeight));
         lmTarget.push([residuals[rowIndex] * rootWeight]);
       }
-      const rootLambda = Math.sqrt(Math.max(lambda, 0));
-      for(let diagonal = 0; diagonal < freeCount; diagonal += 1){
-        const dampingRow = new Array(freeCount).fill(0);
-        dampingRow[diagonal] = rootLambda;
-        lmDesign.push(dampingRow);
-        lmTarget.push([0]);
-      }
-      const solved = solveLeastSquares(lmDesign, lmTarget);
-      if(!solved.coefficients){
+      // Column scaling keeps damping and the gradient dimensionless even
+      // when the model parameters have different sensitivities.
+      const columnNorms=freeIndices.map((_,j)=>stableHypot(lmDesign.map(row=>row[j])));
+      const safeNorms=columnNorms.map(value=>value>0?value:1);
+      const gradient=freeIndices.map((_,j)=>lmDesign.reduce((sum,row,i)=>sum+(row[j]/safeNorms[j])*lmTarget[i][0],0));
+      const blocked=freeIndices.map((index,j)=>{
+        const value=params[index];
+        return (value<=bounds.lower[index]&&gradient[j]<0)||(value>=bounds.upper[index]&&gradient[j]>0);
+      });
+      const projectedGradient=gradient.map((value,j)=>blocked[j]?0:value);
+      const gradientNorm=Math.max(...projectedGradient.map(Math.abs));
+      if(gradientNorm<=tolerance*Math.max(1,Math.sqrt(sse))){
+        converged=true;
         break;
       }
-      const delta = solved.coefficients;
-      const deltaNorm = stableHypot(delta);
-      const candidate = params.slice();
-      for(let index = 0; index < freeIndices.length; index += 1){
-        candidate[freeIndices[index]] = params[freeIndices[index]] + delta[index];
+      // A clipped full LM step still couples blocked directions into the
+      // nuisance solve. Solve only the feasible columns on the current
+      // active face; release them when the projected gradient points inward.
+      // The inferential freeIndices remain unchanged.
+      const columns=freeIndices.map((_,j)=>j).filter(j=>!blocked[j]);
+      const stepDesign=lmDesign.map(row=>columns.map(j=>row[j]/safeNorms[j]));
+      const rootLambda=Math.sqrt(Math.max(lambda,0));
+      for(let diagonal=0;diagonal<columns.length;diagonal++){
+        const dampingRow=new Array(columns.length).fill(0);
+        dampingRow[diagonal]=rootLambda;
+        stepDesign.push(dampingRow);
+        lmTarget.push([0]);
       }
+      const solved=solveLeastSquares(stepDesign,lmTarget);
+      if(!solved.coefficients) break;
+      const candidate=params.slice();
+      columns.forEach((column,j)=>{
+        const index=freeIndices[column];
+        candidate[index]=params[index]+solved.coefficients[j]/safeNorms[column];
+      });
       applyParameterBounds(candidate, bounds);
       const candidatePredictions = points.map(pt => predictFromParams(candidate, pt.x));
       const candidateResiduals = candidatePredictions.map((pred, idx) => points[idx].y - pred);
-      const candidateWeights = buildRegressionWeights({ points, method: resolvedMethod, options, residuals: candidateResiduals });
-      const candidateSse = candidateResiduals.reduce((sum, residual, idx) => sum + ((candidateWeights[idx] || 1) * residual * residual), 0);
-      const objectiveTolerance = tolerance * Math.max(1, Math.abs(sse));
-      const objectiveChange = Math.abs(candidateSse - sse);
+      // Compare a trial against the same IRLS surrogate. Re-estimating the
+      // scale/weights before acceptance compares two different objectives.
+      const candidateSse = candidateResiduals.reduce((sum, residual, idx) => sum + weights[idx] * residual * residual,0);
+      const objectiveTolerance=tolerance*Math.max(sse,Number.MIN_VALUE);
+      const objectiveChange=Math.abs(candidateSse-sse);
+      const actualStep=stableHypot(freeIndices.map(index=>candidate[index]-params[index]));
+      const stepTolerance=tolerance*(1+stableHypot(params));
+      const smallGradient=gradientNorm<=Math.sqrt(tolerance)*Math.max(1,Math.sqrt(sse));
       if(candidateSse < sse){
         params = candidate;
         lambda = Math.max(1e-8, lambda * 0.7);
-        if(candidateSse < best.sse){
+        if(resolvedMethod==='huber'||candidateSse < best.sse){
           best = {
             params: params.slice(),
             sse: candidateSse,
             residuals: candidateResiduals.slice(),
             predictions: candidatePredictions.slice(),
-            weights: candidateWeights.slice()
+            weights: weights.slice()
           };
         }
-        if(deltaNorm <= tolerance || objectiveChange <= objectiveTolerance){
-          converged = true;
+        if(resolvedMethod!=='huber'&&smallGradient&&(actualStep<=stepTolerance||objectiveChange<=objectiveTolerance)){
+          converged=true;
           break;
         }
       }else{
         lambda = Math.min(1e8, lambda * 2);
-        if(deltaNorm <= tolerance || objectiveChange <= objectiveTolerance){
-          converged = true;
+        // A rejected or clipped trial alone does not establish convergence.
+        if(resolvedMethod!=='huber'&&smallGradient&&actualStep<=stepTolerance){
+          converged=true;
           break;
         }
       }
     }
 
+    if(!Number.isFinite(best.sse)) return null;
     const finalParams = best.params.slice();
     const finalPredictions = points.map(pt => predictFromParams(finalParams, pt.x));
     const finalResiduals = finalPredictions.map((prediction, index) => points[index].y - prediction);
-    const finalWeights = buildRegressionWeights({ points, method: resolvedMethod, options, residuals: finalResiduals });
-    const finalSse = finalResiduals.reduce((sum, residual, index) => sum + ((finalWeights[index] || 1) * residual * residual), 0);
-    const finalJacobian = computeJacobianNumeric({ points, params: finalParams, predictFromParams });
-    const inference = computeNonlinearInference({
+    const finalWeights = weightsFor(finalResiduals);
+    if(!finalWeights) return null;
+    const finalSse = finalResiduals.reduce((sum, residual, index) => sum + (finalWeights[index] * residual * residual), 0);
+    // Profiling performs many constrained refits. Only the optimum and SSE
+    // are needed in those inner optimizations; repeated covariance estimation
+    // would be redundant (and wasteful on large replicate datasets).
+    const skipInference = options?.skipInference === true;
+    const finalJacobian = skipInference ? null
+      : computeJacobianNumeric({ points, params: finalParams, predictFromParams, bounds });
+    const inference = skipInference ? null : computeNonlinearInference({
       points,
       params: finalParams,
       residuals: finalResiduals,
@@ -3239,11 +3678,13 @@
       freeIndices,
       method: resolvedMethod,
       converged,
-      bounds
+      bounds,
+      frequencySample
     });
     return {
       params: finalParams,
-      sse: finalSse,
+      sse: finalSse + (frequencySample?.withinSS ?? 0),
+      objectiveSse: finalSse,
       residuals: finalResiduals,
       predictions: finalPredictions,
       weights: finalWeights,
@@ -3256,10 +3697,287 @@
     };
   };
 
+  // The 4PL has a coupled Top > Bottom constraint. In this adapter the
+  // shared LM optimizer works in independent coordinates with
+  // Span = responseScale * exp(logSpan), so every trial, multi-start fit
+  // and constrained profile refit stays on the scientifically meaningful
+  // branch and uses the same dimensionless LM convergence contract.
+  // The same positive-span parameterization serves ordinary constrained fits
+  // and profile refits. Fixed values are physical parameters, not optimizer
+  // coordinates. The covariance is projected back to the four physical
+  // coefficients exactly once, including zero rows for fixed parameters.
+  const fitDoseResponseWithSharedOptimizer = ({ points, starting, fixedValues = [NaN,NaN,NaN,NaN],
+    frequencySample, skipInference = false }) => {
+    if(!Array.isArray(points) || !points.length || !Array.isArray(starting)
+      || starting.length !== 4 || starting.some(value => !Number.isFinite(value))
+      || !(starting[1] > starting[0])) return null;
+    const fixed = fixedValues.map(Number.isFinite);
+    if(fixed[0] && fixed[1] && !(fixedValues[1] > fixedValues[0])) return null;
+    const responseScale = nonlinearResponseScale(points);
+    const logSpan = Math.log((starting[1]-starting[0])/responseScale);
+    let minX = Infinity, maxX = -Infinity;
+    for(const point of points){
+      if(point?.x === -Infinity) continue;
+      if(!Number.isFinite(point?.x)) return null;
+      minX = Math.min(minX,point.x);
+      maxX = Math.max(maxX,point.x);
+    }
+    if(!Number.isFinite(minX) || !Number.isFinite(maxX)) return null;
+    const coordinateKind = [];
+    const coordinates = [];
+    const add = (kind,value) => { coordinateKind.push(kind); coordinates.push(value); };
+    if(!fixed[0] && !fixed[1]) add('bottom',starting[0]);
+    if(!fixed[0] || !fixed[1]) add('span',logSpan);
+    if(!fixed[2]) add('center',starting[2]);
+    if(!fixed[3]) add('slope',starting[3]);
+    const decode = vector => {
+      const read = type => vector[coordinateKind.indexOf(type)];
+      const span = fixed[0] && fixed[1] ? fixedValues[1]-fixedValues[0] : responseScale*Math.exp(read('span'));
+      const bottom = fixed[0] ? fixedValues[0] : fixed[1] ? fixedValues[1]-span : read('bottom');
+      return [bottom, fixed[1] ? fixedValues[1] : bottom+span,
+        fixed[2] ? fixedValues[2] : read('center'), fixed[3] ? fixedValues[3] : read('slope')];
+    };
+    const predict = (vector,x) => evaluateDoseResponse4PL(fromDoseResponseParamVector(decode(vector)),x);
+    // Profiling the sole free parameter leaves an entirely fixed model.
+    // Evaluate its objective directly; no optimization or covariance is needed.
+    if(!coordinates.length){
+      if(!skipInference) return null;
+      const predictions = points.map(point => predict([],point.x));
+      const objectiveSse = predictions.reduce((sum,y,i) =>
+        sum+(frequencySample?.frequencies[i]??1)*(points[i].y-y)**2,0);
+      return Number.isFinite(objectiveSse) ? {params:decode([]),predictions,
+        objectiveSse,sse:objectiveSse+(frequencySample?.withinSS??0),converged:true} : null;
+    }
+    const fit = fitNonlinearLeastSquares({
+      points, initialParams:coordinates, predictFromParams:predict,
+      bounds:{
+        // The log-span guard is numerical, not a user/scientific constraint.
+        // Neither the signed Hill slope nor the center has a finite bound.
+        lower:coordinateKind.map(type=>type==='span'?-30:-Infinity),
+        upper:coordinateKind.map(type=>type==='span'?30:Infinity)
+      },
+      fixedMask:coordinates.map(()=>false),method:'ols',
+      options:{maxIterations:350,tolerance:1e-10,skipInference},
+      parameterScales:coordinateKind.map(type=>type==='bottom'?responseScale:1),frequencySample
+    });
+    if(!fit) return null;
+    const params=decode(fit.params);
+    if(params.some(value=>!Number.isFinite(value)) || !(params[1]>params[0])
+      || !Number.isFinite(fit.sse) || !fit.converged
+      || fixed.some((value,i)=>value && params[i]!==fixedValues[i])
+      || fit.predictions?.some(value=>!Number.isFinite(value))) return null;
+    const span=params[1]-params[0];
+    const transform = fixed.map((isFixed,i)=>coordinateKind.map(kind=>{
+      if(isFixed) return 0;
+      if(i===0) return kind==='bottom'?1:kind==='span'&&fixed[1]?-span:0;
+      if(i===1) return kind==='bottom'?1:kind==='span'?span:0;
+      return kind===(i===2?'center':'slope')?1:0;
+    }));
+    const inference=fit.inference?.available
+      ? {...fit.inference,covariance:transformCovariance(fit.inference.covariance,transform)}
+      : fit.inference;
+    return {params,sse:fit.sse,converged:true,iterations:fit.iterations,
+      optimizer:'bounded-lm',freeParameterCount:coordinates.length,
+      predictions:fit.predictions,inference,objectiveSse:fit.objectiveSse};
+  };
+
+  // Extra sum-of-squares profile intervals for ordinary nonlinear least squares.
+  // Hold one parameter fixed; re-optimize all other free parameters using the
+  // SAME bounded fitter. The threshold follows the extra-SS F(1, residual df)
+  // test: SS_limit = SS_best * [1 + Fcrit(1,df)/df]. This is deliberately
+  // separate from the pointwise curve confidence bands (Wald/Jacobian).
+  // Only an explicitly requested fit pays for the additional optimizations.
+  const computeNonlinearProfileLikelihood = ({ points, fit, predictFromParams, bounds, fixedMask, alpha, labels, refitAt = null, frequencySample, unboundedTailObjective = null }) => {
+    const names = Array.isArray(labels) ? labels : [];
+    const count = Array.isArray(fit?.params) ? fit.params.length : 0;
+    const dof = Number(fit?.inference?.dof);
+    const fittedSse = Number(fit?.sse);
+    const tCritical = dof > 0 && alpha > 0 && alpha < 1
+      ? jStatLib?.studentt?.inv?.(1 - alpha / 2, dof) : NaN;
+    const failure = reason => ({
+      method: 'extra-sum-of-squares-F', available: false, status:'unavailable',
+      confidenceLevel: (1 - alpha) * 100, denominatorDof: dof,
+      reason, parameters: []
+    });
+    if(count > 8){
+      return failure('Profile inference is capped at eight parameters to bound synchronous computation.');
+    }
+    // The F threshold depends on the residual objective and degrees of
+    // freedom, not on the existence of an invertible local covariance.
+    // Active optimizer/parameter boundaries still require separate theory.
+    if(!fit?.converged || !fit?.inference || fit.inference.parameterIdentification==='boundary-limited'
+      || !Number.isFinite(fittedSse) || fittedSse<=0 || !Number.isFinite(tCritical) || tCritical<=0
+      || count<2 || points.length<=(Array.isArray(fixedMask)?fixedMask.filter(value=>!value).length:count)){
+      return failure('The fit is not converged, reaches a bound, is perfect, or lacks residual degrees of freedom.');
+    }
+    // A near-perfect numerical fit has no estimable residual variance. A
+    // positive floating-point SSE alone is not evidence of sampling noise.
+    // Scale against the observed response energy, not an absolute unit cutoff.
+    const responseEnergy = points.reduce((sum, point, index) => sum
+      + (frequencySample?.frequencies[index] ?? 1) * point.y * point.y,
+      frequencySample?.withinSS ?? 0);
+    // The optimization-noise check is relative to centered response
+    // variation. Absolute response energy contributes only the squared
+    // floating-point representation floor, not the model's noise scale.
+    const responseVariation=frequencySample?.sst??Shared.numericMoments.collect(points.map(point=>point.y)).M2;
+    const roundoffFloor=Math.max(64*Number.EPSILON*responseVariation,
+      64*Number.EPSILON**2*responseEnergy,Number.MIN_VALUE);
+    if(!Number.isFinite(responseEnergy)||!Number.isFinite(responseVariation)
+      || fittedSse<=roundoffFloor){
+      return failure('Residual variation is indistinguishable from numerical roundoff; profile limits are undefined.');
+    }
+    const targetIncrease = fittedSse * tCritical * tCritical / dof;
+    const criticalSse = fittedSse + targetIncrease;
+    // The constant within-cell SS contributes to the threshold, not to the
+    // variable objective being bracketed. Keep those quantities separate.
+    const baseObjective = frequencySample ? fit.objectiveSse : fittedSse;
+    if(!(targetIncrease > 0) || !Number.isFinite(criticalSse) || !Number.isFinite(baseObjective)){
+      return failure('The extra sum-of-squares threshold is not finite.');
+    }
+    const lowers = bounds?.lower || [];
+    const uppers = bounds?.upper || [];
+    const fixed = Array.isArray(fixedMask) ? fixedMask.map(Boolean) : new Array(count).fill(false);
+    const covariance = fit.inference.covariance;
+    let totalEvaluations=0;
+    let betterOptimumFound=false;
+    const fitAt=(index,value,starting,verifyOutside=false)=>{
+      const mask=fixed.slice();
+      mask[index]=true;
+      const run=(seed,retry)=>{
+        const parameters=seed.slice();
+        parameters[index]=value;
+        const optimized=typeof refitAt==='function'
+          ? refitAt({index,value,starting:parameters,retry})
+          : fitNonlinearLeastSquares({points,initialParams:parameters,predictFromParams,bounds,
+            fixedMask:mask,method:'ols',frequencySample,
+            parameterScales:fit.parameterScales||nonlinearParameterScales(points,names),
+            options:{maxIterations:180,tolerance:1e-11,skipInference:true}});
+        totalEvaluations++;
+        const objective=frequencySample?optimized?.objectiveSse:optimized?.sse;
+        if(!optimized?.converged||!Number.isFinite(objective)
+          ||optimized.params?.length!==count||optimized.params.some(parameter=>!Number.isFinite(parameter))
+          ||optimized.params[index]!==value
+          ||fixed.some((locked,j)=>locked&&optimized.params[j]!==fit.params[j])) return null;
+        if(objective<baseObjective-Math.max(Number.MIN_VALUE,Math.abs(baseObjective)*1e-7)){
+          betterOptimumFound=true;
+          return null;
+        }
+        return {params:optimized.params,increase:objective-baseObjective};
+      };
+      let result=run(starting,false);
+      // A feasible inside point is sufficient. Before trusting an apparent
+      // outside point (or failure), re-optimize from the baseline as well.
+      if(!result||(verifyOutside&&result.increase>=targetIncrease*(1-1e-5))){
+        const retry=run(fit.params,true);
+        if(retry&&(!result||retry.increase<result.increase)) result=retry;
+      }
+      return result;
+    };
+    const parameters = fit.params.map((estimate, index) => {
+      const name = names[index] || `Param ${index + 1}`;
+      if(fixed[index]){
+        return { term:name, estimate, lower:null, upper:null,
+          lowerStatus:'fixed', upperStatus:'fixed', evaluations:0 };
+      }
+      const firstEvaluation = totalEvaluations;
+      const variance = Number(covariance?.[index]?.[index]);
+      const initialWidth = Number.isFinite(variance) && variance > 0
+        ? Math.sqrt(variance) * tCritical : NaN;
+      const scale=fit.parameterScales?.[index]||nonlinearParameterScales(points,names)[index];
+      // A huge local Wald SE must not jump over a nearby crossing or into
+      // a degenerate branch on the very first constrained fit.
+      const localWidth=Math.max(Math.abs(estimate)*0.25,scale*0.01);
+      const startingWidth=Number.isFinite(initialWidth)&&initialWidth>0
+        ? Math.min(initialWidth,localWidth):localWidth;
+      const search = direction => {
+        const bound = Number(direction < 0 ? lowers[index] : uppers[index]);
+        const hasBound = Number.isFinite(bound);
+        let inside = { value: estimate, increase: 0, params: fit.params };
+        let outside = null;
+        let step = startingWidth;
+        for(let attempt=0; attempt<18; attempt++){
+          let candidate = estimate + direction * step;
+          if(hasBound){ candidate = direction < 0 ? Math.max(bound, candidate) : Math.min(bound, candidate); }
+          if(candidate === inside.value || !Number.isFinite(candidate)) break;
+          const outcome = fitAt(index, candidate, inside.params,true);
+          if(!outcome) return { value: null, status: 'refit-failed' };
+          const trial = { value: candidate, increase: outcome.increase, params: outcome.params };
+          if(trial.increase >= targetIncrease){ outside = trial; break; }
+          inside = trial;
+          if(hasBound && candidate === bound){
+            return { value: null, status: 'boundary-before-threshold' };
+          }
+          step *= 1.85;
+        }
+        if(!outside){
+          const tail=unboundedTailObjective?.(index,direction);
+          // A finite search alone cannot establish infinity. An independent
+          // feasible limiting objective strictly inside the confidence set
+          // certifies its unbounded extent, not connectedness of the set.
+          const unbounded=Number.isFinite(tail)&&tail-baseObjective<targetIncrease*(1-1e-7);
+          return {value:null,status:unbounded?'unbounded':'limit-not-bracketed'};
+        }
+        for(let iteration=0; iteration<35; iteration++){
+          const middle = (inside.value + outside.value) / 2;
+          if(middle === inside.value || middle === outside.value) break;
+          const outcome = fitAt(index, middle, inside.params);
+          if(!outcome) return { value: null, status: 'refit-failed' };
+          const trial = { value: middle, increase: outcome.increase, params: outcome.params };
+          if(Math.abs(trial.increase-targetIncrease)<=targetIncrease*1e-6){
+            const verified=fitAt(index,middle,trial.params,true);
+            if(verified&&Math.abs(verified.increase-targetIncrease)<=targetIncrease*1e-5){
+              return {value:middle,status:'ok'};
+            }
+            if(!verified) return {value:null,status:'crossing-unresolved'};
+            trial.increase=verified.increase;
+            trial.params=verified.params;
+          }
+          if(trial.increase < targetIncrease) inside = trial;
+          else outside = trial;
+          if(Math.abs(inside.value - outside.value) <= Math.max((fit.parameterScales?.[index]||nonlinearParameterScales(points,names)[index])*1e-11,Math.abs(estimate)*Number.EPSILON*4)) break;
+        }
+        // A shrinking parameter bracket is not enough: a discontinuous
+        // change of nuisance solution can mimic a threshold crossing.
+        const root=(inside.value+outside.value)/2;
+        const verified=fitAt(index,root,inside.params,true);
+        return verified&&Math.abs(verified.increase-targetIncrease)<=targetIncrease*1e-5
+          ? {value:root,status:'ok'}:{value:null,status:'crossing-unresolved'};
+      };
+      const low = search(-1);
+      const high = search(1);
+      return { term:name, estimate,
+        lower:low.value, upper:high.value,
+        lowerStatus:low.status, upperStatus:high.status,
+        evaluations: totalEvaluations - firstEvaluation };
+    });
+    if(betterOptimumFound) return failure('A constrained refit improved the baseline objective; profile limits require a better unrestricted estimate.');
+    const eligible = parameters.filter(parameter => parameter.lowerStatus !== 'fixed');
+    const completeCount = eligible.filter(parameter =>
+      parameter.lowerStatus === 'ok' && parameter.upperStatus === 'ok').length;
+    const hasEndpoint=eligible.some(parameter=>[parameter.lowerStatus,parameter.upperStatus]
+      .some(status=>status==='ok'||status==='unbounded'));
+    const status=completeCount===eligible.length&&completeCount>0
+      ? 'complete':hasEndpoint?'partial':'unavailable';
+    return { method: 'extra-sum-of-squares-F', available: hasEndpoint,
+      status,
+      ...(status !== 'complete' ? {reason: 'One or more parameter limits could not be reliably determined.'} : {}),
+      confidenceLevel: (1 - alpha) * 100, denominatorDof:dof,
+      numeratorDof:1, baseSse:fittedSse, criticalSse, totalEvaluations,
+      parameters };
+  };
+
   const buildNonlinearCoefficientStats = ({ params, inference, alpha, termLabels, fixedMask }) => {
     if(!Array.isArray(params) || !params.length || !inference?.available || !Array.isArray(inference.covariance)){
+      const representative=['rank-deficient','ill-conditioned','boundary-limited'].includes(inference?.parameterIdentification);
+      const stats=Array.isArray(params)?params.flatMap((estimate,index)=>{
+        const fixed=fixedMask?.[index]===true;
+        if(!fixed&&!representative) return [];
+        return [{term:termLabels[index],estimate,fixed,standardError:NaN,tStatistic:NaN,pValue:NaN,
+          ciLow:NaN,ciHigh:NaN,confidenceMethod:'wald',confidenceStatus:fixed?'fixed':'unavailable',
+          ...(!fixed?{estimateStatus:'representative'}:{})}];
+      }):[];
       return {
-        stats: [],
+        stats,
         covariance: null,
         sigmaSq: Number(inference?.sigmaSq),
         tCritical: NaN,
@@ -3278,15 +3996,15 @@
       const fixed = !!fixedMask?.[index];
       const variance = covariance[index]?.[index];
       const standardError = !fixed && Number.isFinite(variance) && variance >= 0 ? Math.sqrt(variance) : NaN;
-      const tStatistic = Number.isFinite(standardError) && standardError > 0 ? estimate / standardError : NaN;
-      const pValue = Number.isFinite(tStatistic) && dof > 0 ? studentTTwoSidedPValue(tStatistic, dof) : NaN;
       const ciHalf = Number.isFinite(tCritical) && Number.isFinite(standardError) ? tCritical * standardError : NaN;
       return {
         term: termLabels?.[index] || `Param ${index + 1}`,
         estimate,
         standardError,
-        tStatistic,
-        pValue,
+        tStatistic:NaN,
+        pValue:NaN,
+        confidenceMethod:'wald',
+        confidenceStatus:fixed?'fixed':Number.isFinite(standardError)?'approximate':'unavailable',
         ciLow: Number.isFinite(ciHalf) ? estimate - ciHalf : NaN,
         ciHigh: Number.isFinite(ciHalf) ? estimate + ciHalf : NaN,
         fixed,
@@ -3305,7 +4023,7 @@
     };
   };
 
-  const buildNonlinearIntervals = ({ params, predictFromParams, covariance, sigmaSq, tCritical, domain, sampleCount = 180 }) => {
+  const buildNonlinearIntervals = ({ params, predictFromParams, covariance, sigmaSq, tCritical, domain, parameterScales, sampleCount = 180 }) => {
     if(!covariance || !Number.isFinite(sigmaSq) || !Number.isFinite(tCritical) || !domain){
       return null;
     }
@@ -3326,20 +4044,10 @@
       if(!Number.isFinite(y)){
         continue;
       }
-      const gradient = new Array(params.length).fill(0);
-      for(let pIdx = 0; pIdx < params.length; pIdx++){
-        const base = params[pIdx];
-        const h = Math.max(1e-6, Math.abs(base) * 1e-4);
-        const plus = params.slice();
-        const minus = params.slice();
-        plus[pIdx] = base + h;
-        minus[pIdx] = base - h;
-        const yPlus = predictFromParams(plus, x);
-        const yMinus = predictFromParams(minus, x);
-        if(Number.isFinite(yPlus) && Number.isFinite(yMinus)){
-          gradient[pIdx] = (yPlus - yMinus) / (2 * h);
-        }
-      }
+      const scales=parameterScales||params.map(()=>1);
+      const gradient=computeJacobianNumeric({points:[{x}],params:params.map((value,j)=>value/scales[j]),
+        predictFromParams:(vector,xValue)=>predictFromParams(vector.map((value,j)=>value*scales[j]),xValue)})[0]
+        .map((value,j)=>value/scales[j]);
       let meanVariance = 0;
       for(let r = 0; r < gradient.length; r++){
         for(let c = 0; c < gradient.length; c++){
@@ -3377,83 +4085,89 @@
     };
   };
 
-  const computeLinearThroughOriginModel = ({ points, xVals, yVals, alpha, domain }) => {
-    const denominator = xVals.reduce((sum,x)=>sum + x * x, 0);
-    if(denominator === 0){
-      return null;
-    }
-    const slope = xVals.reduce((sum,x,idx)=>sum + x * yVals[idx], 0) / denominator;
-    const intercept = 0;
-    const predictions = xVals.map(x => slope * x);
-    const residuals = predictions.map((pred, idx) => yVals[idx] - pred);
-    const sse = residuals.reduce((sum,val)=>sum + val * val, 0);
-    const uncenteredSst = yVals.reduce((sum, y) => sum + y * y, 0);
-    const r2 = uncenteredSst === 0 ? 1 : 1 - (sse / uncenteredSst);
-    const rmse = Math.sqrt(sse / Math.max(points.length, 1));
-    const diagnostics = buildExtendedRegressionDiagnostics({
-      residuals,
-      points,
-      predictions,
-      parameterCount: 1
-    });
-    let coefficientStats = [];
-    let coefficientCovariance = null;
-    if(hasMatrixOps){
-      const design = points.map(pt => [pt.x]);
-      const solved = solveLeastSquares(design, yVals.map(val => [val]));
-      if(solved?.xtxInv){
-        coefficientStats = buildCoefficientStats({
-          coefficients: [slope],
-          xtxInv: solved.xtxInv,
-          residuals,
-          alpha,
-          termLabels: ['Slope'],
-          degreesOfFreedom: points.length - 1
+  // The through-origin model differs in its design and R-squared
+  // definition, not in ownership or estimator dispatch.
+  const computeLinearThroughOriginModel = args => computeLinearModel({...args,mode:'linearThroughOrigin'});
+
+  // The numeric value of historical errorRatio settings is retained:
+  // lambda = Var(error Y)/Var(error X). Solve in whitened local coordinates.
+  const computeDemingModel = ({points,mode,alpha,domain,fitSpec}) => {
+    const ratio=mode==='orthogonal'?1:(fitSpec.raw.errorRatio??1);
+    if(!Number.isFinite(ratio)||ratio<=0||points.length<3) return null;
+    const n=points.length, root=Math.sqrt(ratio);
+    const originX=points[0].x, originY=points[0].y;
+    let scale=0;
+    for(const point of points) scale=Math.max(scale,Math.abs(point.x-originX),Math.abs(point.y-originY));
+    if(!(scale>0)||!Number.isFinite(scale)) return null;
+    const wx=root/Math.max(1,root), wy=1/Math.max(1,root);
+    const coordinates=points.map(point=>({x:(point.x-originX)/scale*wx,y:(point.y-originY)/scale*wy}));
+    const moments=Shared.numericMoments.createPair();
+    for(const p of coordinates) Shared.numericMoments.addPair(moments,p.x,p.y);
+    const estimate=m=>{
+      const d=m.M2Y-m.M2X, c=m.C, gap=Math.hypot(d,2*c);
+      if(!(gap>Number.EPSILON*(m.M2X+m.M2Y))||!Number.isFinite(gap)) return null;
+      if(c===0&&d>=0) return null;
+      const whitenedSlope=c===0?0:d>=0?(d+gap)/(2*c):2*c/(gap-d);
+      const slope=whitenedSlope*root;
+      const centerX=(m.originX+m.centerX)/wx*scale;
+      const centerY=(m.originY+m.centerY)/wy*scale;
+      const intercept=(originY+centerY)-slope*(originX+centerX);
+      return [slope,intercept,centerX,centerY].every(Number.isFinite)?{slope,intercept,centerX,centerY}:null;
+    };
+    const fitted=estimate(moments);
+    if(!fitted) return null;
+    const {slope,intercept,centerX,centerY}=fitted;
+    const predictionBasis={kind:"centered-linear",xOrigin:originX,yOrigin:originY,xCenter:centerX,yCenter:centerY,slope};
+    const predict=x=>predictFromBasis(predictionBasis,x);
+    const residuals=points.map(point=>((point.y-originY)-centerY)-slope*((point.x-originX)-centerX));
+    const sse=residuals.reduce((sum,value)=>sum+value*value,0);
+    const orthogonalSSE=residuals.reduce((sum,value)=>sum+(value/Math.hypot(1,slope))**2,0);
+    const errorsInVariablesSSE=residuals.reduce((sum,value)=>sum+(value/Math.hypot(root,slope))**2,0);
+    const warnings=['Deming error-variance ratio is Y:X (Var(error Y)/Var(error X)) = '+formatEquationNumber(ratio)+'. Assumes independent observations and constant measurement-error variances.'];
+    const coefficientStats=[{term:'Intercept',estimate:intercept},{term:'Slope',estimate:slope}]
+      .map(row=>({...row,standardError:NaN,tStatistic:NaN,pValue:NaN,ciLow:NaN,ciHigh:NaN,
+        confidenceMethod:'delete-one-jackknife-t',confidenceStatus:'unavailable'}));
+    let inferenceAvailable=false;
+    if(n>=4){
+      const suffix=new Array(n+1); suffix[n]=Shared.numericMoments.createPair();
+      for(let i=n-1;i>=0;i--){
+        suffix[i]={...suffix[i+1]};
+        Shared.numericMoments.addPair(suffix[i],coordinates[i].x,coordinates[i].y);
+      }
+      const prefix=Shared.numericMoments.createPair();
+      const estimates=[Shared.numericMoments.create(),Shared.numericMoments.create()];
+      let count=0;
+      for(let i=0;i<n;i++){
+        const m=Shared.numericMoments.mergePairs(prefix,suffix[i+1]);
+        const value=estimate(m);
+        if(!value) break;
+        Shared.numericMoments.add(estimates[0],value.intercept);
+        Shared.numericMoments.add(estimates[1],value.slope);
+        count++;
+        Shared.numericMoments.addPair(prefix,coordinates[i].x,coordinates[i].y);
+      }
+      const critical=Shared.stats?.studentTQuantile?.(1-alpha/2,n-2)??jStatLib?.studentt?.inv(1-alpha/2,n-2);
+      if(count===n&&Number.isFinite(critical)){
+        coefficientStats.forEach((row,i)=>{
+          const se=Math.sqrt((n-1)/n*estimates[i].M2);
+          if(!(se>0)||!Number.isFinite(se)) return;
+          const t=row.estimate/se;
+          const pValue=studentTTwoSidedPValue(t,n-2);
+          const ciLow=row.estimate-critical*se,ciHigh=row.estimate+critical*se;
+          if(![ciLow,ciHigh,pValue].every(Number.isFinite)) return;
+          Object.assign(row,{standardError:se,tStatistic:t,pValue,ciLow,ciHigh,confidenceStatus:'complete'});
         });
-        coefficientCovariance = buildCoefficientCovariance({
-          xtxInv: solved.xtxInv,
-          residuals,
-          coefficientCount: 1
-        });
+        inferenceAvailable=coefficientStats.every(row=>row.confidenceStatus==='complete');
       }
     }
-    return {
-      mode: 'linearThroughOrigin',
-      coefficients: [slope],
-      metrics: {
-        sampleSize: points.length,
-        predictors: 1,
-        sse,
-        sst: uncenteredSst,
-        r2,
-        r2Kind: 'uncentered',
-        adjR2: points.length > 1 ? 1 - (1 - r2) * (points.length / (points.length - 1)) : r2,
-        rmse,
-        mae: residuals.reduce((sum,val)=>sum + Math.abs(val),0) / Math.max(points.length, 1)
-      },
-      residuals: summarizeResiduals(residuals),
-      predictions,
-      predict: x => slope * x,
-      diagnostics,
-      coefficientStats,
-      coefficientCovariance,
-      intervals: null,
-      summary: {
-        intercept,
-        slope,
-        equation: `y = ${formatEquationNumber(slope)}x`,
-        parameters: {
-          Slope: slope,
-          Intercept: 0
-        },
-        primaryParameter: {
-          label: 'Slope',
-          value: slope
-        },
-        r2Kind: 'uncentered'
-      },
-      domain
-    };
+    warnings.push(inferenceAvailable?'Coefficient uncertainty uses delete-one jackknife standard errors and approximate Student t (N-2) intervals.':
+      'Jackknife coefficient inference is unavailable or incomplete: insufficient observations, degenerate delete-one fits, or zero estimated uncertainty.');
+    warnings.push('Ordinary OLS R-squared, residual degrees of freedom, prediction intervals and information criteria are not applicable.');
+    return {mode,fitMethod:'ols',domain,predict,predictionBasis,coefficients:[intercept,slope],coefficientStats,warnings,
+      summary:{intercept,slope,parameters:{Intercept:intercept,Slope:slope,ErrorRatio:ratio},equation:formatLinearEquation(intercept,slope)},
+      metrics:{sampleSize:n,parameterCount:2,residualDf:NaN,inferenceAvailable,sse,orthogonalSSE,errorsInVariablesSSE,
+        r2:NaN,adjR2:NaN,aic:NaN,aicc:NaN,bic:NaN,rmse:Math.sqrt(sse/n),mae:residuals.reduce((sum,value)=>sum+Math.abs(value),0)/n},
+      residuals:{...summarizeResiduals(residuals),sd:NaN},intervals:null};
   };
 
   const createModelRegistry = () => ([
@@ -3462,22 +4176,22 @@
     { id: 'quadratic', family: 'Polynomial', label: 'Quadratic', implemented: true, minimumDistinctX: 3 },
     { id: 'cubic', family: 'Polynomial', label: 'Cubic', implemented: true, minimumDistinctX: 4 },
     { id: 'exponential', family: 'Exponential', label: 'Exponential', implemented: true },
-    { id: 'onePhaseAssociation', family: 'Exponential', label: 'One-phase association', implemented: true },
-    { id: 'onePhaseDecay', family: 'Exponential', label: 'One-phase decay', implemented: true },
+    { id: 'onePhaseAssociation', family: 'Exponential', label: 'One-phase association', implemented: true, boundedParameters: Object.freeze(['Y0', 'Plateau', 'K']) },
+    { id: 'onePhaseDecay', family: 'Exponential', label: 'One-phase decay', implemented: true, boundedParameters: Object.freeze(['Y0', 'Plateau', 'K']) },
     { id: 'power', family: 'Classic', label: 'Power', implemented: true },
     { id: 'spline', family: 'Curves', label: 'Spline', implemented: true, minimumDistinctX: 3 },
     { id: 'logistic', family: 'Dose-response', label: 'Logistic', implemented: true },
-    { id: 'doseResponse3pl', family: 'Dose-response', label: '3PL dose-response', implemented: true },
+    { id: 'doseResponse3pl', family: 'Dose-response', label: '3PL dose-response', implemented: true, boundedParameters: Object.freeze(['Top', 'LogIC50', 'HillSlope']) },
     { id: 'doseResponse4pl', family: 'Dose-response', label: '4PL dose-response', implemented: true },
-    { id: 'doseResponse5pl', family: 'Dose-response', label: '5PL dose-response', implemented: true },
-    { id: 'gaussian', family: 'Gaussian', label: 'Gaussian', implemented: true },
-    { id: 'gompertz', family: 'Growth', label: 'Gompertz growth', implemented: true },
+    { id: 'doseResponse5pl', family: 'Dose-response', label: '5PL dose-response', implemented: true, boundedParameters: Object.freeze(['Bottom', 'Top', 'LogLocation', 'HillSlope', 'Asymmetry']) },
+    { id: 'gaussian', family: 'Gaussian', label: 'Gaussian', implemented: true, boundedParameters: Object.freeze(['Baseline', 'Amplitude', 'Center', 'Sigma']) },
+    { id: 'gompertz', family: 'Growth', label: 'Gompertz growth', implemented: true, boundedParameters: Object.freeze(['Lower', 'Upper', 'K', 'X0']) },
     { id: 'arima', family: 'Forecasting', label: 'Differenced autoregression AR(p)', implemented: true },
     { id: 'holtWinters', family: 'Forecasting', label: 'Additive Holt-Winters (point forecast)', implemented: true },
-    { id: 'bindingSaturation', family: 'Binding', label: 'Binding - saturation', implemented: true },
-    { id: 'bindingCompetitive', family: 'Binding', label: 'Binding - competitive', implemented: true },
-    { id: 'enzymeKineticsSubstrate', family: 'Enzyme kinetics', label: 'Velocity as function of substrate', implemented: true },
-    { id: 'enzymeKineticsInhibition', family: 'Enzyme kinetics', label: 'Enzyme inhibition', implemented: true },
+    { id: 'bindingSaturation', family: 'Binding', label: 'Binding - saturation', implemented: true, boundedParameters: Object.freeze(['Bmax', 'Kd', 'NS']) },
+    { id: 'bindingCompetitive', family: 'Binding', label: 'Binding - competitive', implemented: true, boundedParameters: Object.freeze(['Top', 'Bottom', 'IC50', 'HillSlope']) },
+    { id: 'enzymeKineticsSubstrate', family: 'Enzyme kinetics', label: 'Velocity as function of substrate', implemented: true, boundedParameters: Object.freeze(['Vmax', 'Km', 'Baseline']) },
+    { id: 'enzymeKineticsInhibition', family: 'Enzyme kinetics', label: 'Enzyme inhibition', implemented: true, boundedParameters: Object.freeze(['Vmax', 'IC50', 'HillSlope', 'Baseline']) },
     { id: 'sineWave', family: 'Sine waves', label: 'Sine wave', implemented: false }
   ]);
 
@@ -3490,6 +4204,7 @@
   const MODEL_ALIASES = {
     linear: 'linear',
     line: 'linear',
+    deming: 'deming', orthogonal: 'orthogonal', lowess: 'lowess',
     linearthroughorigin: 'linearThroughOrigin',
     quadratic: 'quadratic',
     cubic: 'cubic',
@@ -3521,11 +4236,30 @@
     return MODEL_ALIASES[normalized] || raw;
   };
 
+  regressionTools.modelMatchesRequest = (model,mode) => {
+    const requested=resolveModelId(mode);
+    return !!model && (model.mode===requested || (requested==='logistic'&&model.mode==='doseResponse4pl'));
+  };
+  regressionTools.projectRegressionMetrics = model => {
+    const summary=model?.summary;
+    const representativePrimary=model?.coefficientStats?.some(row=>row.estimateStatus==='representative'
+      && (!summary?.primaryParameter||row.term===summary.primaryParameter.label));
+    return {m:representativePrimary?NaN:Number.isFinite(summary?.primaryParameter?.value)?summary.primaryParameter.value:
+        Number.isFinite(summary?.slope)?summary.slope:NaN,
+      b:Number.isFinite(summary?.intercept)?summary.intercept:NaN,
+      r2:Number.isFinite(model?.metrics?.r2)?model.metrics.r2:NaN};
+  };
+  regressionTools.usesOrdinaryResidualInference = model => !!model
+    && (gaussianMeanModels.has(model.mode)||isLogResponse(model.mode))
+    && model.fitMethod==='ols' && model.diagnosticOnly!==true
+    && model.metrics?.inferenceAvailable!==false
+    && model.metrics?.converged!==false
+    && model.metrics?.likelihood?.available===true;
   const normalizeFitSpec = (options = {}) => {
     const source = options?.fitSpec && typeof options.fitSpec === 'object'
       ? options.fitSpec
       : {};
-    const confidenceLevelRaw = Number(source.confidenceLevel);
+    const confidenceLevelRaw = Shared.numericMoments.observation(source.confidenceLevel);
     const confidenceLevel = Number.isFinite(confidenceLevelRaw)
       ? Math.max(1, Math.min(99.9, confidenceLevelRaw))
       : null;
@@ -3549,15 +4283,102 @@
       raw: source,
       alpha,
       confidenceLevel,
-      range
+      range,
+      xScale: normalizeDoseResponseXScale(source.xScale || options.xScale)
     };
+  };
+
+  // 4PL supports explicit physical fixed values, but not arbitrary bounds
+  // or shared parameters in its positive-span coordinate system.
+  const doseResponseFixedValues = parameters => {
+    const values=[NaN,NaN,NaN,NaN];
+    const labels=['Bottom','Top','LogIC50','HillSlope'];
+    if(parameters==null) return values;
+    if(typeof parameters!=='object' || Array.isArray(parameters)) return null;
+    for(const [name,rule] of Object.entries(parameters)){
+      const i=resolveParamIndex(name,labels);
+      if(i<0 || i>=labels.length || Number.isFinite(values[i]) || !rule
+        || typeof rule!=='object' || Array.isArray(rule)
+        || Object.keys(rule).some(key=>!['fixed','value','initial'].includes(key))
+        || rule.fixed!==true || !isFiniteParameterValue(rule.value??rule.initial)
+        || (rule.value!=null && rule.initial!=null && Number(rule.value)!==Number(rule.initial))) return null;
+      values[i]=Number(rule.value??rule.initial);
+    }
+    if(values.every(Number.isFinite) || (Number.isFinite(values[0]) && Number.isFinite(values[1]) && values[1]<=values[0])) return null;
+    return values;
+  };
+
+  regressionTools.validateFitSpec = function validateFitSpec(requestedMode, spec = {}, options = {}){
+    spec = spec || {};
+    const mode = resolveModelId(requestedMode);
+    const fail = message => ({ ok: false, message });
+    const custom = ['deming','orthogonal','lowess'].includes(mode);
+    if(custom){
+      // Legacy Scatter advanced settings used either JSON object. Normalize
+      // only the recognized numeric tuning parameter, never drop constraints.
+      const key=mode==='lowess'?'span':'errorRatio';
+      const values=[spec[key]];
+      const next={...spec};
+      for(const field of ['initialValues','parameters']){
+        const source=spec[field];
+        if(source==null) continue;
+        if(typeof source!=='object'||Array.isArray(source)||Object.keys(source).some(name=>name!==key)){
+          return fail('Only '+key+' is supported for this estimator.');
+        }
+        values.push(source[key]);delete next[field];
+      }
+      const supplied=values.filter(value=>value!=null);
+      if(supplied.some(value=>!Number.isFinite(value)||value!==supplied[0])) return fail('Invalid or conflicting '+key+' settings.');
+      if(supplied.length) next[key]=supplied[0];
+      if(mode==='lowess'&&next.span!=null&&(next.span<0.2||next.span>0.95)) return fail('LOWESS span must be between 0.2 and 0.95.');
+      if(next.parameterConfidenceMethod==='profile-likelihood') return fail('Profile likelihood is not supported for this estimator.');
+      spec=next;
+    }
+    if(mode!=='none' && !custom && !MODEL_INDEX[mode]?.implemented) return fail('Requested regression model is not implemented.');
+    if(mode==='deming' && spec.errorRatio!=null && (!Number.isFinite(spec.errorRatio)||spec.errorRatio<=0)){
+      return fail('Deming errorRatio must be a positive finite Y:X error-variance ratio.');
+    }
+    if(mode==='orthogonal' && spec.errorRatio!=null && spec.errorRatio!==1){
+      return fail('Orthogonal regression requires equal error variances.');
+    }
+    const parameterNames = MODEL_INDEX[mode]?.boundedParameters;
+    const bounded = Array.isArray(parameterNames);
+    const doseResponse = mode === 'doseResponse4pl' || (mode === 'logistic' && options.preferDoseResponse === true);
+    const has = key => spec[key] != null && (typeof spec[key] !== 'object' || Object.keys(spec[key]).length > 0);
+    if(has('constraints') || has('groupedGlobalFit')){
+      return fail('Unrecognized fit specification: use parameters or globalFit.');
+    }
+    if(mode==='doseResponse4pl'){
+      if(has('bounds') || has('fixedParameters') || !doseResponseFixedValues(spec.parameters)){
+        return fail('4PL supports explicit fixed parameter values only; arbitrary bounds and all-fixed models are not supported.');
+      }
+    }else if(!bounded && ['parameters','bounds','fixedParameters'].some(has)){
+      return fail('Parameter constraints are not supported for this regression estimator.');
+    }
+    if(has('initialValues')){
+      if(!bounded && !doseResponse) return fail('Custom starting values are not supported for this regression estimator.');
+      if(doseResponse && !buildDoseResponseInitialVector(spec.initialValues)){
+        return fail('4PL starting values require finite Bottom, Top, LogIC50 (or positive IC50), and HillSlope, with Top greater than Bottom.');
+      }
+    }
+    const global = normalizeGroupedGlobalFitSpec(spec.globalFit, spec.parameters);
+    if(global.error) return fail(global.error);
+    if(!bounded && global.value?.enabled && global.value.sharedParameters.length){
+      return fail('Shared-parameter fitting is not supported for this regression estimator.');
+    }
+    if(mode === 'doseResponse5pl') return regressionTools.prepare5PLFitSpec(spec);
+    if(bounded){
+      const error = validateBoundedParameterSpec(spec, parameterNames);
+      if(error) return fail(error);
+    }
+    return { ok: true, value: spec };
   };
 
   const resolveParamIndex = (key, labels) => {
     if(Number.isInteger(key)){
       return key;
     }
-    if(typeof key === 'string'){
+    if(typeof key === 'string' && key.trim()){
       const numeric = Number(key);
       if(Number.isInteger(numeric)){
         return numeric;
@@ -3573,6 +4394,46 @@
     return -1;
   };
 
+  const isFiniteParameterValue = value => (typeof value === 'number'
+    || (typeof value === 'string' && value.trim() !== '')) && Number.isFinite(Number(value));
+
+  const validateBoundedParameterSpec = (spec, labels) => {
+    const numeric = value => value == null || isFiniteParameterValue(value);
+    const flag = value => value == null || typeof value === 'boolean';
+    const ruleFields = new Set(['initial','value','lower','upper','fixed','shared','share','global']);
+    const rule = value => value != null && typeof value === 'object' && !Array.isArray(value)
+      && Object.keys(value).every(key => ruleFields.has(key))
+      && ['initial','value','lower','upper'].every(key => numeric(value[key]))
+      && flag(value.fixed)
+      && !(value.initial != null && value.value != null && Number(value.initial) !== Number(value.value));
+    const validators = { initialValues: numeric, fixedParameters: flag, parameters: rule };
+    for(const [field, validate] of Object.entries(validators)){
+      const entries = spec[field];
+      if(entries == null) continue;
+      if(typeof entries !== 'object') return field + ' must contain parameter-indexed values.';
+      const used = new Set();
+      for(const [key, value] of Object.entries(entries)){
+        const index = resolveParamIndex(key, labels);
+        if(index < 0 || index >= labels.length) return 'Unknown parameter in ' + field + ': ' + key + '.';
+        if(used.has(index)) return 'Duplicate parameter in ' + field + ': ' + labels[index] + '.';
+        if(!validate(value)) return 'Invalid value in ' + field + ' for ' + labels[index] + '.';
+        used.add(index);
+      }
+    }
+    if(spec.bounds != null){
+      const bounds = spec.bounds;
+      if(typeof bounds !== 'object' || Array.isArray(bounds)
+        || Object.keys(bounds).some(key => key !== 'lower' && key !== 'upper')) return 'Bounds must contain lower and/or upper vectors.';
+      for(const key of ['lower','upper']){
+        const values = bounds[key];
+        if(values != null && (!Array.isArray(values) || values.length > labels.length || !values.every(numeric))){
+          return 'Invalid ' + key + ' bounds.';
+        }
+      }
+    }
+    return null;
+  };
+
   const applyFitSpecToParameters = ({ initial, bounds, paramLabels, fitSpec }) => {
     const init = Array.isArray(initial) ? initial.slice() : [];
     const lower = Array.isArray(bounds?.lower) ? bounds.lower.slice() : new Array(init.length).fill(-Infinity);
@@ -3582,7 +4443,7 @@
 
     if(Array.isArray(raw.initialValues)){
       raw.initialValues.forEach((value, idx) => {
-        if(idx < init.length && Number.isFinite(Number(value))){
+        if(idx < init.length && isFiniteParameterValue(value)){
           init[idx] = Number(value);
         }
       });
@@ -3590,7 +4451,7 @@
       Object.keys(raw.initialValues).forEach(key => {
         const index = resolveParamIndex(key, paramLabels);
         const value = Number(raw.initialValues[key]);
-        if(index >= 0 && index < init.length && Number.isFinite(value)){
+        if(index >= 0 && index < init.length && isFiniteParameterValue(raw.initialValues[key])){
           init[index] = value;
         }
       });
@@ -3601,16 +4462,16 @@
       if(Array.isArray(boundsRaw.lower)){
         boundsRaw.lower.forEach((value, idx) => {
           const parsed = Number(value);
-          if(idx < lower.length && Number.isFinite(parsed)){
-            lower[idx] = parsed;
+          if(idx < lower.length && isFiniteParameterValue(value)){
+            lower[idx] = Math.max(lower[idx], parsed);
           }
         });
       }
       if(Array.isArray(boundsRaw.upper)){
         boundsRaw.upper.forEach((value, idx) => {
           const parsed = Number(value);
-          if(idx < upper.length && Number.isFinite(parsed)){
-            upper[idx] = parsed;
+          if(idx < upper.length && isFiniteParameterValue(value)){
+            upper[idx] = Math.min(upper[idx], parsed);
           }
         });
       }
@@ -3641,16 +4502,16 @@
           return;
         }
         const initialValue = Number(entry.initial ?? entry.value);
-        if(Number.isFinite(initialValue)){
+        if(isFiniteParameterValue(entry.initial ?? entry.value)){
           init[index] = initialValue;
         }
         const lo = Number(entry.lower);
         const hi = Number(entry.upper);
-        if(Number.isFinite(lo)){
-          lower[index] = lo;
+        if(isFiniteParameterValue(entry.lower)){
+          lower[index] = Math.max(lower[index], lo);
         }
-        if(Number.isFinite(hi)){
-          upper[index] = hi;
+        if(isFiniteParameterValue(entry.upper)){
+          upper[index] = Math.min(upper[index], hi);
         }
         if(typeof entry.fixed === 'boolean'){
           fixedMask[index] = entry.fixed;
@@ -3659,19 +4520,13 @@
     }
 
     for(let i = 0; i < init.length; i++){
-      if(Number.isFinite(lower[i]) && init[i] < lower[i]){
-        init[i] = lower[i];
-      }
-      if(Number.isFinite(upper[i]) && init[i] > upper[i]){
-        init[i] = upper[i];
-      }
+      if(lower[i] > upper[i]) return null;
+      if(fixedMask[i] && (init[i] < lower[i] || init[i] > upper[i])) return null;
+      init[i] = Math.max(lower[i], Math.min(upper[i], init[i]));
+      if(Number.isFinite(lower[i]) && lower[i] === upper[i]) fixedMask[i] = true;
       if(fixedMask[i]){
-        if(Number.isFinite(init[i])){
-          lower[i] = init[i];
-          upper[i] = init[i];
-        }else{
-          fixedMask[i] = false;
-        }
+        lower[i] = init[i];
+        upper[i] = init[i];
       }
     }
 
@@ -3700,7 +4555,8 @@
     const metrics = model.metrics || {};
     const sampleSize = Number(metrics.sampleSize);
     const predictors = Number(metrics.predictors);
-    if(Number.isFinite(sampleSize) && Number.isFinite(predictors) && sampleSize <= predictors + 1){
+    const parameterCount = metrics.parameterCount ?? (Number.isFinite(predictors) ? predictors + 1 : NaN);
+    if(Number.isFinite(sampleSize) && Number.isFinite(parameterCount) && sampleSize <= parameterCount){
       appendModelWarning(model, 'Model may be over-parameterized for the available sample size.');
     }
     const coeffs = Array.isArray(model.coefficients) ? model.coefficients : [];
@@ -3749,6 +4605,8 @@
   };
 
   const resolveModelParameterCount = (model) => {
+    const count = model?.metrics?.parameterCount;
+    if(Number.isSafeInteger(count) && count >= 0) return count;
     if(Array.isArray(model?.coefficients) && model.coefficients.length){
       return model.coefficients.length;
     }
@@ -3759,35 +4617,157 @@
     return null;
   };
 
-  const buildNonlinearModel = ({ points, domain, alpha, method, options, spec }) => {
+  regressionTools.resolveModelParameterCount = resolveModelParameterCount;
+
+  // The domain describes the equation, not an optimizer search window.
+  // Strictly positive coordinates use the smallest representable positive
+  // value as the closed numerical endpoint; no finite scientific upper cap.
+  const sigmoidModelBounds = mode => {
+    const positive=Number.MIN_VALUE;
+    switch(mode){
+      case 'doseResponse3pl': return {lower:[-Infinity,-Infinity,-Infinity],upper:[Infinity,Infinity,Infinity]};
+      case 'doseResponse5pl': return {lower:[-Infinity,-Infinity,-Infinity,-Infinity,positive],upper:[Infinity,Infinity,Infinity,Infinity,Infinity]};
+      case 'bindingCompetitive': return {lower:[-Infinity,-Infinity,positive,positive],upper:[Infinity,Infinity,Infinity,Infinity]};
+      case 'enzymeKineticsInhibition': return {lower:[-Infinity,positive,positive,-Infinity],upper:[Infinity,Infinity,Infinity,Infinity]};
+      default: throw new Error('Unknown sigmoid model domain.');
+    }
+  };
+
+  // Stable log(1+exp(z)) permits steep curves and large positive asymmetry
+  // without clipping the physical slope or raising an overflowing base.
+  const softplus = z => Math.max(z,0)+Math.log1p(Math.exp(-Math.abs(z)));
+  const sigmoidFraction = (z,asymmetry=1) =>
+    asymmetry>0&&Number.isFinite(asymmetry)?Math.exp(-asymmetry*softplus(z)):NaN;
+  const inhibitionFraction = (x,ic50,hill) => {
+    if(!(x>=0)||!(ic50>0)||!(hill>0)) return NaN;
+    return x===0?1:sigmoidFraction(hill*(Math.log(x)-Math.log(ic50)));
+  };
+
+  // Initialization uses the same weighted means at distinct X coordinates
+  // for raw replicates and entered moments. Sorting is confined to the seed;
+  // the actual objective and row-aligned residuals retain source order.
+  const sigmoidSeedGeometry = (points,frequencySample,logX=false) => {
+    const cells=new Map();
+    points.forEach(({x,y},i)=>{
+      if(logX&&x<0) return;
+      const weight=frequencySample?.frequencies[i]??1;
+      const key=logX?Math.log10(x):x;
+      const cell=cells.get(key)||{x:key,y:0,n:0};
+      const n=cell.n+weight;
+      cell.y=cell.n?cell.y*(cell.n/n)+y*(weight/n):y;
+      cell.n=n;
+      cells.set(key,cell);
+    });
+    const rows=[...cells.values()].sort((a,b)=>a.x-b.x);
+    const finiteRows=rows.filter(row=>Number.isFinite(row.x));
+    if(finiteRows.length<2) return null;
+    const min=rows.reduce((v,p)=>Math.min(v,p.y),Infinity);
+    const max=rows.reduce((v,p)=>Math.max(v,p.y),-Infinity);
+    const mid=min/2+max/2;
+    const center=finiteRows.reduce((best,p)=>Math.abs(p.y-mid)<Math.abs(best.y-mid)?p:best,finiteRows[0]).x;
+    const edgeCount=Math.max(1,Math.floor(rows.length/4));
+    const average=entries=>entries.reduce((sum,p)=>sum+p.y/entries.length,0);
+    const direction=average(rows.slice(-edgeCount))>average(rows.slice(0,edgeCount))?1:-1;
+    const width=finiteRows[finiteRows.length-1].x-finiteRows[0].x;
+    if(!(width>0)||!Number.isFinite(width)) return null;
+    return {min,max,center,direction,slope:4/width,steepSlope:12/width};
+  };
+
+  const sigmoidInitialCandidates = (mode,points,frequencySample) => {
+    const inhibition=mode==='bindingCompetitive'||mode==='enzymeKineticsInhibition';
+    const seed=sigmoidSeedGeometry(points,frequencySample,inhibition);
+    if(!seed) return [];
+    const {min,max,center,direction,slope,steepSlope}=seed;
+    if(mode==='doseResponse3pl'){
+      const top=Math.abs(min)>Math.abs(max)?min:max;
+      const sign=direction*(top<0?-1:1);
+      return [[top,center,sign*slope],[top,center,sign*steepSlope],[top,center,-sign*slope]];
+    }
+    if(mode==='doseResponse5pl') return [
+      [min,max,center,direction*slope,1],
+      [min,max,center,direction*steepSlope,1],
+      [min,max,center,direction*slope,.5],
+      [min,max,center,direction*slope,2],
+      [max,min,center,-direction*slope,1]
+    ];
+    const ic50=concentrationFromLog10(center);
+    // For concentration-domain models the positive Hill parameter multiplies
+    // ln(x/IC50), and log10 coordinate widths have the same Hill scaling.
+    const plateauHigh=direction<0?max:min;
+    const plateauLow=direction<0?min:max;
+    const vector=h=>mode==='bindingCompetitive'
+      ?[plateauHigh,plateauLow,ic50,h]:[plateauHigh-plateauLow,ic50,h,plateauLow];
+    return [vector(slope),vector(steepSlope),vector(1)];
+  };
+
+  // Fit every distinct admitted automatic start under one objective.
+  // Explicit starting coordinates are never overwritten by another start.
+  // An implicit fixed value is resolved from the primary seed exactly once.
+  const selectNonlinearFit = ({points,spec,fitSpec,method,options,frequencySample}) => {
+    const seeds=spec.initialCandidates?spec.initialCandidates(points,frequencySample):
+      [spec.initial(frequencySample?points.slice().sort((a,b)=>a.x-b.x):points,options)];
+    if(!seeds.length||!seeds[0]?.every(Number.isFinite)) return null;
+    const baseBounds=spec.bounds?spec.bounds(points,options):null;
+    const constrain=initial=>applyFitSpecToParameters({initial,bounds:baseBounds,paramLabels:spec.paramLabels||[],fitSpec});
+    const primary=constrain(seeds[0]);
+    if(!primary) return null;
+    const seen=new Set();
+    let best=null;
+    let lowest=null;
+    const parameterScales=nonlinearParameterScales(points,spec.paramLabels);
+    const fitOptions=spec.initialCandidates&&method!=='huber'
+      ? {...options,tolerance:options?.tolerance??1e-10}:options;
+    const run=initial=>fitNonlinearLeastSquares({points,initialParams:initial,predictFromParams:spec.predict,
+      bounds:primary.bounds,fixedMask:primary.fixedMask,method,options:fitOptions,frequencySample,parameterScales});
+    const usable=fit=>Number.isFinite(fit?.objectiveSse)&&fit.params?.every(Number.isFinite);
+    const improves=(a,b)=>!b||b.objectiveSse-a.objectiveSse>
+      Math.max(Number.MIN_VALUE,Math.abs(b.objectiveSse)*1e-10);
+    // Huber's changing IRLS surrogate is not a common objective for ranking
+    // independent candidates; retain its single explicitly admitted start.
+    const candidates=method==='huber'?seeds.slice(0,1):seeds;
+    for(const seed of candidates){
+      if(!seed.every(Number.isFinite)) continue;
+      const candidate=constrain(seed);
+      if(!candidate) continue;
+      const initial=candidate.initial.map((value,i)=>primary.fixedMask[i]?primary.initial[i]:value);
+      const key=JSON.stringify(initial);
+      if(seen.has(key)) continue;
+      seen.add(key);
+      const fit=run(initial);
+      if(!usable(fit)) continue;
+      if(improves(fit,lowest)) lowest=fit;
+      // Retain the first orientation on numerically equivalent fits.
+      // Compare the variable objective, not the within-cell constant.
+      if(fit.converged&&improves(fit,best)) best=fit;
+    }
+    // A lower observed objective disproves an apparently converged solution.
+    // Refit from that actual candidate; never promote an inferior stationary
+    // point simply because another start exhausted its iteration budget.
+    if(spec.initialCandidates&&method!=='huber'&&lowest&&improves(lowest,best)){
+      const refined=run(lowest.params);
+      if(!usable(refined)||!refined.converged||improves(lowest,refined)) return null;
+      best=refined;
+    }
+    if(!best) return null;
+    const index=best.inference?.activeBoundIndex;
+    const side=best.inference?.activeBoundSide;
+    // A domain endpoint is not an explicit user-constrained estimate.
+    // Summary and raw fits must not admit a spurious unrestricted optimum.
+    if(side&&baseBounds&&primary.bounds[side][index]===baseBounds[side][index]) return null;
+    return {fit:best,constrained:primary};
+  };
+
+  const buildNonlinearModel = ({ points, domain, alpha, method, options, spec, frequencySample }) => {
     const yVals = points.map(pt => pt.y);
 
     const yMean = jStatLib.mean(yVals);
-    const sst = yVals.reduce((sum,val)=>sum + Math.pow(val - yMean, 2), 0);
+    const sst = frequencySample ? frequencySample.sst
+      : yVals.reduce((sum,val)=>sum + Math.pow(val - yMean, 2), 0);
     const fitSpec = normalizeFitSpec(options);
-    const initial = spec.initial(points, options);
-    if(!Array.isArray(initial) || initial.some(v => !Number.isFinite(v))){
-      return null;
-    }
-    const baseBounds = spec.bounds ? spec.bounds(points, options) : null;
-    const constrained = applyFitSpecToParameters({
-      initial,
-      bounds: baseBounds,
-      paramLabels: spec.paramLabels || [],
-      fitSpec
-    });
-    const fit = fitNonlinearLeastSquares({
-      points,
-      initialParams: constrained.initial,
-      predictFromParams: spec.predict,
-      bounds: constrained.bounds,
-      fixedMask: constrained.fixedMask,
-      method,
-      options
-    });
-    if(!Array.isArray(fit.params) || !fit.params.length || !Number.isFinite(fit.sse)){
-      return null;
-    }
+    const selected=selectNonlinearFit({points,spec,fitSpec,method,options,frequencySample});
+    if(!selected) return null;
+    const {fit,constrained}=selected;
+    if(!Array.isArray(fit.params)||!fit.params.length||!Number.isFinite(fit.sse)) return null;
     const coefficientInfo = buildNonlinearCoefficientStats({
       params: fit.params,
       inference: fit.inference,
@@ -3795,17 +4775,63 @@
       termLabels: spec.paramLabels,
       fixedMask: constrained.fixedMask
     });
+    const profileRequested = fitSpec.raw?.parameterConfidenceMethod === 'profile-likelihood';
+    const profileLikelihood = profileRequested
+      ? (String(method || 'ols').toLowerCase() === 'ols'
+        ? computeNonlinearProfileLikelihood({
+            points, fit, predictFromParams: spec.predict,
+            bounds: constrained.bounds, fixedMask: constrained.fixedMask,
+            alpha, labels: spec.paramLabels, frequencySample
+          })
+        : { method:'extra-sum-of-squares-F', available:false, parameters:[],
+            reason:'Profile-likelihood intervals require ordinary least squares.' })
+      : null;
+    if(profileRequested){
+      coefficientInfo.stats.forEach(row => {
+        const profile=profileLikelihood?.parameters?.find(entry=>entry.term===row.term);
+        row.ciLow = profile?.lowerStatus === 'ok' ? profile.lower : NaN;
+        row.ciHigh = profile?.upperStatus === 'ok' ? profile.upper : NaN;
+        row.confidenceMethod = 'profile-likelihood';
+        row.confidenceStatus = profile ? `${profile.lowerStatus}/${profile.upperStatus}` : 'unavailable';
+        if(row.fixed) row.confidenceStatus='fixed';
+        else if(row.confidenceStatus!=='ok/ok'){
+          row.estimateStatus='representative';
+          row.standardError=NaN;
+        }else delete row.estimateStatus;
+      });
+    }
     const intervalInfo = buildNonlinearIntervals({
       params: fit.params,
       predictFromParams: spec.predict,
       covariance: coefficientInfo.covariance,
       sigmaSq: coefficientInfo.sigmaSq,
       tCritical: coefficientInfo.tCritical,
-      domain
+      domain,parameterScales:fit.parameterScales
     });
-    const r2 = sst === 0 ? 1 : 1 - (fit.sse / sst);
-    const pCount = fit.params.length;
+    const sse=frequencySample?fit.sse:fit.residuals.reduce((sum,value)=>sum+value*value,0);
+    const r2=sst>0&&Number.isFinite(sst)&&Number.isFinite(sse)?1-sse/sst:NaN;
+    const parameterCount = fit.freeParameterCount;
+    const observationCount = frequencySample?.n ?? points.length;
+    const residualDf = observationCount - parameterCount;
+    const frequencyDiagnostics = frequencySample ? summarizeFrequencyResiduals(points, fit.predictions, frequencySample.n) : null;
     const summary = spec.summary(fit.params);
+    if(coefficientInfo.stats.some(row=>row.estimateStatus==='representative'
+      &&row.term===summary?.primaryParameter?.label)) summary.primaryParameter=null;
+    if(profileLikelihood && (spec.mode === 'onePhaseDecay' || spec.mode === 'onePhaseAssociation')){
+      const rate = profileLikelihood.parameters.find(entry => entry.term === 'K');
+      profileLikelihood.derived = [];
+      if(rate?.lowerStatus === 'ok' && rate?.upperStatus === 'ok'
+        && rate.lower > 0 && rate.upper > rate.lower){
+        profileLikelihood.derived.push(
+          { term: 'Half Life', estimate: Math.LN2 / fit.params[2],
+            lower: Math.LN2 / rate.upper, upper: Math.LN2 / rate.lower },
+          { term: 'Tau', estimate: 1 / fit.params[2],
+            lower: 1 / rate.upper, upper: 1 / rate.lower }
+        );
+      }
+      // Span is a difference of TWO fitted parameters, so it cannot be
+      // profiled by transforming either marginal interval. Do not invent it.
+    }
     const warnings = [];
     if(!fit.converged){
       warnings.push('Optimization did not converge; parameter inference was suppressed.');
@@ -3814,41 +4840,57 @@
       warnings.push(`Coefficient standard errors, confidence intervals, and p-values were suppressed: ${fit.inference.reason}`);
     }
     if(method && String(method).toLowerCase() !== 'ols'){
-      warnings.push(`Model fitted using ${String(method).toUpperCase()} weighting.`);
+      warnings.push(method==='huber'?'Huber M-estimate; descriptive SSE and R² use original residuals.':'Relative inverse variance weighting (1/y^2); weights are normalized by their maximum. Descriptive SSE and R² use original residuals.');
     }
     if(Array.isArray(constrained.fixedMask) && constrained.fixedMask.some(Boolean)){
       warnings.push('One or more parameters were fixed during fitting.');
     }
+    if(profileRequested && profileLikelihood?.status !== 'complete'){
+      warnings.push(`Profile-likelihood intervals ${profileLikelihood?.status || 'unavailable'}: ${profileLikelihood?.reason || 'Some confidence limits were not established.'}`);
+    }
     return {
       mode: spec.mode,
       coefficients: fit.params.slice(),
+      fittedParameterNames: spec.paramLabels.slice(),
+      freeParameterNames: fit.freeIndices.map(index => spec.paramLabels[index]),
       domain,
       metrics: {
-        sampleSize: points.length,
-        predictors: pCount,
-        sse: fit.sse,
+        sampleSize: observationCount,
+        parameterCount,
+        residualDf,
+        converged:fit.converged===true,
+        // A nonlinear model need not contain an intercept. Its estimated
+        // coefficients are not a linear-model omnibus-F predictor count.
+        predictors: NaN,
+        syx:String(method||'ols').toLowerCase()==='ols'&&residualDf>0?Math.sqrt(sse/residualDf):NaN,
+        ...(frequencySample ? {summaryPointCount:points.length,distinctXCount:frequencySample.distinctX,
+          degreesOfFreedom:residualDf}:{}),
+        sse,
+        weightedSSE:fit.sse,
         sst,
         r2,
-        adjR2: points.length > (pCount + 1) ? 1 - (1 - r2) * ((points.length - 1) / (points.length - pCount - 1)) : r2,
-        rmse: Math.sqrt(fit.sse / Math.max(points.length, 1)),
-        mae: fit.residuals.reduce((sum,val)=>sum + Math.abs(val),0) / Math.max(points.length, 1),
+        adjR2: frequencySample || method!=='ols' || residualDf <= 0 ? NaN
+          : 1 - (1 - r2) * ((observationCount - 1) / residualDf),
+        rmse: Math.sqrt(sse / Math.max(observationCount, 1)),
+        mae: frequencySample ? NaN : fit.residuals.reduce((sum,val)=>sum + Math.abs(val),0) / Math.max(points.length, 1),
         iterations: fit.iterations,
         inferenceAvailable: !!fit.inference?.available,
         conditionNumber: Number(fit.inference?.conditionNumber)
       },
-      residuals: summarizeResiduals(fit.residuals),
+      residuals: frequencyDiagnostics || summarizeResiduals(fit.residuals),
       predictions: fit.predictions.slice(),
       predict: x => spec.predict(fit.params, x),
       diagnostics: {
-        ...computeResidualDiagnostics(fit.residuals),
         inferenceAvailable: !!fit.inference?.available,
         inferenceReason: fit.inference?.reason || null,
+        parameterIdentification:fit.inference?.parameterIdentification||'not-assessed',
         jacobianRank: Number(fit.inference?.rank),
         conditionNumber: Number(fit.inference?.conditionNumber)
       },
       coefficientStats: coefficientInfo.stats,
       coefficientCovariance: coefficientInfo.covariance,
-      intervals: intervalInfo ? {
+      ...(profileRequested ? { profileLikelihood } : {}),
+      intervals: intervalInfo&&(!profileRequested||profileLikelihood?.status==='complete') ? {
         alpha,
         tCritical: coefficientInfo.tCritical,
         degreesOfFreedom: coefficientInfo.dof,
@@ -3860,10 +4902,10 @@
     };
   };
 
-  const computeGaussianModel = ({ points, alpha, domain, method, options }) => {
+  const computeGaussianModel = ({ points, alpha, domain, method, options, frequencySample }) => {
     const spec = {
       mode: 'gaussian',
-      paramLabels: ['Baseline', 'Amplitude', 'Center', 'Sigma'],
+      paramLabels: MODEL_INDEX.gaussian.boundedParameters,
       initial: (list) => {
         const ys = list.map(pt => pt.y);
         const xs = list.map(pt => pt.x);
@@ -3896,13 +4938,13 @@
         primaryParameter: { label: 'Center', value: params[2] }
       })
     };
-    return buildNonlinearModel({ points, domain, alpha, method, options, spec });
+    return buildNonlinearModel({ points, domain, alpha, method, options, spec, frequencySample });
   };
 
-  const computeOnePhaseAssociationModel = ({ points, alpha, domain, method, options }) => {
+  const computeOnePhaseAssociationModel = ({ points, alpha, domain, method, options, frequencySample }) => {
     const spec = {
       mode: 'onePhaseAssociation',
-      paramLabels: ['Y0', 'Plateau', 'K'],
+      paramLabels: MODEL_INDEX.onePhaseAssociation.boundedParameters,
       initial: (list) => {
         const xs = list.map(pt => pt.x);
         const ys = list.map(pt => pt.y);
@@ -3924,13 +4966,13 @@
         primaryParameter: { label: 'K', value: params[2] }
       })
     };
-    return buildNonlinearModel({ points, domain, alpha, method, options, spec });
+    return buildNonlinearModel({ points, domain, alpha, method, options, spec, frequencySample });
   };
 
-  const computeOnePhaseDecayModel = ({ points, alpha, domain, method, options }) => {
+  const computeOnePhaseDecayModel = ({ points, alpha, domain, method, options, frequencySample }) => {
     const spec = {
       mode: 'onePhaseDecay',
-      paramLabels: ['Y0', 'Plateau', 'K'],
+      paramLabels: MODEL_INDEX.onePhaseDecay.boundedParameters,
       initial: (list) => {
         const xs = list.map(pt => pt.x);
         const ys = list.map(pt => pt.y);
@@ -3952,13 +4994,13 @@
         primaryParameter: { label: 'K', value: params[2] }
       })
     };
-    return buildNonlinearModel({ points, domain, alpha, method, options, spec });
+    return buildNonlinearModel({ points, domain, alpha, method, options, spec, frequencySample });
   };
 
-  const computeGompertzModel = ({ points, alpha, domain, method, options }) => {
+  const computeGompertzModel = ({ points, alpha, domain, method, options, frequencySample }) => {
     const spec = {
       mode: 'gompertz',
-      paramLabels: ['Lower', 'Upper', 'K', 'X0'],
+      paramLabels: MODEL_INDEX.gompertz.boundedParameters,
       initial: (list) => {
         const xs = list.map(pt => pt.x);
         const ys = list.map(pt => pt.y);
@@ -3984,13 +5026,13 @@
         primaryParameter: { label: 'K', value: params[2] }
       })
     };
-    return buildNonlinearModel({ points, domain, alpha, method, options, spec });
+    return buildNonlinearModel({ points, domain, alpha, method, options, spec, frequencySample });
   };
 
-  const computeBindingSaturationModel = ({ points, alpha, domain, method, options }) => {
+  const computeBindingSaturationModel = ({ points, alpha, domain, method, options, frequencySample }) => {
     const spec = {
       mode: 'bindingSaturation',
-      paramLabels: ['Bmax', 'Kd', 'NS'],
+      paramLabels: MODEL_INDEX.bindingSaturation.boundedParameters,
       initial: (list) => {
         const xs = list.map(pt => pt.x);
         const ys = list.map(pt => pt.y);
@@ -4013,28 +5055,16 @@
         primaryParameter: { label: 'Kd', value: params[1] }
       })
     };
-    return buildNonlinearModel({ points, domain, alpha, method, options, spec });
+    return buildNonlinearModel({ points, domain, alpha, method, options, spec, frequencySample });
   };
 
-  const computeBindingCompetitiveModel = ({ points, alpha, domain, method, options }) => {
+  const computeBindingCompetitiveModel = ({ points, alpha, domain, method, options, frequencySample }) => {
     const spec = {
       mode: 'bindingCompetitive',
-      paramLabels: ['Top', 'Bottom', 'IC50', 'HillSlope'],
-      initial: (list) => {
-        const ys = list.map(pt => pt.y);
-        const xs = list.map(pt => pt.x);
-        const midX = xs.slice().sort((a,b)=>a-b)[Math.floor(xs.length / 2)] || 1;
-        return [Math.max(...ys), Math.min(...ys), Math.max(1e-9, Math.abs(midX)), 1];
-      },
-      bounds: () => ({ lower: [-Infinity, -Infinity, 1e-12, 0.01], upper: [Infinity, Infinity, Infinity, 8] }),
-      predict: (params, x) => {
-        const top = params[0];
-        const bottom = params[1];
-        const ic50 = clampPositive(params[2], 1e-12);
-        const hill = clampPositive(params[3], 0.01);
-        const ratio = Math.pow(Math.max(0, x) / ic50, hill);
-        return bottom + ((top - bottom) / (1 + ratio));
-      },
+      paramLabels: MODEL_INDEX.bindingCompetitive.boundedParameters,
+      initialCandidates:(list,frequency)=>sigmoidInitialCandidates('bindingCompetitive',list,frequency),
+      bounds:()=>sigmoidModelBounds('bindingCompetitive'),
+      predict:([top,bottom,ic50,hill],x)=>bottom+(top-bottom)*inhibitionFraction(x,ic50,hill),
       summary: (params) => ({
         intercept: params[1],
         slope: -params[3],
@@ -4043,13 +5073,13 @@
         primaryParameter: { label: 'IC50', value: params[2] }
       })
     };
-    return buildNonlinearModel({ points, domain, alpha, method, options, spec });
+    return buildNonlinearModel({ points, domain, alpha, method, options, spec, frequencySample });
   };
 
-  const computeEnzymeKineticsSubstrateModel = ({ points, alpha, domain, method, options }) => {
+  const computeEnzymeKineticsSubstrateModel = ({ points, alpha, domain, method, options, frequencySample }) => {
     const spec = {
       mode: 'enzymeKineticsSubstrate',
-      paramLabels: ['Vmax', 'Km', 'Baseline'],
+      paramLabels: MODEL_INDEX.enzymeKineticsSubstrate.boundedParameters,
       initial: (list) => {
         const ys = list.map(pt => pt.y);
         const xs = list.map(pt => pt.x);
@@ -4072,28 +5102,16 @@
         primaryParameter: { label: 'Km', value: params[1] }
       })
     };
-    return buildNonlinearModel({ points, domain, alpha, method, options, spec });
+    return buildNonlinearModel({ points, domain, alpha, method, options, spec, frequencySample });
   };
 
-  const computeEnzymeKineticsInhibitionModel = ({ points, alpha, domain, method, options }) => {
+  const computeEnzymeKineticsInhibitionModel = ({ points, alpha, domain, method, options, frequencySample }) => {
     const spec = {
       mode: 'enzymeKineticsInhibition',
-      paramLabels: ['Vmax', 'IC50', 'HillSlope', 'Baseline'],
-      initial: (list) => {
-        const ys = list.map(pt => pt.y);
-        const xs = list.map(pt => pt.x);
-        const midX = xs.slice().sort((a,b)=>a-b)[Math.floor(xs.length / 2)] || 1;
-        return [Math.max(...ys), Math.max(1e-9, Math.abs(midX)), 1, Math.min(...ys)];
-      },
-      bounds: () => ({ lower: [-Infinity, 1e-12, 0.01, -Infinity], upper: [Infinity, Infinity, 8, Infinity] }),
-      predict: (params, x) => {
-        const vmax = params[0];
-        const ic50 = clampPositive(params[1], 1e-12);
-        const hill = clampPositive(params[2], 0.01);
-        const baseline = params[3];
-        const ratio = Math.pow(Math.max(0, x) / ic50, hill);
-        return baseline + (vmax / (1 + ratio));
-      },
+      paramLabels: MODEL_INDEX.enzymeKineticsInhibition.boundedParameters,
+      initialCandidates:(list,frequency)=>sigmoidInitialCandidates('enzymeKineticsInhibition',list,frequency),
+      bounds:()=>sigmoidModelBounds('enzymeKineticsInhibition'),
+      predict:([vmax,ic50,hill,baseline],x)=>baseline+vmax*inhibitionFraction(x,ic50,hill),
       summary: (params) => ({
         intercept: params[3],
         slope: -params[2],
@@ -4102,36 +5120,18 @@
         primaryParameter: { label: 'IC50', value: params[1] }
       })
     };
-    return buildNonlinearModel({ points, domain, alpha, method, options, spec });
+    return buildNonlinearModel({ points, domain, alpha, method, options, spec, frequencySample });
   };
 
-  const computeDoseResponse3PLModel = ({ points, alpha, domain, method, options }) => {
+  const computeDoseResponse3PLModel = ({ points, alpha, domain, method, options, frequencySample }) => {
     const spec = {
       mode: 'doseResponse3pl',
-      paramLabels: ['Top', 'LogIC50', 'HillSlope'],
-      initial: (list) => {
-        const xs = list.map(pt => pt.x);
-        const ys = list.map(pt => pt.y);
-        const midY = (Math.min(...ys) + Math.max(...ys)) / 2;
-        const near = list.reduce((best, pt) => {
-          const d = Math.abs(pt.y - midY);
-          if(!best || d < best.d){
-            return { d, x: pt.x };
-          }
-          return best;
-        }, null);
-        return [Math.max(...ys), near?.x ?? jStatLib.mean(xs), -1];
-      },
-      bounds: () => ({ lower: [-Infinity, -Infinity, -12], upper: [Infinity, Infinity, 12] }),
-      predict: (params, x) => {
-        const top = params[0];
-        const logIC50 = params[1];
-        const hill = params[2];
-        const denom = 1 + safePow10((logIC50 - x) * hill);
-        return top / denom;
-      },
+      paramLabels: MODEL_INDEX.doseResponse3pl.boundedParameters,
+      initialCandidates:(list,frequency)=>sigmoidInitialCandidates('doseResponse3pl',list,frequency),
+      bounds:()=>sigmoidModelBounds('doseResponse3pl'),
+      predict:([top,logIC50,hill],x)=>top*sigmoidFraction(Math.LN10*(logIC50-x)*hill),
       summary: (params) => {
-        const ic50 = safePow10(params[1]);
+        const ic50 = concentrationFromLog10(params[1]);
         return {
           intercept: 0,
           slope: params[2],
@@ -4141,55 +5141,200 @@
         };
       }
     };
-    return buildNonlinearModel({ points, domain, alpha, method, options, spec });
+    const model=buildNonlinearModel({ points, domain, alpha, method, options, spec, frequencySample });
+    if(!model) return null;
+    const source=model.coefficientStats.find(row=>row.term==='LogIC50');
+    if(!source) return model;
+    const derived=deriveConcentrationRow(source);
+    model.coefficientStats.push(derived);
+    appendConcentrationProfile(model.profileLikelihood,derived);
+    if(derived.estimateStatus==='representative'||!Number.isFinite(derived.estimate)){
+      model.summary.primaryParameter=null;
+    }
+    if(!Number.isFinite(derived.estimate)||derived.confidenceStatus?.includes('not-representable')){
+      appendModelWarning(model,'Derived IC50 or its confidence limits are outside the representable numeric range; use LogIC50.');
+    }
+    return model;
   };
 
-  const computeDoseResponse5PLModel = ({ points, alpha, domain, method, options }) => {
+  const FIVE_PL_PARAMETER_NAMES = MODEL_INDEX.doseResponse5pl.boundedParameters;
+  const FIVE_PL_PARAMETER_SEMANTICS = '5pl-location-v1';
+  regressionTools.fivePLParameterSemantics = FIVE_PL_PARAMETER_SEMANTICS;
+  regressionTools.describeParameterSemantics = mode => mode === 'doseResponse5pl'
+    ? '5PL uses log10 concentrations. LogLocation is fitted; LogIC50 and IC50 are derived half-response concentrations. Derived Wald limits use the joint fitted covariance.' : '';
+  // Shared presentation contract: a numeric representative is not an
+  // inferential estimate, and a missing endpoint is not numerical zero.
+  regressionTools.formatParameterEstimate = (row, format) => {
+    const value=format(row?.estimate);
+    return Number.isFinite(row?.estimate)&&row.estimateStatus==='representative'
+      ? value+' (representative)' : value;
+  };
+  regressionTools.formatProfileEndpoint = (value, status, format) => {
+    if(status==='fixed') return 'Fixed';
+    if(status==='ok'&&Number.isFinite(value)) return format(value);
+    if(status==='unbounded') return 'Unbounded';
+    if(status==='limit-not-bracketed') return 'Unresolved (not bracketed)';
+    if(status==='boundary-before-threshold') return 'Unresolved (boundary reached)';
+    if(status==='refit-failed') return 'Unresolved (refit failed)';
+    if(status==='crossing-unresolved') return 'Unresolved (crossing)';
+    if(status==='not-representable') return 'Outside numeric range';
+    if(status==='zero-limit') return '0 (limit)';
+    if(status==='joint-profile-unavailable') return 'Unavailable (joint profile required)';
+    return 'Unresolved';
+  };
+  regressionTools.formatParameterLimit = (row, side, format) => {
+    const value=side==='lower'?row?.ciLow:row?.ciHigh;
+    if(row?.confidenceMethod!=='profile-likelihood') return format(value);
+    const statuses=String(row.confidenceStatus||'').split('/');
+    return regressionTools.formatProfileEndpoint(value,statuses.length===1?statuses[0]:statuses[side==='lower'?0:1],format);
+  };
+  regressionTools.parameterTestNotRequested = row =>
+    ['wald','profile-likelihood'].includes(row?.confidenceMethod)
+      && ![row.pValue,row.tStatistic,row.zStatistic,row.statistic].some(Number.isFinite);
+  regressionTools.parameterDisplayLabel = row => `${row?.term || 'coefficient'}${row?.derived ? ' (derived)' : ''}`;
+
+  // The original 5PL optimizer fitted a location, despite calling it
+  // LogIC50. Migrate names, not values: changing the coordinate of a saved
+  // initial value, fixed parameter or bound changes the model being fitted.
+  // Canonical specifications cannot constrain derived half-response values.
+  regressionTools.prepare5PLFitSpec = function prepare5PLFitSpec(spec = {}){
+    const legacy = spec.parameterSemantics == null;
+    const error = message => ({ ok: false, message });
+    if(!legacy && spec.parameterSemantics !== FIVE_PL_PARAMETER_SEMANTICS){
+      return error('Unknown 5PL parameter semantics.');
+    }
+    const next = { ...spec, parameterSemantics: FIVE_PL_PARAMETER_SEMANTICS };
+    let migrated = false;
+    const nameFor = (name, shared = false) => {
+      const key = String(name).trim().toLowerCase();
+      if(legacy && (key === 'logic50' || (shared && key === 'ic50'))){
+        migrated = true;
+        return 'LogLocation';
+      }
+      if(key === 'logic50' || key === 'ic50') return null;
+      return FIVE_PL_PARAMETER_NAMES.find(label => label.toLowerCase() === key) || name;
+    };
+    const message = '5PL LogIC50 and IC50 are derived half-response quantities. Constrain or share LogLocation instead.';
+    for(const field of ['initialValues', 'parameters', 'fixedParameters']){
+      const values = spec[field];
+      if(!values || typeof values !== 'object' || Array.isArray(values)) continue;
+      const entries = new Map();
+      for(const [name, value] of Object.entries(values)){
+        const canonical = nameFor(name);
+        if(canonical == null) return error(message);
+        // Numeric parameter indices have always been supported. Index 2
+        // and LogLocation identify the very same coordinate.
+        const index = resolveParamIndex(canonical, FIVE_PL_PARAMETER_NAMES);
+        const key = index >= 0 && index < FIVE_PL_PARAMETER_NAMES.length
+          ? FIVE_PL_PARAMETER_NAMES[index] : canonical;
+        if(entries.has(key)) return error(`Conflicting 5PL ${field} entries for ${key}.`);
+        entries.set(key, value);
+      }
+      next[field] = Object.fromEntries(entries);
+    }
+    if(spec.globalFit != null){
+      const globalSpec = normalizeGroupedGlobalFitSpec(spec.globalFit, next.parameters);
+      if(globalSpec.error) return error(globalSpec.error);
+      if(globalSpec.value){
+        const names = globalSpec.value.sharedParameters.map(name => nameFor(name, true));
+        if(names.some(name => name == null)) return error(message);
+        next.globalFit = { ...globalSpec.value, sharedParameters: Array.from(new Set(names)) };
+      }else{
+        next.globalFit = { enabled: false };
+      }
+    }
+    // Asymmetry is strictly positive by the equation. Validate constraints
+    // against that same domain, rather than a finite optimizer search box.
+    const parameterError = validateBoundedParameterSpec(next, FIVE_PL_PARAMETER_NAMES);
+    if(parameterError) return error(parameterError);
+    const asymmetryDomain = applyFitSpecToParameters({ initial: [0, 1, 0, -1, 1],
+      bounds: sigmoidModelBounds('doseResponse5pl'),
+      paramLabels: FIVE_PL_PARAMETER_NAMES, fitSpec: { raw: next } });
+    if(!asymmetryDomain) return error('5PL parameter constraints conflict with each other or the model domain.');
+    const lower = asymmetryDomain.bounds.lower[4], upper = asymmetryDomain.bounds.upper[4];
+    if(!(lower > 0 && upper >= lower)) return error('5PL Asymmetry bounds must admit a strictly positive value.');
+    if(spec.xScale != null && normalizeDoseResponseXScale(spec.xScale) !== 'log10') return error('5PL requires log10 concentrations as X.');
+    return { ok: true, value: next, migrated };
+  };
+
+  // For response fraction q = 1/2, (1+10^((L-x)h))^a = 2.
+  // Keep the original physical optimizer coordinates. Use their full joint
+  // covariance for a local delta-method interval on log10 concentration.
+  const append5PLHalfResponse = (model, profileRequested) => {
+    const [bottom, top, location, hill, asymmetry] = model.coefficients;
+    const valid = top !== bottom && hill !== 0 && asymmetry > 0
+      && model.coefficients.every(Number.isFinite);
+    const z = valid ? Math.LN2 / asymmetry : NaN;
+    const shift = (z+Math.log(-Math.expm1(-z)))/Math.LN10;
+    const logIC50 = valid ? location - shift / hill : NaN;
+    const ic50 = concentrationFromLog10(logIC50);
+    const covariance = model.coefficientCovariance;
+    const slopeRow = model.coefficientStats.find(row=>row.term==='HillSlope');
+    const tCritical = model.intervals?.tCritical;
+    const slopeSE = covariance ? Math.sqrt(covariance[3]?.[3]) : NaN;
+    // A slope compatible with zero makes the transformation singular. Do
+    // not present a finite interval in that case, or transform unrelated
+    // marginal profile limits as if they were a joint confidence region.
+    const stableSlope = slopeRow?.fixed === true || (Number.isFinite(slopeSE) && Number.isFinite(tCritical)
+      && Math.abs(hill) > tCritical * slopeSE);
+    let logSE = NaN;
+    if(valid && stableSlope && hasFiniteMatrix(covariance) && covariance.length === 5){
+      const gradient = [0, 0, 1, shift / (hill * hill),
+        Math.LN2 / (Math.LN10 * asymmetry * asymmetry * hill * -Math.expm1(-z))];
+      const variance = gradient.reduce((sum, g, i) => sum
+        + g * gradient.reduce((rowSum, gj, j) => rowSum + covariance[i][j] * gj, 0), 0);
+      if(Number.isFinite(variance) && variance >= 0) logSE = Math.sqrt(variance);
+    }
+    const halfWidth = !profileRequested && Number.isFinite(tCritical) ? tCritical * logSE : NaN;
+    const low = Number.isFinite(halfWidth) ? logIC50 - halfWidth : NaN;
+    const high = Number.isFinite(halfWidth) ? logIC50 + halfWidth : NaN;
+    const representative=model.coefficientStats.some(row=>row.estimateStatus==='representative')
+      || !model.metrics.inferenceAvailable;
+    const derivedRow = (term, estimate, standardError, ciLow, ciHigh) => ({
+      term, estimate, standardError:representative?NaN:standardError,
+      ciLow:representative?NaN:ciLow,ciHigh:representative?NaN:ciHigh,derived:true,
+      tStatistic: NaN, pValue: NaN,
+      ...(representative?{estimateStatus:'representative'}:{}),
+      confidenceMethod: profileRequested ? 'profile-likelihood' : 'wald',
+      confidenceStatus: profileRequested?'joint-profile-unavailable':
+        !representative&&Number.isFinite(ciLow)&&Number.isFinite(ciHigh)?'approximate':'unavailable'
+    });
+    const concentrationLow = concentrationFromLog10(low), concentrationHigh = concentrationFromLog10(high);
+    const bounded = Number.isFinite(concentrationLow) && Number.isFinite(concentrationHigh);
+    const concentrationSE = Math.LN10 * ic50 * logSE;
+    model.coefficientStats.push(
+      derivedRow('LogIC50', logIC50, logSE, low, high),
+      derivedRow('IC50', ic50, Number.isFinite(concentrationSE) ? concentrationSE : NaN,
+        bounded ? concentrationLow : NaN, bounded ? concentrationHigh : NaN)
+    );
+    model.summary.parameters.LogIC50 = logIC50;
+    model.summary.parameters.IC50 = ic50;
+    model.summary.primaryParameter = representative||!Number.isFinite(ic50)?null:{ label: 'IC50', value: ic50 };
+    if(!Number.isFinite(logIC50)) appendModelWarning(model, '5PL half-response concentration is undefined for this fitted curve.');
+    else if(!Number.isFinite(ic50)) appendModelWarning(model, 'Derived IC50 is outside the representable numeric range; use LogIC50.');
+    if(profileRequested) appendModelWarning(model, 'Derived 5PL half-response profile limits require joint constrained profiling and are unavailable.');
+    else if(!Number.isFinite(halfWidth)) appendModelWarning(model, 'Derived 5PL half-response confidence limits are unavailable (singular or uncertain slope, or unavailable covariance).');
+    else if(!bounded) appendModelWarning(model, 'Derived IC50 confidence limits are outside the representable numeric range; use LogIC50 limits.');
+    return model;
+  };
+
+  const computeDoseResponse5PLModel = ({ points, alpha, domain, method, options, frequencySample }) => {
     const spec = {
       mode: 'doseResponse5pl',
-      paramLabels: ['Bottom', 'Top', 'LogIC50', 'HillSlope', 'Asymmetry'],
-      initial: (list) => {
-        const xs = list.map(pt => pt.x);
-        const ys = list.map(pt => pt.y);
-        const midY = (Math.min(...ys) + Math.max(...ys)) / 2;
-        const near = list.reduce((best, pt) => {
-          const d = Math.abs(pt.y - midY);
-          if(!best || d < best.d){
-            return { d, x: pt.x };
-          }
-          return best;
-        }, null);
-        return [Math.min(...ys), Math.max(...ys), near?.x ?? jStatLib.mean(xs), -1, 1];
-      },
-      bounds: () => ({ lower: [-Infinity, -Infinity, -Infinity, -12, 0.1], upper: [Infinity, Infinity, Infinity, 12, 10] }),
-      predict: (params, x) => {
-        const bottom = params[0];
-        const top = params[1];
-        const logIC50 = params[2];
-        const hill = params[3];
-        const asym = clampPositive(params[4], 0.1);
-        const base = 1 + safePow10((logIC50 - x) * hill);
-        return bottom + (top - bottom) / Math.pow(base, asym);
-      },
-      summary: (params) => {
-        const ic50 = safePow10(params[2]);
-        return {
-          intercept: params[0],
-          slope: params[3],
-          equation: 'y = Bottom + (Top − Bottom) exp(−Asymmetry ln[1 + exp(ln(10) × (LogIC50 − x) × HillSlope)])',
-          parameters: {
-            Bottom: params[0],
-            Top: params[1],
-            LogIC50: params[2],
-            IC50: ic50,
-            HillSlope: params[3],
-            Asymmetry: params[4]
-          },
-          primaryParameter: { label: 'IC50', value: ic50 }
-        };
-      }
+      paramLabels: FIVE_PL_PARAMETER_NAMES,
+      initialCandidates:(list,frequency)=>sigmoidInitialCandidates('doseResponse5pl',list,frequency),
+      bounds:()=>sigmoidModelBounds('doseResponse5pl'),
+      predict:([bottom,top,location,hill,asymmetry],x)=>
+        bottom+(top-bottom)*sigmoidFraction(Math.LN10*(location-x)*hill,asymmetry),
+      summary: (params) => ({
+        intercept: params[0], slope: params[3],
+        equation: 'y = Bottom + (Top − Bottom) exp(−Asymmetry ln[1 + exp(ln(10) × (LogLocation − x) × HillSlope)])',
+        parameters: Object.fromEntries(FIVE_PL_PARAMETER_NAMES.map((name, i) => [name, params[i]]))
+      })
     };
-    return buildNonlinearModel({ points, domain, alpha, method, options, spec });
+    const model = buildNonlinearModel({ points, domain, alpha, method, options, spec, frequencySample });
+    if(!model) return null;
+    return append5PLHalfResponse(model, options?.fitSpec?.parameterConfidenceMethod === 'profile-likelihood');
   };
 
   if(!regressionTools.autoSelectArima){
@@ -4232,8 +5377,13 @@
       const allPoints = Array.isArray(points) ? points.filter(pt => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) : [];
       const requestedModel = options.modelId || options.mode || 'linear';
       const mode = resolveModelId(requestedModel);
+      const isForecast = regressionTools.isForecastModel(mode);
       const modelInfo = MODEL_INDEX[mode] || null;
+      const prepared = regressionTools.validateFitSpec(mode, options.fitSpec, options);
+      if(!prepared.ok) return null;
+      options = { ...options, fitSpec: prepared.value };
       const fitSpec = normalizeFitSpec(options);
+      if(['doseResponse3pl','doseResponse5pl'].includes(mode)&&fitSpec.xScale!=='log10') return null;
       const alpha = Number.isFinite(fitSpec.alpha)
         ? fitSpec.alpha
         : (Number.isFinite(options.alpha) && options.alpha > 0 && options.alpha < 1 ? options.alpha : 0.05);
@@ -4241,16 +5391,13 @@
       const hasRangeFilter = !!(fitSpec.range
         && (Number.isFinite(fitSpec.range.minX) || Number.isFinite(fitSpec.range.maxX)));
       const filteredPoints = hasRangeFilter
-        ? allPoints.filter(pt => {
-            const meetsMin = !Number.isFinite(fitSpec.range.minX) || pt.x >= fitSpec.range.minX;
-            const meetsMax = !Number.isFinite(fitSpec.range.maxX) || pt.x <= fitSpec.range.maxX;
-            return meetsMin && meetsMax;
-          })
+        ? allPoints.filter(point=>pointInFitRange(point,fitSpec.range))
         : allPoints;
       const filteredSampleSize = filteredPoints.length;
-      const rangeFallbackToAllPoints = hasRangeFilter && allPoints.length >= 2 && filteredSampleSize < 2;
-      const cleanPoints = rangeFallbackToAllPoints ? allPoints : filteredPoints;
+      const cleanPoints = filteredPoints;
       const sampleSize = cleanPoints.length;
+      if(['bindingCompetitive','enzymeKineticsInhibition','bindingSaturation','enzymeKineticsSubstrate'].includes(mode)
+        &&cleanPoints.some(point=>point.x<0)) return null;
       const domain = allPoints.reduce((acc, pt) => {
         if(!acc){
           return { minX: pt.x, maxX: pt.x };
@@ -4261,71 +5408,69 @@
         };
       }, null);
       console.debug('Debug:', debugNs, 'fit input', { mode, sampleSize, method });
-      if(rangeFallbackToAllPoints){
-        regressionDebug('fit range fallback to full dataset', {
-          mode,
-          totalSampleSize: allPoints.length,
-          retainedAfterRange: filteredSampleSize
-        });
-      }
-      if(sampleSize < 2 || !jStatLib){
-        const warnings = [];
-        if(sampleSize < 2){
-          warnings.push('Insufficient data for regression fitting.');
-        }
-        if(!jStatLib){
-          warnings.push('jStat unavailable.');
-        }
-        if(hasRangeFilter){
-          if(rangeFallbackToAllPoints){
-            warnings.push(`Fit range excluded too many points (${filteredSampleSize} retained of ${allPoints.length}); using full dataset.`);
-          }else{
-            warnings.push(`Fit range filtering applied (${filteredSampleSize} retained of ${allPoints.length}). Adjust or clear Fit range X to use all points.`);
+      const unavailableForecast = reason => ({ ok: false, mode, fitMethod: method,
+        failureReason: reason, warnings: [reason], coefficients: [], metrics: { sampleSize },
+        domain, fitSpec: fitSpec.raw });
+      let timeAxis;
+      const forecastOptions = { ...options.forecast };
+      if(isForecast){
+        if(sampleSize < 4) return unavailableForecast('Forecast unavailable: at least four included time points are required.');
+        if(!jStatLib) return unavailableForecast('Forecast unavailable: statistical engine is not loaded.');
+        timeAxis = regressionTools.inspectForecastTimeAxis(cleanPoints);
+        if(!timeAxis.ok) return unavailableForecast(timeAxis.reason);
+        if(mode === 'holtWinters'){
+          const period = Number(forecastOptions.seasonLength ?? 12);
+          if(!Number.isSafeInteger(period) || period < 2 || period > Math.floor(sampleSize/2)){
+            return unavailableForecast('Forecast unavailable: Holt-Winters requires at least two complete cycles of the requested season length.');
           }
+          forecastOptions.seasonLength = period;
         }
-        return {
-          mode,
-          coefficients: [],
-          metrics: { sampleSize },
-          residuals: { mean: NaN, sd: NaN, min: NaN, max: NaN },
-          warnings: warnings.length ? warnings : ['Insufficient data or jStat unavailable'],
-          domain,
-          fitSpec: fitSpec.raw
-        };
       }
+      if(sampleSize < 2 || !jStatLib) return null;
+      if(hasRangeFilter && fitSpec.range.minX>fitSpec.range.maxX) return null;
+      const linearLike=mode==='linear'||mode==='linearThroughOrigin';
+      const allowedNonlinear=Array.isArray(modelInfo?.boundedParameters);
+      if(method!=='ols' && !(linearLike&&['huber','wls','wls_x','wls_x2','wls_y','wls_y2'].includes(method))
+        && !(allowedNonlinear&&['huber','wls'].includes(method))) return null;
       const xVals = cleanPoints.map(pt => pt.x);
       const yVals = cleanPoints.map(pt => pt.y);
-      const yMean = jStatLib.mean(yVals);
-      const sst = yVals.reduce((sum, val) => sum + Math.pow(val - yMean, 2), 0);
-      const forecastOptions = options.forecast || {};
+      const sst=Shared.numericMoments.collect(yVals).M2;
       let model;
-      if(modelInfo && modelInfo.implemented === false){
-        model = computeLinearModel({ points: cleanPoints, xVals, yVals, sst, alpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) } });
-        if(model){
-          model.warnings = (model.warnings || []).concat([`Model "${modelInfo.label}" is not implemented yet; used linear regression fallback.`]);
+      if(mode==='deming'||mode==='orthogonal'){
+        model=computeDemingModel({points:cleanPoints,mode,alpha,domain,fitSpec});
+      }else if(mode==='lowess'){
+        if(!Shared.scatterLowessModel?.fitScatterLowessRegression){
+          if(typeof require==='function') require('./scatterLowessModel.js');
+          else if(typeof global.importScripts==='function') global.importScripts('../shared/scatterLowessModel.js');
         }
+        model=Shared.scatterLowessModel?.fitScatterLowessRegression(cleanPoints,{fitSpec:fitSpec.raw});
       }
-      if(!model && mode === 'arima'){
-        model = computeArimaModel({ points: cleanPoints, alpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) }, forecast: forecastOptions });
+      if(['deming','orthogonal','lowess'].includes(mode)){
+        // Dedicated estimator already selected above; failure is authoritative.
+      }else if(mode === 'arima'){
+        model = computeArimaModel({ timeAxis, alpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) }, forecast: forecastOptions });
       }else if(!model && mode === 'holtWinters'){
-        model = computeHoltWintersModel({ points: cleanPoints, alpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) }, forecast: forecastOptions });
+        model = computeHoltWintersModel({ timeAxis, alpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) }, forecast: forecastOptions });
       }else if(!model && mode === 'linearThroughOrigin'){
-        model = computeLinearThroughOriginModel({ points: cleanPoints, xVals, yVals, alpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) } });
+        model = computeLinearThroughOriginModel({ points: cleanPoints, xVals, yVals, alpha, method, domain });
       }else if(!model && mode === 'logistic'){
         const preferDoseResponse = options.preferDoseResponse === true;
         if(preferDoseResponse && !isLikelyBinaryResponse(cleanPoints)){
-          model = computeDoseResponse4PLModel({ points: cleanPoints, alpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) } });
+          model = computeDoseResponse4PLModel({ points: cleanPoints, alpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) }, xScale: fitSpec.xScale, initialValues: fitSpec.raw?.initialValues,
+          parameterConfidenceMethod: fitSpec.raw?.parameterConfidenceMethod, method });
           if(model){
             model.warnings = (model.warnings || []).concat(['Applied a four-parameter dose-response fit to estimate IC50.']);
           }
         }
-        if(!model){
+        if(!model && !(preferDoseResponse && !isLikelyBinaryResponse(cleanPoints))){
+          if(Object.keys(fitSpec.raw.initialValues || {}).length) return null;
           model = computeLogisticModel({ points: cleanPoints, alpha, domain });
         }
       }else if(!model && mode === 'doseResponse3pl'){
         model = computeDoseResponse3PLModel({ points: cleanPoints, alpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) }, method, options });
       }else if(!model && mode === 'doseResponse4pl'){
-        model = computeDoseResponse4PLModel({ points: cleanPoints, alpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) } });
+        model = computeDoseResponse4PLModel({ points: cleanPoints, alpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) }, xScale: fitSpec.xScale, initialValues: fitSpec.raw?.initialValues,
+          parameterConfidenceMethod: fitSpec.raw?.parameterConfidenceMethod, method, parameters:fitSpec.raw.parameters });
       }else if(!model && mode === 'doseResponse5pl'){
         model = computeDoseResponse5PLModel({ points: cleanPoints, alpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) }, method, options });
       }else if(!model && (mode === 'quadratic' || mode === 'cubic')){
@@ -4353,72 +5498,57 @@
         model = computeEnzymeKineticsInhibitionModel({ points: cleanPoints, alpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) }, method, options });
       }else if(!model && mode === 'spline'){
         model = computeSplineModel({ points: cleanPoints, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) } });
-      }else{
-        model = computeLinearModel({ points: cleanPoints, xVals, yVals, sst, alpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) } });
+      }else if(mode==='linear'){
+        model=computeLinearModel({points:cleanPoints,xVals,yVals,sst,alpha,method,domain});
       }
-      if(!model){
-        model = computeLinearModel({ points: cleanPoints, xVals, yVals, sst, alpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) } });
-        if(model){
-          model.warnings = (model.warnings || []).concat([`Fell back to linear regression from mode "${mode}"`]);
-        }
+      if(isForecast && (!model || !model.forecast?.points?.length
+        || model.forecast.points.some(point => !Number.isFinite(point.x) || !Number.isFinite(point.y)))){
+        return unavailableForecast('Forecast unavailable: the requested model could not be estimated from these observations and settings.');
       }
-      model = model || { coefficients: [], metrics: { sampleSize }, residuals: { mean: NaN, sd: NaN, min: NaN, max: NaN } };
+      // The requested estimator is authoritative, including failure.
+      if(!model) return null;
       model.mode = model.mode || mode;
+      if(!regressionTools.modelMatchesRequest(model,mode)) return null;
       model.fitMethod = method;
-      model.fitSpec = fitSpec.raw;
-      if(hasRangeFilter){
-        if(rangeFallbackToAllPoints){
-          model.warnings = (model.warnings || []).concat([
-            `Fit range excluded too many points (${filteredSampleSize} retained of ${allPoints.length}); using full dataset.`
-          ]);
-        }else if(filteredSampleSize < allPoints.length){
-          model.warnings = (model.warnings || []).concat([
-            `Fit range filtering applied (${filteredSampleSize} retained of ${allPoints.length}). Adjust or clear Fit range X to use all points.`
-          ]);
+      if(mode!=='doseResponse4pl'&&regressionTools.isSummaryNonlinearRegression(mode)
+        &&['rank-deficient','ill-conditioned','boundary-limited'].includes(model.diagnostics?.parameterIdentification)){
+        const failure=projectDescriptiveNonlinearOutcome(model,fitSpec.raw.parameterConfidenceMethod==='profile-likelihood');
+        if(failure) return null;
+      }
+      applyGaussianLikelihood(model);
+      // Some pre-existing regression families use distinct estimators (notably
+      // 4PL). Never relabel their asymptotic/Wald intervals as profile limits
+      // merely because the UI requested profiling. Their optimizers require a
+      // separate semantic normalization before profile inference is supported.
+      if(fitSpec.raw.parameterConfidenceMethod === 'profile-likelihood' && !model.profileLikelihood){
+        const reason = `Profile-likelihood confidence intervals are not validated for model ${model.mode}.`;
+        model.profileLikelihood = { method:'extra-sum-of-squares-F', available:false, status:'unavailable',
+          confidenceLevel:(1-alpha)*100, reason, parameters:[] };
+        if(Array.isArray(model.coefficientStats)){
+          model.coefficientStats.forEach(row => {
+            row.ciLow = NaN;
+            row.ciHigh = NaN;
+            row.confidenceMethod = 'profile-likelihood';
+            row.confidenceStatus = 'unavailable';
+          });
         }
+        appendModelWarning(model, reason);
+      }
+      model.fitSpec = fitSpec.raw;
+      if(prepared?.migrated) appendModelWarning(model, 'Legacy 5PL location-based settings were migrated to LogLocation without changing their meaning.');
+      if(hasRangeFilter && filteredSampleSize<allPoints.length){
+        appendModelWarning(model,'Fit range filtering applied ('+filteredSampleSize+' retained of '+allPoints.length+').');
       }
       if(!model.domain){
         model.domain = domain;
       }
-      if(!model.predict && model.summary && Number.isFinite(model.summary.intercept) && Number.isFinite(model.summary.slope)){
-        const intercept = model.summary.intercept;
-        const slope = model.summary.slope;
-        model.predict = (x) => intercept + slope * x;
-      }else if(!model.predict && model.coefficients?.length){
-        model.predict = (x) => evaluatePolynomial(model.coefficients, x);
+      if(typeof model.predict!=='function'){
+        // Failed estimators may return a structured unavailable result, never
+        // a polynomial made from unrelated parameters.
+        if(model.available===false||model.ok===false) return model;
+        return null;
       }
-      if(!model.predict && typeof computeSplineModel === 'function' && mode === 'spline'){
-        console.debug('Debug:', debugNs, 'spline model missing predict');
-      }
-      let diagnosticsPredictions = null;
-      if(typeof model.predict === 'function'){
-        diagnosticsPredictions = cleanPoints.map(pt => {
-          const prediction = Number(model.predict(pt.x));
-          return Number.isFinite(prediction) ? prediction : NaN;
-        });
-      }else if(Array.isArray(model.predictions) && model.predictions.length === cleanPoints.length){
-        diagnosticsPredictions = model.predictions.slice();
-      }
-      if(Array.isArray(diagnosticsPredictions)){
-        const residualValues = diagnosticsPredictions.map((prediction, idx) => cleanPoints[idx].y - prediction);
-        const parameterCount = resolveModelParameterCount(model);
-        model.diagnostics = {
-          ...(model.diagnostics && typeof model.diagnostics === 'object' ? model.diagnostics : {}),
-          ...buildExtendedRegressionDiagnostics({
-            residuals: residualValues,
-            points: cleanPoints,
-            predictions: diagnosticsPredictions,
-            parameterCount
-          })
-        };
-      }else if(!model.diagnostics){
-        model.diagnostics = buildExtendedRegressionDiagnostics({
-          residuals: [],
-          points: cleanPoints,
-          predictions: [],
-          parameterCount: resolveModelParameterCount(model)
-        });
-      }
+      attachResidualContract(model,cleanPoints,fitSpec.range);
       addRegressionStabilityWarnings(model);
       console.debug('Debug:', debugNs, 'fit result', {
         mode: model.mode,
@@ -4433,6 +5563,449 @@
     };
   }
 
+
+  // Entered mean/SD/N describes independent Y observations at a known X.
+  // For every prediction f(x), sum_j (y_j-f(x))² = M2 + n*(mean-f(x))².
+  // The within-cell term is constant during OLS fitting, but mandatory for
+  // residual variance, model inference, fit statistics and prediction bands.
+  const summarizeFrequencyResiduals = (points, predictions, n) => {
+    const mean = points.reduce((sum, point, i) => sum + (point.moments.n / n) * (point.moments.mean - predictions[i]), 0);
+    const centeredSS = points.reduce((sum, point, i) => sum + point.moments.M2
+      + point.moments.n * Math.pow(point.moments.mean - predictions[i] - mean, 2), 0);
+    return { mean, sd: Math.sqrt(centeredSS / (n - 1)), min: NaN, max: NaN };
+  };
+
+  const SUMMARY_OLS_DEGREES = Object.freeze({ linear: 1, linearThroughOrigin: 1, quadratic: 2, cubic: 3 });
+  // Admission includes the actual parameter count and scientific input domain,
+  // rather than inferring either from the number of summary rows.
+  const SUMMARY_NONLINEAR = Object.freeze({
+    onePhaseAssociation: { fit: computeOnePhaseAssociationModel, parameterCount: 3, profileLikelihood: true },
+    onePhaseDecay: { fit: computeOnePhaseDecayModel, parameterCount: 3, profileLikelihood: true },
+    doseResponse3pl: { fit: computeDoseResponse3PLModel, parameterCount: 3, logConcentration: true, profileLikelihood: true },
+    doseResponse4pl: { fit: computeDoseResponse4PLModel, parameterCount: 4, logConcentration: true, concentrationScale: true, profileLikelihood: true },
+    doseResponse5pl: { fit: computeDoseResponse5PLModel, parameterCount: 5, logConcentration: true, profileLikelihood: true },
+    gaussian: { fit: computeGaussianModel, parameterCount: 4, profileLikelihood: true },
+    gompertz: { fit: computeGompertzModel, parameterCount: 4, profileLikelihood: true },
+    bindingSaturation: { fit: computeBindingSaturationModel, parameterCount: 3, nonnegativeX: true, profileLikelihood: true },
+    bindingCompetitive: { fit: computeBindingCompetitiveModel, parameterCount: 4, nonnegativeX: true, profileLikelihood: true },
+    enzymeKineticsSubstrate: { fit: computeEnzymeKineticsSubstrateModel, parameterCount: 3, nonnegativeX: true, profileLikelihood: true },
+    enzymeKineticsInhibition: { fit: computeEnzymeKineticsInhibitionModel, parameterCount: 4, nonnegativeX: true, profileLikelihood: true }
+  });
+  const SUMMARY_INPUT_KIND = 'entered-summary-moments-v1';
+  regressionTools.supportsSummaryRegression = function supportsSummaryRegression(mode, method = 'ols'){
+    return method === 'ols' && (Object.prototype.hasOwnProperty.call(SUMMARY_OLS_DEGREES, mode)
+      || Object.prototype.hasOwnProperty.call(SUMMARY_NONLINEAR, mode));
+  };
+
+  regressionTools.isSummaryNonlinearRegression = mode => Object.prototype.hasOwnProperty.call(SUMMARY_NONLINEAR, mode);
+  regressionTools.summaryRegressionUsesLogConcentration = (mode, xScale = 'log10') => regressionTools.isSummaryNonlinearRegression(mode)
+    && SUMMARY_NONLINEAR[mode].logConcentration === true
+    && !(SUMMARY_NONLINEAR[mode].concentrationScale && normalizeDoseResponseXScale(xScale) === 'raw-concentration');
+  regressionTools.supportsSummaryProfileLikelihood = mode => SUMMARY_NONLINEAR[mode]?.profileLikelihood === true;
+
+  // Durable preference is separate from the effective scientific setting.
+  // Missing preferences in existing archives retain their historical Wald
+  // behavior. New owners explicitly initialize to Auto.
+  regressionTools.normalizeParameterConfidencePreference = value =>
+    ['auto','wald','profile-likelihood'].includes(value) ? value : 'wald';
+  // Read only the saved records, before empty-owner defaults are merged.
+  // Record order is supplied by the owning component's payload schema.
+  regressionTools.readSavedParameterConfidencePreference = (...records) => {
+    for(const record of records){
+      const value=record?.parameterConfidenceMethod ?? record?.fitSpec?.parameterConfidenceMethod;
+      if(value!=null) return regressionTools.normalizeParameterConfidencePreference(value);
+    }
+    return regressionTools.normalizeParameterConfidencePreference(undefined);
+  };
+  regressionTools.resolveParameterConfidencePlan = ({mode,method='ols',inputKind,preference}={}) => {
+    const id=resolveModelId(mode);
+    const requested=regressionTools.normalizeParameterConfidencePreference(preference);
+    const summary=inputKind===SUMMARY_INPUT_KIND;
+    const available=method==='ols'&&(summary
+      ? regressionTools.supportsSummaryProfileLikelihood(id)
+      : regressionTools.isSummaryNonlinearRegression(id));
+    const recommended=available&&id==='doseResponse4pl'?'profile-likelihood':'wald';
+    // Legacy explicit logistic requests were admitted by Scatter's original
+    // mixed binary/dose-response dispatch. Preserve them on replay only.
+    const legacyLogistic=!summary&&id==='logistic'&&requested==='profile-likelihood';
+    const effectiveMethod=available?(requested==='auto'?recommended:requested)
+      :legacyLogistic?'profile-likelihood':null;
+    return {requested,available:available||legacyLogistic,recommended,effectiveMethod};
+  };
+  regressionTools.parameterConfidenceFitSpec = effectiveMethod =>
+    effectiveMethod==='profile-likelihood'?{parameterConfidenceMethod:effectiveMethod}:{};
+
+  // Figures and detailed parameter tables consume the same status-bearing
+  // coefficient record rather than printing an unqualified legacy scalar.
+  regressionTools.formatReportedParameter = (model,label,value,format) => {
+    const row=model?.coefficientStats?.find(entry=>entry.term===label);
+    return row?regressionTools.formatParameterEstimate(row,format):format(value);
+  };
+  regressionTools.formatReportedParameterCI = (row,format) => {
+    if(row?.confidenceMethod==='profile-likelihood'&&!row.fixed){
+      return [regressionTools.formatParameterLimit(row,'lower',format),
+        regressionTools.formatParameterLimit(row,'upper',format)];
+    }
+    return Number.isFinite(row?.ciLow)&&Number.isFinite(row?.ciHigh)
+      ? [format(row.ciLow),format(row.ciHigh)]:null;
+  };
+
+  regressionTools.isForecastModel = mode => ['arima','holtWinters'].includes(resolveModelId(mode));
+
+  // Ramsey RESET for simple, unweighted OLS with intercept. For a nonzero
+  // slope, powers of standardized X span the same model as powers of fitted Y.
+  // Reuse the production pivoted QR solver; never invert normal equations here.
+  regressionTools.computeLinearReset = function computeLinearReset(points){
+    const data = points.filter(point => Number.isFinite(point.x) && Number.isFinite(point.y));
+    const n = data.length;
+    if(n < 8) return null;
+    const moments = Shared.numericMoments.createPair();
+    for(const point of data) Shared.numericMoments.addPair(moments, point.x, point.y);
+    const sx = Math.sqrt(moments.M2X / n), sy = Math.sqrt(moments.M2Y / n);
+    if(!(Number.isFinite(sx) && sx > 0 && Number.isFinite(sy) && sy > 0 && moments.C !== 0)) return null;
+    const design = data.map(point => {
+      const x = ((point.x - moments.originX) - moments.centerX) / sx;
+      return [1, x, x*x, x*x*x];
+    });
+    const y = data.map(point => ((point.y - moments.originY) - moments.centerY) / sy);
+    const full = solveLeastSquares(design, y);
+    if(!full.coefficients || full.rank !== 4) return null;
+    const slope = (moments.C / sx) / sy / n;
+    let reducedSse = 0, fullSse = 0;
+    for(let i = 0; i < n; i++){
+      reducedSse += (y[i] - slope * design[i][1]) ** 2;
+      fullSse += (y[i] - design[i].reduce((sum, value, j) => sum + value * full.coefficients[j], 0)) ** 2;
+    }
+    if(!(fullSse > 0) || !Number.isFinite(reducedSse)) return null;
+    const df1 = 2, df2 = n - 4;
+    const fStatistic = Math.max(0, reducedSse - fullSse) / df1 / (fullSse / df2);
+    const pValue = fUpperTailPValue(fStatistic, df1, df2);
+    return Number.isFinite(pValue) ? {fStatistic, pValue, df1, df2} : null;
+  };
+
+  // A change to derived parameter semantics invalidates only affected saved fits.
+  regressionTools.modelInferenceContractVersion = 'estimator-owned-model-inference-v3';
+
+  regressionTools.resultContractVersion = mode => {
+    const id = resolveModelId(mode);
+    if(id==='arima') return 'conditional-ar-common-holdback-v2';
+    if(regressionTools.isForecastModel(id)) return 'forecast-time-axis-admission-v2';
+    if(id === 'lowess') return 'lowess-authoritative-fit-v6';
+    if(id === 'deming' || id === 'orthogonal') return 'errors-in-variables-jackknife-v2';
+    if(id === 'linear' || id === 'linearThroughOrigin') return 'linear-centered-authoritative-v3';
+    if(id === 'doseResponse5pl') return '5pl-sigmoid-domain-v11';
+    if(['doseResponse4pl', 'logistic'].includes(id)) return '4pl-active-set-v11';
+    if(id === 'doseResponse3pl') return '3pl-sigmoid-domain-v12';
+    if(regressionTools.isSummaryNonlinearRegression(id)) return 'nonlinear-admitted-optimizer-v9';
+    // Raw advanced options previously could be ignored by non-bounded fits.
+    // Invalidate pre-admission results once, using the existing cache contract.
+    return MODEL_INDEX[id]?.implemented || ['deming','orthogonal','lowess'].includes(id)
+      ? 'regression-authoritative-admission-v4' : null;
+  };
+
+  // Validate the entire identity set before fitting. These are independent
+  // models, not a simultaneous/global fit: one failed estimate cannot erase
+  // another dataset's result. Each result retains its exact physical index.
+  regressionTools.summarySeriesContractVersion = 'independent-summary-fit-outcomes-v4';
+  regressionTools.fitSummarySeries = function fitSummarySeries(series, options = {}){
+    if(!Array.isArray(series) || !series.length) return { ok: false, message: 'Enter summary data to calculate regression.' };
+    const ids=series.map(entry=>entry?.sourceIndex);
+    if(ids.some(id=>!Number.isSafeInteger(id)||id<0) || new Set(ids).size!==ids.length){
+      return {ok:false,message:'Invalid or duplicate regression dataset identity.'};
+    }
+    return {ok:true,results:new Map(series.map(entry=>[
+      entry.sourceIndex,regressionTools.fitSummaryRegression(entry.points,{...options,invalidRows:entry.invalidRows})
+    ]))};
+  };
+
+  regressionTools.describeFitOutcome = result => {
+    const outcome=result?.fitOutcome;
+    if(result?.ok===false) return 'Fit unavailable: '+(result.message||result.failureReason||'No estimate was established.');
+    if(outcome?.parameterIdentification==='rank-deficient'&&outcome.parameterIntervals!=='partial') return 'Descriptive curve only: parameters are not identifiable; inferential results are unavailable.';
+    if(outcome?.covariance==='unavailable') return 'Descriptive curve estimated; local covariance unavailable. '+(outcome.parameterIntervals==='partial'?'Some profile limits are available. ':'')+(outcome.reason||'');
+    if(outcome?.parameterIntervals==='partial' || outcome?.parameterIntervals==='unavailable'
+      || outcome?.curveIntervals==='unavailable') return 'Curve estimated; some uncertainty intervals are unavailable.';
+    if(result?.profileLikelihood?.status==='partial') return 'Curve estimated; some profile limits are unresolved or unbounded.';
+    if(result?.diagnostics?.parameterIdentification==='ill-conditioned') return 'Descriptive curve estimated; local covariance is numerically unreliable.';
+    return '';
+  };
+
+  // Identifiability is a property of the fitted curve, not the table
+  // representation. Both input routes use this one descriptive projection.
+  // Keep the physical coefficients for prediction, not as public precision.
+  const projectDescriptiveNonlinearOutcome = (model,profileRequested) => {
+    const identification=model.diagnostics?.parameterIdentification;
+    if(identification==='rank-deficient'&&!(profileRequested&&model.profileLikelihood?.available)){
+      model.coefficientStats=model.coefficientStats.filter(row=>row.fixed);
+      model.profileLikelihood=null;
+      model.summary={...model.summary,equation:null,
+        parameters:Object.fromEntries(model.coefficientStats.map(row=>[row.term,row.estimate])),
+        primaryParameter:null,intercept:NaN,slope:NaN};
+    }else{
+      const primary=model.summary?.primaryParameter;
+      const supported=model.coefficientStats.find(row=>row.term===primary?.label);
+      model.summary={...model.summary,intercept:NaN,slope:NaN,
+        primaryParameter:supported&&(supported.fixed||(supported.estimateStatus!=='representative'
+          &&Number.isFinite(supported.ciLow)&&Number.isFinite(supported.ciHigh)))?primary:null};
+    }
+    model.coefficientCovariance=null;
+    model.intervals=null;
+    model.metrics.inferenceAvailable=false;
+    model.diagnostics.inferenceAvailable=false;
+    model.curveSamples=regressionTools.sampleCurve(model);
+    if(model.curveSamples.length<2||model.curveSamples.some(row=>!Number.isFinite(row.x)||!Number.isFinite(row.y))){
+      return 'The descriptive curve could not be represented over its fitted domain.';
+    }
+    const hasLimits=model.coefficientStats.some(row=>!row.fixed&&(Number.isFinite(row.ciLow)||Number.isFinite(row.ciHigh)));
+    model.fitOutcome={estimation:'estimated',parameterIdentification:identification,covariance:'unavailable',
+      parameterIntervals:hasLimits?'partial':'unavailable',curveIntervals:'unavailable',reason:model.diagnostics.inferenceReason};
+    appendModelWarning(model,regressionTools.describeFitOutcome(model));
+    return null;
+  };
+
+  // The existing estimators own convergence, rank, active-bound and covariance
+  // evidence. This shared admission contract does not refit or relax them.
+  const admitSummaryNonlinearEstimate = (model, coefficientCount, points, sst, withinSS, profileRequested) => {
+    if(!model || model.metrics?.converged!==true) return 'Nonlinear optimization did not establish a converged estimate.';
+    if(model.diagnostics?.parameterIdentification==='boundary-limited') return 'The optimum reached an internal optimizer bound; no unrestricted estimate was established. '+model.diagnostics.inferenceReason;
+    if(!Number.isFinite(model.metrics.sse)||model.metrics.sse<0
+      || model.coefficients?.length!==coefficientCount||!hasFiniteVector(model.coefficients)
+      || typeof model.predict!=='function'||points.some(point=>!Number.isFinite(model.predict(point.x)))){
+      return 'Nonlinear estimate or fitted predictions could not be represented.';
+    }
+    const identification=model.diagnostics?.parameterIdentification||'not-assessed';
+    const rankDeficient=identification==='rank-deficient';
+    // No reliable parameter estimates are published for a rank-deficient
+    // curve. The representative coefficients remain solely for prediction.
+    // Unknown inference failures retain the previous conservative admission.
+    const illConditioned=identification==='ill-conditioned';
+    if(!model.metrics.inferenceAvailable&&!rankDeficient&&!illConditioned) return model.diagnostics?.inferenceReason||'Nonlinear inference was not established.';
+    if(!rankDeficient && (!(model.metrics.sse>0)
+      || (withinSS===0 && model.metrics.sse<=64*Number.EPSILON*Number.EPSILON*sst))){
+      return 'Residual variation is too small to establish nonlinear inference.';
+    }
+    if(rankDeficient||illConditioned) return projectDescriptiveNonlinearOutcome(model,profileRequested);
+    if(!hasFiniteMatrix(model.coefficientCovariance)
+      || !Array.isArray(model.coefficientStats)||model.coefficientStats.length<coefficientCount
+      || !model.coefficientStats.slice(0,coefficientCount).every(row=>row.fixed||Number.isFinite(row.standardError)
+        ||(profileRequested&&row.estimateStatus==='representative'&&row.confidenceMethod==='profile-likelihood'))){
+      return 'The nonlinear coefficient covariance could not be validated.';
+    }
+    const bands=Array.isArray(model.intervals?.samples)&&model.intervals.samples.length>=2
+      && model.intervals.samples.every(row=>[row.x,row.y,row.ciLow,row.ciHigh,row.piLow,row.piHigh].every(Number.isFinite));
+    const free=model.coefficientStats.slice(0,coefficientCount).filter(row=>!row.fixed);
+    const complete=free.every(row=>Number.isFinite(row.ciLow)&&Number.isFinite(row.ciHigh));
+    const partial=free.some(row=>Number.isFinite(row.ciLow)||Number.isFinite(row.ciHigh));
+    // Profile intervals may legitimately be one-sided or unavailable.
+    // Do not replace them with Wald intervals or discard the fitted curve.
+    if(!profileRequested&&!complete) return 'The nonlinear Wald parameter intervals could not be validated.';
+    if(!bands){
+      model.intervals=null;
+      model.curveSamples=regressionTools.sampleCurve(model);
+      if(model.curveSamples.length<2||model.curveSamples.some(row=>!Number.isFinite(row.x)||!Number.isFinite(row.y))){
+        return 'The nonlinear curve could not be represented over its fitted domain.';
+      }
+    }
+    model.fitOutcome={estimation:'estimated',parameterIdentification:'locally-identified',covariance:'available',
+      parameterIntervals:complete?'available':partial?'partial':'unavailable',curveIntervals:bands?'available':'unavailable',reason:null};
+    if(!complete||!bands) appendModelWarning(model,regressionTools.describeFitOutcome(model));
+    return null;
+  };
+
+  regressionTools.fitSummaryRegression = function fitSummaryRegression(points, options = {}){
+    const mode = options.modelId || options.mode || 'linear';
+    const method = options.method || 'ols';
+    let admittedMetrics=null;
+    const fail = message => ({ok:false,message,mode,fitMethod:method,inputKind:SUMMARY_INPUT_KIND,
+      ...(admittedMetrics?{metrics:admittedMetrics}:{}),
+      fitOutcome:{estimation:'failed',parameterIdentification:'not-assessed',covariance:'unavailable',
+        parameterIntervals:'unavailable',curveIntervals:'unavailable',reason:message}});
+    if(!regressionTools.supportsSummaryRegression(mode, method)) return fail('This regression estimator requires individual observations or is not yet supported for entered summaries.');
+    if(options.invalidRows?.length){
+      return fail('Included summary rows require finite X and mean (invalid or missing at data row(s): '+options.invalidRows.map(row=>row.sourceRow).join(', ')+').');
+    }
+    if(!Array.isArray(points) || !points.length) return fail('Enter independent means at known X values.');
+    const fitSpec = normalizeFitSpec(options);
+    const profileRequested = fitSpec.raw.parameterConfidenceMethod === 'profile-likelihood';
+    if(profileRequested && !regressionTools.supportsSummaryProfileLikelihood(mode)) return fail('Profile confidence limits are not supported for this summary regression model.');
+    const unsupported = ['constraints','bounds','fixedParameters','globalFit','groupedGlobalFit',
+      ...(mode==='doseResponse4pl'?[]:['parameters','initialValues'])];
+    if(unsupported.some(key=>Object.keys(fitSpec.raw[key]||{}).length) || options.weights!=null){
+      return fail('Requested parameter settings are not supported for summary OLS.');
+    }
+    if(mode==='doseResponse4pl'){
+      const validated=regressionTools.validateFitSpec(mode,fitSpec.raw);
+      if(!validated.ok) return fail(validated.message);
+    }
+    const range = fitSpec.range;
+    if(Number.isFinite(range?.minX) && Number.isFinite(range?.maxX) && range.minX > range.maxX) return fail('The fit range is reversed.');
+    // Never fall back to the whole dataset after a range excludes too much.
+    const observationUnit = fitSpec.raw.observationUnit ?? 'individual';
+    if(!['individual','mean'].includes(observationUnit)) return fail('Invalid summary regression observation unit.');
+    const included = points.filter(point => !Number.isFinite(point?.x)
+      || ((!Number.isFinite(range?.minX) || point.x >= range.minX)
+        && (!Number.isFinite(range?.maxX) || point.x <= range.maxX)));
+    if(included.some(point=>!Number.isFinite(point?.x)||!Number.isFinite(point?.moments?.mean))){
+      return fail('Every included summary requires finite X and mean.');
+    }
+    if(observationUnit==='individual'&&included.some(({moments})=>
+      !Number.isSafeInteger(moments.n)||moments.n<1||!Number.isFinite(moments.M2)||moments.M2<0
+      ||(moments.n===1&&moments.M2!==0))){
+      return fail('Individual-observation regression requires positive integer N and valid within-cell variation (zero for N = 1).');
+    }
+    // A row mean is itself an observed response in mean-unit regression.
+    // The existing frequency-moment kernel represents unit-weight responses
+    // exactly, without introducing synthetic observations.
+    const selected = observationUnit === 'mean'
+      ? included.map(point => ({...point,moments:{...point.moments,n:1,M2:0}})) : included;
+    const methods = observationUnit === 'mean'
+      ? 'Each entered arithmetic mean contributes one equally weighted response. SD/SEM and sample counts do not enter the fit or residual variance.'
+      : 'Entered independent mean, SD/SEM and N; each mean has frequency N and within-cell variation enters residual variance.';
+    const n = selected.reduce((sum, point) => sum + point.moments.n, 0);
+    const distinctX = new Set(selected.map(point => point.x)).size;
+    if(!Number.isSafeInteger(n)) return fail('Invalid total observation count.');
+    admittedMetrics={sampleSize:n,summaryPointCount:selected.length,distinctXCount:distinctX};
+    const degree = SUMMARY_OLS_DEGREES[mode];
+    const throughOrigin = mode === 'linearThroughOrigin';
+    const nonlinear = regressionTools.isSummaryNonlinearRegression(mode) ? SUMMARY_NONLINEAR[mode] : null;
+    if(regressionTools.summaryRegressionUsesLogConcentration(mode, fitSpec.xScale) && fitSpec.xScale !== 'log10') return fail('Enter log10 concentrations for this dose-response equation.');
+    if((nonlinear?.nonnegativeX || (nonlinear?.concentrationScale && fitSpec.xScale === 'raw-concentration')) && selected.some(point => point.x < 0)) return fail('Concentrations must be nonnegative for this model.');
+    const coefficientCount=nonlinear?.parameterCount??(throughOrigin?1:degree+1);
+    const parameterCount=mode==='doseResponse4pl'
+      ? doseResponseFixedValues(fitSpec.raw.parameters).filter(value=>!Number.isFinite(value)).length
+      : coefficientCount;
+    if(distinctX < Math.max(2, parameterCount + (nonlinear ? 1 : 0))) return fail('Insufficient distinct X values for this regression model.');
+    if(n<=parameterCount) return fail('Insufficient residual degrees of freedom.');
+    const xVals = selected.map(point => point.x);
+    const yVals = selected.map(point => point.moments.mean);
+    const frequencies = selected.map(point => point.moments.n);
+    const domain = xVals.reduce((d, x) => ({ minX: Math.min(d.minX, x), maxX: Math.max(d.maxX, x) }), { minX: Infinity, maxX: -Infinity });
+    const weightedMean = values => values.reduce((sum, value, index) => sum + (frequencies[index] / n) * value, 0);
+    const yMean = weightedMean(yVals);
+    const withinSS = selected.reduce((sum, point) => sum + point.moments.M2, 0);
+    const alpha = fitSpec.alpha ?? (Number.isFinite(options.alpha) && options.alpha > 0 && options.alpha < 1 ? options.alpha : 0.05);
+    if(nonlinear){
+      // Within-cell variation can make total SS positive even when every
+      // mean is identical. It does not identify a nonlinear curve shape.
+      if(yVals.every(value => value === yVals[0])) return fail('Nonlinear regression requires variation between the entered means.');
+      const sst = selected.reduce((sum, point) => sum + point.moments.M2 + point.moments.n * Math.pow(point.moments.mean - yMean, 2), 0);
+      if(!Number.isFinite(sst) || !(sst > 0)) return fail('Total response variation is zero or cannot be represented.');
+      const normalizedPoints = selected.map(point => ({ ...point, y: point.moments.mean }));
+      const model = nonlinear.fit({ points: normalizedPoints, domain, alpha, method, options,
+        xScale: fitSpec.xScale, parameterConfidenceMethod: fitSpec.raw.parameterConfidenceMethod,
+        initialValues:fitSpec.raw.initialValues, parameters:fitSpec.raw.parameters,
+        frequencySample: { n, frequencies, withinSS, sst, distinctX } });
+      const failure=admitSummaryNonlinearEstimate(model,coefficientCount,normalizedPoints,sst,withinSS,profileRequested);
+      if(failure){
+        const result=fail(failure);
+        result.fitOutcome.parameterIdentification=model?.diagnostics?.parameterIdentification||'not-assessed';
+        return result;
+      }
+      model.ok = true;
+      model.inputKind = SUMMARY_INPUT_KIND;
+      model.fitMethod = method;
+      model.fitSpec = { ...fitSpec.raw, observationUnit, ...(nonlinear.concentrationScale ? { xScale: fitSpec.xScale } : {}) };
+      const uncertaintyMethod=model.metrics.inferenceAvailable
+        ? (profileRequested?'Where available, parameter intervals use extra sum-of-squares profiling; curve bands use a local Jacobian approximation.':'Where available, Wald intervals use a local Jacobian approximation.')
+        : (model.profileLikelihood?.available
+          ? 'Local covariance is unavailable; only established profile confidence limits are reported.'
+          : 'No inferential uncertainty is reported for the descriptive curve.');
+      appendModelWarning(model, `${methods} Nonlinear ordinary least squares on the original Y scale. ${uncertaintyMethod} Individual residual diagnostics and MAE are unavailable.`);
+      if(regressionTools.summaryRegressionUsesLogConcentration(mode, fitSpec.xScale)) appendModelWarning(model, 'X values are log10 concentrations, not raw concentrations.');
+      applyGaussianLikelihood(model);
+      addRegressionStabilityWarnings(model);
+      return model;
+    }
+    const center = throughOrigin ? 0 : weightedMean(xVals);
+    const scale = xVals.reduce((max, x) => Math.max(max, Math.abs(x - center)), 0);
+    if(!Number.isFinite(scale) || !(scale > 0)) return fail('The X design is numerically degenerate.');
+    const basis = x => throughOrigin ? [x / scale]
+      : Array.from({ length: parameterCount }, (_, power) => Math.pow((x - center) / scale, power));
+    const solved = solveFrequencyLeastSquares(xVals.map(basis), yVals, frequencies);
+    if(!hasFiniteVector(solved.coefficients) || !hasFiniteMatrix(solved.xtxInv) || solved.rank !== parameterCount){
+      return fail('The regression design is rank deficient.');
+    }
+    const transform = throughOrigin ? [[1 / scale]] : buildPolynomialTransform(degree, center, scale);
+    const transformed = multiplyPlainMatrices(transform, solved.coefficients.map(value => [value]));
+    const covarianceBase = transformCovariance(solved.xtxInv, transform);
+    if(!hasFiniteMatrix(transformed) || !hasFiniteMatrix(covarianceBase)) return fail('Regression coefficients cannot be represented at the original X scale.');
+    const coefficients = transformed.map(row => row[0]);
+    const predict = x => basis(x).reduce((sum, value, index) => sum + value * solved.coefficients[index], 0);
+    const predictions = xVals.map(predict);
+    let sse = 0, sst = 0;
+    // Pool the pure-error moments at repeated X using the parallel variance
+    // identity. Separate rows at equal X need not share the same mean.
+    const byX = new Map();
+    selected.forEach(({ x, moments }, index) => {
+      const residual = moments.mean - predictions[index];
+      const baseline = throughOrigin ? moments.mean : moments.mean - yMean;
+      sse += moments.M2 + moments.n * residual * residual;
+      sst += moments.M2 + moments.n * baseline * baseline;
+      const prior = byX.get(x);
+      if(!prior){ byX.set(x, { ...moments }); return; }
+      const total = prior.n + moments.n;
+      const delta = moments.mean - prior.mean;
+      byX.set(x, { n: total, mean: prior.mean + delta * moments.n / total,
+        M2: prior.M2 + moments.M2 + delta * delta * (prior.n / total) * moments.n });
+    });
+    const degreesOfFreedom = n - parameterCount;
+    if(withinSS === 0 && sse <= 64 * Number.EPSILON * Number.EPSILON * sst){
+      return fail('Residual variation is indistinguishable from numerical roundoff.');
+    }
+    if(!Number.isFinite(sse) || !Number.isFinite(sst) || !(sse > 0) || !(sst > 0)){
+      return fail('Residual or total variation is zero or cannot be represented. Inferential regression is unavailable.');
+    }
+    const residualMoments = { n, sse };
+    const termLabels = throughOrigin ? ['Slope'] : coefficients.map((_, i) => i === 0 ? 'Intercept' : i === 1 && degree === 1 ? 'Slope' : formatPolynomialPowerLabel(i));
+    const coefficientStats = buildCoefficientStats({ coefficients, xtxInv: covarianceBase, residualMoments, alpha, termLabels, degreesOfFreedom });
+    const coefficientCovariance = buildCoefficientCovariance({ xtxInv: covarianceBase, residualMoments, coefficientCount: parameterCount });
+    const intervalInfo = buildIntervalSamples({ xtxInv: solved.xtxInv, coefficients: solved.coefficients, residualMoments, domain, alpha, basisBuilder: basis, sampleCount: degree === 1 ? 120 : 160 });
+    if(coefficientStats.length !== parameterCount || !coefficientStats.every(row => Number.isFinite(row.standardError) && Number.isFinite(row.ciLow) && Number.isFinite(row.ciHigh))
+      || !hasFiniteMatrix(coefficientCovariance) || !intervalInfo.summary || !intervalInfo.samples.every(row => [row.y, row.ciLow, row.ciHigh, row.piLow, row.piHigh].every(Number.isFinite))){
+      return fail('Regression uncertainty could not be calculated.');
+    }
+    const ssPureError = Array.from(byX.values()).reduce((sum, item) => sum + item.M2, 0);
+    // Compute lack-of-fit directly, avoiding cancellation against pure error.
+    const ssLackOfFit = Array.from(byX, ([x, item]) => item.n * Math.pow(item.mean - predict(x), 2)).reduce((sum, value) => sum + value, 0);
+    const dfPureError = n - distinctX, dfLackOfFit = distinctX - parameterCount;
+    const lofF = dfLackOfFit > 0 && dfPureError > 0 && ssPureError > 0
+      ? (ssLackOfFit / dfLackOfFit) / (ssPureError / dfPureError) : NaN;
+    const lofP = Number.isFinite(lofF) ? fUpperTailPValue(lofF, dfLackOfFit, dfPureError) : NaN;
+    const r2 = 1 - sse / sst;
+    const predictorCount = throughOrigin ? 1 : degree;
+    const explainedSS = predictions.reduce((sum, prediction, i) => sum + frequencies[i] * Math.pow(prediction - (throughOrigin ? 0 : yMean), 2), 0);
+    const modelF = (explainedSS / predictorCount) / (sse / degreesOfFreedom);
+    const modelP = fUpperTailPValue(modelF, predictorCount, degreesOfFreedom);
+    const intercept = throughOrigin ? 0 : coefficients[0];
+    const slope = throughOrigin ? coefficients[0] : coefficients[1];
+    const parameters = Object.fromEntries(coefficients.map((value, i) => [termLabels[i], value]));
+    const primaryParameter = degree === 1 ? { label: 'Slope', value: slope }
+      : { label: degree === 2 ? 'Quadratic coefficient' : 'Cubic coefficient', value: coefficients[degree] };
+    const residuals = summarizeFrequencyResiduals(selected, predictions, n);
+    if(![ssPureError, ssLackOfFit, modelF, modelP, residuals.mean, residuals.sd].every(Number.isFinite)) return fail('Regression diagnostics cannot be represented.');
+    const model = {
+      ok: true, inputKind: SUMMARY_INPUT_KIND, mode, fitMethod: 'ols', coefficients, predictions, predict, domain,
+      fitSpec: {...fitSpec.raw,observationUnit}, coefficientStats, coefficientCovariance,
+      metrics: { sampleSize: n, summaryPointCount: selected.length, distinctXCount: distinctX, predictors: predictorCount,
+        sse, sst, r2, ...(throughOrigin ? { r2Kind: 'uncentered' } : {}),
+        adjR2: 1 - (1 - r2) * ((throughOrigin ? n : n - 1) / degreesOfFreedom),
+        rmse: Math.sqrt(sse / n), syx: Math.sqrt(sse / degreesOfFreedom), degreesOfFreedom, parameterCount, inferenceAvailable: true, mae: NaN,
+        modelF, modelP, modelDf1: predictorCount, modelDf2: degreesOfFreedom, modelTestScale:'Y',
+        conditionNumber: solved.conditionNumber },
+      residuals,
+      diagnostics: { lackOfFit: { available: Number.isFinite(lofP), hasReplicates: dfPureError>0, ssPureError, ssLackOfFit,
+        dfPureError, dfLackOfFit, fStatistic: lofF, pValue: lofP },
+        runsTest: { available: false, message: 'Individual residual order is not available.' } },
+      intervals: { alpha, tCritical: intervalInfo.tCritical, degreesOfFreedom, samples: intervalInfo.samples, summary: intervalInfo.summary },
+      summary: { intercept, slope, parameters, primaryParameter,
+        equation: throughOrigin ? `y = ${formatEquationNumber(slope)}x` : degree === 1 ? formatLinearEquation(intercept, slope) : formatPolynomialEquation(coefficients),
+        numericalBasis: { kind: 'centered-scaled-polynomial', center, scale, conditionNumber: solved.conditionNumber } },
+      warnings: [methods+' Ordinary least squares on the original Y scale. Individual residual diagnostics and MAE are unavailable.']
+    };
+    applyGaussianLikelihood(model);
+    addRegressionStabilityWarnings(model);
+    return model;
+  };
 
   const cloneRegressionPlainObject = (value) => {
     if(!value || typeof value !== 'object'){
@@ -4474,7 +6047,7 @@
       .filter(Boolean);
   };
 
-  const normalizeGroupedGlobalFitSpec = (rawValue, fallbackParameters) => {
+  const normalizeGroupedGlobalFitSpec = (rawValue, fallbackParameters, {legacyScatter=false}={}) => {
     const fallbackShared = collectGroupedSharedParametersFromConstraints(fallbackParameters);
     const raw = rawValue && typeof rawValue === 'object' ? rawValue : null;
     if(!raw && !fallbackShared.length){
@@ -4493,7 +6066,8 @@
         if(!trimmed){
           return [];
         }
-        if(trimmed.startsWith('[')){
+        if(legacyScatter && (trimmed==='*'||/^all$/i.test(trimmed)))return ['__all__'];
+        if(!legacyScatter && trimmed.startsWith('[')){
           try{
             return normalizeNames(JSON.parse(trimmed));
           }catch(err){
@@ -4502,7 +6076,7 @@
         }
         return trimmed.split(',').map(part => part.trim()).filter(Boolean);
       }
-      if(input && typeof input === 'object'){
+      if(!legacyScatter && input && typeof input === 'object'){
         return Object.entries(input)
           .filter(([, enabled]) => !!enabled)
           .map(([name]) => String(name || '').trim())
@@ -4517,27 +6091,31 @@
         : (sharedParameters.length > 0))
       : (sharedParameters.length > 0);
     const compareCommonCurve = raw && Object.prototype.hasOwnProperty.call(raw, 'compareCommonCurve')
-      ? raw.compareCommonCurve !== false
+      ? (legacyScatter?!!raw.compareCommonCurve:raw.compareCommonCurve !== false)
       : true;
     const useSharedFitForRendering = raw && Object.prototype.hasOwnProperty.call(raw, 'useSharedFitForRendering')
-      ? raw.useSharedFitForRendering !== false
+      ? (legacyScatter?!!raw.useSharedFitForRendering:raw.useSharedFitForRendering !== false)
       : true;
     const maxIterations = Number(raw?.maxIterations);
     const tolerance = Number(raw?.tolerance);
     return {
-      value: enabled
+      value: raw || enabled
         ? {
-            enabled: true,
+            enabled,
             sharedParameters,
             compareCommonCurve,
             useSharedFitForRendering,
-            maxIterations: Number.isFinite(maxIterations) ? Math.max(10, Math.round(maxIterations)) : undefined,
-            tolerance: Number.isFinite(tolerance) ? Math.max(1e-12, tolerance) : undefined
+            maxIterations: legacyScatter?(Number.isFinite(maxIterations)?Math.max(20,Math.min(300,Math.round(maxIterations))):80)
+              : Number.isFinite(maxIterations)?Math.max(10,Math.round(maxIterations)):undefined,
+            tolerance: legacyScatter?(Number.isFinite(tolerance)?Math.max(1e-9,Math.min(1,tolerance)):1e-6)
+              : Number.isFinite(tolerance)?Math.max(1e-12,tolerance):undefined
           }
         : null,
       error: null
     };
   };
+
+  regressionTools.normalizeGroupedGlobalFitSpec=normalizeGroupedGlobalFitSpec;
 
   const extractGroupedRegressionParameterInfo = (model) => {
     const values = {};
@@ -4558,6 +6136,10 @@
         available.push(key);
       }
     };
+    if(Array.isArray(model?.fittedParameterNames)){
+      model.fittedParameterNames.forEach((name, index) => add(fitted, name, model.coefficients?.[index]));
+      return { values, availableNames: available, fittedNames: fitted };
+    }
     const coefficientStats = Array.isArray(model?.coefficientStats) ? model.coefficientStats : [];
     coefficientStats.forEach(stat => add(fitted, stat?.term, stat?.estimate));
     const params = model?.summary?.parameters;
@@ -4570,8 +6152,7 @@
   };
 
   const GROUPED_PARAMETER_ALIAS_BY_MODE = {
-    doseresponse3pl: { ic50: 'LogIC50' },
-    doseresponse5pl: { ic50: 'LogIC50' }
+    doseresponse3pl: { ic50: 'LogIC50' }
   };
 
   const resolveGroupedSharedParameter = (requestedName, availableNames, fittedNames, mode) => {
@@ -4675,7 +6256,7 @@
             continue;
           }
           const candidateEval = evaluate(candidate);
-          if(candidateEval && Number.isFinite(candidateEval.objective) && candidateEval.objective + tolerance < currentEval.objective){
+          if(candidateEval && Number.isFinite(candidateEval.objective) && candidateEval.objective < currentEval.objective){
             current = candidate;
             currentEval = candidateEval;
             improved = true;
@@ -4699,20 +6280,94 @@
     };
   };
 
-  const computeInformationCriteria = (sse, n, k) => {
-    const sampleSize = Number(n);
-    const parameterCount = Number(k);
-    const rss = Number(sse);
-    if(!(Number.isFinite(sampleSize) && sampleSize > 0 && Number.isFinite(parameterCount) && parameterCount >= 0 && Number.isFinite(rss) && rss > 0)){
-      return { aic: NaN, aicc: NaN, bic: NaN };
-    }
-    const aic = (sampleSize * Math.log(rss / sampleSize)) + (2 * parameterCount);
-    const correctionDenom = sampleSize - parameterCount - 1;
-    const aicc = correctionDenom > 0 ? aic + ((2 * parameterCount * (parameterCount + 1)) / correctionDenom) : NaN;
-    const bic = (sampleSize * Math.log(rss / sampleSize)) + (parameterCount * Math.log(sampleSize));
-    return { aic, aicc, bic };
+  const computeInformationCriteria = (sse,n,k) =>
+    Shared.stats.gaussianRegressionCriteria({sse,sampleSize:n,meanParameterCount:k});
+  regressionTools.computeInformationCriteria=computeInformationCriteria;
+
+  // Explicit admission: only estimators that maximize an ordinary Gaussian
+  // likelihood on original Y qualify. Log-response and discrete likelihoods
+  // supply their own contract; robust/weighted/smoothing estimates do not.
+  const gaussianMeanModels=new Set(['linear','linearThroughOrigin','quadratic','cubic','doseResponse3pl',
+    'doseResponse4pl','doseResponse5pl','onePhaseAssociation','onePhaseDecay','gaussian','gompertz',
+    'bindingSaturation','bindingCompetitive','enzymeKineticsSubstrate','enzymeKineticsInhibition']);
+  const applyGaussianLikelihood=(model)=>{
+    if(!model||!gaussianMeanModels.has(model.mode)||model.fitMethod!=='ols') return;
+    const metrics=model.metrics;
+    const count=resolveModelParameterCount(model);
+    // A successful full-rank linear design identifies its mean even with
+    // zero residual variance. Nonlinear fits additionally require certified
+    // convergence and parameter identification.
+    const linearMean=['linear','linearThroughOrigin','quadratic','cubic'].includes(model.mode);
+    const eligible=metrics.converged!==false&&(linearMean||metrics.inferenceAvailable!==false||count===0);
+    Object.assign(metrics,computeInformationCriteria(eligible?metrics.sse:NaN,metrics.sampleSize,count));
   };
-  regressionTools.computeInformationCriteria = computeInformationCriteria;
+  const groupedLikelihoodFamily=mode=>{
+    const id=resolveModelId(mode);
+    if(gaussianMeanModels.has(id)) return 'gaussian';
+    if(['exponential','power'].includes(id)) return 'lognormal-regression';
+    return null;
+  };
+  regressionTools.supportsGroupedLikelihoodComparison=mode=>groupedLikelihoodFamily(mode)!==null;
+
+  const computeDerivedLinearStats = regressionModel => {
+    const mode = String(regressionModel?.mode || '').toLowerCase();
+    if(mode !== 'linear' && mode !== 'linearthroughorigin'){
+      return null;
+    }
+    const coefficientStats = Array.isArray(regressionModel?.coefficientStats) ? regressionModel.coefficientStats : [];
+    const interceptStat = coefficientStats.find(stat => String(stat?.term || '').toLowerCase() === 'intercept') || null;
+    const slopeStat = coefficientStats.find(stat => String(stat?.term || '').toLowerCase() === 'slope') || null;
+    const intercept = Number.isFinite(interceptStat?.estimate)
+      ? interceptStat.estimate
+      : Number(regressionModel?.summary?.intercept);
+    const slope = Number.isFinite(slopeStat?.estimate)
+      ? slopeStat.estimate
+      : Number(regressionModel?.summary?.slope);
+    if(!Number.isFinite(slope) || slope === 0){
+      return null;
+    }
+    const reciprocalSlope = 1 / slope;
+    let reciprocalSlopeCi = null;
+    // The reciprocal is monotone only on one side of zero. A confidence
+    // interval that includes zero cannot be represented as a finite bounded
+    // interval for 1/slope. Do not invert its endpoints into a false CI.
+    if(Number.isFinite(slopeStat?.ciLow) && Number.isFinite(slopeStat?.ciHigh)
+      && slopeStat.ciLow <= slope && slope <= slopeStat.ciHigh
+      && (slopeStat.ciLow > 0 || slopeStat.ciHigh < 0)){
+      const lo = 1 / slopeStat.ciLow;
+      const hi = 1 / slopeStat.ciHigh;
+      reciprocalSlopeCi = { low: Math.min(lo, hi), high: Math.max(lo, hi) };
+    }
+    let xIntercept = null;
+    let xInterceptCi = null;
+    if(Number.isFinite(intercept)){
+      xIntercept = -intercept / slope;
+      const covariance = Array.isArray(regressionModel?.coefficientCovariance)
+        ? regressionModel.coefficientCovariance : null;
+      const tCritical = Number(regressionModel?.intervals?.tCritical);
+      if(covariance && Number.isFinite(tCritical) && covariance.length >= 2){
+        const varIntercept = Number(covariance?.[0]?.[0]);
+        const varSlope = Number(covariance?.[1]?.[1]);
+        const covInterceptSlope = Number(covariance?.[0]?.[1]);
+        if(Number.isFinite(varIntercept) && Number.isFinite(varSlope) && Number.isFinite(covInterceptSlope)){
+          const variance = (varIntercept / (slope * slope))
+            + ((intercept * intercept * varSlope) / Math.pow(slope, 4))
+            - ((2 * intercept * covInterceptSlope) / Math.pow(slope, 3));
+          if(Number.isFinite(variance) && variance >= 0){
+            const se = Math.sqrt(variance);
+            xInterceptCi = {
+              low: xIntercept - (tCritical * se),
+              high: xIntercept + (tCritical * se)
+            };
+          }
+        }
+      }
+    }
+    return { xIntercept, xInterceptCi, reciprocalSlope, reciprocalSlopeCi };
+  };
+  if(!regressionTools.computeDerivedLinearStats){
+    regressionTools.computeDerivedLinearStats = computeDerivedLinearStats;
+  }
 
   const computeGroupedExtraSumSquaresF = (simplerSse, simplerDf, complexSse, complexDf) => {
     if(
@@ -4734,35 +6389,132 @@
     return { fStatistic, pValue, df1, df2 };
   };
 
-  const GROUPED_GLOBAL_FIT_UNSUPPORTED_MODES = new Set(['deming', 'orthogonal', 'lowess', 'spline', 'arima', 'holtwinters', 'logistic']);
+  const XY_COMPARISON_CHOICES = Object.freeze([
+    ['none','None (separate analyses)'],
+    ['common','Overall curve difference'],
+    ['slopes','Overall slope difference'],
+    ['pairwiseSlopes','Pairwise slopes (Holm)']
+  ]);
+  regressionTools.normalizeXYComparisonIntent = (value, fallback='none') =>
+    [...XY_COMPARISON_CHOICES.map(([id])=>id),'legacy'].includes(value)?value:fallback;
+
+  // New inference is explicitly requested, and deliberately limited to
+  // certified ordinary least-squares families. Legacy requests are separate.
+  regressionTools.resolveXYComparisonPlan = ({mode,method='ols',fitSpec={},inputKind,seriesCount,intent,allowLegacy=false}={}) => {
+    const requested=regressionTools.normalizeXYComparisonIntent(intent);
+    const raw=inputKind!=='entered-summary-moments-v1';
+    const linear=['linear','linearThroughOrigin','quadratic','cubic'].includes(mode);
+    const advanced=Object.keys(fitSpec.parameters||{}).length>0
+      || Object.keys(fitSpec.bounds||{}).length>0 || Object.keys(fitSpec.fixedParameters||{}).length>0
+      || fitSpec.globalFit?.enabled===true;
+    const eligible=raw&&seriesCount>=2&&method==='ols'&&linear&&!advanced;
+    const choices=XY_COMPARISON_CHOICES.filter(([id])=>id==='none'
+      || eligible&&(id==='common'||mode==='linear'));
+    if(allowLegacy&&requested==='legacy')choices.push(['legacy','Saved comparison procedure (legacy)']);
+    const available=choices.some(([id])=>id===requested);
+    return {requested,effective:available?requested:'none',available,choices,
+      reason:available?null:'This comparison requires at least two raw datasets and a supported unrestricted ordinary least-squares model.',
+      assumption:'Independent observations with a common residual variance across datasets; grouping alone does not establish independence.'};
+  };
+
+  // Planned slope contrasts use the residual variance of ONE full model.
+  // No data-dependent slope/intercept gate and no pair-specific variance.
+  regressionTools.computeXYComparisons = (series, options={}) => {
+    const groups=Array.isArray(series)?series:[];
+    const plan=regressionTools.resolveXYComparisonPlan({...options,seriesCount:groups.length});
+    if(plan.requested==='none'||plan.requested==='legacy')return null;
+    if(!plan.available)return {ok:false,reason:plan.reason,intent:plan.requested};
+    const fit=regressionTools.fitGroupedRegression(groups,{
+      mode:options.mode,method:options.method||'ols',
+      fitSpec:{...options.fitSpec,globalFit:{enabled:false,compareCommonCurve:plan.effective==='common'}}
+    });
+    const fail=reason=>({ok:false,reason,intent:plan.requested});
+    if(!fit?.separate||fit.separate.series.length!==groups.length)return fail('All requested datasets must have estimable fits.');
+    const {sse,df}=fit.separate;
+    if(!(sse>0)||!(df>0))return fail('Comparison requires positive pooled residual variance and degrees of freedom.');
+    const base={ok:true,intent:plan.effective,assumption:plan.assumption,df,pooledVariance:sse/df};
+    if(plan.effective==='common'){
+      const test=fit.commonCurve?.versusSeparate;
+      return test&&Number.isFinite(test.pValue)?{...base,overall:test}:fail('Common curve comparison is not estimable.');
+    }
+    const estimates=fit.separate.series.map(({points,model},i)=>{
+      const moments=Shared.numericMoments.collectPairs(points.map(p=>p.x),points.map(p=>p.y));
+      return {id:groups[i].id??groups[i].sourceIndex??i,label:groups[i].label||groups[i].name||('Dataset '+(i+1)),
+        slope:model.coefficients[1],xx:moments.M2X};
+    });
+    if(estimates.some(e=>!Number.isFinite(e.slope)||!(e.xx>0)||!Number.isFinite(e.xx)))return fail('Slope contrast requires nonconstant X in every dataset.');
+    if(plan.effective==='slopes'){
+      const scale=Math.max(...estimates.map(e=>e.xx));
+      const weights=estimates.map(e=>e.xx/scale);
+      const origin=estimates[0].slope;
+      const center=estimates.reduce((n,e,i)=>n+weights[i]*(e.slope-origin),0)/weights.reduce((a,b)=>a+b,0);
+      const increment=estimates.reduce((n,e)=>n+e.xx*((e.slope-origin)-center)**2,0);
+      const df1=estimates.length-1, fStatistic=(increment/df1)/base.pooledVariance;
+      const pValue=fUpperTailPValue(fStatistic,df1,df);
+      return Number.isFinite(fStatistic)&&Number.isFinite(pValue)?{...base,overall:{fStatistic,pValue,df1,df2:df}}:fail('Slope test is not representable.');
+    }
+    const pairs=[];
+    for(let i=0;i<estimates.length;i++)for(let j=i+1;j<estimates.length;j++){
+      const a=estimates[i],b=estimates[j];
+      const difference=a.slope-b.slope, se=Math.sqrt(base.pooledVariance*(1/a.xx+1/b.xx));
+      const t=difference/se,p=2*Shared.stats.studentTUpperTail(Math.abs(t),df);
+      if(!Number.isFinite(t)||!Number.isFinite(p))return fail('A planned slope contrast is not estimable.');
+      pairs.push({idA:a.id,idB:b.id,labelA:a.label,labelB:b.label,difference,se,t,p});
+    }
+    const adjusted=Shared.stats.adjustPValues(pairs.map(p=>p.p),{method:'holm'});
+    return {...base,correction:'holm',pairs:pairs.map((p,i)=>({...p,adjustedP:adjusted[i]}))};
+  };
 
   if(!regressionTools.fitGroupedRegression){
     regressionTools.fitGroupedRegression = function fitGroupedRegression(groupedSeries, options = {}){
       const mode = resolveModelId(options?.mode || 'linear');
       const normalizedMode = String(mode || '').trim().toLowerCase();
-      if(GROUPED_GLOBAL_FIT_UNSUPPORTED_MODES.has(normalizedMode)){
+      if(!groupedLikelihoodFamily(mode)){
         regressionDebug('fitGroupedRegression skipped unsupported mode', { mode: normalizedMode });
         return null;
       }
       const groups = (Array.isArray(groupedSeries) ? groupedSeries : [])
         .map((entry, index) => ({
           label: (entry?.label != null && String(entry.label).trim() !== '') ? String(entry.label).trim() : `Series ${index + 1}`,
+          initialValues: entry?.initialValues,
           points: Array.isArray(entry?.points)
             ? entry.points
               .filter(pt => Number.isFinite(pt?.x) && Number.isFinite(pt?.y))
               .map(pt => ({ x: Number(pt.x), y: Number(pt.y) }))
             : []
-        }))
-        .filter(entry => entry.points.length >= 3);
-      if(groups.length < 2){
+        }));
+      // Grouped fitting is all-series; never silently omit a source dataset.
+      if(groups.length < 2 || groups.some(entry => entry.points.length < 3)){
         return null;
       }
 
       const fitMethod = typeof options?.method === 'string' ? options.method.toLowerCase() : 'ols';
+      if(fitMethod!=='ols') return null;
+      const prepared = regressionTools.validateFitSpec(mode, options.fitSpec, options);
+      if(!prepared.ok) return null;
+      options = { ...options, fitSpec: prepared.value };
       const baseFitSpec = stripGroupedGlobalFitSpec(options?.fitSpec || {});
+      const seriesFitSpecs = groups.map(group => regressionTools.validateFitSpec(mode,
+        group.initialValues == null ? baseFitSpec : {...baseFitSpec,initialValues:group.initialValues}, options));
+      if(seriesFitSpecs.some(spec => !spec.ok)) return null;
+      // Exactly the same admitted observations for all candidates. Count
+      // equality below checks that no estimator discarded additional rows.
+      const family=groupedLikelihoodFamily(mode);
+      const range=normalizeFitSpec({fitSpec:baseFitSpec}).range;
+      const originalN=groups.reduce((sum,group)=>sum+group.points.length,0);
+      for(const group of groups){
+        group.points=group.points.filter(point=>pointInFitRange(point,range)&&responseInDomain(mode,point));
+      }
+      if(groups.some(group=>group.points.length<3)) return null;
       const globalSpecNormalized = normalizeGroupedGlobalFitSpec(options?.fitSpec?.globalFit || null, baseFitSpec.parameters);
       const globalSpec = globalSpecNormalized.value || null;
       const warnings = [];
+      const admittedN=groups.reduce((sum,group)=>sum+group.points.length,0);
+      if(admittedN<originalN) warnings.push('Fit range/domain filtering retained '+admittedN+' of '+originalN+' observations for EVERY candidate.');
+      const logJacobian=family==='lognormal-regression'?-groups.reduce((sum,group)=>sum+group.points.reduce((sub,point)=>sub+Math.log(point.y),0),0):0;
+      const criteria=(sse,n,k)=>Shared.stats.gaussianRegressionCriteria({family,sse,sampleSize:n,meanParameterCount:k,logJacobian});
+      const objective=model=>model?.metrics?.likelihood?.objectiveSse;
+      if(prepared?.migrated) warnings.push('Legacy shared 5PL location settings were migrated to LogLocation, not IC50.');
       if(globalSpecNormalized.error){
         warnings.push(globalSpecNormalized.error);
       }
@@ -4781,12 +6533,14 @@
         }
       };
 
-      const separateSeries = groups.map(group => ({
+      const separateSeries = groups.map((group,index) => ({
         label: group.label,
         points: group.points,
-        model: fitSingle(group.points, baseFitSpec)
+        model: fitSingle(group.points, seriesFitSpecs[index].value)
       }));
-      if(separateSeries.some(entry => !entry.model || !Number.isFinite(entry.model.metrics?.sse))){
+      const comparable=(model,n)=>model?.metrics?.sampleSize===n&&model.metrics.likelihood?.family===family
+        &&model.metrics.likelihood.meanFitAvailable===true;
+      if(separateSeries.some(entry => !comparable(entry.model,entry.points.length))){
         warnings.push('Separate grouped fits could not be computed for all series.');
         return {
           mode,
@@ -4801,26 +6555,26 @@
         };
       }
 
-      const totalN = groups.reduce((sum, group) => sum + group.points.length, 0);
+      const totalN = separateSeries.reduce((sum, entry) => sum + entry.model.metrics.sampleSize, 0);
       const separateParamInfo = separateSeries.map(entry => extractGroupedRegressionParameterInfo(entry.model));
       const separateParameterCount = separateSeries.reduce((sum, entry) => sum + (resolveModelParameterCount(entry.model) || 0), 0);
-      const separateSse = separateSeries.reduce((sum, entry) => sum + Number(entry.model?.metrics?.sse || 0), 0);
+      const separateSse = separateSeries.reduce((sum, entry) => sum + objective(entry.model), 0);
       const separateDf = totalN - separateParameterCount;
 
       let commonCurve = null;
       if(!globalSpec || globalSpec.compareCommonCurve !== false){
         const pooledPoints = groups.flatMap(group => group.points.map(pt => ({ ...pt })));
         const commonModel = fitSingle(pooledPoints, baseFitSpec);
-        if(commonModel && Number.isFinite(commonModel.metrics?.sse)){
+        if(comparable(commonModel,totalN)){
           const commonParameterCount = resolveModelParameterCount(commonModel) || 0;
           commonCurve = {
             label: 'Common curve',
             model: commonModel,
-            sse: Number(commonModel.metrics.sse),
+            sse: objective(commonModel),
             parameterCount: commonParameterCount,
             df: totalN - commonParameterCount,
-            infoCriteria: computeInformationCriteria(commonModel.metrics.sse, totalN, commonParameterCount),
-            versusSeparate: computeGroupedExtraSumSquaresF(commonModel.metrics.sse, totalN - commonParameterCount, separateSse, separateDf)
+            infoCriteria: criteria(objective(commonModel), totalN, commonParameterCount),
+            versusSeparate: computeGroupedExtraSumSquaresF(objective(commonModel), totalN - commonParameterCount, separateSse, separateDf)
           };
         }else{
           warnings.push('Common pooled curve could not be fitted; only separate fits are available for comparison.');
@@ -4833,7 +6587,7 @@
         const fittedNames = Array.from(new Set(separateParamInfo.flatMap(info => info.fittedNames || [])));
         const rawRequestedShared = globalSpec.sharedParameters.slice();
         const aliasWarnings = [];
-        const requestedShared = rawRequestedShared
+        const resolvedShared = rawRequestedShared
           .map(name => {
             const resolved = resolveGroupedSharedParameter(name, availableNames, fittedNames, normalizedMode);
             if(!resolved){
@@ -4845,14 +6599,21 @@
             return resolved;
           })
           .filter(Boolean);
-        const ignoredShared = rawRequestedShared.filter(name => !requestedShared.some(resolved => String(resolved).trim().toLowerCase() === String(name || '').trim().toLowerCase()) && !resolveGroupedSharedParameter(name, availableNames, fittedNames, normalizedMode));
+        const ignoredShared = rawRequestedShared.filter(name => !resolveGroupedSharedParameter(name, availableNames, fittedNames, normalizedMode));
+        // Estimate a shared coordinate only if it was free in every
+        // separate fit and each estimator supplies its constraint contract.
+        const requestedShared = [...new Set(resolvedShared)].filter(name =>
+          separateSeries.every(({ model }) => model.freeParameterNames?.includes(name)));
+        const nonFreeShared = [...new Set(resolvedShared)].filter(name => !requestedShared.includes(name));
+        if(nonFreeShared.length){
+          warnings.push('Shared parameters not estimated (fixed or unsupported by the estimator): ' + nonFreeShared.join(', ') + '.');
+        }
         if(aliasWarnings.length){
           warnings.push(`Shared parameter aliases resolved: ${Array.from(new Set(aliasWarnings)).join(', ')}.`);
         }
         if(ignoredShared.length){
           warnings.push(`Shared parameters not recognized and ignored: ${ignoredShared.join(', ')}.`);
         }
-        const sharedSet = new Set(requestedShared);
         if(requestedShared.length){
           const pooledParamValues = {};
           if(commonCurve?.model){
@@ -4883,7 +6644,7 @@
           });
           const evalCache = new Map();
           const evaluate = (vector) => {
-            const key = vector.map(value => Number(value).toPrecision(12)).join('|');
+            const key=JSON.stringify(vector);
             if(evalCache.has(key)){
               return evalCache.get(key);
             }
@@ -4895,75 +6656,80 @@
               const fallbackValues = separateParamInfo[i]?.values || {};
               const fitSpec = {
                 ...baseFitSpec,
-                initialValues: buildGroupedFixedInitialValues(baseFitSpec?.initialValues, fallbackValues, fixedValues),
+                initialValues: buildGroupedFixedInitialValues(seriesFitSpecs[i].value.initialValues, fallbackValues, fixedValues),
                 parameters: buildGroupedFixedConstraintSpec(baseFitSpec?.parameters, fixedValues)
               };
               const model = fitSingle(groups[i].points, fitSpec);
-              const sse = Number(model?.metrics?.sse);
-              if(!model || !Number.isFinite(sse)){
+              const sse = objective(model);
+              if(!comparable(model,groups[i].points.length) || !Number.isFinite(sse)
+                || model.metrics.sampleSize !== separateSeries[i].model.metrics.sampleSize
+                || !Array.isArray(model.freeParameterNames)
+                || requestedShared.some(name => model.freeParameterNames.includes(name)
+                  || model.coefficients[model.fittedParameterNames.indexOf(name)] !== fixedValues[name])){
                 const failed = { objective: Number.POSITIVE_INFINITY, totalSse: Number.POSITIVE_INFINITY, series: [], parameterCount: Number.POSITIVE_INFINITY };
                 evalCache.set(key, failed);
                 return failed;
               }
               totalSse += sse;
-              const info = extractGroupedRegressionParameterInfo(model);
-              const freeCount = Math.max(0, (resolveModelParameterCount(model) || info.fittedNames.length) - info.fittedNames.filter(name => sharedSet.has(name)).length);
-              parameterCount += freeCount;
+              parameterCount += resolveModelParameterCount(model);
               series.push({
                 label: groups[i].label,
                 points: groups[i].points,
                 model
               });
             }
-            const result = { objective: totalSse, totalSse, series, parameterCount };
+            const result = { objective: totalSse, totalSse, series, parameterCount, fixedValues };
             evalCache.set(key, result);
             return result;
           };
-          const optimization = optimizeGroupedSharedParameters(startVector, evaluate, bounds, {
+          const scales=nonlinearParameterScales(groups.flatMap(group=>group.points),requestedShared);
+          const normalizedBounds=bounds.map((bound,i)=>({lower:bound.lower/scales[i],upper:bound.upper/scales[i]}));
+          const toPhysical=vector=>vector.map((value,i)=>clampGroupedValue(value*scales[i],bounds[i]?.lower,bounds[i]?.upper));
+          const optimization=optimizeGroupedSharedParameters(startVector.map((value,i)=>value/scales[i]),
+            vector=>evaluate(toPhysical(vector)),normalizedBounds,{
             maxIterations: globalSpec?.maxIterations,
             tolerance: globalSpec?.tolerance
           });
-          const bestVector = Array.isArray(optimization.bestVector) ? optimization.bestVector : startVector;
-          const bestFixedValues = Object.fromEntries(requestedShared.map((name, index) => [name, bestVector[index]]));
-          const finalSeries = groups.map((group, index) => {
-            const fallbackValues = separateParamInfo[index]?.values || {};
-            const fitSpec = {
-              ...baseFitSpec,
-              initialValues: buildGroupedFixedInitialValues(baseFitSpec?.initialValues, fallbackValues, bestFixedValues),
-              parameters: buildGroupedFixedConstraintSpec(baseFitSpec?.parameters, bestFixedValues)
+          const bestVector=Array.isArray(optimization.bestVector)?toPhysical(optimization.bestVector):startVector;
+          const final = evaluate(bestVector);
+          const finalSeries = final.series;
+          const finalSse = final.totalSse;
+          const finalParamCount = final.parameterCount;
+          if(optimization.converged && Number.isFinite(finalSse) && finalSeries.length === groups.length){
+            const finalDf = totalN - finalParamCount;
+            sharedFit = {
+              sharedParameters: requestedShared,
+              fixedValues: final.fixedValues,
+              series: finalSeries,
+              sse: finalSse,
+              parameterCount: finalParamCount,
+              df: finalDf,
+              infoCriteria: criteria(finalSse, totalN, finalParamCount),
+              optimizer: {
+                iterations: optimization.iterations,
+                converged: !!optimization.converged,
+                tolerance: globalSpec?.tolerance,
+                maxIterations: globalSpec?.maxIterations
+              },
+              versusSeparate: computeGroupedExtraSumSquaresF(finalSse, finalDf, separateSse, separateDf),
+              versusCommon: commonCurve ? computeGroupedExtraSumSquaresF(commonCurve.sse, commonCurve.df, finalSse, finalDf) : null
             };
-            return {
-              label: group.label,
-              points: group.points,
-              model: fitSingle(group.points, fitSpec)
-            };
-          });
-          const finalSse = finalSeries.reduce((sum, entry) => sum + Number(entry?.model?.metrics?.sse || 0), 0);
-          const finalParamCount = requestedShared.length + finalSeries.reduce((sum, entry) => {
-            const info = extractGroupedRegressionParameterInfo(entry?.model || null);
-            const freeCount = Math.max(0, (resolveModelParameterCount(entry?.model) || info.fittedNames.length) - info.fittedNames.filter(name => sharedSet.has(name)).length);
-            return sum + freeCount;
-          }, 0);
-          const finalDf = totalN - finalParamCount;
-          sharedFit = {
-            sharedParameters: requestedShared,
-            fixedValues: bestFixedValues,
-            series: finalSeries,
-            sse: finalSse,
-            parameterCount: finalParamCount,
-            df: finalDf,
-            infoCriteria: computeInformationCriteria(finalSse, totalN, finalParamCount),
-            optimizer: {
-              iterations: optimization.iterations,
-              converged: !!optimization.converged,
-              tolerance: globalSpec?.tolerance,
-              maxIterations: globalSpec?.maxIterations
-            },
-            versusSeparate: computeGroupedExtraSumSquaresF(finalSse, finalDf, separateSse, separateDf),
-            versusCommon: commonCurve ? computeGroupedExtraSumSquaresF(commonCurve.sse, commonCurve.df, finalSse, finalDf) : null
-          };
-          if(!sharedFit.series.every(entry => entry?.model && Number.isFinite(entry.model.metrics?.sse))){
-            warnings.push('Shared-parameter global fit did not converge cleanly for every group; separate fits remain available for comparison.');
+            // The individual covariance is conditional on the fitted shared
+            // values, not the joint covariance of the global model.
+            const conditional = 'Per-series intervals are conditional on estimated shared parameters; joint parameter uncertainty is not included.';
+            warnings.push(conditional);
+            finalSeries.forEach(({ model }) => {
+              appendModelWarning(model, conditional);
+              const reason="Per-series diagnostics are conditional on estimated shared parameters; independent-model inferential tests are unavailable.";
+              if(model.residualContract){
+                model.residualContract.normalQQ=false;
+                model.residualContract.diagnosticReason=reason;
+              }
+              if(model.diagnostics) Object.assign(model.diagnostics,{normalQQ:false,reason,jarqueBera:NaN,jarqueBeraP:NaN,runsTest:null,lackOfFit:null,heteroscedasticity:null,reset:null,influence:null,note:null});
+              Object.assign(model.metrics,computeInformationCriteria(NaN,model.metrics.sampleSize,resolveModelParameterCount(model)));
+            });
+          }else{
+            warnings.push('Shared-parameter global fit failed for at least one group; separate fits remain available.');
           }
         }
       }
@@ -4992,7 +6758,7 @@
           sse: separateSse,
           parameterCount: separateParameterCount,
           df: separateDf,
-          infoCriteria: computeInformationCriteria(separateSse, totalN, separateParameterCount)
+          infoCriteria: criteria(separateSse, totalN, separateParameterCount)
         },
         commonCurve,
         sharedFit,
@@ -5003,7 +6769,7 @@
   }
 
   if(!regressionTools.createSummary){
-    regressionTools.createSummary = function createRegressionSummary(model){
+    regressionTools.createSummary = function createRegressionSummary(model, {runtime=false}={}){
       if(!model) return null;
       const metrics = model.metrics || {};
       const residuals = model.residuals || {};
@@ -5025,30 +6791,54 @@
             value: Number.isFinite(primaryParam.value) ? primaryParam.value : NaN
           }
         : null;
-      return {
+      const result={
         mode: model.mode,
+        ...(model.ok === false ? { ok: false, failureReason: model.failureReason || model.message } : {}),
+        ...(model.diagnosticOnly===true?{diagnosticOnly:true}:{}),
+        ...(model.fitOutcome ? {fitOutcome:{...model.fitOutcome}} : {}),
         fitMethod: model.fitMethod || 'ols',
+        ...(model.predictionBasis?{predictionBasis:model.predictionBasis}:{}),
+        ...(model.residualContract?{residualContract:model.residualContract}:{}),
+        ...(model.inputKind === SUMMARY_INPUT_KIND ? { inputKind: SUMMARY_INPUT_KIND } : {}),
         coefficients: Array.isArray(model.coefficients) ? model.coefficients.map(ensureFiniteNumber) : [],
+        ...(Array.isArray(model.fittedParameterNames) ? { fittedParameterNames: model.fittedParameterNames.slice() } : {}),
+        ...(Array.isArray(model.freeParameterNames) ? { freeParameterNames: model.freeParameterNames.slice() } : {}),
         metrics: {
           sampleSize: ensureFiniteNumber(metrics.sampleSize),
+          ...(Number.isSafeInteger(metrics.parameterCount) && metrics.parameterCount >= 0
+            ? { parameterCount: metrics.parameterCount } : {}),
+          ...(Number.isSafeInteger(metrics.residualDf) ? { residualDf: metrics.residualDf } : {}),
+          ...(model.inputKind === SUMMARY_INPUT_KIND ? {summaryPointCount:metrics.summaryPointCount,
+            distinctXCount:metrics.distinctXCount,degreesOfFreedom:metrics.degreesOfFreedom}:{}),
+          ...(Number.isFinite(metrics.syx)?{syx:metrics.syx}:{}),
+          ...(Number.isFinite(metrics.modelF) && Number.isFinite(metrics.modelDf1) && Number.isFinite(metrics.modelDf2)
+            ? {modelF:ensureFiniteNumber(metrics.modelF),modelP:ensurePValue(metrics.modelP),
+               modelDf1:metrics.modelDf1,modelDf2:metrics.modelDf2,
+               modelTestScale:metrics.modelTestScale||'Y'} : {}),
           r2: ensureFiniteNumber(metrics.r2),
           r2Kind: typeof metrics.r2Kind === 'string' ? metrics.r2Kind : null,
           adjR2: ensureFiniteNumber(metrics.adjR2),
           rmse: ensureFiniteNumber(metrics.rmse),
           mae: ensureFiniteNumber(metrics.mae),
           sse: ensureFiniteNumber(metrics.sse),
+          weightedSSE: ensureFiniteNumber(metrics.weightedSSE),
+          orthogonalSSE: ensureFiniteNumber(metrics.orthogonalSSE),
+          errorsInVariablesSSE: ensureFiniteNumber(metrics.errorsInVariablesSSE),
           sst: ensureFiniteNumber(metrics.sst),
           logLoss: ensureFiniteNumber(metrics.logLoss),
           iterations: ensureFiniteNumber(metrics.iterations),
           mape: ensureFiniteNumber(metrics.mape),
           smape: ensureFiniteNumber(metrics.smape),
+          ...(metrics.likelihood?{likelihood:{...metrics.likelihood}}:{}),
           aic: ensureFiniteNumber(metrics.aic),
+          aicc: ensureFiniteNumber(metrics.aicc),
           bic: ensureFiniteNumber(metrics.bic),
           horizon: ensureFiniteNumber(metrics.horizon),
           predictors: ensureFiniteNumber(metrics.predictors),
           selectionCriterion: typeof metrics.selectionCriterion === 'string' ? metrics.selectionCriterion : null,
           selectionScore: ensureFiniteNumber(metrics.selectionScore),
           tuningRmse: ensureFiniteNumber(metrics.tuningRmse),
+          ...(typeof metrics.converged==='boolean'?{converged:metrics.converged}:{}),
           inferenceAvailable: typeof metrics.inferenceAvailable === 'boolean' ? metrics.inferenceAvailable : null
         },
         residuals: {
@@ -5062,8 +6852,13 @@
           kurtosis: ensureFiniteNumber(model.diagnostics.kurtosis),
           jarqueBera: ensureFiniteNumber(model.diagnostics.jarqueBera),
           jarqueBeraP: ensurePValue(model.diagnostics.jarqueBeraP),
+          residualScale:model.diagnostics.residualScale||null,normalQQ:model.diagnostics.normalQQ===true,
+          reason:model.diagnostics.reason||null,note:model.diagnostics.note||null,
+          heteroscedasticity:model.diagnostics.heteroscedasticity||null,
+          reset:model.diagnostics.reset||null,influence:model.diagnostics.influence||null,
           inferenceAvailable: typeof model.diagnostics.inferenceAvailable === 'boolean' ? model.diagnostics.inferenceAvailable : null,
           inferenceReason: model.diagnostics.inferenceReason || null,
+          parameterIdentification: model.diagnostics.parameterIdentification || null,
           jacobianRank: ensureFiniteNumber(model.diagnostics.jacobianRank),
           conditionNumber: ensureFiniteNumber(model.diagnostics.conditionNumber),
           runsTest: model.diagnostics.runsTest ? {
@@ -5092,6 +6887,9 @@
         coefficientStats: Array.isArray(model.coefficientStats)
           ? model.coefficientStats.map(stat => ({
             term: stat.term,
+            ...(stat.derived ? { derived: true } : {}),
+            ...(stat.fixed ? {fixed:true} : {}),
+            ...(stat.estimateStatus?{estimateStatus:stat.estimateStatus}:{}),
             estimate: ensureFiniteNumber(stat.estimate),
             standardError: ensureFiniteNumber(stat.standardError ?? stat.se),
             statistic: ensureFiniteNumber(stat.statistic ?? stat.zStatistic ?? stat.tStatistic),
@@ -5101,15 +6899,39 @@
             distribution: stat.distribution || null,
             pValue: ensurePValue(stat.pValue),
             ciLow: ensureFiniteNumber(stat.ciLow),
-            ciHigh: ensureFiniteNumber(stat.ciHigh)
+            ciHigh: ensureFiniteNumber(stat.ciHigh),
+            ...(stat.confidenceMethod ? { confidenceMethod: stat.confidenceMethod,
+              confidenceStatus: stat.confidenceStatus || null } : {})
           }))
           : [],
+        profileLikelihood: model.profileLikelihood ? {
+          method: model.profileLikelihood.method,
+          available: model.profileLikelihood.available === true,
+          status: ['complete','partial','unavailable'].includes(model.profileLikelihood.status)
+            ? model.profileLikelihood.status : model.profileLikelihood.available ? 'complete' : 'unavailable',
+          reason: model.profileLikelihood.reason || null,
+          confidenceLevel: ensureFiniteNumber(model.profileLikelihood.confidenceLevel),
+          numeratorDof: ensureFiniteNumber(model.profileLikelihood.numeratorDof),
+          denominatorDof: ensureFiniteNumber(model.profileLikelihood.denominatorDof),
+          baseSse: ensureFiniteNumber(model.profileLikelihood.baseSse),
+          criticalSse: ensureFiniteNumber(model.profileLikelihood.criticalSse),
+          parameters: (model.profileLikelihood.parameters || []).map(item => ({
+            term: item.term, estimate: ensureFiniteNumber(item.estimate),
+            lower: ensureFiniteNumber(item.lower), upper: ensureFiniteNumber(item.upper),
+            lowerStatus: item.lowerStatus, upperStatus: item.upperStatus
+          })),
+          derived: (model.profileLikelihood.derived || []).map(item => ({
+            term: item.term, estimate: ensureFiniteNumber(item.estimate),
+            lower: ensureFiniteNumber(item.lower), upper: ensureFiniteNumber(item.upper)
+          }))
+        } : null,
         coefficientCovariance: Array.isArray(model.coefficientCovariance)
           ? model.coefficientCovariance.map(row => (
             Array.isArray(row) ? row.map(ensureFiniteNumber) : []
           ))
           : null,
         intervals: model.intervals ? {
+          kind:model.intervals.kind||null,
           alpha: ensureFiniteNumber(model.intervals.alpha),
           tCritical: ensureFiniteNumber(model.intervals.tCritical ?? model.intervals.zCritical),
           degreesOfFreedom: ensureFiniteNumber(model.intervals.degreesOfFreedom),
@@ -5152,13 +6974,26 @@
         } : null,
         fitSpec: model.fitSpec && typeof model.fitSpec === 'object' ? {
           confidenceLevel: ensureFiniteNumber(model.fitSpec.confidenceLevel),
+          parameterConfidenceMethod: model.fitSpec.parameterConfidenceMethod === 'profile-likelihood'
+            ? 'profile-likelihood' : 'wald',
           alpha: ensureFiniteNumber(model.fitSpec.alpha),
+          xScale: normalizeDoseResponseXScale(model.fitSpec.xScale),
           range: model.fitSpec.range && typeof model.fitSpec.range === 'object' ? {
             minX: ensureFiniteNumber(model.fitSpec.range.minX),
             maxX: ensureFiniteNumber(model.fitSpec.range.maxX)
           } : null
         } : null
       };
+      if(runtime){
+        // A worker transfers full records and interval samples. The archive
+        // is the compact form of the same result, not a second estimator.
+        for(const key of ['coefficients','metrics','residuals','diagnostics',
+          'coefficientStats','coefficientCovariance','profileLikelihood','intervals',
+          'summary','domain','warnings','forecast','fitSpec']){
+          if(Object.prototype.hasOwnProperty.call(model,key)) result[key]=model[key];
+        }
+      }
+      return result;
     };
   }
 

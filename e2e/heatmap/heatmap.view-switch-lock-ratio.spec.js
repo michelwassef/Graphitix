@@ -1,5 +1,6 @@
 const { test, expect } = require('@playwright/test');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
+const { saveWorkspaceArchive, openWorkspaceArchive } = require('../helpers/archiveDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { waitForAnimationFrame, waitForComponentOwnerReady } = require('../helpers/contractWaits');
 const { expectTargetsAtLeast24 } = require('../helpers/targetSizeAssertions');
@@ -215,7 +216,7 @@ test.describe('Heatmap view switch and lock ratio behavior', () => {
     });
   }
 
-  test('Data values Lock ratio preserves current frame and matrix geometry from the first resize', async ({ page }) => {
+  test('Data values Lock ratio preserves current frame and matrix geometry from the first resize', async ({ page }, testInfo) => {
     test.setTimeout(120_000);
     await installLocalCdnOverrides(page);
     await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
@@ -273,12 +274,36 @@ test.describe('Heatmap view switch and lock ratio behavior', () => {
     expect(afterReverseResize.drawSequence - reversePointerEnd.drawSequence).toBeLessThanOrEqual(1);
     expectRatioNear(afterReverseResize.matrixRatio, beforeLock.matrixRatio);
 
+    const assertReopenedGeometry = async (before, locked) => {
+      const file = testInfo.outputPath(locked ? 'locked.graph' : 'unlocked.graph');
+      await saveWorkspaceArchive(page, file, {
+        scope: 'workspace', snapshotKind: 'document-snapshot',
+        compression: 'STORE', reason: 'heatmap-lock-ratio-reopen'
+      });
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await openWorkspaceArchive(page, file, { componentType: 'heatmap', timeout: 30000 });
+      await waitForComponentOwnerReady(page, 'heatmap', {
+        requireMountedRoot: true, requireIdle: true, timeout: 30000
+      });
+      const restored = await waitForStableHeatmapGeometry(page);
+      expect((await getHeatmapStateSnapshot(page)).checkboxChecked).toBe(locked);
+      for(const field of ['frameWidth', 'frameHeight', 'matrixWidth', 'matrixHeight']){
+        expect(Math.abs(restored[field] - before[field]), field).toBeLessThanOrEqual(1);
+      }
+      expectRatioNear(restored.matrixRatio, before.matrixRatio);
+      await page.locator('#heatmapSvg').screenshot({ path: testInfo.outputPath(locked ? 'locked-reopened.png' : 'unlocked-reopened.png') });
+      return restored;
+    };
+    await page.locator('#heatmapSvg').screenshot({ path: testInfo.outputPath('locked-before-reopen.png') });
+    const reopenedLocked = await assertReopenedGeometry(afterReverseResize, true);
     await setHeatmapLock(page, false);
     const afterUnlock = await waitForStableHeatmapGeometry(page);
-    expect(afterUnlock.frameWidth).toBeCloseTo(afterReverseResize.frameWidth, 1);
-    expect(afterUnlock.frameHeight).toBeCloseTo(afterReverseResize.frameHeight, 1);
-    expect(afterUnlock.matrixWidth).toBeCloseTo(afterReverseResize.matrixWidth, 1);
-    expect(afterUnlock.matrixHeight).toBeCloseTo(afterReverseResize.matrixHeight, 1);
+    expect(afterUnlock.frameWidth).toBeCloseTo(reopenedLocked.frameWidth, 1);
+    expect(afterUnlock.frameHeight).toBeCloseTo(reopenedLocked.frameHeight, 1);
+    expect(afterUnlock.matrixWidth).toBeCloseTo(reopenedLocked.matrixWidth, 1);
+    expect(afterUnlock.matrixHeight).toBeCloseTo(reopenedLocked.matrixHeight, 1);
+    await page.locator('#heatmapSvg').screenshot({ path: testInfo.outputPath('unlocked-before-reopen.png') });
+    await assertReopenedGeometry(afterUnlock, false);
   });
 });
 

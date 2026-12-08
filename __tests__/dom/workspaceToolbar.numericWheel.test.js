@@ -579,6 +579,59 @@ describe('workspace toolbar numeric wheel editing', () => {
     cleanup();
   });
 
+  test('numeric mirrors show canonical validation and restore the canonical committed value', () => {
+    const canonical = document.createElement('input');
+    canonical.type = 'number';
+    canonical.min = '1.0785';
+    canonical.step = 'any';
+    canonical.dataset.wheelStep = '0.25';
+    canonical.title = 'Prism can save axis thickness from 1.0785 px (0.5 pt).';
+    canonical.value = '1.4376';
+    const overlay = document.createElement('div');
+    document.body.appendChild(overlay);
+    let model = 1.4376;
+    const message = canonical.title;
+    canonical.addEventListener('input', () => {
+      if (Number(canonical.value) < 1.0785) {
+        canonical.setCustomValidity(message);
+        canonical.setAttribute('aria-invalid', 'true');
+      } else {
+        model = Number(canonical.value);
+        canonical.setCustomValidity('');
+        canonical.removeAttribute('aria-invalid');
+      }
+    });
+    canonical.addEventListener('change', () => {
+      if (canonical.getAttribute('aria-invalid') === 'true') {
+        canonical.value = String(model);
+        canonical.setCustomValidity('');
+        canonical.removeAttribute('aria-invalid');
+      }
+    });
+
+    const cleanup = toolbarApi().attachColorPickerNumericSection(overlay, { canonicalInput: canonical });
+    const mirror = overlay.querySelector('input[type="number"]');
+    expect(mirror.min).toBe('1.0785');
+    expect(mirror.step).toBe('any');
+    expect(mirror.dataset.wheelStep).toBe('0.25');
+    expect(mirror.value).toBe('1.4376');
+    expect(mirror.title).toBe(message);
+    expect(mirror.validity.valid).toBe(true);
+
+    mirror.value = '1';
+    mirror.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(model).toBe(1.4376);
+    expect(mirror.getAttribute('aria-invalid')).toBe('true');
+    expect(mirror.validationMessage).toBe(message);
+
+    mirror.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(model).toBe(1.4376);
+    expect(mirror.value).toBe('1.4376');
+    expect(mirror.hasAttribute('aria-invalid')).toBe(false);
+    expect(mirror.validity.customError).toBe(false);
+    cleanup();
+  });
+
   test('does not intercept modified wheel gestures or disabled inputs', () => {
     const { input } = mountNumber('workspace-toolbar__panel', {
       value: 5,

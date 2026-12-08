@@ -197,13 +197,14 @@ describe('Regression model catalog and nonlinear fits', () => {
       expect(Number.isFinite(model.summary?.slope)).toBe(true);
       expect(model.summary.intercept).toBeCloseTo(0, 8);
       expect(model.summary.slope).toBeCloseTo(2, 8);
+      expect(model.derived?.xIntercept).toBeCloseTo(0, 8);
     }finally{
       global.jStat.inv = originalInv;
       global.jStat.pinv = originalPinv;
     }
   });
 
-  test('fit range fallback keeps finite linear metrics when range excludes all points', () => {
+  test('fit range excluding all points never fits the excluded observations', () => {
     const points = [
       { x: 1, y: 2 },
       { x: 2, y: 4 },
@@ -217,13 +218,7 @@ describe('Regression model catalog and nonlinear fits', () => {
         range: { minX: 100, maxX: 200 }
       }
     });
-    expect(model).toBeTruthy();
-    expect(Number.isFinite(model.metrics?.sampleSize)).toBe(true);
-    expect(model.metrics.sampleSize).toBe(4);
-    expect(Number.isFinite(model.summary?.slope)).toBe(true);
-    expect(model.summary.slope).toBeCloseTo(2, 8);
-    expect(Array.isArray(model.warnings)).toBe(true);
-    expect(model.warnings.join(' ')).toMatch(/using full dataset/i);
+    expect(model).toBeNull();
   });
 });
 const fs = require('fs');

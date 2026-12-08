@@ -11,6 +11,7 @@ test('Heatmap inference controls stay hidden until Show inference is checked', a
 
   const panel = page.locator('#heatmapPage:not([hidden]) #heatmapGraphPanel');
   const showInference = panel.locator('#heatmapShowSignificance');
+  const confidence = panel.locator('#heatmapCorrelationConfidenceLevel');
   const decisionMarker = panel.locator('#heatmapSignificanceDisplay').locator('xpath=..');
   const multipleTesting = panel.locator('#heatmapSignificanceCorrection').locator('xpath=..');
   const targetFdr = panel.locator('#heatmapStatsInferenceControls [data-stats-inference-key="targetFdr"]');
@@ -36,6 +37,7 @@ test('Heatmap inference controls stay hidden until Show inference is checked', a
   });
 
   await expect(showInference).not.toBeChecked();
+  await expect(confidence).toBeHidden();
   await expect(decisionMarker).toBeHidden();
   await expect(multipleTesting).toBeHidden();
   await expect(targetFdr).toBeHidden();
@@ -73,6 +75,8 @@ test('Heatmap inference controls stay hidden until Show inference is checked', a
   await expect(decisionMarker).toBeVisible();
   await expect(multipleTesting).toBeVisible();
   await expect(targetFdr).toBeVisible();
+  await expect(confidence).toBeVisible();
+  await expect(confidence).toHaveValue('95');
   expect(await readInferenceState()).toMatchObject({
     showSignificance: true,
     testedPairCount: 3,
@@ -91,7 +95,31 @@ test('Heatmap inference controls stay hidden until Show inference is checked', a
   expect(afterCorrection.adjustedPValues).not.toEqual(beforeCorrection.adjustedPValues);
   expect(await page.evaluate(() => window.__heatmapStudentTPValueCalls)).toBe(pValueCallsAfterCalculation);
 
+  const display = panel.locator('#heatmapSignificanceDisplay');
+  await display.selectOption('stars');
+  await waitForComponentOwnerReady(page, 'heatmap', { requireMountedRoot: true, requireIdle: true });
+  const labels = page.locator('#heatmapSvg text[data-font-role="cellValue"]');
+  await expect.poll(async () => (await labels.allTextContents()).some(label => label.includes('****'))).toBe(true);
+  expect(await readInferenceState()).toEqual(afterCorrection);
+  expect(await page.evaluate(() => window.__heatmapStudentTPValueCalls)).toBe(pValueCallsAfterCalculation);
+  await panel.locator('#heatmapSignificanceCorrection').selectOption('bh');
+  await waitForComponentOwnerReady(page, 'heatmap', { requireMountedRoot: true, requireIdle: true });
+  await expect.poll(async () => (await labels.allTextContents()).some(label => /\bD\b/.test(label))).toBe(true);
+  expect((await labels.allTextContents()).some(label => label.includes('*'))).toBe(false);
+
+  const inferenceBeforeConfidence = await readInferenceState();
+  await confidence.selectOption('99');
+  await waitForComponentOwnerReady(page, 'heatmap', { requireMountedRoot: true, requireIdle: true });
+  await expect.poll(() => page.evaluate(() => {
+    const tabId=window.Main.session.workspaceState.activeTabId;
+    const owner=window.Components.heatmap.__testHooks.getSession(tabId);
+    return owner.results.stats.correlationConfidenceLevel;
+  })).toBe(99);
+  expect(await readInferenceState()).toEqual(inferenceBeforeConfidence);
+  await expect(targetFdr).toBeVisible();
+
   await showInference.uncheck();
+  await expect(confidence).toBeHidden();
   await waitForComponentOwnerReady(page, 'heatmap', { requireMountedRoot: true, requireIdle: true });
   await expect(decisionMarker).toBeHidden();
   await expect(multipleTesting).toBeHidden();

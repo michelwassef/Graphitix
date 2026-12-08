@@ -67,6 +67,7 @@
   if ((!Main.tabs || typeof Main.tabs.createManager !== 'function') && typeof require === 'function') {
     try {
       require('./main/tabs/render.js');
+      require('./main/tabs/gallery.js');
       require('./main/tabs/unsavedPrompt.js');
       require('./main/tabs/duplicatePrompt.js');
       require('./main/tabs.js');
@@ -133,6 +134,7 @@
   const dom = bootstrap.dom;
   const workspaceState = bootstrap.workspaceState;
   const withSessionContext = bootstrap.withSessionContext;
+  Main.prismDocuments?.init?.({ session: MainSession, workspaceState });
   const WELCOME_DATA_COMPONENTS = ['box', 'scatter', 'line', 'hist', 'heatmap', 'pca', 'pie', 'roc', 'survival', 'surface'];
   const WELCOME_FILE_TYPES = [{
     description: 'Graphitix, Prism, CSV, TSV, Excel, or ODS files',
@@ -812,7 +814,11 @@
     table.append(head, body);
   }
 
+  // One shared dialog has exactly one owner. A newer selection replaces
+  // an unconfirmed request, including its preview and keyboard handlers.
+  let cancelWelcomeImportPrompt = null;
   function showWelcomeDataImportPrompt(file, promptOptions = {}) {
+    cancelWelcomeImportPrompt?.();
     const fixedComponent = promptOptions.component && WORKSPACES[promptOptions.component]
       ? promptOptions.component
       : '';
@@ -918,6 +924,7 @@
         void renderPreview();
       };
       const focusComponentOption = (direction = 0) => {
+        if (settled) return;
         const options = Array.from(componentMenu?.querySelectorAll?.('[role="option"]') || []);
         if (!options.length) return;
         const activeIndex = options.indexOf(document.activeElement);
@@ -962,6 +969,8 @@
         setWelcomeComponentPickerOpen(false);
       };
       const cleanup = () => {
+        previewRun++;
+        prompt.removeEventListener('keydown', onKeyDown);
         setWelcomeComponentPickerOpen(false);
         if (Shared.modalLifecycle?.isOpen?.(prompt)) {
           Shared.modalLifecycle.close(prompt);
@@ -980,6 +989,7 @@
       const finish = result => {
         if (settled) return;
         settled = true;
+        cancelWelcomeImportPrompt = null;
         cleanup();
         resolve(result || null);
       };
@@ -991,6 +1001,7 @@
           onOpen();
         }
       };
+      cancelWelcomeImportPrompt = onCancel;
       prompt.addEventListener('keydown', onKeyDown);
       openBtn.addEventListener('click', onOpen);
       cancelBtn.addEventListener('click', onCancel);
@@ -1040,11 +1051,11 @@
       return null;
     }
     const explicit = String(prismMeta?.component || '').toLowerCase();
-    if(explicit === 'box' || explicit === 'line' || explicit === 'scatter' || explicit === 'survival' || explicit === 'pie'){
+    if(explicit === 'box' || explicit === 'heatmap' || explicit === 'line' || explicit === 'scatter' || explicit === 'survival' || explicit === 'pie' || explicit === 'roc' || explicit === 'hist'){
       return explicit;
     }
     const kind = String(prismMeta?.kind || '').toLowerCase();
-    if(kind === 'line' || kind === 'scatter' || kind === 'survival' || kind === 'pie'){
+    if(kind === 'heatmap' || kind === 'line' || kind === 'scatter' || kind === 'survival' || kind === 'pie' || kind === 'roc' || kind === 'hist'){
       return kind;
     }
     if(kind === 'column'){
@@ -1053,61 +1064,65 @@
     return null;
   }
 
-  function describeUnsupportedPrismTables(tables) {
-    const unsupported = (Array.isArray(tables) ? tables : []).filter(table => table?.prismMeta?.supported === false);
-    if(!unsupported.length){
-      return '';
-    }
-    const lines = unsupported.slice(0, 8).map(table => {
-      const title = String(table?.title || table?.id || 'Untitled table');
-      const reason = String(table?.prismMeta?.unsupportedReason || 'Unsupported Prism table type.');
-      return `• ${title}: ${reason}`;
-    });
-    if(unsupported.length > lines.length){
-      lines.push(`• …and ${unsupported.length - lines.length} more unsupported table(s).`);
-    }
-    return `The following Prism table(s) were not imported because Graphitix cannot represent them losslessly yet:\n\n${lines.join('\n')}`;
-  }
-
-  function notifyUnsupportedPrismTables(tables) {
-    const message = describeUnsupportedPrismTables(tables);
-    if(message && typeof window.alert === 'function'){
-      window.alert(message);
-    }
-  }
-
   async function inspectPrismImportPlan(file) {
     const tableImport = Shared.tableImport;
     if(!tableImport || typeof tableImport.openFile !== 'function'){
       return null;
     }
-    const fakeInput = { id: 'welcomePrismInspect', files: [file], dataset: { suppressPrismLimitations: 'true' } };
+    const fakeInput = { id: 'welcomePrismInspect', files: [file], dataset: {} };
     try {
       const result = await tableImport.openFile(fakeInput, {
         renameTab: false,
-        suppressPrismLimitations: true,
         suppressPrismBatch: true,
         inspectPrismOnly: true,
         debugLabel: 'welcome-prism-inspect',
         onError: err => { throw err; }
       });
-      const tables = Array.isArray(result?.prismTables) ? result.prismTables : [];
-      const selected = result?.prismMeta?.supported !== false && resolvePrismComponent(result?.prismMeta)
-        ? {
+      const workspacePlan = result?.prismWorkspaceImport;
+      const tables = workspacePlan?.tables || (Array.isArray(result?.prismTables) ? result.prismTables : []);
+      const views = workspacePlan?.views || (Array.isArray(result?.prismImportViews) ? result.prismImportViews : []);
+      const unsupported = [
+        ...tables.filter(table => table?.prismMeta?.supported === false),
+        ...views.filter(view => view?.prismMeta?.supported === false).map(view => ({
+          id: view.id, title: view.title, graphId: view.graphId, prismMeta: view.prismMeta
+        }))
+      ];
+      const importableViews = views.filter(view => view?.prismMeta?.supported !== false
+        && resolvePrismComponent(view?.prismMeta));
+      const selectedTableId = String(result?.prismTableId || '');
+      const selectedGraphId = String(result?.prismGraphId || '');
+      const selectedTableViews = selectedTableId
+        ? importableViews.filter(view => String(view?.tableId || view?.id || '') === selectedTableId)
+        : [];
+      const selectedView = selectedTableViews.find(view => selectedGraphId
+          && String(view?.graphId || '') === selectedGraphId)
+        || selectedTableViews.find(view => view?.graphId)
+        || selectedTableViews[0]
+        || importableViews[0];
+      let selected = selectedView;
+      if(!selected && !views.length){
+        selected = result?.prismMeta?.supported !== false && resolvePrismComponent(result?.prismMeta)
+          ? {
             id: result?.prismTableId || '',
+            tableId: result?.prismTableId || '',
+            graphId: result?.prismGraphId || '',
             title: result?.prismTableTitle || '',
             prismMeta: result?.prismMeta || null
           }
-        : tables.find(table => resolvePrismComponent(table?.prismMeta));
+          : tables.find(table => resolvePrismComponent(table?.prismMeta));
+      }
       const component = resolvePrismComponent(selected?.prismMeta);
       return component ? {
         component,
-        prismTableId: selected?.id || '',
-        unsupportedTables: tables.filter(table => table?.prismMeta?.supported === false)
+        prismTableId: selected?.tableId || selected?.id || '',
+        prismGraphId: selected?.graphId || '',
+        selectedView: selected, inspectedResult: result,
+        unsupportedTables: unsupported
       } : {
         component: null,
         prismTableId: '',
-        unsupportedTables: tables.filter(table => table?.prismMeta?.supported === false)
+        prismGraphId: '',
+        unsupportedTables: unsupported
       };
     } catch (err) {
       debug('Debug: welcome prism inspection failed', { fileName: file?.name || '', error: err?.message || String(err) });
@@ -1147,23 +1162,32 @@
   }
 
   async function importWelcomeDataFile(file, component, options = {}) {
+    const checkBatch = () => {
+      if (options.prismBatchToken) Main.prismDocuments.assertImportBatchCurrent(options.prismBatchToken);
+    };
+    checkBatch();
     const type = component && WORKSPACES[component] ? component : 'box';
     const active = typeof MainSession.getActiveTab === 'function' ? MainSession.getActiveTab() : null;
     if (active && !active.isWelcome && typeof tabsManager.handleAddTabClick === 'function') {
-      tabsManager.handleAddTabClick();
+      tabsManager.handleAddTabClick({ allowDuringPrismImport: !!options.prismBatchToken || options.prismBatchRoot === true });
     }
     if (typeof tabsManager.launchWelcomeGraph !== 'function') {
       throw new Error('Welcome graph launcher is unavailable.');
     }
-    await tabsManager.launchWelcomeGraph(type, { reason: 'welcome-file-import' });
+    const ownerTabId = await tabsManager.launchWelcomeGraph(type, {
+      reason: 'welcome-file-import',
+      allowDuringPrismImport: !!options.prismBatchToken || options.prismBatchRoot === true
+    });
+    checkBatch();
     await nextPaint();
+    checkBatch();
+    if (!ownerTabId || MainSession.getActiveTab()?.id !== ownerTabId) return false;
     const input = document.getElementById(`${type}File`);
     if (!input) {
       throw new Error(`Import input for ${type} was not found.`);
     }
     const importDataset = {
       firstRowIsTitles: options.firstRowIsTitles === false ? 'false' : 'true',
-      suppressPrismLimitations: options.suppressPrismLimitations ? 'true' : 'false',
       importDelimiter: options.delimiter || '',
       sourceStartRow: String(options.sourceStartRow || 1),
       sourceStartColumn: String(options.sourceStartColumn || 1),
@@ -1171,7 +1195,10 @@
       transposeData: options.transposeData ? 'true' : 'false',
       sheetName: options.sheetName || '',
       prismTableId: options.prismTableId || '',
+      prismGraphId: options.prismGraphId || '',
+      prismTableOnly: options.prismTableOnly === true ? 'true' : 'false',
       prismBatchRoot: options.prismBatchRoot ? 'true' : 'false',
+      suppressPrismBatch: options.suppressPrismBatch ? 'true' : 'false',
       importOptionsConfirmed: 'true'
     };
     Object.entries(importDataset).forEach(([key, value]) => { input.dataset[key] = value; });
@@ -1179,21 +1206,17 @@
     if (!setInputFile(input, file)) {
       throw new Error('Could not attach the selected file to the component importer.');
     }
-    const completion = new Promise((resolve, reject) => {
-      input.addEventListener('graphitix-table-import-complete', event => {
-        if(event?.detail?.error) reject(event.detail.error);
-        else resolve(event?.detail?.result || null);
-      }, { once: true });
-    });
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-    let result = null;
+    let completion;
     try {
-      result = await completion;
+      // The shared importer claims this dispatch synchronously and returns
+      // its exact promise. No other input's completion can satisfy it.
+      completion = Shared.tableImport.dispatchSelectedFile(input, ownerTabId);
     } finally {
       Object.keys(importDataset).forEach(key => { delete input.dataset[key]; });
     }
+    const result = await completion;
     debug('Debug: welcome data import dispatched', Object.assign({ fileName: file?.name || '', component: type }, importDataset));
-    return !!result;
+    return options.returnImportResult === true ? result : !!result;
   }
 
   async function awaitPrismImportedTabReady(component, tabId) {
@@ -1218,36 +1241,61 @@
     if (readiness?.ok === false) {
       throw new Error(`Prism import graph did not settle for ${type}.`);
     }
+    // Use the same Fit projection as ordinary graphs. It adjusts viewing
+    // zoom, never the imported figure's dimensions or Prism saveback state.
+    const svgBox = document.getElementById(`${type}GraphPanel`)?.querySelector('.svgbox');
+    svgBox?.__sharedResizableBoxApi?.setViewMode?.('fit', { markUserModified: false });
   }
 
-  Shared.tableImport?.setPrismBatchHandler?.(async (file, firstResult) => {
-    const allTables = Array.isArray(firstResult?.prismTables) ? firstResult.prismTables : [];
-    const importedId = String(firstResult?.prismTableId || '');
-    const remaining = allTables.filter(table => (
-      String(table?.id || '') !== importedId
-      && resolvePrismComponent(table?.prismMeta)
-    ));
-    const firstComponent = resolvePrismComponent(firstResult?.prismMeta);
-    if(!firstComponent){
-      throw new Error(firstResult?.prismMeta?.unsupportedReason || 'The selected Prism table is not supported.');
+  async function importPrismWorkspaceView(file, component, view, token = null, inspectedResult = null) {
+    if(token) Main.prismDocuments.assertImportBatchCurrent(token);
+    if(view.summaryPlan){
+      const operation = MainSession.workspaceState.prismImportOperation;
+      if(!operation?.active) throw new Error('The summary graph import is outside its owner transaction.');
+      const tab = await Main.tabs.publishNativeSummaryOwner(view.summaryPlan, component, view.title, operation, { file, tableId: view.tableId, inspectedResult, prismMeta: view.prismMeta });
+      if(token) Main.prismDocuments.assertImportBatchCurrent(token);
+      if(!tab) throw new Error(`Could not publish summary graph ${view.title}.`);
+      return { prismImportAccepted: true, prismImportOwnerTabId: tab.id };
     }
-    await awaitPrismImportedTabReady(firstComponent, MainSession.getActiveTab()?.id);
-    for(const table of remaining){
-      const component = resolvePrismComponent(table?.prismMeta);
-      const imported = await importWelcomeDataFile(file, component, {
-        firstRowIsTitles: true,
-        prismTableId: table?.id || '',
-        suppressPrismLimitations: true
-      });
-      if(!imported){
-        throw new Error(`Could not import Prism table ${table?.title || table?.id || ''}.`);
-      }
-      await awaitPrismImportedTabReady(component, MainSession.getActiveTab()?.id);
-    }
-    notifyUnsupportedPrismTables(allTables);
-  });
+    return importWelcomeDataFile(file, component, {
+      firstRowIsTitles: true,
+      prismTableId: view.tableId || view.id || '',
+      prismGraphId: view.graphId || '',
+      prismTableOnly: !view.graphId,
+      returnImportResult: true,
+      prismBatchToken: token,
+      prismBatchRoot: !token,
+      suppressPrismBatch: true
+    });
+  }
 
+  const runPrismWorkspaceBatch = (file, firstResult) => Main.prismDocuments.runImportBatch(file, firstResult, {
+    resolveComponent: resolvePrismComponent,
+    awaitReady: awaitPrismImportedTabReady,
+    importTable: (source, component, view, token) => importPrismWorkspaceView(source, component, view, token, firstResult)
+  });
+  Shared.tableImport?.setPrismBatchHandler?.(runPrismWorkspaceBatch);
+
+  Shared.tableImport?.setPrismImportResultHandler?.((file, result, context) => (
+    Main.prismDocuments?.bindImportedTab?.(file, result, context)
+  ), options => Main.prismDocuments?.captureImportOwner?.(options));
+
+  let welcomeFileRequest = null;
   async function openWelcomeFile(file, meta = {}) {
+    const ext = getFileExtension(file);
+    if (!file || !ext || welcomeFileRequest?.committed) return false;
+    const tabular = ['csv', 'tsv', 'txt', 'xlsx', 'xls', 'ods'].includes(ext);
+    const request = { committed: !tabular };
+    welcomeFileRequest = request;
+    cancelWelcomeImportPrompt?.();
+    try {
+      return await openWelcomeFileCore(file, meta, request, tabular);
+    } finally {
+      if (welcomeFileRequest === request) welcomeFileRequest = null;
+    }
+  }
+
+  async function openWelcomeFileCore(file, meta, request, tabular) {
     const ext = getFileExtension(file);
     if (!file || !ext) {
       return false;
@@ -1264,25 +1312,47 @@
       });
     }
     if (ext === 'prism' || ext === 'pzfx') {
+      Shared.tableImport?.setPrismFileSourceContext?.(file, {
+        fileHandle: meta.fileHandle || null,
+        fileName: meta.fileName || file.name || ''
+      });
       const plan = await inspectPrismImportPlan(file);
       if(!plan?.component){
-        notifyUnsupportedPrismTables(plan?.unsupportedTables || []);
-        if(!plan && typeof window.alert === 'function'){
-          window.alert('Graphitix could not inspect this Prism file.');
+        const details = Main.prismDocuments.describeImportLimitations(plan?.unsupportedTables || []);
+        if(typeof window.alert === 'function'){
+          window.alert(plan ? ['No supported Prism views could be imported.', ...details].join('\n')
+            : 'Graphitix could not inspect this Prism file.');
         }
         return false;
       }
-      return importWelcomeDataFile(file, plan.component, {
-        firstRowIsTitles: true,
-        prismTableId: plan.prismTableId || '',
-        prismBatchRoot: true
-      });
-    }
-    if (['csv', 'tsv', 'txt', 'xlsx', 'xls', 'ods'].includes(ext)) {
-      const choice = await showWelcomeDataImportPrompt(file);
-      if (!choice) {
-        return false;
+      // The root promise resolves only after the complete Prism batch has
+      // published all of its owners and source/derived bindings.
+      const operation = Main.prismDocuments.beginImportOperation(file);
+      try {
+        const receipt = await importPrismWorkspaceView(file, plan.component, plan.selectedView, null, plan.inspectedResult);
+        if(!receipt || receipt.prismImportAccepted !== true) throw new Error('Prism import did not publish its first owner.');
+        const batch = await runPrismWorkspaceBatch(file, {
+          ...plan.inspectedResult, ...receipt,
+          prismTableId: plan.prismTableId, prismGraphId: plan.prismGraphId,
+          prismMeta: plan.selectedView.prismMeta,
+          prismWorkspaceImport: plan.inspectedResult.prismWorkspaceImport || receipt.prismWorkspaceImport
+        });
+        if(batch.status !== 'completed' || operation.aborted){
+          Main.prismDocuments.abortImportOperation(operation);
+          return false;
+        }
+        return true;
+      } catch (error) {
+        Main.prismDocuments.abortImportOperation(operation);
+        throw error;
+      } finally {
+        Main.prismDocuments.endImportOperation(operation);
       }
+    }
+    if (tabular) {
+      const choice = await showWelcomeDataImportPrompt(file);
+      if (!choice || welcomeFileRequest !== request) return false;
+      request.committed = true;
       return importWelcomeDataFile(file, choice.component, choice);
     }
     if (typeof window.alert === 'function') {
@@ -1319,7 +1389,7 @@
       if (!file) return;
       try {
         let fileHandle = null;
-        if (getFileExtension(file) === 'graph') {
+        if (['graph', 'prism', 'pzfx'].includes(getFileExtension(file))) {
           const item = Array.from(event.dataTransfer?.items || []).find(entry => entry.kind === 'file');
           if (typeof item?.getAsFileSystemHandle === 'function') {
             // Acquire the handle during the drop event, before any await or
@@ -1417,12 +1487,27 @@
       debug('Debug: welcome file input change without file');
       return;
     }
+    input.value = '';
     void openWelcomeFile(file, { fileName: file.name }).catch(err => {
       console.error('welcome file input import error', err);
-    }).finally(() => {
-      if (input) {
-        input.value = '';
-      }
+    });
+  }
+
+  // Prism files are project opens, regardless of which workspace's Import
+  // picker initiated them. Internally dispatched per-view hydration events
+  // belong to the existing batch and must reach their component importer.
+  function routePrismProjectSelection(event) {
+    const input = event.target;
+    const file = input?.files?.[0];
+    if(!file || !['prism','pzfx'].includes(getFileExtension(file))
+      || !Object.keys(WORKSPACES).some(type => input.id === `${type}File`)
+      || (input.dataset.suppressPrismBatch === 'true' && MainSession.workspaceState.prismImportOperation?.active)) return;
+    event.stopImmediatePropagation();
+    input.value = '';
+    if(MainSession.workspaceState.prismImportOperation?.active || MainSession.workspaceState.documentOperation?.active) return;
+    void openWelcomeFile(file, {fileName:file.name}).catch(error => {
+      console.error('Prism project import failed', error);
+      window.alert(`Could not import ${file.name}: ${error.message}`);
     });
   }
 
@@ -1475,6 +1560,7 @@
     onWelcomeGraphInputChange: handleWelcomeGraphInputChange
   });
   initializeWelcomeDropZone();
+  document.addEventListener('change', routePrismProjectSelection, true);
 
   if (MainDocumentState && typeof MainDocumentState.init === 'function') {
     MainDocumentState.init({
@@ -1601,7 +1687,8 @@
   });
 
   window.addEventListener('keydown', e => {
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter'
+      && Main.tabs?.isGraphInteractionAvailable?.(e.target) !== false) {
       e.preventDefault();
       const activeTab = Main.session?.getActiveTab?.();
       if(activeTab?.type === 'venn'){

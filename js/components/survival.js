@@ -73,25 +73,12 @@
     return Shared.componentLifecycle?.createRuntimeOwner?.(survival, { componentKey: 'survival' }) || null;
   }
 
-  function rememberSurvivalOwnedRuntimeRecord(tabLike = null, snapshot = null, meta = {}){
-    if(!snapshot || typeof snapshot !== 'object'){
-      return null;
-    }
-    return getSurvivalRuntimeOwner()?.capture(snapshot, {
-      ...(meta || {}),
-      tab: tabLike || meta?.tab || null,
-      componentKey: 'survival',
-      reason: meta?.reason || 'survival-owned-runtime-remember'
-    }) || snapshot;
-  }
-
   function resolveSurvivalOwnedRuntimeSnapshot(snapshot = null, meta = {}){
-    const resolved = getSurvivalRuntimeOwner()?.bind(snapshot || null, {
+    return getSurvivalRuntimeOwner()?.bind(snapshot || null, {
       ...(meta || {}),
       componentKey: 'survival',
       reason: meta?.reason || 'survival-owned-runtime-resolve'
-    }) || snapshot || null;
-    return resolved;
+    }) || null;
   }
 
   function applyExistingSurvivalOwnedRuntimeRecord(tabLike = null, meta = {}){
@@ -194,9 +181,10 @@
       const ownerSession = getSurvivalSessionForEvent(null, {
         target,
         reason: 'survival-curve-format-owner'
-      }, { create: true });
-      const ownerTabId = ownerSession?.tabId || getSurvivalProjectionTabId() || null;
-      const canEditOwner = () => !ownerSession || isSurvivalSessionActive(ownerSession);
+      }, { create: false });
+      if(!ownerSession || !isSurvivalSessionActive(ownerSession)){ return; }
+      const ownerTabId = ownerSession.tabId;
+      const canEditOwner = () => isSurvivalSessionActive(ownerSession);
       let seriesKey = target.getAttribute('data-group') || null;
       const knownSeriesKeys = () => {
         const keys = new Set();
@@ -208,6 +196,7 @@
         };
         addKey(seriesKey);
         Object.keys(state.labelColors || {}).forEach(addKey);
+        Object.keys(state.labelSymbolColors || {}).forEach(addKey);
         Object.keys(state.labelStrokeWidth || {}).forEach(addKey);
         Object.keys(state.labelOpacity || {}).forEach(addKey);
         Object.keys(state.labelLinePattern || {}).forEach(addKey);
@@ -502,24 +491,6 @@
     return false;
   }
 
-  function detectTimeDependentSupport(data){
-    if(!Array.isArray(data) || !data.length){
-      return false;
-    }
-    for(let rowIndex = 0; rowIndex < data.length; rowIndex += 1){
-      const row = data[rowIndex];
-      if(!Array.isArray(row)){
-        continue;
-      }
-      const entry = Shared.dataTransforms.toFiniteNumber(row[3]);
-      const time = Shared.dataTransforms.toFiniteNumber(row[1]);
-      if(Number.isFinite(entry) && Number.isFinite(time) && entry > 0 && entry < time){
-        return true;
-      }
-    }
-    return false;
-  }
-
   function collectMeaningfulCovariateColumns(data, headerLookup, columnCount){
     const covariateColumns = [];
     const debugEnabled = typeof Shared?.isDebugEnabled === 'function' && Shared.isDebugEnabled();
@@ -549,7 +520,7 @@
 
       covariateColumns.push({
         index: col,
-        header: trimmedHeader || `Covariate ${covariateColumns.length + 1}`,
+        header: trimmedHeader || `Covariate ${col - BASE_COLUMN_COUNT + 1}`,
         key: `col${col}`,
         derivedHeader: !trimmedHeader
       });
@@ -658,7 +629,9 @@
   };
 
   const DEFAULT_AXIS_COLOR = '#000000';
-  const DEFAULT_GRID_COLOR = '#dddddd';
+  const DEFAULT_GRID_COLOR = Shared.colorSchemes?.resolveThemeState?.('survival', {
+    config: { colorScheme: Shared.colorSchemes?.getDefaultSchemeId?.('survival') || 'normal' }
+  })?.gridColor || '#d4d4d4';
   const MIN_MINOR_TICK_SUBDIVISIONS = 1;
   const MAX_MINOR_TICK_SUBDIVISIONS = 9;
   const DEFAULT_MINOR_TICK_SUBDIVISIONS = Number.isFinite(chartStyle.DEFAULT_MINOR_TICK_SUBDIVISIONS)
@@ -679,8 +652,9 @@
       strokeWidth: 1,
       color: DEFAULT_AXIS_COLOR,
       prismAxisTargetPx: null,
-      x: { tickInterval: null, tickStart: null, min: null, max: null, autoRangeHint: null, majorTickLength: null, labelAngle: null, minorTicks: false, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS },
-      y: { tickInterval: null, tickStart: null, min: null, max: null, autoRangeHint: null, tickLabelMultiplier: 1, majorTickLength: null, minorTicks: false, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS }
+      cartesianFrameLayout: null,
+      x: { tickInterval: null, tickStart: null, min: null, max: null, autoRangeHint: null, majorTickLength: null, labelAngle: null, minorTicks: false, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS, minorTickSpacing: 'auto' },
+      y: { tickInterval: null, tickStart: null, min: null, max: null, autoRangeHint: null, tickLabelMultiplier: 1, majorTickLength: null, minorTicks: false, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS, minorTickSpacing: 'auto' }
     };
   }
 
@@ -693,7 +667,10 @@
   const state = {
     hot: null,
     scheduleDraw: null,
+    prismDatasetPresentation: null,
+    prismAnalysisBridges: [],
     labelColors: {},
+    labelSymbolColors: {},
     labelStrokeWidth: {},
     labelOpacity: {},
     labelLinePattern: {},
@@ -751,7 +728,10 @@
   function createDefaultSurvivalDurableState(source = {}){
     const src = source && typeof source === 'object' ? source : {};
     return {
+      prismDatasetPresentation: normalizeSurvivalPrismDatasetPresentation(src.prismDatasetPresentation),
+      prismAnalysisBridges: normalizeSurvivalPrismAnalysisBridges(src.prismAnalysisBridges),
       labelColors: cloneSimple(src.labelColors) || {},
+      labelSymbolColors: cloneSimple(src.labelSymbolColors) || {},
       labelStrokeWidth: cloneSimple(src.labelStrokeWidth) || {},
       labelOpacity: cloneSimple(src.labelOpacity) || {},
       labelLinePattern: cloneSimple(src.labelLinePattern) || {},
@@ -774,6 +754,19 @@
       controls: normalizeSurvivalRuntimeControls(src.controls || src.config || {}),
       drawPending: src.drawPending === true
     };
+  }
+
+  function normalizeSurvivalPrismDatasetPresentation(value){
+    return Shared.datasetPresentation?.normalize?.(value, {
+      role: 'survival-curve',
+      family: 'survival'
+    }) || Shared.tableImport?.normalizePrismDatasetPresentation?.(value) || null;
+  }
+
+  function normalizeSurvivalPrismAnalysisBridges(value){
+    return (Array.isArray(value) ? value : [])
+      .map(entry => Shared.prismAnalyses?.parameterOnlyBridge?.(entry))
+      .filter(Boolean);
   }
 
   function createDefaultSurvivalResultsState(source = {}){
@@ -950,23 +943,20 @@
     }) || null;
   }
 
-  function getSurvivalTabIdFromTarget(target = null){
-    return String(Shared.componentLifecycle?.resolveTabIdFromTarget?.(target) || '').trim();
-  }
-
   function getSurvivalSessionForEvent(event = null, meta = {}, options = {}){
-    const target = event?.currentTarget || event?.target || meta?.target || null;
-    const tabId = normalizeSurvivalSessionTabId(getSurvivalTabIdFromTarget(target) || meta?.tabId || null, meta || {});
+    const ownerId = Shared.componentLifecycle.resolveControlEventTabId(event, meta);
+    if(ownerId === null){ return null; }
+    const tabId = normalizeSurvivalSessionTabId(ownerId || null, meta);
     return tabId
       ? getSurvivalSession(tabId, { ...(meta || {}), tabId, reason: meta?.reason || 'survival-event-owner' }, { create: options.create !== false })
       : getActiveSurvivalSessionForState();
   }
 
   function runSurvivalControlOwner(event, reason, callback){
-    const session = getSurvivalSessionForEvent(event, { reason }, { create: true });
-    if(session?.tabId && !isSurvivalSessionActive(session)){
+    const session = getSurvivalSessionForEvent(event, { reason }, { create: false });
+    if(!session || !isSurvivalSessionActive(session)){
       survivalDebug('Debug: survival control callback skipped for inactive owner', {
-        tabId: session.tabId || null,
+        tabId: session?.tabId || null,
         activeTabId: getSurvivalProjectionTabId() || null,
         reason: reason || 'survival-control-owner'
       });
@@ -1068,7 +1058,10 @@
     const ownerTabId = String(shaped.tabId || '').trim();
     const canReadProjectedMirrors = !session || (!!projectionTabId && projectionTabId === ownerTabId);
     const projectedState = canReadProjectedMirrors ? {
+      prismDatasetPresentation: state.prismDatasetPresentation,
+      prismAnalysisBridges: state.prismAnalysisBridges,
       labelColors: state.labelColors,
+      labelSymbolColors: state.labelSymbolColors,
       labelStrokeWidth: state.labelStrokeWidth,
       labelOpacity: state.labelOpacity,
       labelLinePattern: state.labelLinePattern,
@@ -1122,11 +1115,13 @@
       getTickIntervalDisabledMessage: () => 'Tick interval available for numeric axes.',
       tickPlaceholder: 'Auto',
       onTickIntervalChange: value => updateAxisTickInterval(axis, value),
-      getMinorTicksEnabled: () => getAxisMinorTicksEnabled(axis),
-      onMinorTicksChange: value => updateAxisMinorTicks(axis, value),
+      getMinorTicksEnabled: () => getOwnedMinorTickSettings(axis, owner)?.minorTicks === true,
+      onMinorTicksChange: value => updateOwnedMinorTickSetting(axis, 'minorTicks', value, owner),
       isMinorTicksSupported: () => true,
-      getMinorTickSubdivisions: () => getAxisMinorTickSubdivisions(axis),
-      onMinorTickSubdivisionsChange: value => updateAxisMinorTickSubdivisions(axis, value),
+      getMinorTickSubdivisions: () => clampMinorTickSubdivisions(getOwnedMinorTickSettings(axis, owner)?.minorTickSubdivisions),
+      onMinorTickSubdivisionsChange: value => updateOwnedMinorTickSetting(axis, 'minorTickSubdivisions', value, owner),
+      getMinorTickSpacing: () => getOwnedMinorTickSettings(axis, owner)?.minorTickSpacing ?? null,
+      onMinorTickSpacingChange: value => updateOwnedMinorTickSetting(axis, 'minorTickSpacing', value, owner),
       onThicknessChange: value => updateAxisStrokeWidth(value),
       onColorChange: value => updateAxisColor(value)
     };
@@ -1349,7 +1344,10 @@
       ? createDefaultSurvivalStatsPanelModels(state.statsPanelModels || {})
       : createDefaultSurvivalStatsPanelModels(captureSurvivalStatsPanelModels(state.statsPanelModels || {}, shaped));
     shaped.state = createDefaultSurvivalDurableState({
+      prismDatasetPresentation: shaped.state.prismDatasetPresentation,
+      prismAnalysisBridges: shaped.state.prismAnalysisBridges,
       labelColors: state.labelColors,
+      labelSymbolColors: state.labelSymbolColors,
       labelStrokeWidth: state.labelStrokeWidth,
       labelOpacity: state.labelOpacity,
       labelLinePattern: state.labelLinePattern,
@@ -1382,6 +1380,9 @@
     const shaped = ensureSurvivalSessionOwnershipShape(session || getActiveSurvivalSessionForState());
     if(!shaped){ return false; }
     state.labelColors = cloneSimple(shaped.state.labelColors) || {};
+    state.labelSymbolColors = cloneSimple(shaped.state.labelSymbolColors) || {};
+    state.prismDatasetPresentation = normalizeSurvivalPrismDatasetPresentation(shaped.state.prismDatasetPresentation);
+    state.prismAnalysisBridges = normalizeSurvivalPrismAnalysisBridges(shaped.state.prismAnalysisBridges);
     state.labelStrokeWidth = cloneSimple(shaped.state.labelStrokeWidth) || {};
     state.labelOpacity = cloneSimple(shaped.state.labelOpacity) || {};
     state.labelLinePattern = cloneSimple(shaped.state.labelLinePattern) || {};
@@ -1470,6 +1471,9 @@
     });
     session.notes = createDefaultSurvivalNotesState(record.notes || runtimeState.notes || {});
     session.advisor = createDefaultSurvivalAdvisorState(record.advisor || {});
+    if(Object.hasOwn(record, 'emptyPayloadTemplate')){
+      session.cache.emptyPayloadTemplate = cloneSimple(record.emptyPayloadTemplate);
+    }
     session.updatedAt = Date.now();
     return session;
   }
@@ -1591,6 +1595,11 @@
     state.axisSettings.x.labelAngle = chartStyle.normalizeOptionalXAxisLabelAngle(state.axisSettings.x.labelAngle);
     state.axisSettings.x.minorTickSubdivisions = clampMinorTickSubdivisions(state.axisSettings.x.minorTickSubdivisions);
     state.axisSettings.y.minorTickSubdivisions = clampMinorTickSubdivisions(state.axisSettings.y.minorTickSubdivisions);
+    for(const axis of ['x', 'y']) state.axisSettings[axis].minorTickSpacing = chartStyle.normalizeMinorTickSpacing(state.axisSettings[axis].minorTickSpacing);
+    state.axisSettings.cartesianFrameLayout = Shared.cartesianLayout?.resolveEditableFrameLayout?.(
+      state.axisSettings.cartesianFrameLayout || state.axisSettings.prismFrameGeometry
+    ) || null;
+    delete state.axisSettings.prismFrameGeometry;
     const numericStroke = Number(state.axisSettings.strokeWidth);
     state.axisSettings.strokeWidth = Number.isFinite(numericStroke) && numericStroke > 0 ? numericStroke : 1;
     if(typeof state.axisSettings.color !== 'string' || !state.axisSettings.color.trim()){
@@ -1712,42 +1721,29 @@
     scheduleSurvivalViewRefresh('survival-axis-x-label-angle', { renderImpact: 'layout', tabId: owner?.tabId || null, userInitiated: true });
   }
 
-  function getAxisMinorTicksEnabled(axis){
-    if(axis !== 'x' && axis !== 'y'){ return false; }
-    const settings = ensureAxisSettings();
-    return !!settings[axis]?.minorTicks;
+  function getOwnedMinorTickSettings(axis, owner){
+    return owner?.state?.axisSettings?.[axis] || null;
   }
 
-  function updateAxisMinorTicks(axis, enabled){
-    if(axis !== 'x' && axis !== 'y'){ return; }
-    const settings = ensureAxisSettings();
-    const nextValue = !!enabled;
-    if(settings[axis].minorTicks === nextValue){
-      return;
-    }
-    settings[axis].minorTicks = nextValue;
-    logDebug('axis minor ticks updated',{ axis, enabled: nextValue });
-    syncSurvivalStateToSession(getSurvivalProjectionSession({ reason: 'survival-projection-mutation' }), { axisSettings: settings });
-    scheduleActiveSurvivalDraw({ renderImpact: 'layout', reason: `axis-${axis}-minor-ticks`, tabId: getSurvivalProjectionTabId() || null });
-  }
-
-  function getAxisMinorTickSubdivisions(axis){
-    if(axis !== 'x' && axis !== 'y'){ return DEFAULT_MINOR_TICK_SUBDIVISIONS; }
-    const settings = ensureAxisSettings();
-    return clampMinorTickSubdivisions(settings[axis]?.minorTickSubdivisions);
-  }
-
-  function updateAxisMinorTickSubdivisions(axis, value){
-    if(axis !== 'x' && axis !== 'y'){ return; }
-    const settings = ensureAxisSettings();
-    const nextValue = clampMinorTickSubdivisions(value);
-    if(settings[axis].minorTickSubdivisions === nextValue){
-      return;
-    }
-    settings[axis].minorTickSubdivisions = nextValue;
-    logDebug('axis minor tick subdivisions updated',{ axis, subdivisions: nextValue });
-    syncSurvivalStateToSession(getSurvivalProjectionSession({ reason: 'survival-projection-mutation' }), { axisSettings: settings });
-    scheduleActiveSurvivalDraw({ renderImpact: 'layout', reason: `axis-${axis}-minor-subdivisions`, tabId: getSurvivalProjectionTabId() || null });
+  function updateOwnedMinorTickSetting(axis, field, value, owner){
+    if(!['x', 'y'].includes(axis) || !owner?.tabId || getSurvivalSession(owner.tabId, {}, { create: false }) !== owner) return false;
+    const previous = getOwnedMinorTickSettings(axis, owner);
+    if(!previous) return false;
+    const next = field === 'minorTicks' ? value === true
+      : field === 'minorTickSubdivisions' ? clampMinorTickSubdivisions(value)
+      : chartStyle.normalizeMinorTickSpacing(value);
+    if(Object.is(previous[field] ?? null, next)) return false;
+    const settings = { ...owner.state.axisSettings, [axis]: { ...previous, [field]: next } };
+    owner.state.axisSettings = settings;
+    owner.updatedAt = Date.now();
+    if(isSurvivalSessionActive(owner)) state.axisSettings = cloneSimple(settings);
+    const reason = 'survival-axis-minor-ticks';
+    Shared.componentLifecycle.persistOwnedUserState('survival', owner, {
+      reason,
+      payloadPatch: { config: { axis: { [field + axis.toUpperCase()]: next } } }
+    });
+    scheduleSurvivalDrawForSession(owner, { reason, renderImpact: 'layout' });
+    return true;
   }
 
   function getAxisStrokeWidthBase(){
@@ -1846,6 +1842,9 @@
       if(Number.isFinite(targetX) && targetX > 0 && Number.isFinite(targetY) && targetY > 0){
         base.prismAxisTargetPx = { x: targetX, y: targetY };
       }
+      base.cartesianFrameLayout = Shared.cartesianLayout?.resolveEditableFrameLayout?.(
+        settings.cartesianFrameLayout || settings.prismFrameGeometry
+      ) || null;
       const xInterval = settings.tickIntervalX ?? settings.xTickInterval ?? settings?.x?.tickInterval ?? null;
       const yInterval = settings.tickIntervalY ?? settings.yTickInterval ?? settings?.y?.tickInterval ?? null;
       base.x.tickInterval = xInterval === '' ? null : xInterval;
@@ -1873,6 +1872,12 @@
       const yMinorSubdiv = settings.minorTickSubdivisionsY ?? settings.minorSubdivisionsY ?? settings.y?.minorTickSubdivisions ?? settings.y?.minorSubdivisions ?? null;
       base.x.minorTickSubdivisions = clampMinorTickSubdivisions(xMinorSubdiv);
       base.y.minorTickSubdivisions = clampMinorTickSubdivisions(yMinorSubdiv);
+      for(const axis of ['x', 'y']){
+        const field = 'minorTickSpacing' + axis.toUpperCase();
+        base[axis].minorTickSpacing = chartStyle.normalizeMinorTickSpacing(
+          Object.prototype.hasOwnProperty.call(settings, field) ? settings[field] : settings[axis]?.minorTickSpacing
+        );
+      }
     }
     state.axisSettings = base;
     ensureAxisSettings();
@@ -1905,70 +1910,22 @@
   function consumeSurvivalPrismAxisLengthTarget(plan, session, frame, svgBox){
     const settings = session?.state?.axisSettings || state.axisSettings;
     const target = settings?.prismAxisTargetPx;
-    if(!session?.tabId || !isSurvivalSessionActive(session)
-      || !plan?.axisFrameModel || !target || !svgBox
-      || !Number.isFinite(Number(frame?.width)) || !Number.isFinite(Number(frame?.height))){
+    if(!session?.tabId || !isSurvivalSessionActive(session) || !target || !plan?.axisFrameModel){
       return false;
     }
-    const targetWidth = Number(target.x);
-    const targetHeight = Number(target.y);
-    const clearTarget = () => {
-      const next = { ...(session.state?.axisSettings || state.axisSettings), prismAxisTargetPx: null };
-      if(isSurvivalSessionActive(session)){
-        state.axisSettings = next;
-      }
-      if(session.state){
-        session.state.axisSettings = cloneSimple(next) || next;
-      }
-      syncSurvivalStateToSession(session, { axisSettings: next });
-    };
-    if(!Number.isFinite(targetWidth) || targetWidth <= 0
-      || !Number.isFinite(targetHeight) || targetHeight <= 0){
-      clearTarget();
-      return false;
-    }
-    if(Math.abs(Number(plan.axisLengths?.x) - targetWidth) <= 0.75
-      && Math.abs(Number(plan.axisLengths?.y) - targetHeight) <= 0.75){
-      clearTarget();
-      return false;
-    }
-    const size = Shared.cartesianLayout?.resolveFrameSizeForAxisLengths?.(plan, target);
-    if(!size || typeof Shared.applyResizableBoxSize !== 'function'){
-      return false;
-    }
-    const frameChrome = Shared.cartesianLayout?.resolveFrameChromeForDrawableSize?.(svgBox, frame);
-    if(!frameChrome){
-      return false;
-    }
-    const currentWidth = Number(frame.width) + frameChrome.width;
-    const currentHeight = Number(frame.height) + frameChrome.height;
-    const width = Math.max(50, Math.round(size.width + frameChrome.width));
-    const height = Math.max(40, Math.round(size.height + frameChrome.height));
-    if(Math.abs(currentWidth - width) <= 0.75 && Math.abs(currentHeight - height) <= 0.75){
-      clearTarget();
-      return false;
-    }
-    const applied = Shared.applyResizableBoxSize(svgBox, {
-      axis: 'both',
-      width,
-      height,
-      forceExact: true,
-      preserveAspectLock: false,
-      updateAspectRatio: true,
-      updateDefaults: false,
-      authorityMode: 'transient',
-      suppressOnResize: true,
-      reason: 'survival-prism-axis-length-import'
+    const outcome = Shared.cartesianLayout.applyAxisLengthTarget({
+      plan, target, frame, svgBox, reason: 'survival-prism-axis-length-import',
+      owner: { tabId: session.tabId, component: 'survival' }
     });
-    if(!applied){
-      return false;
-    }
-    clearTarget();
+    if(outcome === 'pending') return false;
+    const next = { ...settings, prismAxisTargetPx: null };
+    state.axisSettings = next;
+    session.state.axisSettings = cloneSimple(next) || next;
+    syncSurvivalStateToSession(session, { axisSettings: next });
+    if(outcome !== 'applied') return false;
     scheduleSurvivalDrawForSession(session, {
-      force: true,
-      reason: 'survival-prism-axis-length-followup',
-      renderImpact: 'layout',
-      tabId: session.tabId
+      force: true, reason: 'survival-prism-axis-length-followup',
+      renderImpact: 'layout', tabId: session.tabId
     });
     return true;
   }
@@ -2024,6 +1981,10 @@
     };
   }
 
+  function getSurvivalAxisPresentationHost(){
+    return refs.showFrame?.closest?.('fieldset')?.querySelector?.('[data-cartesian-axis-presentation-host="survival"]') || null;
+  }
+
   function normalizeSurvivalRuntimeControls(source = {}){
     const defaults = createDefaultSurvivalRuntimeControls();
     const src = source && typeof source === 'object' ? source : {};
@@ -2036,6 +1997,8 @@
       fitCoxModel: Object.prototype.hasOwnProperty.call(src, 'fitCoxModel') ? !!src.fitCoxModel : defaults.fitCoxModel,
       showGrid: Object.prototype.hasOwnProperty.call(src, 'showGrid') ? !!src.showGrid : defaults.showGrid,
       showFrame: Object.prototype.hasOwnProperty.call(src, 'showFrame') ? !!src.showFrame : defaults.showFrame,
+      axisPresentation2d: Shared.cartesianAxisPresentation.fromControls({ axisPresentation2d: src.axisPresentation2d,
+        showFrame: Object.prototype.hasOwnProperty.call(src, 'showFrame') ? !!src.showFrame : defaults.showFrame }),
       showLegend: Object.prototype.hasOwnProperty.call(src, 'showLegend') ? src.showLegend !== false : defaults.showLegend,
       timeMax: src.timeMax != null ? String(src.timeMax) : defaults.timeMax,
       fontSize: src.fontSize != null ? String(src.fontSize) : defaults.fontSize,
@@ -2453,7 +2416,6 @@
               if(changes?.length && ownerSession){
                 clearSurvivalAutoRangeHints(ownerSession, ['x', 'y'], 'survival-data-edit-range-invalidation');
               }
-              refreshCovariateControls();
             }
           }
         }
@@ -2622,10 +2584,11 @@
     const totalParticipants = totals.reduce((acc, value) => acc + value, 0);
     const totalEvents = events.reduce((acc, value) => acc + value, 0);
     const zeroEventGroups = series.filter(group => (group.events || 0) === 0).map(group => group.name);
-    const enabledCovariates = Object.entries(state.covariateSettings || {}).filter(([, cfg]) => cfg && cfg.enabled);
-    const enabledBaseline = enabledCovariates.filter(([, cfg]) => (cfg.type || 'baseline') !== 'time').length;
-    const enabledTime = enabledCovariates.filter(([, cfg]) => cfg.type === 'time').length;
-    const coxPrepared = series.length > 1 ? prepareCoxData(safeSummary) : null;
+    const covariatePlan = resolveCoxCovariatePlan(safeSummary);
+    const enabledCovariates = covariatePlan.requested;
+    const enabledBaseline = enabledCovariates.filter(cfg => cfg.type === 'baseline').length;
+    const enabledTime = enabledCovariates.filter(cfg => cfg.type === 'time').length;
+    const coxPrepared = series.length ? prepareCoxData(safeSummary) : null;
     const coxParameterCount = coxPrepared?.available
       ? coxPrepared.predictors
       : Math.max(0, series.length - 1) + enabledCovariates.length;
@@ -2649,6 +2612,7 @@
       enabledCovariateCount: enabledCovariates.length,
       enabledBaselineCovariates: enabledBaseline,
       enabledTimeCovariates: enabledTime,
+      coxCovariateMessage: covariatePlan.message,
       hazardRatiosEnabled: !!refs.showHazardRatios?.checked,
       coxEnabled: !!refs.fitCoxModel?.checked,
       coxAnalysisActive: !!refs.showHazardRatios?.checked || !!refs.fitCoxModel?.checked,
@@ -2682,7 +2646,7 @@
       answers.comparisonDetail = context.groupCount >= 2 ? 'hazardRatios' : 'logRankOnly';
     }
     if(answers.analysisFocus === 'adjust' && !answers.covariateStrategy){
-      if(context.supportsTimeDependent && context.enabledTimeCovariates > 0){
+      if(context.enabledTimeCovariates > 0){
         answers.covariateStrategy = 'timeDependent';
       } else if(context.enabledBaselineCovariates > 0 || context.covariateCount > 0){
         answers.covariateStrategy = 'baseline';
@@ -2723,8 +2687,9 @@
       const covariateOptions = [
         { value: 'baseline', label: 'Baseline predictors only' }
       ];
-      if(context.supportsTimeDependent){
-        covariateOptions.push({ value: 'timeDependent', label: 'Include time-dependent covariates' });
+      if(context.supportsTimeDependent || answers.covariateStrategy === 'timeDependent'){
+        covariateOptions.push({ value: 'timeDependent', label: context.supportsTimeDependent
+          ? 'Include time-dependent covariates' : 'Include time-dependent covariates (unavailable)' });
       }
       covariateOptions.push({ value: 'none', label: 'No covariates yet—fit the Cox model for groups only' });
       questions.push({
@@ -2755,6 +2720,11 @@
     }
     if(answers.analysisFocus !== 'describe' && context.totalEvents < 1){
       recommendation.message='Observed events are required for survival comparisons or Cox estimation.';
+      return recommendation;
+    }
+    if(context.coxCovariateMessage && (answers.analysisFocus === 'adjust'
+      || (answers.analysisFocus === 'compare' && answers.comparisonDetail === 'hazardRatios'))){
+      recommendation.message = context.coxCovariateMessage;
       return recommendation;
     }
     if(answers.analysisFocus==='adjust' && answers.covariateStrategy==='none' && (context.enabledCovariateCount>0 || context.groupCount<2)){
@@ -3244,24 +3214,19 @@
     return legendGroup;
   }
 
-  function refreshCovariateControls(){
+  function refreshCovariateControls(summary){
     if(!refs.covariateControls){
       return;
     }
-    const columns = Array.isArray(state.covariateColumns) ? state.covariateColumns : [];
-    const availableIndices = columns.map(col => col.index);
-    Object.keys(state.covariateSettings).forEach(key => {
-      if(!availableIndices.includes(Number(key))){
-        delete state.covariateSettings[key];
-      }
-    });
+    summary = summary || collectSeries();
+    const plan = resolveCoxCovariatePlan(summary);
+    const columns = [...(summary.covariateColumns || []), ...plan.unavailable.map(selection => ({
+      index: selection.columnIndex, header: selection.header, unavailable: true
+    }))].sort((a, b) => a.index - b.index);
     refs.covariateControls.innerHTML = '';
 
     const coxAnalysisActive = !!refs.showHazardRatios?.checked || !!refs.fitCoxModel?.checked;
-    const supportsTimeDependent = detectTimeDependentSupport(
-      state.hot?.getIncludedDataMatrix?.()
-        || (Shared.hot?.getIncludedDataMatrix ? Shared.hot.getIncludedDataMatrix(state.hot) : [])
-    );
+    const supportsTimeDependent = !!summary.supportsTimeDependent;
 
     const hint = document.createElement('div');
     hint.className = 'survival-covariate-hint-text';
@@ -3275,6 +3240,8 @@
 
     if(!coxAnalysisActive){
       hint.textContent = 'Enable "Fit Cox model" or "Show hazard ratios" to include covariates in model-based survival analyses.';
+    } else if(plan.message){
+      hint.textContent = plan.message;
     } else if(supportsTimeDependent){
       hint.textContent = 'Check a column to include it in the Cox model. Unchecked covariates are ignored. Time-dependent covariates require Entry Time to mark interval starts.';
     } else {
@@ -3284,13 +3251,7 @@
 
     columns.forEach((col) => {
       const key = String(col.index);
-      if(!state.covariateSettings[key]){
-        state.covariateSettings[key] = { enabled: false, type: 'baseline' };
-      }
-      const settings = state.covariateSettings[key];
-      if(settings.type === 'time' && !supportsTimeDependent){
-        settings.type = 'baseline';
-      }
+      const settings = state.covariateSettings[key] || { enabled: false, type: 'baseline' };
 
       const row = document.createElement('div');
       row.className = 'survival-covariate-option';
@@ -3308,7 +3269,7 @@
 
       const label = document.createElement('label');
       label.setAttribute('for', checkbox.id);
-      label.textContent = col.header;
+      label.textContent = col.unavailable ? `${col.header} (unavailable)` : col.header;
       label.title = col.derivedHeader
         ? `${col.header} (generated because the column header was blank)`
         : col.header;
@@ -3320,12 +3281,13 @@
       optionBaseline.textContent = 'Baseline';
       const optionTime = document.createElement('option');
       optionTime.value = 'time';
-      optionTime.textContent = 'Time-dependent';
+      optionTime.textContent = settings.type === 'time' && !supportsTimeDependent
+        ? 'Time-dependent (unavailable)' : 'Time-dependent';
       optionTime.disabled = !supportsTimeDependent;
       select.appendChild(optionBaseline);
       select.appendChild(optionTime);
-      select.value = settings.type === 'time' && supportsTimeDependent ? 'time' : 'baseline';
-      select.disabled = !coxAnalysisActive || !checkbox.checked;
+      select.value = settings.type === 'time' ? 'time' : 'baseline';
+      select.disabled = !coxAnalysisActive || !checkbox.checked || !!col.unavailable;
       select.title = !coxAnalysisActive
         ? 'Enable Cox modelling or hazard ratios first'
         : (!checkbox.checked
@@ -3340,9 +3302,10 @@
           const idx = ev.target.dataset.columnIndex;
           state.covariateSettings[idx] = state.covariateSettings[idx] || { type: select.value };
           state.covariateSettings[idx].enabled = ev.target.checked;
-          select.disabled = !coxAnalysisActive || !ev.target.checked;
+          select.disabled = !coxAnalysisActive || !ev.target.checked || !!col.unavailable;
           logDebug('covariate toggle changed', { columnIndex: Number(idx), enabled: ev.target.checked });
           syncSurvivalStateToSession(session, { covariateSettings: state.covariateSettings });
+          invalidateSurvivalStats(session);
           scheduleSurvivalDrawForSession(session, {
             renderImpact: 'analysis',
             reason: 'survival-covariate-toggle',
@@ -3356,9 +3319,10 @@
         runSurvivalControlOwner(ev, 'survival-covariate-type', session => {
           const idx = ev.target.dataset.columnIndex;
           state.covariateSettings[idx] = state.covariateSettings[idx] || { enabled: checkbox.checked };
-          state.covariateSettings[idx].type = ev.target.value === 'time' && supportsTimeDependent ? 'time' : 'baseline';
+          state.covariateSettings[idx].type = ev.target.value;
           logDebug('covariate type changed', { columnIndex: Number(idx), type: state.covariateSettings[idx].type });
           syncSurvivalStateToSession(session, { covariateSettings: state.covariateSettings });
+          invalidateSurvivalStats(session);
           scheduleSurvivalDrawForSession(session, {
             renderImpact: 'analysis',
             reason: 'survival-covariate-type',
@@ -3803,7 +3767,11 @@
           diff[idx] += appliedWeight * (observed - expected);
         });
         if(totalAtRisk > 1){
-          const common = totalEvents * (totalAtRisk - totalEvents) / (totalAtRisk * (totalAtRisk - 1));
+          // Hypergeometric risk-set covariance: the finite-population factor
+          // is d(n-d)/(n-1). The group proportions below already contain the
+          // two powers of n; dividing by n here would shrink the variance a
+          // second time and inflate the log-rank statistic.
+          const common = totalEvents * (totalAtRisk - totalEvents) / (totalAtRisk - 1);
           for(let g = 0; g < k; g += 1){
             const pg = atRisk[g] / totalAtRisk;
             for(let h = 0; h < k; h += 1){
@@ -3883,10 +3851,9 @@
       headerLookup[col] = normalizeHeaderLabel(headerValue, SURVIVAL_COL_HEADERS[col] || `Column ${col + 1}`);
     }
     const covariateColumns = collectMeaningfulCovariateColumns(data, headerLookup, columnCount);
-    const supportsTimeDependent = detectTimeDependentSupport(data);
     state.covariateColumns = covariateColumns;
     if(!Array.isArray(data) || !data.length){
-      return { series: [], groupNames: [], maxTime: 0, logRank: { available: false, message: 'Add at least two groups, then calculate statistics.' }, covariateColumns, headers: headerLookup, supportsTimeDependent };
+      return { series: [], groupNames: [], maxTime: 0, logRank: { available: false, message: 'Add at least two groups, then calculate statistics.' }, covariateColumns, headers: headerLookup, supportsTimeDependent: false };
     }
     const groups = new Map();
     let maxTime = 0;
@@ -3937,7 +3904,7 @@
     }
     const groupNames = Array.from(groups.keys());
     if(!groupNames.length || usedRows === 0){
-      return { series: [], groupNames: [], maxTime: 0, logRank: { available: false, message: invalidEntryRows ? 'No valid survival rows remain after checking entry times.' : 'Add at least two groups, then calculate statistics.' }, covariateColumns, headers: headerLookup, supportsTimeDependent, invalidEntryRows, invalidOutcomeRows };
+      return { series: [], groupNames: [], maxTime: 0, logRank: { available: false, message: invalidEntryRows ? 'No valid survival rows remain after checking entry times.' : 'Add at least two groups, then calculate statistics.' }, covariateColumns, headers: headerLookup, supportsTimeDependent: false, invalidEntryRows, invalidOutcomeRows };
     }
     state.groupOrder = state.groupOrder.filter(name => groups.has(name));
     groupNames.forEach(name => {
@@ -3975,7 +3942,7 @@
       logRank: { available: false, message: 'Calculate statistics to run survival curve tests.' },
       covariateColumns,
       headers: headerLookup,
-      supportsTimeDependent,
+      supportsTimeDependent: series.some(group => group.records.some(record => record.entry > 0)),
       invalidEntryRows,
       invalidOutcomeRows
     };
@@ -4020,13 +3987,15 @@
     return `survival-stats-${signatureVersion}-${(firstHash >>> 0).toString(36)}-${(secondHash >>> 0).toString(36)}-${source.length}`;
   }
 
-  function buildSurvivalStatsAnalysisSignature(controls = state.controls){
+  function buildSurvivalStatsAnalysisSignature(controls = state.controls, covariatePlan){
     // Pairwise correction only transforms already-computed raw log-rank p-values.
     // It does not change the fitted/statistical calculations, so keep it out of
     // the calculation signature and reproject the report when the method changes.
     return createSurvivalStatsAnalysisSignature(controls, {
       includeDecisionSettings: true,
-      version: 'v5',
+      // Previously a blocked requested model could be reduced to a different
+      // fit. Preserve valid v5 archive results, but never reuse one for it.
+      version: covariatePlan?.message ? 'v6-blocked-cox' : 'v5',
       includeDelayedEntryFix: true,
       includePairwiseCorrection: false
     });
@@ -4176,21 +4145,30 @@
     return Array.from({ length: size }, () => new Array(size).fill(0));
   }
 
-  function getSelectedCovariates(columns){
-    const selected = [];
-    const list = Array.isArray(columns) ? columns : [];
-    list.forEach(col => {
-      const settings = state.covariateSettings[String(col.index)];
-      if(settings?.enabled){
-        selected.push({
-          columnIndex: col.index,
-          header: col.header,
-          type: settings.type === 'time' ? 'time' : 'baseline'
-        });
-      }
+  function resolveCoxCovariatePlan(summary, settings = state.covariateSettings){
+    const columns = new Map((summary?.covariateColumns || []).map(col => [col.index, col]));
+    const requested = Object.entries(settings || {}).filter(([, cfg]) => cfg?.enabled).map(([key, cfg]) => {
+      const columnIndex = Number(key);
+      return {
+        columnIndex,
+        header: columns.get(columnIndex)?.header || summary?.headers?.[columnIndex] || `Covariate ${columnIndex - BASE_COLUMN_COUNT + 1}`,
+        type: cfg.type === 'time' ? 'time' : 'baseline'
+      };
     });
-    logDebug('selected covariates resolved', { count: selected.length });
-    return selected;
+    const unavailable = requested.filter(selection => !columns.has(selection.columnIndex));
+    let message = null;
+    if(unavailable.length){
+      message = `Selected Cox covariates unavailable: ${unavailable.map(selection => selection.header).join(', ')}. Restore their data or uncheck them before fitting the model.`;
+    } else if(requested.some(selection => selection.type === 'time')){
+      const hasIntervalStarts = (summary?.series || []).some(group => (group.records || []).some(record =>
+        Number.isFinite(record.entry) && record.entry > 0 && record.entry < record.time
+        && requested.every(selection => Number.isFinite(parseCovariateValue(
+          record.extras?.[selection.columnIndex - BASE_COLUMN_COUNT], selection)))));
+      if(!hasIntervalStarts){
+        message = 'Selected time-dependent Cox covariates require interval starts in Entry Time among valid model observations. Restore interval data or explicitly change the covariate settings.';
+      }
+    }
+    return { requested, unavailable, message };
   }
 
   function prepareCoxData(summary){
@@ -4199,7 +4177,11 @@
     }
     const series = summary.series;
     const baselineGroup = series[0]?.name || 'Group 1';
-    const covariateSelections = getSelectedCovariates(summary.covariateColumns);
+    const plan = resolveCoxCovariatePlan(summary);
+    if(plan.message){
+      return { available: false, message: plan.message };
+    }
+    const covariateSelections = plan.requested;
     const designPredictors = [];
     for(let idx = 1; idx < series.length; idx += 1){
       const group = series[idx];
@@ -4911,6 +4893,12 @@
     };
   }
 
+  const COX_FIT_VERSION = 2;
+
+  function needsCoxFitRefresh(stats){
+    return stats?.coxModel?.available === true && stats.coxModel.diagnostics?.fitVersion !== COX_FIT_VERSION;
+  }
+
   function fitCoxModel(summary, options){
     const enabled = options?.enabled !== false;
     if(!enabled){
@@ -4933,34 +4921,24 @@
       logDebug('cox design is not separately identifiable', { predictors });
       return { available: false, message };
     }
-    let covariance = null;
-    // In Cox monotone likelihood, coefficients can diverge while the partial
-    // likelihood reaches a finite supremum. Keep LR availability separate
-    // from coefficient convergence only for identifiable designs; R survival
-    // documents LR/score as valid there while Wald inference is invalid.
+    // Scale coefficient convergence against the initial information, not the
+    // shrinking information near a monotone-likelihood boundary. Otherwise a
+    // diverging coefficient can appear stationary in scaled coordinates.
+    const coefficientScales = currentEvaluation.fisher.map((row, index) => Math.sqrt(row[index]));
     let converged = false;
     let likelihoodConverged = false;
     let iterations = 0;
     let ridgeEpsilon = null;
-    let previousLogLikelihood = null;
     const maxIterations = Number.isInteger(options?.maxIterations)
       ? Math.max(1, Math.min(100, options.maxIterations))
       : 25;
-    for(iterations = 0; iterations < maxIterations; iterations += 1){
+    while(iterations < maxIterations){
       const evaluation = currentEvaluation;
-      if(Number.isFinite(previousLogLikelihood) && Number.isFinite(evaluation.logLik)){
-        const change = Math.abs(evaluation.logLik - previousLogLikelihood);
-        const relativeChange = change / Math.max(1, Math.abs(previousLogLikelihood));
-        // Cox LR/score tests can remain valid when a coefficient tends to infinity,
-        // but only after the partial likelihood itself has stabilized.
-        if(change <= Math.sqrt(1e-9) || relativeChange <= 1e-9){
-          likelihoodConverged = true;
-          break;
-        }
-      }
-      previousLogLikelihood = evaluation.logLik;
       const fisherFit = tryInvertCoxInformation(evaluation.fisher, { context: 'cox fisher', iteration: iterations });
       if(!fisherFit){
+        // A stabilized monotone likelihood can still support an LR test even
+        // when its limiting information no longer permits Wald inference.
+        if(likelihoodConverged){ break; }
         logDebug('cox iteration inversion failed', { iteration: iterations });
         return { available: false, message: 'Failed to invert Fisher information matrix.' };
       }
@@ -4970,42 +4948,29 @@
       }
       const scaledGradient = evaluation.gradient.map((value, index) => value / fisherFit.scales[index]);
       const scaledStep = multiplyMatrixVector(fisherFit.scaledInverse, scaledGradient);
-      let maxChange = 0;
-      beta = beta.map((value, idx) => {
-        const limited = Math.max(Math.min(scaledStep[idx], 2), -2);
-        maxChange = Math.max(maxChange, Math.abs(limited));
-        return value + limited / fisherFit.scales[idx];
-      });
-      logDebug('cox iteration step', { iteration: iterations, maxChange });
-      if(maxChange < 1e-6){
+      const coefficientStep = scaledStep.map((value, index) => value / fisherFit.scales[index]);
+      const maxChange = Math.max(...coefficientStep.map((value, index) => Math.abs(value * coefficientScales[index])));
+      // Preserve the existing bounded Newton update. Convergence is measured
+      // on the full step, never on a shortened/clipped update.
+      beta = beta.map((value, index) => value + Math.max(Math.min(scaledStep[index], 2), -2) / fisherFit.scales[index]);
+      currentEvaluation = evaluateCoxAt(beta, prepared);
+      iterations += 1;
+      const change = Math.abs(currentEvaluation.logLik - evaluation.logLik);
+      likelihoodConverged = Number.isFinite(change)
+        && change <= 1e-9 * Math.max(1, Math.abs(evaluation.logLik));
+      logDebug('cox iteration step', { iteration: iterations, maxChange, likelihoodConverged });
+      if(likelihoodConverged && maxChange < 1e-6){
         converged = true;
-        likelihoodConverged = true;
-        covariance = fisherFit.inverse;
         break;
       }
-      covariance = fisherFit.inverse;
-      currentEvaluation = evaluateCoxAt(beta, prepared);
+      // Do not stop solely because likelihood changes are small: a finite
+      // maximum can require another Newton step to establish convergence.
     }
-    if(!covariance){
-      const fallbackEval = evaluateCoxAt(beta, prepared);
-      const fallbackFit = tryInvertCoxInformation(fallbackEval.fisher, { context: 'cox fisher fallback' });
-      if(!fallbackFit){
-        logDebug('cox covariance fallback failed');
-        return { available: false, message: 'Unable to compute covariance for Cox model.' };
-      }
-      covariance = fallbackFit.inverse;
-      if(fallbackFit.ridgeEpsilon){
-        ridgeEpsilon = Math.max(Number(ridgeEpsilon) || 0, fallbackFit.ridgeEpsilon);
-        logDebug('cox covariance ridge applied', { epsilon: fallbackFit.ridgeEpsilon });
-      }
-    }
-    const finalEval = evaluateCoxAt(beta, prepared);
+    const finalEval = currentEvaluation;
     const finalFit = tryInvertCoxInformation(finalEval.fisher, { context: 'cox final fisher' });
-    if(finalFit){
-      covariance = finalFit.inverse;
-      if(finalFit.ridgeEpsilon){
-        ridgeEpsilon = Math.max(Number(ridgeEpsilon) || 0, finalFit.ridgeEpsilon);
-      }
+    const covariance = finalFit?.inverse || null;
+    if(finalFit?.ridgeEpsilon){
+      ridgeEpsilon = Math.max(Number(ridgeEpsilon) || 0, finalFit.ridgeEpsilon);
     }
     const inferenceAvailable = converged && !!covariance && !(Number(ridgeEpsilon) > 0);
     const nullEval = evaluateCoxAt(new Array(predictors).fill(0), prepared);
@@ -5068,12 +5033,13 @@
         : 'The partial log-likelihood did not stabilize; likelihood-ratio inference is unavailable.'
     };
     const diagnostics = {
+      fitVersion: COX_FIT_VERSION,
       logLikelihood: finalEval.logLik,
       logLikelihoodNull: nullEval.logLik,
       aic: likelihoodRatioAvailable ? -2 * finalEval.logLik + 2 * predictors : NaN,
       bic: likelihoodRatioAvailable ? -2 * finalEval.logLik + predictors * Math.log(prepared.data.length) : NaN,
       likelihoodRatio,
-      iterations: iterations + 1,
+      iterations,
       converged,
       likelihoodConverged,
       inferenceAvailable,
@@ -5117,7 +5083,7 @@
           : 'Cox model reached the iteration limit; coefficient and likelihood-ratio inference are unavailable.')
         : (Number(ridgeEpsilon) > 0
           ? 'Cox model required ridge stabilization; ordinary Wald inference is unavailable.'
-          : 'Cox model converged.'),
+          : (!covariance ? 'Cox model converged; final information is singular and Wald inference is unavailable.' : 'Cox model converged.')),
       debug: debugMetrics
     };
     logDebug('cox model fitted', {
@@ -5455,6 +5421,9 @@
       || Shared.formatters?.formatPValue
       || Shared.formatPValue;
     const scientific = getSurvivalStatsPValueScientificPreference();
+    if(Shared.statsReporting?.formatPValueNumber){
+      return Shared.statsReporting.formatPValueNumber(value, { scientific });
+    }
     if(typeof formatter === 'function'){
       return formatter(value, { scientific, forceScientific: scientific });
     }
@@ -5552,6 +5521,7 @@
       onChange(){
         const session = getActiveSurvivalSessionForState();
         if(session){
+          invalidateSurvivalStats(session);
           scheduleSurvivalDrawForSession(session, {
             renderImpact: 'analysis',
             reason: 'survival-stats-inference-change',
@@ -5938,6 +5908,10 @@
       drawSession.updatedAt = Date.now();
       return false;
     }
+    const nativeStatsRequest = Shared.prismAnalyses.currentNativeStatsImport(drawSession);
+    if(nativeStatsRequest){
+      options = { ...options, calculateStatistics: true, viewOnly: false, renderImpact: 'analysis' };
+    }
     const drawTabId = drawSession?.tabId || options?.tabId || getSurvivalProjectionTabId() || null;
     const execution = Shared.jobs?.createExecutionContext?.({
       component: 'survival',
@@ -5972,14 +5946,14 @@
     if(!(await checkpoint())){
       return false;
     }
-    refreshCovariateControls();
+    refreshCovariateControls(summary);
     const hazardRatiosEnabled = !!controls.showHazardRatios;
     const coxEnabled = !!controls.fitCoxModel;
-    const calculateStatistics = options.calculateStatistics === true;
-    const selectedCovariateCount = getSelectedCovariates(summary.covariateColumns).length;
-    const statsAnalysisSignature = buildSurvivalStatsAnalysisSignature(controls);
+    const covariatePlan = resolveCoxCovariatePlan(summary);
+    const selectedCovariateCount = covariatePlan.requested.length;
+    const statsAnalysisSignature = buildSurvivalStatsAnalysisSignature(controls, covariatePlan);
     const priorAnalysisSignature = buildPreviousSurvivalStatsAnalysisSignature(controls);
-    const canReusePreviousResults = !summary.invalidEntryRows
+    const canReusePreviousResults = !covariatePlan.message && !summary.invalidEntryRows
       && !summary.invalidOutcomeRows
       && !summary.series.some(group => group.records.some(record => record.entry > 0))
       && Math.abs(getSurvivalStatsAlpha() - 0.05) < 1e-12;
@@ -5996,32 +5970,28 @@
         pairwiseCorrection: savedPairwiseCorrection
       })
       : null;
-    const canReuseAfterCorrectionChange = !summary.invalidEntryRows
+    const canReuseAfterCorrectionChange = !covariatePlan.message && !summary.invalidEntryRows
       && !summary.invalidOutcomeRows
       && typeof savedPairwiseCorrection === 'string'
       && savedPairwiseCorrection !== (state.pairwiseCorrection || 'holm-sidak')
-      && savedStats?.analysisSignature === correctionOnlySignature;
-    if(canReusePreviousResults && savedStats && typeof savedStats === 'object' && !savedStats.analysisSignature
-      && (savedStats.logRank?.available || savedStats.logRankWilcoxon?.available
-        || savedStats.pairwiseComparisons?.available || savedStats.coxModel?.available
-        || savedStats.hazardRatios?.available)){
-      // Older archives did not save a settings signature. Their loaded results
-      // belong to the payload currently being restored, so bind them once here.
-      savedStats.analysisSignature = statsAnalysisSignature;
-      state.lastStats = savedStats;
-    }
-    if(canReusePreviousResults && (savedStats?.analysisSignature === buildLegacySurvivalStatsAnalysisSignature(controls)
-      || savedStats?.analysisSignature === priorAnalysisSignature)){
+      && Shared.componentLifecycle.matchesComputedResultSignature(savedStats?.analysisSignature, correctionOnlySignature);
+    const signatureMatches = Shared.componentLifecycle.matchesComputedResultSignature;
+    // Migrate only signed legacy results whose original data/settings can be
+    // checked against the current owner. Unsigned reports must be recalculated.
+    if(canReusePreviousResults && (signatureMatches(savedStats?.analysisSignature, buildLegacySurvivalStatsAnalysisSignature(controls))
+      || signatureMatches(savedStats?.analysisSignature, priorAnalysisSignature))){
       savedStats.analysisSignature = statsAnalysisSignature;
       state.lastStats = savedStats;
       if(drawSession?.results){ drawSession.results.stats = savedStats; }
     }
+    // Refresh a legacy fit only for the same signed, already completed
+    // analysis. A changed input or method still requires the ordinary policy.
+    const calculateStatistics = options.calculateStatistics === true
+      || (needsCoxFitRefresh(savedStats) && signatureMatches(savedStats.analysisSignature, statsAnalysisSignature));
     const reusedSavedStats = !calculateStatistics
-      && (savedStats?.analysisSignature === statsAnalysisSignature || canReuseAfterCorrectionChange)
+      && (signatureMatches(savedStats?.analysisSignature, statsAnalysisSignature) || canReuseAfterCorrectionChange)
       && applySavedSurvivalStats(summary, savedStats);
-    if(!reusedSavedStats && !calculateStatistics
-      && savedStats?.analysisSignature
-      && savedStats.analysisSignature !== statsAnalysisSignature){
+    if(!reusedSavedStats && !calculateStatistics && savedStats){
       const emptyPanels = createDefaultSurvivalStatsPanelModels();
       state.statsPanelModels = emptyPanels;
       if(drawSession?.state){ drawSession.state.statsPanelModels = createDefaultSurvivalStatsPanelModels(emptyPanels); }
@@ -6041,11 +6011,11 @@
       summary.medianRatios = { available: false };
       summary.coxModel = {
         available: false,
-        message: coxEnabled ? 'Calculate statistics to fit the Cox model.' : 'Cox model fitting is off.'
+        message: coxEnabled ? (covariatePlan.message || 'Calculate statistics to fit the Cox model.') : 'Cox model fitting is off.'
       };
       summary.hazardRatios = {
         available: false,
-        message: hazardRatiosEnabled ? 'Calculate statistics to estimate hazard ratios.' : 'Hazard ratio calculation is off.'
+        message: hazardRatiosEnabled ? (covariatePlan.message || 'Calculate statistics to estimate hazard ratios.') : 'Hazard ratio calculation is off.'
       };
       summary.flags = { hazardRatiosEnabled, coxEnabled, statisticsCalculated: false };
       summary.statisticsCalculated = false;
@@ -6082,7 +6052,7 @@
           }
           const selectedCovariateCount = Array.isArray(coxModelSummary?.design?.covariateSelections)
             ? coxModelSummary.design.covariateSelections.length
-            : getSelectedCovariates(summary.covariateColumns).length;
+            : covariatePlan.requested.length;
           const needsSimpleCoxHazardRatio = coxEnabled && summary.series.length === 2 && selectedCovariateCount === 0;
           if(hazardRatiosEnabled || needsSimpleCoxHazardRatio){
             hazardSummary = computeHazardRatios(summary.series, coxModelSummary, {
@@ -6197,8 +6167,8 @@
     const tickGap = axisMetrics.tickLabelGap ?? 6;
     const storedXLabelText = String(controls.xLabel == null ? '' : controls.xLabel);
     const storedYLabelText = String(controls.yLabel == null ? '' : controls.yLabel);
-    const xLabelText = storedXLabelText.trim() ? storedXLabelText : 'Time';
-    const yLabelText = storedYLabelText.trim() ? storedYLabelText : 'Survival Probability';
+    const xLabelText = storedXLabelText;
+    const yLabelText = storedYLabelText;
     const hasYTitle = yLabelText.trim().length > 0;
 
     ensureSurvivalLegendControlPlacement();
@@ -6213,6 +6183,7 @@
       return {
         ...group,
         color,
+        symbolColor: state.labelSymbolColors[group.name] || color,
         strokeWidth: Number.isFinite(configuredStrokeWidth) ? configuredStrokeWidth : curveStrokeWidth,
         strokeOpacity: Number.isFinite(configuredOpacity) ? Math.max(0, Math.min(1, configuredOpacity)) : 1,
         strokePattern: configuredPattern
@@ -6225,6 +6196,22 @@
       fill: group.color,
       stroke: group.color,
       strokeWidth: legendStrokeWidth,
+      swatch: {
+        type: 'line-marker',
+        line: {
+          visible: true,
+          stroke: group.color,
+          strokeWidth: group.strokeWidth,
+          opacity: group.strokeOpacity
+        },
+        marker: {
+          visible: controls.showCensor !== false && Number(group.censored) > 0,
+          shape: 'plus',
+          fill: group.symbolColor,
+          stroke: group.symbolColor,
+          strokeWidth: 0
+        }
+      },
       editable: legendEditable
     })) : [];
     const legendLayout = chartStyle.computeLegendLayout({
@@ -6470,11 +6457,15 @@
       xTitle: chartStyle.resolveTitleBlockLayout({ text: xLabelText, role: 'xTitle', styles: survivalFontStyles, fallbackPx: fs }),
       yTitle: chartStyle.resolveTitleBlockLayout({ text: yLabelText, role: 'yTitle', styles: survivalFontStyles, fallbackPx: fs })
     };
+    const importedFrameLayout = Shared.cartesianLayout?.resolveEditableFrameLayout?.(
+      axisSettings?.cartesianFrameLayout || axisSettings?.prismFrameGeometry
+    );
     let survivalCartesianPlan = Shared.cartesianLayout?.planCartesianLayout?.({
       owner: survivalLayoutOwner,
       userFrame: { width: baseWidth, height: chartHeight },
-      baselineMargins: margin,
+      baselineMargins: importedFrameLayout?.baselineMargins || margin,
       requiredMargins,
+      axisFrameModel: importedFrameLayout?.axisFrameModel,
       titleBlocks: survivalTitleBlocks,
       auxiliaryReserves: [],
       externalExtensions: {
@@ -6514,6 +6505,7 @@
     }
     const survivalTitleShiftX = survivalCartesianPlan?.plotTranslation?.x || 0;
     const survivalTitleShiftY = survivalCartesianPlan?.plotTranslation?.y || 0;
+    const multilineSettleSides = Shared.cartesianLayout?.resolveMultilineTitleOverflowSides?.(survivalTitleBlocks, 'normal') || [];
     const legendViewport = chartStyle.stageGraphContentViewport({
       svgBox: refs.svgBox,
       plot: refs.plotDiv,
@@ -6525,7 +6517,9 @@
       topHeight: survivalCartesianPlan?.contentEnvelope?.extensionTop || 0,
       bottomHeight: survivalCartesianPlan?.contentEnvelope?.extensionBottom || riskTableExtraHeight,
       legendWidth,
-      refineContentBounds: false
+      refineContentBounds: multilineSettleSides.length > 0,
+      settleContentBounds: multilineSettleSides.length > 0,
+      settleContentBoundsSides: multilineSettleSides
     });
     const width = legendViewport.width;
     const svgHeight = legendViewport.height;
@@ -6539,20 +6533,22 @@
       return margin.top + plotH - (plotH * (value - yScale.min) / span);
     };
 
-    function add(tag, attrs, parent){
+    const axisPresentation2d = Shared.cartesianAxisPresentation.fromControls(controls);
+    let activeAxisRole = null;
+    let axisPresentationGroups = null;
+    function add(tag, attrs, parent, role = null){
       const el = document.createElementNS(NS, tag);
       Object.entries(attrs || {}).forEach(([key, value]) => {
         if(value != null){
           el.setAttribute(key, String(value));
         }
       });
-      (parent || svg).appendChild(el);
+      const axisRole = role || (!parent ? activeAxisRole : null);
+      (axisRole && axisPresentationGroups?.[axisRole] ? axisPresentationGroups[axisRole] : (parent || svg)).appendChild(el);
       return el;
     }
 
     const showGrid = !!controls.showGrid;
-    const showFrame = !!controls.showFrame;
-
     if(showGrid){
       const gridSegments = [];
       xScale.ticks.forEach(val => {
@@ -6572,45 +6568,57 @@
     const xAxisY = margin.top + plotH;
     const yAxisX = margin.left;
     const minorTickStyle = chartStyle.resolveMinorTickStyle({ tickLength: tickLen, strokeWidth: axisStrokeWidth });
-    const minorSubdivisionsX = getAxisMinorTickSubdivisions('x');
-    const minorSubdivisionsY = getAxisMinorTickSubdivisions('y');
-    const minorTicksX = getAxisMinorTicksEnabled('x')
+    const minorSubdivisionsX = clampMinorTickSubdivisions(getOwnedMinorTickSettings('x', drawSession)?.minorTickSubdivisions);
+    const minorSubdivisionsY = clampMinorTickSubdivisions(getOwnedMinorTickSettings('y', drawSession)?.minorTickSubdivisions);
+    const minorTicksX = (getOwnedMinorTickSettings('x', drawSession)?.minorTicks === true)
       ? chartStyle.computeMinorTickPositions({
           majorTicks: xScale.ticks,
           min: Number.isFinite(xScale.min) ? xScale.min : 0,
           max: Number.isFinite(xScale.max) ? xScale.max : 1,
           scale: 'linear',
-          subdivisions: minorSubdivisionsX
+          subdivisions: minorSubdivisionsX,
+          spacing: getOwnedMinorTickSettings('x', drawSession)?.minorTickSpacing,
+          notation: getOwnedMinorTickSettings('x', drawSession)?.notation
         })
       : [];
-    const minorTicksY = getAxisMinorTicksEnabled('y')
+    const minorTicksY = (getOwnedMinorTickSettings('y', drawSession)?.minorTicks === true)
       ? chartStyle.computeMinorTickPositions({
           majorTicks: yScale.ticks,
           min: Number.isFinite(yScale.min) ? yScale.min : 0,
           max: Number.isFinite(yScale.max) ? yScale.max : 1,
           scale: 'linear',
-          subdivisions: minorSubdivisionsY
+          subdivisions: minorSubdivisionsY,
+          spacing: getOwnedMinorTickSettings('y', drawSession)?.minorTickSpacing,
+          notation: getOwnedMinorTickSettings('y', drawSession)?.notation
         })
       : [];
+    const axisPresentationPlan = Shared.cartesianAxisPresentation.plan(axisPresentation2d, {
+      plotRect: { x: margin.left, y: margin.top, width: plotW, height: plotH },
+      xTicks: xScale.ticks.map(x2px), yTicks: yScale.ticks.map(y2px),
+      xMinorTicks: minorTicksX.map(x2px), yMinorTicks: minorTicksY.map(y2px),
+      xMinorTickLength: minorTickStyle.length, yMinorTickLength: minorTickStyle.length,
+      xTickLength: xMajorTickLength, yTickLength: yMajorTickLength
+    });
+    axisPresentationGroups = Shared.cartesianAxisPresentation.createRoleGroups(svg, axisPresentation2d,
+      { gap: axisPresentationPlan?.offsets.x || 0 });
+    Shared.cartesianAxisPresentation.paint(axisPresentationPlan, {
+      parent: axisPresentationGroups?.scope || svg, stroke: axisStroke, strokeWidth: axisStrokeWidth
+    });
     const axisControlConfig = axis => buildSurvivalAxisControlConfig(axis, drawSession, {
       effectiveTickInterval: axis === 'x' ? xScale.step : yScale.step
     });
-    const xAxisLine = add('line', { x1: margin.left, y1: xAxisY, x2: margin.left + plotW, y2: xAxisY, stroke: axisStroke, 'stroke-width': axisStrokeWidth, 'stroke-linecap': 'square' });
+    const xAxisLine = add('line', { x1: margin.left, y1: xAxisY, x2: margin.left + plotW, y2: xAxisY, stroke: axisStroke, 'stroke-width': axisStrokeWidth, 'stroke-linecap': 'square' }, null, 'x');
     if(axisControls && typeof axisControls.registerAxisElement === 'function'){
-      axisControls.registerAxisElement(xAxisLine, axisControlConfig('x'));
+      if(axisPresentationPlan?.visible.x) axisControls.registerAxisElement(xAxisLine, axisControlConfig('x'));
     }
-    const yAxisLine = add('line', { x1: yAxisX, y1: margin.top, x2: yAxisX, y2: margin.top + plotH, stroke: axisStroke, 'stroke-width': axisStrokeWidth, 'stroke-linecap': 'square' });
+    const yAxisLine = add('line', { x1: yAxisX, y1: margin.top, x2: yAxisX, y2: margin.top + plotH, stroke: axisStroke, 'stroke-width': axisStrokeWidth, 'stroke-linecap': 'square' }, null, 'y');
     if(axisControls && typeof axisControls.registerAxisElement === 'function'){
-      axisControls.registerAxisElement(yAxisLine, axisControlConfig('y'));
+      if(axisPresentationPlan?.visible.y) axisControls.registerAxisElement(yAxisLine, axisControlConfig('y'));
     }
     logDebug('axes stroke scaled',{ axisStrokeWidthBase, axisStrokeWidth, axisStroke });
 
-    if(showFrame){
-      logDebug('frame request',{ stroke: axisStroke, showFrame, axisStrokeWidth });
-      chartStyle.drawPlotFrame?.({ svg, margin, plotW, plotH, stroke: axisStroke, strokeWidth: axisStrokeWidth, sides: ['top', 'right'] });
-    }
-
     const xTickNodes = [];
+    activeAxisRole = 'x';
     if(minorTicksX.length){
       minorTicksX.forEach(value => {
         const x = x2px(value);
@@ -6618,18 +6626,19 @@
           x1: x,
           y1: xAxisY,
           x2: x,
-          y2: xAxisY + minorTickStyle.length,
+          y2: xAxisY + (axisPresentation2d.frameStyle === 'inward' ? -minorTickStyle.length : minorTickStyle.length),
           stroke: axisStroke,
           'stroke-width': minorTickStyle.strokeWidth,
-          'stroke-linecap': 'round',
+          'stroke-linecap': minorTickStyle.strokeLinecap,
           opacity: minorTickStyle.opacity,
+          'data-axis-minor-tick': 'x',
           'data-survival-axis-minor-target': '1'
         });
       });
     }
     xScale.ticks.forEach(value => {
       const x = x2px(value);
-      add('line', { x1: x, y1: xAxisY, x2: x, y2: xAxisY + xMajorTickLength, stroke: axisStroke, 'stroke-width': axisStrokeWidth, 'data-survival-axis-style-target': '1' });
+      add('line', { x1: x, y1: xAxisY, x2: x, y2: xAxisY + (axisPresentation2d.frameStyle === 'inward' ? -xMajorTickLength : xMajorTickLength), stroke: axisStroke, 'stroke-width': axisStrokeWidth, 'data-survival-axis-style-target': '1' });
       const extra = Shared.computeAxisLabelYOffset ? Shared.computeAxisLabelYOffset(fs, xMajorTickLength, tickGap) : 0;
       const text = add('text', {
         x,
@@ -6645,25 +6654,27 @@
     });
     chartStyle.applyLabelOrientation?.(xTickNodes, chartStyle.resolveXAxisLabelOrientation(bottomLayout, getXAxisTickLabelAngle(drawSession)));
 
+    activeAxisRole = 'y';
     if(minorTicksY.length){
       minorTicksY.forEach(value => {
         const y = y2px(value);
         add('line', {
-          x1: yAxisX - minorTickStyle.length,
+          x1: yAxisX + (axisPresentation2d.frameStyle === 'inward' ? minorTickStyle.length : -minorTickStyle.length),
           y1: y,
           x2: yAxisX,
           y2: y,
           stroke: axisStroke,
           'stroke-width': minorTickStyle.strokeWidth,
-          'stroke-linecap': 'round',
+          'stroke-linecap': minorTickStyle.strokeLinecap,
           opacity: minorTickStyle.opacity,
+          'data-axis-minor-tick': 'y',
           'data-survival-axis-minor-target': '1'
         });
       });
     }
     yScale.ticks.forEach(value => {
       const y = y2px(value);
-      add('line', { x1: yAxisX - yMajorTickLength, y1: y, x2: yAxisX, y2: y, stroke: axisStroke, 'stroke-width': axisStrokeWidth, 'data-survival-axis-style-target': '1' });
+      add('line', { x1: yAxisX + (axisPresentation2d.frameStyle === 'inward' ? yMajorTickLength : -yMajorTickLength), y1: y, x2: yAxisX, y2: y, stroke: axisStroke, 'stroke-width': axisStrokeWidth, 'data-survival-axis-style-target': '1' });
       const text = add('text', {
         x: yAxisX - (yMajorTickLength + tickGap),
         y,
@@ -6676,6 +6687,7 @@
       markFontEditable(text, 'yTick');
     });
 
+    activeAxisRole = null;
     const xTitleY = xAxisY + (bottomLayout.titleOffset || fs * 2);
     const defaultXLabelX = margin.left + plotW / 2;
     const defaultXLabelY = xTitleY;
@@ -6696,6 +6708,7 @@
       }
     }
 
+    activeAxisRole = 'x';
     const xTitle = add('text', {
       x: absoluteXLabelX,
       y: absoluteXLabelY,
@@ -6703,6 +6716,7 @@
       'text-anchor': 'middle',
       fill: chartStyle.TEXT_COLOR || '#000'
     });
+    activeAxisRole = null;
     xTitle.textContent = xLabelText;
     markFontEditable(xTitle, 'xTitle', 'xTitle');
     bindSurvivalInlineTextInteraction(xTitle, drawSession, 'xLabel');
@@ -6750,6 +6764,7 @@
     }
 
     logDebug('y-axis title placement', { yTitleX, maxYLabelWidth }); // Debug: axis label alignment
+    activeAxisRole = 'y';
     const yTitle = add('text', {
       x: yTitleX,
       y: yTitleY,
@@ -6758,6 +6773,7 @@
       'text-anchor': 'middle',
       fill: chartStyle.TEXT_COLOR || '#000'
     });
+    activeAxisRole = null;
     yTitle.textContent = yLabelText;
     markFontEditable(yTitle, 'yTitle', 'yTitle');
     bindSurvivalInlineTextInteraction(yTitle, drawSession, 'yLabel');
@@ -6886,7 +6902,7 @@
             add('path', {
               d: censorPathData,
               fill: 'none',
-              stroke: group.color,
+              stroke: group.symbolColor,
               'stroke-width': axisStrokeWidth,
               'data-survival-axis-width-target': '1',
               'data-survival-censor-mark': '1',
@@ -6943,8 +6959,13 @@
 
     if(legendVisible){
       const legendGapPx = Number.isFinite(legendLayout.legendGapPx) ? legendLayout.legendGapPx : 12;
-      const defaultLegendX = baseWidth + legendGapPx;
-      const defaultLegendY = margin.top + (legendRenderer.baselineOffset || 0);
+      const importedLegendPosition = Shared.cartesianLayout?.resolveImportedLegendPosition?.(
+        importedFrameLayout,
+        { x: margin.left, y: margin.top, width: plotW, height: plotH },
+        null
+      );
+      const defaultLegendX = importedLegendPosition?.x ?? (baseWidth + legendGapPx);
+      const defaultLegendY = importedLegendPosition?.y ?? (margin.top + (legendRenderer.baselineOffset || 0));
       const legendGroup = drawSurvivalLegend(svg, legendLayout, { x: defaultLegendX, y: defaultLegendY }, {
         width,
         height: svgHeight,
@@ -7048,6 +7069,7 @@
     syncSurvivalStatsActionState(drawSession);
     state.layout?.syncPanels?.({ skipSchedule: true });
     logDebug('draw complete', { debugStamp });
+    Shared.prismAnalyses.completeNativeStatsImport(nativeStatsRequest);
     return true;
     }finally{
       framePublication?.cleanup();
@@ -7117,7 +7139,7 @@
         if(Number.isFinite(adjustedP) && adjustedP >= 0 && adjustedP <= 1){
           parts.push('; adjusted p = ', pValueToken(adjustedP, getSurvivalPairwiseInferenceSpec()));
         }
-        inferentialRows.push({ label:`${row.groupB} vs ${row.groupA}`, valueParts:parts });
+        inferentialRows.push({ label:`${row.groupB} vs ${row.groupA}`, valueParts:parts, figureRole:'comparison' });
       });
     }
 
@@ -7289,9 +7311,7 @@
       inference: summary.inference || getSurvivalInferenceSnapshot(),
       analysisSignature: summary.analysisSignature || ''
     };
-    if(summary.statisticsCalculated){
-      state.lastStats = statsPayload;
-    }
+    state.lastStats = summary.statisticsCalculated ? statsPayload : null;
     if(refs.statsCox && Shared.statsReporting && typeof Shared.statsReporting.appendReportPanel === 'function'){
       const groupCount = summary.series.length;
       const groupCountText = `${groupCount} ${groupCount === 1 ? 'group' : 'groups'}`;
@@ -7368,7 +7388,7 @@
           logRankAvailable: !!summary.logRank?.available,
           gehanBreslowAvailable: !!summary.logRankWilcoxon?.available,
           trendAvailable: !!summary.logRankTrend?.available,
-          covariates: getSelectedCovariates(summary.covariateColumns),
+          covariates: resolveCoxCovariatePlan(summary).requested,
           availableCovariates: Array.isArray(summary.covariateColumns) ? summary.covariateColumns.slice() : [],
           supportsTimeDependent: !!summary.supportsTimeDependent,
           inference: summary.inference || getSurvivalInferenceSnapshot()
@@ -7486,6 +7506,7 @@
         rows,
         footnotes: [
           'H₀: survival curves are identical across groups.',
+          'These omnibus tests are tests of equality only; they estimate no effect magnitude. Hazard ratios with confidence intervals are reported in the pairwise and Cox tables, which are the effect estimates for this family.',
           summary.logRankTrend?.available ? 'Trend test uses the displayed group order as the ordinal progression.' : null
         ].filter(Boolean),
         options: {
@@ -7533,7 +7554,7 @@
     if(Array.isArray(modelSelections)){
       return modelSelections;
     }
-    return getSelectedCovariates(summary?.covariateColumns);
+    return resolveCoxCovariatePlan(summary).requested;
   }
 
   function hasSelectedCoxCovariates(summary){
@@ -7908,7 +7929,10 @@
     const payloadSession = requestedSession || activeSession;
     const payloadState = usingActiveModuleState
       ? createDefaultSurvivalDurableState({
+          prismDatasetPresentation: state.prismDatasetPresentation,
+          prismAnalysisBridges: state.prismAnalysisBridges,
           labelColors: state.labelColors,
+          labelSymbolColors: state.labelSymbolColors,
           labelStrokeWidth: state.labelStrokeWidth,
           labelOpacity: state.labelOpacity,
           labelLinePattern: state.labelLinePattern,
@@ -7930,9 +7954,9 @@
         })
       : createDefaultSurvivalDurableState(payloadSession?.state || {});
     let activeHot = usingActiveModuleState
-      ? (state.ensureHotForActiveTab?.() || state.hot)
+      ? (payloadSession?.managers?.hot || state.hot)
       : (payloadSession?.managers?.hot || null);
-    if(!usingActiveModuleState && !survivalHotBelongsToSession(activeHot, payloadSession)){
+    if(!survivalHotBelongsToSession(activeHot, payloadSession)){
       activeHot = null;
     }
     if(!activeHot){
@@ -7940,21 +7964,12 @@
       return null;
     }
     const payloadTabId = payloadSession?.tabId || meta?.tabId || getSurvivalProjectionTabId() || null;
-    let activeManager = usingActiveModuleState
-      ? ensureSurvivalDataViewsForHot(activeHot, {
-          wrapper: $('#survivalHotWrapper'),
-          container: activeHot.__survivalHostContainer || refs.hotContainer || $('#survivalHot'),
-          tabId: payloadTabId
-        })
-      : (payloadSession?.managers?.dataViews || activeHot.__survivalDataViewsManager || null);
+    let activeManager = payloadSession?.managers?.dataViews || activeHot.__survivalDataViewsManager || null;
     if(!usingActiveModuleState && !survivalDataViewsManagerBelongsToSession(activeManager, payloadSession)){
       activeManager = null;
     }
-    if(usingActiveModuleState){
-      syncSurvivalActiveDataViewFromHot(activeHot, 'payload');
-    }
     const dataViewsPayload = activeManager?.serialize?.({ includeData: true }) || null;
-    const includeDataViews = !!(dataViewsPayload && Array.isArray(dataViewsPayload.views) && dataViewsPayload.views.length > 1);
+    const includeDataViews = Shared.dataViewPersistence.shouldPersistDataViews(dataViewsPayload);
     const payloadSourceData = Shared.dataViews?.resolveRawDataForPersistence?.(dataViewsPayload, activeHot.getData())
       || activeHot.getData();
     const axisSettings = createDefaultSurvivalDurableState({ axisSettings: payloadState.axisSettings }).axisSettings;
@@ -7977,8 +7992,11 @@
       dataViews: includeDataViews ? dataViewsPayload : undefined,
       activeDataViewId: includeDataViews ? (dataViewsPayload?.activeViewId || null) : undefined,
       config: {
+        prismDatasetPresentation: normalizeSurvivalPrismDatasetPresentation(payloadState.prismDatasetPresentation),
+        prismAnalysisBridges: normalizeSurvivalPrismAnalysisBridges(payloadState.prismAnalysisBridges),
         colorScheme: Shared.colorSchemes?.getSelectedSchemeId?.('survival') || 'normal',
         labelColors: cloneSimple(payloadState.labelColors) || {},
+        labelSymbolColors: cloneSimple(payloadState.labelSymbolColors) || {},
         labelStrokeWidth: cloneSimple(payloadState.labelStrokeWidth) || {},
         labelOpacity: cloneSimple(payloadState.labelOpacity) || {},
         labelLinePattern: cloneSimple(payloadState.labelLinePattern) || {},
@@ -7993,6 +8011,7 @@
         showGrid: !!controls.showGrid,
         gridStyle: sanitizeGridStyle(payloadState.gridStyle, axisSettings.strokeWidth),
         showFrame: !!controls.showFrame,
+        axisPresentation2d: controls.axisPresentation2d,
         showLegend: controls.showLegend !== false,
         timeMax: controls.timeMax || '',
         fontSize: controls.fontSize || '12',
@@ -8004,6 +8023,7 @@
         axis: {
           strokeWidth: axisSettings.strokeWidth,
           color: axisSettings.color,
+          cartesianFrameLayout: axisSettings.cartesianFrameLayout || null,
           tickIntervalX: axisSettings.x?.tickInterval ?? null,
           tickIntervalY: axisSettings.y?.tickInterval ?? null,
           tickStartX: axisSettings.x?.tickStart ?? null,
@@ -8021,7 +8041,9 @@
           minorTicksX: axisSettings.x?.minorTicks ?? false,
           minorTicksY: axisSettings.y?.minorTicks ?? false,
           minorTickSubdivisionsX: clampMinorTickSubdivisions(axisSettings.x?.minorTickSubdivisions),
-          minorTickSubdivisionsY: clampMinorTickSubdivisions(axisSettings.y?.minorTickSubdivisions)
+          minorTickSubdivisionsY: clampMinorTickSubdivisions(axisSettings.y?.minorTickSubdivisions),
+          minorTickSpacingX: chartStyle.normalizeMinorTickSpacing(axisSettings.x?.minorTickSpacing),
+          minorTickSpacingY: chartStyle.normalizeMinorTickSpacing(axisSettings.y?.minorTickSpacing)
         },
         notes: notesSnapshot,
         advisor: advisorSnapshot,
@@ -8079,6 +8101,7 @@
     setChecked(refs.fitCoxModel, 'fitCoxModel');
     setChecked(refs.showGrid, 'showGrid');
     setChecked(refs.showFrame, 'showFrame');
+    Shared.cartesianAxisPresentationControls.project(getSurvivalAxisPresentationHost(), controls.axisPresentation2d, { showFrame: controls.showFrame });
     if(refs.showLegend && hasControl('showLegend')){
       refs.showLegend.checked = controls.showLegend !== false;
       ensureSurvivalLegendControlPlacement();
@@ -8103,24 +8126,29 @@
   }
 
   survival.captureRuntimeState = function captureSurvivalRuntimeState(meta = {}){
-    const requestedSession = getSurvivalSession(meta?.tab || meta?.tabId || null, meta, { create: false, fallbackActive: true })
-      || getActiveSurvivalSessionForState();
-    const activeSession = getActiveSurvivalSessionForState();
-    const session = requestedSession === activeSession
+    const captureOwner = Shared.componentLifecycle.resolveComponentRuntimeOwner('survival', meta);
+    if(!captureOwner){ return null; }
+    meta = captureOwner;
+    const requestedSession = getSurvivalSession(meta?.tab || meta?.tabId || null, meta, { create: false });
+    if(!requestedSession){ return null; }
+    const session = isSurvivalSessionActive(requestedSession)
       ? captureSurvivalSessionStateFromActive(requestedSession, {
           reason: meta?.reason || 'survival-runtime-capture',
           // Runtime persistence is owner-state capture, not DOM reconstruction.
           captureStatsPanels: false
         })
       : ensureSurvivalSessionOwnershipShape(requestedSession);
-    const sessionState = createDefaultSurvivalDurableState(session?.state || state);
+    const sessionState = createDefaultSurvivalDurableState(session.state);
     const sessionResults = createDefaultSurvivalResultsState(session?.results || {
       stats: sessionState.lastStats,
       statsPanelModels: sessionState.statsPanelModels
     });
     const snapshot = {
       state: {
+        prismDatasetPresentation: normalizeSurvivalPrismDatasetPresentation(sessionState.prismDatasetPresentation),
+        prismAnalysisBridges: normalizeSurvivalPrismAnalysisBridges(sessionState.prismAnalysisBridges),
         labelColors: cloneSimple(sessionState.labelColors) || {},
+        labelSymbolColors: cloneSimple(sessionState.labelSymbolColors) || {},
         labelStrokeWidth: cloneSimple(sessionState.labelStrokeWidth) || {},
         labelOpacity: cloneSimple(sessionState.labelOpacity) || {},
         labelLinePattern: cloneSimple(sessionState.labelLinePattern) || {},
@@ -8142,6 +8170,7 @@
       },
       advisor: createDefaultSurvivalAdvisorState(getSurvivalAdvisorState(session)),
       notes: createDefaultSurvivalNotesState(session?.notes || notesState),
+      emptyPayloadTemplate: cloneSimple(session?.cache?.emptyPayloadTemplate) || null,
       parseDebugCounter: Number(parseDebugCounter) || 0,
       reason: meta?.reason || 'survival-runtime-capture'
     };
@@ -8151,29 +8180,25 @@
       notesOpen: snapshot.notes.open,
       reason: snapshot.reason
     });
-    rememberSurvivalOwnedRuntimeRecord(meta?.tab || meta?.tabId || session?.tabId || null, snapshot, {
+    return Shared.componentLifecycle.rememberComponentRuntimeSnapshot('survival', snapshot, {
       ...(meta || {}),
       reason: snapshot.reason || meta?.reason || 'survival-runtime-capture'
     });
-    return Shared.componentLifecycle?.rememberComponentRuntimeSnapshot?.(survival, snapshot, {
-      ...(meta || {}),
-      reason: snapshot.reason || meta?.reason || 'survival-runtime-capture'
-    }) || snapshot;
   };
 
   survival.applyRuntimeState = function applySurvivalRuntimeState(snapshot, meta = {}){
-    snapshot = resolveSurvivalOwnedRuntimeSnapshot(snapshot, meta)
-      || Shared.componentLifecycle?.resolveComponentRuntimeSnapshot?.(survival, snapshot, meta)
-      || snapshot;
+    const restore = Shared.componentLifecycle.prepareComponentRuntimeRestore('survival', snapshot, meta);
+    if(!restore){ return false; }
+    ({ snapshot, meta } = restore);
+    const targetTabId = normalizeSurvivalSessionTabId(meta?.tab || meta?.tabId || snapshot?.tabId, meta);
+    snapshot = resolveSurvivalOwnedRuntimeSnapshot(snapshot, { ...meta, tabId: targetTabId });
     if(!snapshot || typeof snapshot !== 'object'){
       survivalDebug('Debug: survival runtime snapshot apply skipped', { tabId: meta?.tabId || null, reason: 'missing-snapshot' });
       return false;
     }
-    const targetTabId = normalizeSurvivalSessionTabId(meta?.tab || meta?.tabId || snapshot.tabId, meta);
     const applyMeta = { ...meta, tabId: targetTabId, reason: meta.reason || 'survival-runtime-apply' };
     const applySession = setSurvivalSessionStateFromRuntimeRecord(snapshot, applyMeta);
     if(!applySession){ return false; }
-    rememberSurvivalOwnedRuntimeRecord(targetTabId, snapshot, applyMeta);
     Shared.componentLifecycle?.rememberComponentRuntimeSnapshot?.(survival, snapshot, applyMeta);
     if(!isSurvivalSessionActive(applySession)){ return true; }
     bindSurvivalSessionForTab(targetTabId, applyMeta, { apply: false });
@@ -8259,7 +8284,7 @@
       ready: !!survival.ready,
       boundTabId: getSurvivalProjectionTabId() || null
     });
-    const payload = { type: 'survival', config: {} };
+    const payload = { type: 'survival', config: { axis: createDefaultAxisSettings() } };
     payload.type = 'survival';
     const createEmpty = Shared.createEmptyData;
     const emptyData = typeof createEmpty === 'function'
@@ -8335,7 +8360,7 @@
     const exclusionsToApply = payload.exclusions || dataManager?.getActiveView?.()?.exclusions || null;
     const filtersToApply = payload.filters || dataManager?.getActiveView?.()?.filters || null;
     if(!skipDataLoad && state.hot){
-      state.hot.loadData(dataToLoad);
+      state.hot.loadData(dataToLoad, { structureOperation: 'hydrate' });
       if(exclusionsToApply){
         state.hot.applyExclusions?.(exclusionsToApply);
       }
@@ -8352,6 +8377,8 @@
       && Object.prototype.hasOwnProperty.call(sharedStatsReporting, 'pValueScientific')
     );
     applyConfig(payload.config, {
+      unmergedConfig: meta?.unmergedConfig,
+      styleOnly,
       session: scheduleTargetSession || getActiveSurvivalSessionForState(),
       statsReportPScientific: hasSharedPValueFormat
         ? sharedStatsReporting.pValueScientific
@@ -8359,7 +8386,7 @@
     });
     if(!styleOnly){
       state.lastStats = payload.stats || null;
-      state.statsPanelModels = cloneSimple(payload.config?.statsPanels || payload.stats?.statsPanels) || state.statsPanelModels || { summary: null, logRank: null, hazardRatios: null, cox: null };
+      state.statsPanelModels = createDefaultSurvivalStatsPanelModels(payload.config?.statsPanels || payload.stats?.statsPanels || {});
       if(!payload.stats){
         renderStatsLead(refs.statsSummary, 'Enter at least one group with time and event values to compute statistics.');
         renderStatsLead(refs.statsLogRank, 'Log-rank test results will appear after statistics are calculated.');
@@ -8369,9 +8396,10 @@
         if(refs.statsCox){
           renderStatsLead(refs.statsCox, 'Enable "Fit Cox model" above to review coefficient estimates.');
         }
-      }else{
-        restoreSurvivalStatsPanelModels(state.statsPanelModels, scheduleTargetSession || getActiveSurvivalSessionForState());
       }
+      // The descriptive Group Summary exists independently of optional tests.
+      // Restore saved panel models even when no inferential payload exists.
+      restoreSurvivalStatsPanelModels(state.statsPanelModels, scheduleTargetSession || getActiveSurvivalSessionForState());
     }
     if(!skipDraw){
       scheduleActiveSurvivalDraw({ renderImpact: styleOnly ? 'layout' : 'structural', reason: 'survival-payload-applied', tabId: getSurvivalProjectionTabId() || null });
@@ -8409,12 +8437,19 @@
     }
     const configOwnerSession = ensureSurvivalSessionOwnershipShape(options.session || getActiveSurvivalSessionForState());
     setSurvivalAdvisorState(config.advisor || {}, configOwnerSession);
+    state.prismDatasetPresentation = normalizeSurvivalPrismDatasetPresentation(config.prismDatasetPresentation);
+    state.prismAnalysisBridges = normalizeSurvivalPrismAnalysisBridges(config.prismAnalysisBridges);
+    if(configOwnerSession?.state){
+      configOwnerSession.state.prismDatasetPresentation = state.prismDatasetPresentation;
+      configOwnerSession.state.prismAnalysisBridges = state.prismAnalysisBridges;
+    }
     state.labelColors = Object.assign({}, config.labelColors || {});
+    state.labelSymbolColors = Object.assign({}, config.labelSymbolColors || {});
     state.labelStrokeWidth = Object.assign({}, config.labelStrokeWidth || {});
     state.labelOpacity = Object.assign({}, config.labelOpacity || {});
     state.labelLinePattern = Object.assign({}, config.labelLinePattern || {});
     if(config.covariateSettings && typeof config.covariateSettings === 'object'){
-      state.covariateSettings = Object.assign({}, config.covariateSettings);
+      state.covariateSettings = cloneSimple(config.covariateSettings) || {};
       logDebug('covariate settings restored', { keys: Object.keys(state.covariateSettings) });
     } else {
       if(Object.keys(state.covariateSettings || {}).length){
@@ -8469,12 +8504,21 @@
     // A payload is authoritative for label placement. Missing legacy positions
     // reset to defaults rather than inheriting the previously projected tab.
     state.labelPositions = normalizeSurvivalLabelPositions(config.labelPositions);
-    applyAxisSettings(config.axis || config.axisSettings);
+    const sourceAxis = (options.unmergedConfig ?? config).axis || (options.unmergedConfig ?? config).axisSettings || {};
+    const nextAxis = { ...(config.axis || config.axisSettings) };
+    for(const axis of ['x', 'y']){
+      const field = 'minorTickSpacing' + axis.toUpperCase();
+      nextAxis[field] = Object.prototype.hasOwnProperty.call(sourceAxis, field) ? sourceAxis[field]
+        : sourceAxis[axis]?.minorTickSpacing ?? (options.styleOnly ? state.axisSettings?.[axis]?.minorTickSpacing : null);
+    }
+    applyAxisSettings(nextAxis);
     const configSession = configOwnerSession;
     if(configSession?.state){
       configSession.state = createDefaultSurvivalDurableState({
         ...configSession.state,
+        prismAnalysisBridges: state.prismAnalysisBridges,
         labelColors: state.labelColors,
+        labelSymbolColors: state.labelSymbolColors,
         labelStrokeWidth: state.labelStrokeWidth,
         labelOpacity: state.labelOpacity,
         labelLinePattern: state.labelLinePattern,
@@ -8512,13 +8556,7 @@
     ensureSurvivalStatsConfigControls();
     bindSurvivalStatsActionButton(getActiveSurvivalSessionForState());
     syncSurvivalStatsActionState(getActiveSurvivalSessionForState());
-    const schedule = (event, reason = 'survival-control-change', options = {}) => {
-      const session = getSurvivalSessionForEvent(event, { reason }, { create: true }) || getActiveSurvivalSessionForState();
-      if(session?.tabId && !isSurvivalSessionActive(session)){
-        session.state.drawPending = true;
-        session.updatedAt = Date.now();
-        return;
-      }
+    const schedule = (session, reason, options = {}) => {
       syncSurvivalRuntimeControlsFromDom(session);
       syncSurvivalStateToSession(session, { controls: state.controls });
       if(options.persistOwnerState === true){
@@ -8528,57 +8566,67 @@
         ...options,
         renderImpact: options.renderImpact || 'analysis',
         reason,
-        tabId: session?.tabId || undefined,
+        tabId: session.tabId,
         userInitiated: true
       });
     };
     [refs.showCI, refs.showCensor, refs.showRiskTable, refs.showPlotStats, refs.showGrid, refs.showHazardRatios, refs.fitCoxModel].forEach(control => {
-      control?.addEventListener('change', event => {
+      control?.addEventListener('change', event => runSurvivalControlOwner(event, 'survival-control-change', session => {
         survivalDebug('Debug: survival control toggle', { id: control.id, checked: control.checked });
         logDebug('control toggled', { id: control.id, checked: control.checked });
         if(control === refs.showHazardRatios || control === refs.fitCoxModel){
           refreshCovariateControls();
+          invalidateSurvivalStats(session);
         }
-        const advisorSession = getSurvivalSessionForEvent(event, { reason: 'survival-control-advisor' }, { create: true })
-          || getActiveSurvivalSessionForState();
-        renderSurvivalStatsAdvisor(advisorSession);
+        renderSurvivalStatsAdvisor(session);
         const renderImpact = control === refs.showHazardRatios || control === refs.fitCoxModel
           ? 'analysis'
           : (control === refs.showRiskTable || control === refs.showPlotStats ? 'layout' : 'paint');
-        schedule(event, 'survival-control-change', { renderImpact });
-      });
+        schedule(session, 'survival-control-change', { renderImpact });
+      }));
     });
-    refs.showFrame?.addEventListener('change', event => {
+    refs.showFrame?.addEventListener('change', event => runSurvivalControlOwner(event, 'survival-frame-toggle', session => {
       survivalDebug('Debug: survival control toggle', { id: refs.showFrame.id, checked: refs.showFrame.checked });
       logDebug('control toggled', { id: refs.showFrame.id, checked: refs.showFrame.checked });
-      const advisorSession = getSurvivalSessionForEvent(event, { reason: 'survival-frame-advisor' }, { create: true })
-        || getActiveSurvivalSessionForState();
-      renderSurvivalStatsAdvisor(advisorSession);
-      schedule(event, 'survival-frame-toggle', { renderImpact: 'paint' });
+      renderSurvivalStatsAdvisor(session);
+      schedule(session, 'survival-frame-toggle', { renderImpact: 'paint' });
+    }));
+    const axisPresentationHost = getSurvivalAxisPresentationHost();
+    Shared.cartesianAxisPresentationControls.mount(axisPresentationHost);
+    Shared.cartesianAxisPresentationControls.getInputs(axisPresentationHost).forEach(input => {
+      input.addEventListener('change', event => runSurvivalControlOwner(event, 'survival-axis-presentation-2d', session => {
+        const prior = session?.state?.controls || state.controls || {};
+        const presentation = Shared.cartesianAxisPresentationControls.read(axisPresentationHost, prior.axisPresentation2d, {
+          showFrame: prior.showFrame
+        });
+        const controls = normalizeSurvivalRuntimeControls({ ...prior, axisPresentation2d: presentation,
+          showFrame: Shared.cartesianAxisPresentation.toLegacyShowFrame(presentation) });
+        state.controls = controls;
+        if(refs.showFrame) refs.showFrame.checked = controls.showFrame;
+        if(session?.state) session.state.controls = cloneSimple(controls);
+        schedule(session, 'survival-axis-presentation-2d', { renderImpact: 'layout', persistOwnerState: true });
+      }));
     });
-    refs.showLegend?.addEventListener('change', event => {
+    refs.showLegend?.addEventListener('change', event => runSurvivalControlOwner(event, 'survival-legend-toggle', session => {
       survivalDebug('Debug: survival control toggle', { id: refs.showLegend.id, checked: refs.showLegend.checked });
       logDebug('control toggled', { id: refs.showLegend.id, checked: refs.showLegend.checked });
       ensureSurvivalLegendControlPlacement();
-      schedule(event, 'survival-legend-toggle', { persistOwnerState: true, renderImpact: 'layout' });
-    });
-    [refs.timeMax].forEach(input => {
-      input?.addEventListener('input', event => {
-        logDebug('control input', { id: input.id, value: input.value });
-        const ownerSession = getSurvivalSessionForEvent(event, { reason: 'survival-time-max-range-invalidation' }, { create: false });
-        clearSurvivalAutoRangeHints(ownerSession, ['x'], 'survival-time-max-range-invalidation');
-        schedule(event, 'survival-time-max-change', { renderImpact: 'layout' });
-      });
-    });
-    refs.fontSize?.addEventListener('input', event => {
+      schedule(session, 'survival-legend-toggle', { persistOwnerState: true, renderImpact: 'layout' });
+    }));
+    refs.timeMax?.addEventListener('input', event => runSurvivalControlOwner(event, 'survival-time-max-change', session => {
+      logDebug('control input', { id: refs.timeMax.id, value: refs.timeMax.value });
+      clearSurvivalAutoRangeHints(session, ['x'], 'survival-time-max-range-invalidation');
+      schedule(session, 'survival-time-max-change', { renderImpact: 'layout' });
+    }));
+    refs.fontSize?.addEventListener('input', event => runSurvivalControlOwner(event, 'survival-font-size-change', session => {
       if(refs.fontSize?.dataset){
         refs.fontSize.dataset.fontBasePt = String(refs.fontSize.value);
         logDebug('font size base updated', { value: refs.fontSize.value });
       }
       chartStyle.renderFontSizeLabel?.({ element: refs.fontSizeVal, pt: Number(refs.fontSize.value), input: refs.fontSize, manual: true });
       logDebug('font size input', { value: refs.fontSize.value });
-      schedule(event, 'survival-font-size-change', { renderImpact: 'layout' });
-    });
+      schedule(session, 'survival-font-size-change', { renderImpact: 'layout' });
+    }));
     if(refs.fontSize?.dataset){
       refs.fontSize.dataset.fontBasePt = String(refs.fontSize.value);
       logDebug('font size base initialized', { value: refs.fontSize.value });
@@ -8615,10 +8663,8 @@
         state.pairwiseCorrection = String(select.value || 'holm-sidak');
         syncSurvivalStateToSession(session, { pairwiseCorrection: state.pairwiseCorrection });
         ensureSurvivalStatsInferenceControls()?.refresh?.();
-        [refs.statsSummary, refs.statsLogRank, refs.statsHazardRatios, refs.statsCox]
-          .forEach(panel => Shared.statsReporting?.markPanelStale?.(panel));
+        invalidateSurvivalStats(session);
         logDebug('pairwise correction changed', { value: state.pairwiseCorrection });
-        setSurvivalStatsStatus(session, 'Updating adjusted comparisons from saved statistics.');
         syncSurvivalStatsActionState(session);
         scheduleSurvivalDrawForSession(session, {
           renderImpact: 'analysis',
@@ -8628,6 +8674,24 @@
     });
     label.appendChild(select);
     host.appendChild(label);
+  }
+
+  function invalidateSurvivalStats(session){
+    if(!session || !isSurvivalSessionActive(session)) return false;
+    Shared.componentLifecycle?.statsCalculation?.settingsChanged('survival', session);
+    const hadResults = !!state.lastStats || !!session.results?.stats;
+    state.lastStats = null;
+    state.statsPanelModels = createDefaultSurvivalStatsPanelModels();
+    syncSurvivalStateToSession(session, { lastStats: null, statsPanelModels: state.statsPanelModels });
+    if(hadResults){
+      [refs.statsSummary, refs.statsLogRank, refs.statsHazardRatios, refs.statsCox]
+        .forEach(panel => Shared.statsReporting.markPanelStale(panel));
+      setSurvivalStatsStatus(session, Shared.componentLifecycle.statsCalculation.invalidationMessage('survival', session));
+      Shared.statsReporting.projectCalculationAction(getSurvivalNodeById('survivalComputeStats', session.tabId), {
+        component: 'survival', owner: session, phase: 'invalidated'
+      });
+    }
+    return hadResults;
   }
 
   function setSurvivalStatsStatus(session, message){
@@ -8648,12 +8712,45 @@
     const canRunGroupComparisons = summary.series.length >= 2;
     const canRunSingleGroupCox = summary.series.length > 0
       && !!state.controls?.fitCoxModel
-      && getSelectedCovariates(summary.covariateColumns).length > 0;
-    button.disabled = !canRunGroupComparisons && !canRunSingleGroupCox;
+      && resolveCoxCovariatePlan(summary).requested.length > 0;
+    Shared.statsReporting.projectCalculationAction(button, {
+      disabled: !canRunGroupComparisons && !canRunSingleGroupCox,
+      component: 'survival', owner,
+      phase: owner.results?.stats ? 'current' : undefined
+    });
     button.title = button.disabled
       ? 'Add at least two survival groups or select a covariate for a one-group Cox model.'
       : '';
     return true;
+  }
+
+  Shared.componentLifecycle?.statsCalculation?.register('survival', {
+    buttonId: 'survivalComputeStats',
+    run(tabId){
+      const owner = getActiveSurvivalSessionForState();
+      if(owner?.tabId !== tabId) return false;
+      return requestSurvivalStatistics(owner, false);
+    }
+  });
+
+  function requestSurvivalStatistics(current, userInitiated){
+    if(!current || !isSurvivalSessionActive(current)) return false;
+    const button = getSurvivalNodeById('survivalComputeStats', current.tabId);
+    Shared.statsReporting.projectCalculationAction(button, { component: 'survival', owner: current, disabled: true, phase: 'calculating' });
+    setSurvivalStatsStatus(current, 'Calculating statistics…');
+    const scheduled = scheduleSurvivalDrawForSession(current, {
+      reason: 'survival-calculate-statistics',
+      tabId: current.tabId || undefined,
+      calculateStatistics: true,
+      renderImpact: 'analysis',
+      userInitiated,
+      force: true
+    });
+    if(!scheduled){
+      setSurvivalStatsStatus(current, 'Statistics could not be scheduled. Try again.');
+      syncSurvivalStatsActionState(current);
+    }
+    return !!scheduled;
   }
 
   function bindSurvivalStatsActionButton(session = null){
@@ -8664,20 +8761,7 @@
       runSurvivalControlOwner(event, 'survival-calculate-statistics', actionOwner => {
         const current = ensureSurvivalSessionOwnershipShape(actionOwner || owner);
         if(!current || !isSurvivalSessionActive(current) || button.disabled){ return; }
-        button.disabled = true;
-        setSurvivalStatsStatus(current, 'Calculating statistics…');
-        const scheduled = scheduleSurvivalDrawForSession(current, {
-          reason: 'survival-calculate-statistics',
-          tabId: current.tabId || undefined,
-          calculateStatistics: true,
-          renderImpact: 'analysis',
-          userInitiated: true,
-          force: true
-        });
-        if(!scheduled){
-          setSurvivalStatsStatus(current, 'Statistics could not be scheduled. Try again.');
-          syncSurvivalStatsActionState(current);
-        }
+        requestSurvivalStatistics(current, true);
       });
     });
     survivalStatsActionButtonsBound.add(button);
@@ -8729,8 +8813,8 @@
 
   const bindSurvivalControlHandler = Shared.componentLifecycle.createOwnerControlBinder({
     componentKey: 'survival',
-    resolveOwner: (event, meta) => getSurvivalSessionForEvent(event, { reason: meta?.reason }, { create: true }),
-    isOwnerActive: session => !session?.tabId || isSurvivalSessionActive(session)
+    resolveOwner: (event, meta) => getSurvivalSessionForEvent(event, { reason: meta?.reason }, { create: false }),
+    isOwnerActive: session => !!session && isSurvivalSessionActive(session)
   });
 
   function applySurvivalExampleDefaultScheme(session, reason){
@@ -8783,6 +8867,7 @@
         recordUndo: true,
         undoLabel: 'table:survival:example-load'
       });
+      syncSurvivalActiveDataViewFromHot(ownerHot, 'survival-example-load');
       Shared.exampleDatasets?.applyNotesState?.(notesState, exampleRecord);
       logDebug('biomedical example loaded', { rows: example?.length || 0, firstRow: example?.[0] || null });
       syncSurvivalStateToSession(session, { controls: state.controls, notes: notesState });
@@ -8817,6 +8902,42 @@
         console.warn('Survival import skipped: Shared.tableImport.openFile unavailable');
         return;
       }
+      const attachSurvivalPrismAnalyses = (result, meta = {}) => {
+        const owner = (meta.tabId
+          ? getSurvivalSession(meta.tabId, { tabId: meta.tabId, reason: 'survival-prism-analysis-owner' }, { create: false })
+          : null) || ownerSession || getSurvivalProjectionSession({ reason: 'survival-prism-analysis-owner' });
+        if(!owner){ return null; }
+        const bridges = Shared.prismAnalyses?.createNativeAnalysisBridges?.(result?.prismAnalyses, {
+          analysisClasses: ['SURVIVAL'],
+          sourceSheetId: result?.prismTableId
+        }) || [];
+        const riskTableValues = bridges
+          .map(bridge => bridge?.settings?.showRiskTable)
+          .filter(value => typeof value === 'boolean');
+        if(riskTableValues.length && new Set(riskTableValues).size === 1){
+          const nextControls = normalizeSurvivalRuntimeControls({
+            ...(owner.state?.controls || {}),
+            showRiskTable: riskTableValues[0]
+          });
+          owner.state = createDefaultSurvivalDurableState({
+            ...owner.state,
+            controls: nextControls
+          });
+          if(isSurvivalSessionActive(owner)){
+            state.controls = nextControls;
+          }
+        }
+        owner.state = createDefaultSurvivalDurableState({
+          ...owner.state,
+          prismAnalysisBridges: bridges
+        });
+        owner.updatedAt = Date.now();
+        if(isSurvivalSessionActive(owner)){
+          state.prismAnalysisBridges = normalizeSurvivalPrismAnalysisBridges(bridges);
+        }
+        syncSurvivalStateToSession(owner, { prismAnalysisBridges: bridges });
+        return bridges;
+      };
       const applySurvivalPrismStyle = (style, meta = {}) => {
         if(!style || typeof style !== 'object'){
           return null;
@@ -8825,6 +8946,17 @@
           ? getSurvivalSession(meta.tabId, { tabId: meta.tabId, reason: 'survival-prism-style-owner' }, { create: false })
           : null) || ownerSession || getSurvivalProjectionSession({ reason: 'survival-projection-mutation' });
         const ownerActive = !styleOwner || isSurvivalSessionActive(styleOwner);
+        const importedDatasetPresentation = normalizeSurvivalPrismDatasetPresentation(
+          style.datasetPresentation || meta.prismMeta?.prismDatasetPresentation
+        );
+        if(importedDatasetPresentation){
+          if(styleOwner?.state){
+            styleOwner.state.prismDatasetPresentation = importedDatasetPresentation;
+          }
+          if(ownerActive){
+            state.prismDatasetPresentation = importedDatasetPresentation;
+          }
+        }
         const title = style.title != null ? String(style.title).trim() : '';
         const xLabel = style.xLabel != null ? String(style.xLabel).trim() : '';
         const yLabel = style.yLabel != null ? String(style.yLabel).trim() : '';
@@ -8832,16 +8964,23 @@
         const fontColor = style.fontColor != null ? String(style.fontColor).trim() : '';
         const axisColor = style.axisColor != null ? String(style.axisColor).trim() : '';
         const fontSizeValue = Number(style.fontSize);
-        let nextControls = normalizeSurvivalRuntimeControls(styleOwner?.state?.controls || state.controls || {});
-        if(title){
+        const nativeSurvivalGraphSettings = meta.prismMeta?.prismNativeSurvivalGraphPlan?.settings || null;
+        let nextControls = normalizeSurvivalRuntimeControls({
+          ...(styleOwner?.state?.controls || state.controls || {}),
+          ...(typeof nativeSurvivalGraphSettings?.showCensoredSubjects === 'boolean'
+            ? { showCensor: nativeSurvivalGraphSettings.showCensoredSubjects } : {}),
+          ...(typeof nativeSurvivalGraphSettings?.showRiskTable === 'boolean'
+            ? { showRiskTable: nativeSurvivalGraphSettings.showRiskTable } : {})
+        });
+        if(Object.hasOwn(style, 'title')){
           if(styleOwner?.state){ styleOwner.state.titleText = title; }
           if(ownerActive){ state.titleText = title; }
         }
-        if(xLabel || yLabel){
+        if(Object.hasOwn(style, 'xLabel') || Object.hasOwn(style, 'yLabel')){
           nextControls = normalizeSurvivalRuntimeControls({
             ...nextControls,
-            ...(xLabel ? { xLabel } : {}),
-            ...(yLabel ? { yLabel } : {})
+            ...(Object.hasOwn(style, 'xLabel') ? { xLabel } : {}),
+            ...(Object.hasOwn(style, 'yLabel') ? { yLabel } : {})
           });
         }
         if(Number.isFinite(fontSizeValue) && fontSizeValue > 0){
@@ -8868,21 +9007,36 @@
           axisBase.color = axisColor;
         }
         const prismAxisStyle = Shared.tableImport.resolvePrismAxisStyle?.(style);
+        const { showLegend } = Shared.prismSemanticProjection.projectXYGraphVisibility({
+          style, axisStyle: prismAxisStyle || {}
+        });
+        if(typeof showLegend === 'boolean'){
+          nextControls = normalizeSurvivalRuntimeControls({ ...nextControls, showLegend });
+          if(ownerActive && refs.showLegend){ refs.showLegend.checked = showLegend; }
+        }
         if(prismAxisStyle?.showGrid != null){
           nextControls = normalizeSurvivalRuntimeControls({ ...nextControls, showGrid: prismAxisStyle.showGrid });
           if(ownerActive && refs.showGrid){ refs.showGrid.checked = prismAxisStyle.showGrid; }
         }
         if(prismAxisStyle?.showFrame != null){
-          nextControls = normalizeSurvivalRuntimeControls({ ...nextControls, showFrame: prismAxisStyle.showFrame });
+          nextControls = normalizeSurvivalRuntimeControls({ ...nextControls, ...prismAxisStyle.presentationControls });
           if(ownerActive && refs.showFrame){ refs.showFrame.checked = prismAxisStyle.showFrame; }
+          if(ownerActive){
+            Shared.cartesianAxisPresentationControls.project(getSurvivalAxisPresentationHost(),
+              nextControls.axisPresentation2d, { showFrame: nextControls.showFrame });
+          }
         }
         const nextAxisSettings = {
           ...axisBase,
           ...(prismAxisStyle?.strokeWidth != null ? { strokeWidth: prismAxisStyle.strokeWidth } : {}),
           ...(prismAxisStyle?.axisTargetPx ? { prismAxisTargetPx: prismAxisStyle.axisTargetPx } : {}),
+          ...(prismAxisStyle?.graphFrame ? {
+            cartesianFrameLayout: Shared.cartesianLayout.resolveEditableFrameLayout(prismAxisStyle.graphFrame)
+          } : {}),
           x: { ...(axisBase?.x || createDefaultAxisSettings().x) },
           y: { ...(axisBase?.y || createDefaultAxisSettings().y) }
         };
+        for(const axis of ['x', 'y']) Shared.prismSemanticProjection.projectMinorTickSettings(nextAxisSettings[axis], prismAxisStyle?.minorTicks?.[axis]);
         // Prism survival axes store percentages while the Kaplan–Meier model
         // uses probabilities in [0, 1]. Keep calculations normalized and
         // render tick labels in the source graph's percentage units.
@@ -8934,6 +9088,7 @@
           applyAxisSettings(nextAxisSettings);
         }
         const nextColors = { ...(styleOwner?.state?.labelColors || state.labelColors || {}) };
+        const nextSymbolColors = { ...(styleOwner?.state?.labelSymbolColors || state.labelSymbolColors || {}) };
         const nextWidths = { ...(styleOwner?.state?.labelStrokeWidth || state.labelStrokeWidth || {}) };
         const nextOpacities = { ...(styleOwner?.state?.labelOpacity || state.labelOpacity || {}) };
         (Array.isArray(style.seriesStyles) ? style.seriesStyles : []).forEach(series => {
@@ -8947,6 +9102,10 @@
               nextOpacities[label] = Math.max(0, Math.min(1, opacity));
             }
           }
+          const symbolColor = series.symbolColor;
+          if(typeof symbolColor?.hex === 'string' && /^#[0-9a-f]{6}$/i.test(symbolColor.hex)){
+            nextSymbolColors[label] = symbolColor.hex;
+          }
           const lineWidth = Number(series.lineThickness?.cssPixels);
           if(Number.isFinite(lineWidth) && lineWidth > 0){
             nextWidths[label] = lineWidth;
@@ -8954,12 +9113,14 @@
         });
         if(styleOwner?.state){
           styleOwner.state.labelColors = nextColors;
+          styleOwner.state.labelSymbolColors = nextSymbolColors;
           styleOwner.state.labelStrokeWidth = nextWidths;
           styleOwner.state.labelOpacity = nextOpacities;
           styleOwner.updatedAt = Date.now();
         }
         if(!styleOwner || isSurvivalSessionActive(styleOwner)){
           state.labelColors = nextColors;
+          state.labelSymbolColors = nextSymbolColors;
           state.labelStrokeWidth = nextWidths;
           state.labelOpacity = nextOpacities;
         }
@@ -8987,36 +9148,62 @@
         if(ownerActive){
           syncSurvivalRuntimeControlsFromDom(styleOwner);
           syncSurvivalStateToSession(styleOwner, {
+            prismDatasetPresentation: state.prismDatasetPresentation,
             titleText: state.titleText,
             controls: state.controls,
             axisSettings: state.axisSettings,
             labelColors: state.labelColors,
+            labelSymbolColors: state.labelSymbolColors,
             labelStrokeWidth: state.labelStrokeWidth,
             labelOpacity: state.labelOpacity
           });
         }else if(styleOwner?.state){
           syncSurvivalStateToSession(styleOwner, {
+            prismDatasetPresentation: styleOwner.state.prismDatasetPresentation,
             titleText: styleOwner.state.titleText,
             controls: styleOwner.state.controls,
             axisSettings: styleOwner.state.axisSettings,
             labelColors: styleOwner.state.labelColors,
+            labelSymbolColors: styleOwner.state.labelSymbolColors,
             labelStrokeWidth: styleOwner.state.labelStrokeWidth,
             labelOpacity: styleOwner.state.labelOpacity
           });
         }
         scheduleSurvivalDrawForSession(styleOwner || getActiveSurvivalSessionForState(), { force: true, renderImpact: 'structural', reason: 'import-prism-style', tabId: styleOwner?.tabId || undefined });
-        if(!ownerActive && styleOwner?.state){
+        const survivalState = styleOwner?.state || state;
+        const applied = [];
+        if(Object.hasOwn(style, 'title')) applied.push({ sourcePath: 'graph.title', targetPath: 'config.title',
+          value: survivalState.titleText, evidence: { kind: 'owner-state-readback' } });
+        if(Object.hasOwn(style, 'xLabel')) applied.push({ sourcePath: 'graph.axes.xLabel', targetPath: 'config.xLabel',
+          value: survivalState.controls?.xLabel, evidence: { kind: 'owner-state-readback' } });
+        if(Object.hasOwn(style, 'yLabel')) applied.push({ sourcePath: 'graph.axes.yLabel', targetPath: 'config.yLabel',
+          value: survivalState.controls?.yLabel, evidence: { kind: 'owner-state-readback' } });
+        if(typeof showLegend === 'boolean') applied.push({ sourcePath: 'graph.legendVisible', targetPath: 'config.showLegend',
+          value: survivalState.controls?.showLegend, evidence: { kind: 'owner-state-readback' } });
+        if(prismAxisStyle?.showGrid != null) applied.push({ sourcePath: 'graph.axes.frameGrid.gridAxes', targetPath: 'config.showGrid',
+          value: survivalState.controls?.showGrid, evidence: { kind: 'owner-state-readback' } });
+        if(prismAxisStyle?.showFrame != null) applied.push({ sourcePath: 'graph.axes.frameGrid.showFrame', targetPath: 'config.showFrame',
+          value: survivalState.controls?.showFrame, evidence: { kind: 'owner-state-readback' } });
+        const makeReceipt = payloadPatch => Shared.tableImport.createPrismImportReceipt({
+          ownerTabId: styleOwner?.tabId || '', applied, payloadPatch
+        });
+        if(styleOwner?.state){
+          // The active owner uses this exact same canonical payload shape.
           const axis = styleOwner.state.axisSettings || createDefaultAxisSettings();
           const controls = styleOwner.state.controls || createDefaultSurvivalRuntimeControls();
-          return { payloadPatch: { config: {
-            ...(title ? { title } : {}),
-            ...(xLabel ? { xLabel } : {}),
-            ...(yLabel ? { yLabel } : {}),
+          return makeReceipt({ config: {
+            prismDatasetPresentation: normalizeSurvivalPrismDatasetPresentation(styleOwner.state.prismDatasetPresentation),
+            ...(Object.hasOwn(style, 'title') ? { title } : {}),
+            ...(Object.hasOwn(style, 'xLabel') ? { xLabel } : {}),
+            ...(Object.hasOwn(style, 'yLabel') ? { yLabel } : {}),
             ...(Number.isFinite(fontSizeValue) && fontSizeValue > 0 ? { fontSize: String(fontSizeValue) } : {}),
             ...(prismAxisStyle?.showGrid != null ? { showGrid: controls.showGrid } : {}),
-            ...(prismAxisStyle?.showFrame != null ? { showFrame: controls.showFrame } : {}),
+            ...(prismAxisStyle?.showFrame != null ? {
+              showFrame: controls.showFrame, axisPresentation2d: controls.axisPresentation2d
+            } : {}),
             timeMax: controls.timeMax || '',
             labelColors: cloneSimple(styleOwner.state.labelColors) || {},
+            labelSymbolColors: cloneSimple(styleOwner.state.labelSymbolColors) || {},
             labelStrokeWidth: cloneSimple(styleOwner.state.labelStrokeWidth) || {},
             labelOpacity: cloneSimple(styleOwner.state.labelOpacity) || {},
             fontStyles: exportFontStyles('survival', { tabId: styleOwner.tabId }) || {},
@@ -9035,11 +9222,17 @@
               yMin: axis.y?.min ?? null,
               yMax: axis.y?.max ?? null,
               majorTickLengthX: axis.x?.majorTickLength ?? null,
-              majorTickLengthY: axis.y?.majorTickLength ?? null
+              majorTickLengthY: axis.y?.majorTickLength ?? null,
+                minorTicksX: axis.x?.minorTicks === true,
+                minorTicksY: axis.y?.minorTicks === true,
+                minorTickSubdivisionsX: clampMinorTickSubdivisions(axis.x?.minorTickSubdivisions),
+                minorTickSubdivisionsY: clampMinorTickSubdivisions(axis.y?.minorTickSubdivisions),
+                minorTickSpacingX: chartStyle.normalizeMinorTickSpacing(axis.x?.minorTickSpacing),
+                minorTickSpacingY: chartStyle.normalizeMinorTickSpacing(axis.y?.minorTickSpacing)
             }
-          } } };
+          } });
         }
-        return true;
+        return makeReceipt();
       };
       Shared.tableImport.openFile(refs.fileInput, {
         componentKey: 'survival',
@@ -9056,10 +9249,29 @@
         debugLabel: 'survival',
         onPrismStyle: applySurvivalPrismStyle,
         onOwnerInactive: (inactiveResult, meta = {}) => {
-          const styleResult = inactiveResult?.prismStyle
-            ? applySurvivalPrismStyle(inactiveResult.prismStyle, { tabId: meta.tabId || ownerSession?.tabId })
-            : null;
-          return styleResult?.payloadPatch ? styleResult : null;
+          const bridges = attachSurvivalPrismAnalyses(inactiveResult, meta) || [];
+          return {
+            payloadPatch: { config: {
+              prismAnalysisBridges: normalizeSurvivalPrismAnalysisBridges(bridges)
+            } }
+          };
+        },
+        onCompleted: (result, meta = {}) => {
+          attachSurvivalPrismAnalyses(result, meta);
+        },
+        preparePrismSource: ({ tabId, result }) => {
+          const owner = getSurvivalSession(tabId, { tabId, reason: 'survival-analysis-source-bound' }, { create: false });
+          if(!owner || !isSurvivalSessionActive(owner)) return;
+          const bridges = attachSurvivalPrismAnalyses(result, { tabId });
+          const bridge = Shared.prismAnalyses.selectCalculatedNativeImportBridge(result, bridges, 'survival');
+          if(!bridge) return;
+          global.Main?.session?.persistActiveTabState?.(global.Main.session.getActiveTab(), {
+            reason: 'survival-analysis-source-bound', origin: 'lifecycle',
+            snapshotIntent: { captureLivePayload: true, allowSkipLivePayloadCapture: false }
+          });
+          if(Shared.prismAnalyses.queueNativeStatsImport(owner, bridge)){
+            scheduleSurvivalDrawForSession(owner, { reason: 'survival-native-analysis-source-bound', force: true, renderImpact: 'analysis' });
+          }
         },
         onProcessed: info => logDebug('import processed', info)
       });
@@ -9315,14 +9527,17 @@
         ...(meta || {}),
         root: resolveSurvivalRoot(tabLike || meta?.tabId || null),
         reason: meta?.reason || 'survival-activate-bind'
-      }, { syncUi: true });
+      }, { syncUi: false });
+      if(typeof state.ensureHotForActiveTab === 'function'){ state.ensureHotForActiveTab(); }
       const appliedRuntime = applyExistingSurvivalOwnedRuntimeRecord(tabLike || meta?.tabId || null, { ...(meta || {}), reason: meta?.reason || 'survival-activate-apply-owned-runtime' });
       if(!appliedRuntime && session){
         applySurvivalSessionStateToActive(session, { syncUi: true });
       }
-      if(typeof state.ensureHotForActiveTab === 'function'){ state.ensureHotForActiveTab(); }
       syncSurvivalSessionRefsFromActive(session);
       syncSurvivalSessionManagersFromActive(session);
+      if(Shared.prismAnalyses.currentNativeStatsImport(session)){
+        scheduleSurvivalDrawForSession(session, { reason: 'survival-native-analysis-activation', force: true, renderImpact: 'analysis' });
+      }
     },
     getSentinel: () => getSurvivalNodeById('survivalHot')
   }) || function activateTab(tab, meta = {}){
@@ -9334,11 +9549,14 @@
       ...(meta || {}),
       root: refs.root || null,
       reason: meta?.reason || 'activate-tab-bind'
-    }, { syncUi: true });
-    applySurvivalSessionStateToActive(session, { syncUi: true });
+    }, { syncUi: false });
     if(typeof state.ensureHotForActiveTab === 'function'){ state.ensureHotForActiveTab(); }
+    applySurvivalSessionStateToActive(session, { syncUi: true });
     syncSurvivalSessionRefsFromActive(session);
     syncSurvivalSessionManagersFromActive(session);
+    if(Shared.prismAnalyses.currentNativeStatsImport(session)){
+      scheduleSurvivalDrawForSession(session, { reason: 'survival-native-analysis-activation', force: true, renderImpact: 'analysis' });
+    }
     survival.__domSentinel = getSurvivalNodeById('survivalHot');
   };
 
@@ -9415,6 +9633,7 @@
   };
 
   survival.canRestoreRenderCache = function canRestoreRenderCache(cache, meta = {}){
+    if(needsCoxFitRefresh(meta.payload?.stats || meta.tab?.payload?.stats)){ return false; }
     return Shared.componentLifecycle?.validateRenderCache?.(cache, meta, {
       componentKey: 'survival',
       graph: { selectors: ['#survivalSvg', 'svg', 'canvas'], markupPattern: /(<svg\b|id=["']survivalSvg["']|<canvas\b)/i },
@@ -9427,6 +9646,7 @@
       ...(meta || {}),
       reason: meta?.reason || 'survival-idle-snapshot'
     }, { create: false }) || getActiveSurvivalSessionForState();
+    if(Shared.prismAnalyses.currentNativeStatsImport(owner)) return false;
     if(owner && !isSurvivalSessionActive(owner)){
       return !owner.state?.drawPending;
     }
@@ -9520,7 +9740,7 @@
   };
 
   survival.restoreRenderCache = function restoreRenderCache(cache, meta = {}){
-    if(!cache){ return false; }
+    if(!cache || needsCoxFitRefresh(meta.payload?.stats || meta.tab?.payload?.stats)){ return false; }
     const owner = getSurvivalRenderCacheOwner(meta, 'survival-render-cache-restore');
     if(!owner){ return false; }
     const ownerRoot = resolveSurvivalRoot(owner.tabId || meta?.tab || meta?.tabId || null);
@@ -9651,15 +9871,6 @@
     resolveDrawableFrame: plot => resolveSurvivalDrawableFrame(plot)
   });
 
-
-  Shared.componentLifecycle?.installInternalStateBridge?.(survival, {
-    componentKey: 'survival',
-    targets: [
-      { key: 'state', get: () => state, excludeKeys: ['hot', 'root', 'svg', 'svgBox', 'lastParsedRows', 'lastDesignMatrix', 'statsPanelModels'] },
-      { key: 'survivalAdvisorState', get: () => survivalAdvisorState },
-      { key: 'notesState', get: () => notesState, excludeKeys: ['control'] }
-    ]
-  });
 
   survival.executeDesktopCommand = function executeDesktopCommand(command){
     const action = survival.__desktopCommandActions?.[command];

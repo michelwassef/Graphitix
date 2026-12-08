@@ -207,3 +207,292 @@ for (const scenario of [
     expectHeatmapVisualInvariants(restored, initial);
   });
 }
+
+
+test('Heatmap recomputes selected correlation view after transformation and adjustment replacement', async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'heatmap', pageId: 'heatmapPage', exampleButtonId: 'heatmapLoadExample' }, { first: true, loadExample: true });
+  await setHeatmapView(page, 'corr-columns');
+  await waitForHeatmapCells(page);
+  await page.waitForFunction(() => window.Components.heatmap.__getState().hot.__heatmapDataViewsManager.getViews().some(v => v.transformSpec?.type === 'heatmapCorrelationMatrix'));
+  const initial = await page.evaluate(() => {
+    const manager = window.Components.heatmap.__getState().hot.__heatmapDataViewsManager;
+    const output = manager.getViews().find(v => v.transformSpec?.type === 'heatmapCorrelationMatrix');
+    manager.activateView(output.id, { reason: 'tab-click' });
+    Shared.workspaceToolbar.activateSection('heatmap', 'Data');
+    return { id: output.id, raw: manager.serialize({ includeData: true }).views[0].data };
+  });
+  const expectSource = async type => {
+    await expect.poll(() => page.evaluate(({ id, type }) => {
+      const manager = window.Components.heatmap.__getState().hot.__heatmapDataViewsManager;
+      const output = manager.getView(id);
+      const source = manager.getView(output?.sourceViewId);
+      return { selected: manager.getActiveViewId() === id, current: output?.sourceDataStale === false && output.sourceDatasetRevision === source?.revision,
+        type: source?.transformSpec?.type || 'raw' };
+    }, { id: initial.id, type }), { timeout: 30_000 }).toEqual({ selected: true, current: true, type });
+  };
+  await page.locator('#heatmapTransformNormalizeCols').click();
+  await expectSource('normalizeColumns');
+  await page.locator('#heatmapNormalizeGenes').check();
+  await expectSource('heatmapMaterialized');
+  const firstMaterialized = await page.evaluate(id => window.Components.heatmap.__getState().hot.__heatmapDataViewsManager.getView(id).sourceViewId, initial.id);
+  await page.locator('#heatmapFilterPresentEnable').check();
+  await expect.poll(() => page.evaluate(id => {
+    const manager = window.Components.heatmap.__getState().hot.__heatmapDataViewsManager;
+    const source = manager.getView(manager.getView(id)?.sourceViewId);
+    return source?.transformSpec?.dataTransformState?.filters?.presentEnabled === true && manager.getActiveViewId() === id ? source.id : null;
+  }, initial.id), { timeout: 30_000 }).not.toBeNull();
+  await expectSource('heatmapMaterialized');
+  expect(await page.evaluate(id => window.Components.heatmap.__getState().hot.__heatmapDataViewsManager.getView(id), firstMaterialized)).toBeNull();
+  await page.locator('#heatmapFilterPresentEnable').uncheck();
+  await page.locator('#heatmapNormalizeGenes').uncheck();
+  await expectSource('normalizeColumns');
+  expect(await page.evaluate(() => window.Components.heatmap.__getState().hot.__heatmapDataViewsManager.serialize({ includeData: true }).views[0].data)).toEqual(initial.raw);
+  expect(errors).toEqual([]);
+});
+
+test('Heatmap DataView controls survive redraw while pressed and shade the whole tab', async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'heatmap', pageId: 'heatmapPage', exampleButtonId: 'heatmapLoadExample' }, { first: true });
+  const ready = () => waitForComponentOwnerReady(page, 'heatmap', {
+    requireMountedRoot: true, requireIdle: true, timeout: 30_000
+  });
+  // The six-column ToothGrowth matrix from the Distribution Charts example.
+  await page.evaluate(() => {
+    window.Components.heatmap.__getState().hot.loadData(Shared.exampleDatasets.get('box', 'single').data);
+  });
+  await setHeatmapView(page, 'corr-columns');
+  const tabs = page.locator('#heatmapPage .data-view-tabs__tab');
+  const raw = tabs.filter({ hasText: /^Raw$/ });
+  const correlation = tabs.filter({ hasText: /^Correlation matrix \(columns\)$/ });
+  const centered = tabs.filter({ hasText: /^Center rows \(mean\)$/ });
+  await correlation.click();
+  await ready();
+  await page.evaluate(() => Shared.workspaceToolbar.activateSection('heatmap', 'Data'));
+  await page.locator('#heatmapTransformCenterRowsMean').click();
+  await expect(centered).toBeEnabled();
+  await ready();
+  const original = await page.evaluate(() => {
+    const manager = window.Components.heatmap.__getState().hot.__heatmapDataViewsManager;
+    const state = manager.serialize({ includeData: true });
+    const center = state.views.find(view => view.title === 'Center rows (mean)');
+    return { raw: state.views[0].data, center };
+  });
+  await raw.click();
+  await ready();
+  await raw.click();
+  await expect(raw).toHaveAttribute('aria-pressed', 'true');
+
+  const tabColors = () => centered.evaluate(button => ({
+    item: getComputedStyle(button.parentElement).backgroundColor,
+    controls: Array.from(button.parentElement.children, child => getComputedStyle(child).backgroundColor)
+  }));
+  const idleColors = await tabColors();
+  await centered.hover();
+  const hoveredColors = await tabColors();
+  expect(hoveredColors.item).not.toBe(idleColors.item);
+  expect(hoveredColors.controls).toEqual(idleColors.controls);
+  expect(hoveredColors.controls).toEqual(['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)']);
+
+  // A real native click spans two pointer events. Publication or mount refresh
+  // between them must not replace its target, even when another view changes.
+  await page.mouse.down();
+  const pressed = await centered.elementHandle();
+  await page.evaluate(() => window.Components.heatmap.__getState().hot.__heatmapDataViewsManager.refresh());
+  expect(await pressed.evaluate(button => button.isConnected)).toBe(true);
+  await page.mouse.up();
+  await expect(centered).toHaveAttribute('aria-pressed', 'true');
+  await ready();
+
+  await raw.click();
+  await ready();
+  await centered.hover();
+  await page.mouse.down();
+  const duringDraw = await centered.elementHandle();
+  await page.evaluate(() => {
+    const method = document.querySelector('#heatmapMethod');
+    method.value = 'spearman';
+    method.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await expect.poll(() => page.evaluate(() => {
+    const manager = window.Components.heatmap.__getState().hot.__heatmapDataViewsManager;
+    return manager.getViews().find(view => view.transformSpec?.type === 'heatmapCorrelationMatrix')?.transformSpec?.method;
+  })).toBe('spearman');
+  expect(await duringDraw.evaluate(button => button.isConnected)).toBe(true);
+  await page.mouse.up();
+  await expect(centered).toHaveAttribute('aria-pressed', 'true');
+  await ready();
+
+  const current = await page.evaluate(() => {
+    const hot = window.Components.heatmap.__getState().hot;
+    const manager = hot.__heatmapDataViewsManager;
+    return { raw: manager.serialize({ includeData: true }).views[0].data,
+      active: manager.getActiveViewId(), center: manager.getActiveView().data,
+      grid: hot.getData().slice(0, 11) };
+  });
+  expect(current.active).toBe(original.center.id);
+  expect(current.raw).toEqual(original.raw);
+  expect(current.center).toEqual(original.center.data);
+  expect(current.grid).toEqual(original.center.data.slice(0, 11));
+  expect(errors).toEqual([]);
+});
+
+for (const { inputMethod, materialized } of [
+  { inputMethod: 'paste', materialized: true },
+  { inputMethod: 'paste', materialized: false },
+  { inputMethod: 'csv', materialized: true }
+]) {
+  test(`User-entered Heatmap data (${inputMethod}, ${materialized ? 'adjustment' : 'toolbar'}) preserves centered view selection`, async ({ page }) => {
+    test.setTimeout(120_000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await installLocalCdnOverrides(page);
+    await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+    await openComponentFromWelcome(page, { type: 'heatmap', pageId: 'heatmapPage' }, { first: true, loadExample: false });
+    const ready = () => waitForComponentOwnerReady(page, 'heatmap', {
+      requireMountedRoot: true, requireIdle: true, timeout: 30_000
+    });
+    const paste = (matrix, row = 0, col = 0) => page.evaluate(({ matrix, row, col }) => {
+      const hot = Components.heatmap.__getState().hot;
+      hot.selectCell(row, col);
+      const clipboard = new DataTransfer();
+      clipboard.setData('text/plain', matrix.map(values => values.join('\t')).join('\n'));
+      const event = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'clipboardData', { value: clipboard });
+      document.getElementById('heatmapHot').dispatchEvent(event);
+    }, { matrix, row, col });
+    const snapshot = () => page.evaluate(() => {
+      const hot = Components.heatmap.__getState().hot;
+      const manager = hot.__heatmapDataViewsManager;
+      const state = manager.serialize({ includeData: true });
+      return { active: state.activeViewId, raw: state.views[0],
+        center: state.views.find(view => view.title === 'Center rows (mean)'),
+        grid: hot.getData(), rows: hot.countRows(), cols: hot.countCols() };
+    });
+    const data = [
+      ['Group A', 'Group B', 'Group C', 'Group D', 'Group E', 'Group F'],
+      [4.2, 16.5, 23.6, 15.2, 19.7, 25.5],
+      [11.5, 16.5, 18.5, 15.2, 23.6, 26.4],
+      [7.3, 15.2, 33.9, 16.5, 21.5, 25.2],
+      [5.8, 17.3, 25.5, 9.7, 23.6, 24.5],
+      [6.4, 22.5, 26.4, 14.5, 20, 24.8],
+      [10, 23.3, 32.5, 5.1, 25.2, 30.9],
+      [11.2, 16.4, 26.7, 11.2, 14.5, 26.4],
+      [11.2, 18.8, 21.5, 9.4, 14.5, 27.3],
+      [5.2, 19.7, 23.3, 16.5, 14.5, 29.4],
+      [7, 15.5, 29.5, 27.3, 27.3, 23]
+    ];
+    await ready();
+    if (inputMethod === 'paste') {
+      await paste(data);
+    } else {
+      await page.locator('#heatmapFile').setInputFiles({
+        name: 'entered-heatmap.csv', mimeType: 'text/csv',
+        buffer: Buffer.from(data.map(row => row.join(',')).join('\n'))
+      });
+      await page.getByRole('dialog', { name: 'Import data file' }).getByRole('button', { name: 'Import', exact: true }).click();
+    }
+    await expect.poll(async () => Number((await snapshot()).raw.data[1][0])).toBe(4.2);
+    await ready();
+    const input = await snapshot();
+    await setHeatmapView(page, 'corr-columns');
+    const tabs = page.locator('#heatmapPage .data-view-tabs__tab');
+    const rawTab = tabs.filter({ hasText: /^Raw$/ });
+    const centerTab = tabs.filter({ hasText: /^Center rows \(mean\)$/ });
+    await tabs.filter({ hasText: /^Correlation matrix \(columns\)$/ }).click();
+    await ready();
+    if (materialized) {
+      await page.locator('#heatmapCenterGenes').check();
+    } else {
+      await page.evaluate(() => Shared.workspaceToolbar.activateSection('heatmap', 'Data'));
+      await page.locator('#heatmapTransformCenterRowsMean').click();
+    }
+    await expect(centerTab).toBeEnabled();
+    await ready();
+    const original = await snapshot();
+    expect(original.center.transformSpec.type).toBe(materialized ? 'heatmapMaterialized' : 'centerRows');
+    expect(original.center.replayable).toBe(!materialized);
+    // Pasting expands editable capacity beyond the six populated columns.
+    if (inputMethod === 'paste') expect(original.raw.data[0].length).toBeGreaterThan(data[0].length);
+    for (let i = 0; i < 3; i += 1) {
+      await rawTab.click();
+      await ready();
+      await rawTab.click();
+      const raw = await snapshot();
+      expect(raw.raw).toEqual(original.raw);
+      expect(raw.rows).toBe(input.rows);
+      expect(raw.cols).toBe(input.cols);
+      await expect(centerTab).toBeEnabled();
+      await centerTab.click();
+      await expect(centerTab).toHaveAttribute('aria-pressed', 'true');
+      await ready();
+      const current = await snapshot();
+      expect(current.raw).toEqual(original.raw);
+      expect(current.center).toEqual(original.center);
+      expect(current.grid.slice(0, original.center.data.length)).toEqual(original.center.data);
+    }
+    if (inputMethod === 'paste' && materialized) {
+      await rawTab.click();
+      await ready();
+      const restored = await page.evaluate(async () => {
+        const context = Main.tabs.getSessionActionsContext();
+        const archive = await Main.sessionActions.buildWorkspaceArchiveBlob(context, {
+          scope: 'workspace', snapshotKind: 'document-snapshot', compression: 'STORE',
+          reason: 'e2e-centered-view-reopen'
+        });
+        const result = await Main.sessionActions.applyArchiveBlob(context, archive, {
+          fileName: 'centered.graph', loadMode: 'replace'
+        });
+        return result.status;
+      });
+      expect(restored).toBe('loaded');
+      await ready();
+      await expect(rawTab).toHaveAttribute('aria-pressed', 'true');
+      await expect(centerTab).toBeEnabled();
+      const reopened = await snapshot();
+      expect(reopened.raw.data).toEqual(original.raw.data);
+      expect(reopened.raw.revision).toBe(original.raw.revision);
+      expect(reopened.center.data).toEqual(original.center.data);
+      expect(reopened.center.sourceDataStale).toBe(false);
+      expect(reopened.rows).toBe(input.rows);
+      expect(reopened.cols).toBe(input.cols);
+      await centerTab.click();
+      await ready();
+      await expect(centerTab).toHaveAttribute('aria-pressed', 'true');
+      expect((await snapshot()).grid.slice(0, original.center.data.length)).toEqual(original.center.data);
+    }
+    // Real source edits must still invalidate materialized results; replayable
+    // recipes must recompute from the new revision.
+    await rawTab.click();
+    await ready();
+    await paste([[14.2]], 1, 0);
+    await expect.poll(async () => Number((await snapshot()).raw.data[1][0])).toBe(14.2);
+    await ready();
+    if (materialized) {
+      const stale = await snapshot();
+      expect(stale.raw.revision).toBeGreaterThan(original.raw.revision);
+      expect(stale.center.sourceDataStale).toBe(true);
+      await expect(centerTab).toBeDisabled();
+      expect(errors).toEqual([]);
+      return;
+    }
+    await centerTab.click();
+    await expect(centerTab).toHaveAttribute('aria-pressed', 'true');
+    await ready();
+    const edited = await snapshot();
+    expect(edited.raw.revision).toBeGreaterThan(original.raw.revision);
+    expect(edited.center.sourceDatasetRevision).toBe(edited.raw.revision);
+    expect(edited.center.sourceDataStale).toBe(false);
+    expect(edited.center.data[1][0]).toBeCloseTo(14.2 - (14.2 + 16.5 + 23.6 + 15.2 + 19.7 + 25.5) / 6, 10);
+    expect(edited.grid).toEqual(edited.center.data);
+    expect(errors).toEqual([]);
+  });
+}

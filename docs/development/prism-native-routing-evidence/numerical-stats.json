@@ -1,0 +1,96 @@
+{
+  "schemaVersion": 1,
+  "lane": "numerical",
+  "sourceRoot": "/mnt/data/graphitix_next_release/atlas-canonical",
+  "method": "sequential-source-bound-existing-engine-native-oracle-certification",
+  "sourceHashes": {
+    "xySpearmanSource": "84a7d5c11967ce52aa0f21b23cf07ae99e64d9f95318befafeb87653d586e102",
+    "xyRegressionSource": "9e6f1aa1d9a31c0f2b19df22a7e07fbea69147f7628ddb39e98f33ae68a88e9e"
+  },
+  "elapsedMs": 5881,
+  "total": 13,
+  "passed": 13,
+  "failed": 0,
+  "browserReopen": "NOT_TESTED",
+  "nativeWriteback": "NOT_TESTED",
+  "tests": [
+    {
+      "id": "normal-cdf",
+      "status": "PASS",
+      "evidence": "bounded-independent-regression",
+      "output": "PASS shared normal/lognormal CDF SciPy tail+center oracles, symmetry and extreme cases (6.0ms/10000 evaluations)"
+    },
+    {
+      "id": "normal-quantile",
+      "status": "PASS",
+      "evidence": "bounded-independent-regression",
+      "output": "PASS independent normal-quantile oracles, monotonicity and Prism Fisher-z confidence bounds"
+    },
+    {
+      "id": "xy-source-multi-uuid",
+      "status": "PASS",
+      "evidence": "bounded-independent-regression",
+      "output": "PASS controlled independent multi-Y Line OLS, all source UUIDs, missingness and atomic conflicts\nPASS authentic single-XY 27-observation source; controlled multi-Y row/UUID projection\nPASS coherent correlation+OLS batch; independent confidence, duplicate analyses, forged results and incomplete source rejection"
+    },
+    {
+      "id": "xy-spearman-native-numerics",
+      "status": "PASS",
+      "evidence": "bounded-independent-regression",
+      "output": "PASS native XY correlation source+pair UUID binding, unsupported options, forged-result rejection\nPASS native Spearman n/r/p/95% CI, shared/worker no-fit inference and unchanged linear regression\nSOURCE_SHA256=84a7d5c11967ce52aa0f21b23cf07ae99e64d9f95318befafeb87653d586e102"
+    },
+    {
+      "id": "xy-ols-native-numerics",
+      "status": "PASS",
+      "evidence": "bounded-independent-regression",
+      "output": "PASS XY linear-replicates-individual-1715.prism C4FCC11F-8CC4-4056-8638-348C779BBB7E n=6 slope=15.24999999999999 R2=0.911265306122449\nPASS XY baseline.prism 9B5C2E3E-6C2F-4F8D-B835-FE7B1476BE2E n=247 slope=0.3758824216847624 R2=0.2871878391960091\nPASS XY baseline.prism 4E1E37E4-C4FD-490D-AB77-7E9E92403058 n=247 slope=0.3524179844525314 R2=0.3223012554762631\nPASS XY baseline.prism F120711B-3F46-4B76-AEDD-7AED61D1C837 n=247 slope=0.4197998272065083 R2=0.22499266948044805\nPASS XY baseline.prism F523D231-4F0F-43BB-94A1-58F8585EB818 n=247 slope=0.15235567915549852 R2=0.21031359242907066\nPASS native XY OLS core source/UUID mapping, real Prism numerical oracles, line/scatter engine parity, strict fail-closed options"
+    },
+    {
+      "id": "parameter-audit-all-variants",
+      "status": "PASS",
+      "evidence": "parameter-candidate-inventory-no-execution",
+      "output": "  \"fixtures\": 2,\n      \"candidates\": 2,\n      \"reviewFields\": 0,\n      \"blocked\": 2\n    },\n    {\n      \"family\": \"ONE_WAY_ANOVA / BROWN_FORSYTHE_ANOVA\",\n      \"fixtures\": 4,\n      \"candidates\": 4,\n      \"reviewFields\": 12,\n      \"blocked\": 4\n    },\n    {\n      \"family\": \"ONE_WAY_ANOVA / FRIEDMAN_TEST\",\n      \"fixtures\": 1,\n      \"candidates\": 1,\n      \"reviewFields\": 3,\n      \"blocked\": 1\n    },\n    {\n      \"family\": \"ONE_WAY_ANOVA / REPEATED_MEASURES_ANOVA\",\n      \"fixtures\": 3,\n      \"candidates\": 3,\n      \"reviewFields\": 16,\n      \"blocked\": 3\n    },\n    {\n      \"family\": \"ONE_WAY_ANOVA / KRUSKAL_WALLIS_TEST\",\n      \"fixtures\": 1,\n      \"candidates\": 1,\n      \"reviewFields\": 3,\n      \"blocked\": 1\n    },\n    {\n      \"family\": \"ROC_CURVE / (none)\",\n      \"fixtures\": 9,\n      \"candidates\": 0,\n      \"reviewFields\": 81,\n      \"blocked\": 0\n    },\n    {\n      \"family\": \"T_TESTS_AND_NONPARAMETRIC / KOLMOGOROV_SMIRNOV_TEST\",\n      \"fixtures\": 1,\n      \"candidates\": 1,\n      \"reviewFields\": 0,\n      \"blocked\": 1\n    },\n    {\n      \"family\": \"T_TESTS_AND_NONPARAMETRIC / RATIO_PAIRED_T_TEST\",\n      \"fixtures\": 1,\n      \"candidates\": 1,\n      \"reviewFields\": 0,\n      \"blocked\": 1\n    }\n  ]\n}"
+    },
+    {
+      "id": "two-sample-parametric",
+      "status": "PASS",
+      "evidence": "bounded-independent-regression",
+      "output": "UNPAIRED_T_TEST: import, signed binding, Prism t/df/p/effect/CI parity, fresh edit, and strict rejection PASS\nWELCH_T_TEST: import, signed binding, Prism t/df/p/effect/CI parity, fresh edit, and strict rejection PASS\nPAIRED_T_TEST: import, signed binding, Prism t/df/p/effect/CI parity, fresh edit, and strict rejection PASS\nNative statistical parity: 3 independent calculated Prism analyses PASS"
+    },
+    {
+      "id": "two-sample-one-sided",
+      "status": "PASS",
+      "evidence": "bounded-independent-regression",
+      "output": "UNPAIRED_T_TEST: import, signed binding, Prism t/df/p/effect/CI parity, fresh edit, and strict rejection PASS\nWELCH_T_TEST: import, signed binding, Prism t/df/p/effect/CI parity, fresh edit, and strict rejection PASS\nPAIRED_T_TEST: import, signed binding, Prism t/df/p/effect/CI parity, fresh edit, and strict rejection PASS\nNative one-sided statistical parity: 3 independent calculated Prism analyses PASS"
+    },
+    {
+      "id": "two-sample-expanded",
+      "status": "PASS",
+      "evidence": "bounded-independent-regression",
+      "output": "PASS recipe-one-tailed-mann-whitney-test: native source import, independent Prism parity, owner rebind, edit and fail-closed options\nPASS recipe-two-sample-wilcoxon-test: native source import, independent Prism parity, owner rebind, edit and fail-closed options\nPASS recipe-one-tailed-wilcoxon-test: native source import, independent Prism parity, owner rebind, edit and fail-closed options\nPASS recipe-two-sample-kolmogorov-smirnov-test: native source import, independent Prism parity, owner rebind, edit and fail-closed options\nPASS recipe-two-sample-ratio-paired-t-test: native source import, independent Prism parity, owner rebind, edit and fail-closed options\nPASS 5 additional executable two-sample Prism profiles; independent tied-rank exact oracle"
+    },
+    {
+      "id": "anova-reference",
+      "status": "PASS",
+      "evidence": "bounded-independent-regression",
+      "output": "portfolio-box-and-whiskers-with-asterisks: 1 authentic omnibus numeric oracle(s) PASS\nuser-dna-methylation-fractions: 4 authentic omnibus numeric oracle(s) PASS\nuser-testnew2: 5 authentic omnibus numeric oracle(s) PASS\n10 ordinary ANOVA/Kruskal–Wallis engine-only oracles PASS (import/post-hoc not certified)"
+    },
+    {
+      "id": "anova-multiple-comparison",
+      "status": "PASS",
+      "evidence": "bounded-independent-regression",
+      "output": "PASS recipe-posttest-bonferroni-dunn: ANOVA + bonferroni, 3 contrasts, numeric parity, UUIDs, source edits\nPASS recipe-posttest-bonferroni-sidak: ANOVA + sidak, 3 contrasts, numeric parity, UUIDs, source edits\nPASS recipe-posttest-holm-sidak: ANOVA + holm-sidak, 3 contrasts, numeric parity, UUIDs, source edits\nPASS recipe-posttest-no-correction: ANOVA + none, 3 contrasts, numeric parity, UUIDs, source edits\nPASS recipe-fdr-benjamini-hochberg: ANOVA + bh, 3 contrasts, numeric parity, UUIDs, source edits\nPASS recipe-fdr-benjamini-yekutieli: ANOVA + by, 3 contrasts, numeric parity, UUIDs, source edits\nPASS 6 new corrected ANOVA Prism profiles (18 genuine post-hoc oracle comparisons)"
+    },
+    {
+      "id": "friedman-exact",
+      "status": "PASS",
+      "evidence": "bounded-independent-regression",
+      "output": "PASS genuine Prism Friedman/Dunn exact oracle, paired ranks, UUID rebind, edits, failed options, tied brute-force, bounded fallback"
+    },
+    {
+      "id": "paired-dunnett-t3-bounded",
+      "status": "PASS",
+      "evidence": "nonexact-reference-T3;see-issue-ledger",
+      "output": "PASS paired Dunnett: genuine Prism F/GG, 3 paired t/df/SE/simultaneous CI and adjusted p; source edits/order/missing rows\nPASS reference T3: 3 selected contrasts, genuine Prism Welch t/df, F/df/p and explicit nonzero numerical discrepancy: [{\"comparison\":1,\"prismAdjustedP\":0.000024372525392779565,\"graphitixAdjustedP\":0.000025721735636382708,\"absolutePDelta\":0.000001349210243603143,\"prismCiLow\":-13.39724457554853,\"graphitixCiLow\":-13.402384571795643,\"absoluteCiLowDelta\":0.005139996247113032},{\"comparison\":2,\"prismAdjustedP\":3.757988764618858e-8,\"graphitixAdjustedP\":4.185660165551716e-8,\"absolutePDelta\":4.27671400932858e-9,\"prismCiLow\":-23.397244575548527,\"graphitixCiLow\":-23.40238457179564,\"absoluteCiLowDelta\":0.005139996247113032},{\"comparison\":3,\"prismAdjustedP\":3.3835001467252823e-10,\"graphitixAdjustedP\":8.664646213484982e-10,\"absolutePDelta\":5.2811460667597e-10,\"prismCiLow\":-33.236399406512355,\"graphitixCiLow\":-33.26028058179877,\"absoluteCiLowDelta\":0.023881175286412315}]"
+    }
+  ]
+}

@@ -218,6 +218,41 @@ describe('Shared.plot3d helper', () => {
     });
   });
 
+  it('does not turn a long axis title into radial 3D margin', () => {
+    const { plot3d } = global.Shared;
+    const chartStyle = {
+      makeFont: size => `${size}px Test`,
+      measureText: (text, font) => String(text).length * Number.parseFloat(font) * 0.7,
+      resolveTickLabelGap: () => 4
+    };
+    const options = {
+      width: 300,
+      height: 300,
+      axisLabels: { x: 'X', y: 'Y', z: 'Z' },
+      axisTicks: { x: [-1, 0, 1], y: [-1, 0, 1], z: [-1, 0, 1] },
+      fontSize: 12,
+      tickFontSize: 12,
+      chartStyle
+    };
+    const short = plot3d.resolveRotationSafeViewport({
+      ...options,
+      titleBlocks: {
+        xTitle: { text: 'X', fontSize: 12 },
+        yTitle: { text: 'Y', fontSize: 12 },
+        zTitle: { text: 'Z', fontSize: 12 }
+      }
+    });
+    const long = plot3d.resolveRotationSafeViewport({
+      ...options,
+      titleBlocks: {
+        xTitle: { text: 'A very long X axis title', fontSize: 12 },
+        yTitle: { text: 'Y', fontSize: 12 },
+        zTitle: { text: 'Z', fontSize: 12 }
+      }
+    });
+    expect(long.reserve - short.reserve).toBeLessThan(12);
+  });
+
   it('applies screen-space yaw and pitch updates while dragging', () => {
     const { plot3d } = global.Shared;
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

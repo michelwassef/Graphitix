@@ -63,10 +63,13 @@ describe('UI events: Scatter', () => {
 
     valueInput.value = String(targetTickValue);
     valueInput.dispatchEvent(new Event('change', { bubbles: true }));
-    toggles[1].checked = true;
-    toggles[1].dispatchEvent(new Event('change', { bubbles: true }));
-    textInput.value = 'Cutoff';
-    textInput.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(row.isConnected).toBe(false);
+    const lineToggle = panel.querySelectorAll('.axis-controls-panel__extra-row input[type="checkbox"]')[1];
+    lineToggle.checked = true;
+    lineToggle.dispatchEvent(new Event('change', { bubbles: true }));
+    const liveLabel = panel.querySelector('.axis-controls-panel__extra-row input[type="text"]');
+    liveLabel.value = 'Cutoff';
+    liveLabel.dispatchEvent(new Event('change', { bubbles: true }));
     await flushAsyncWork(10);
 
     if(Number.isFinite(targetTickY)){
@@ -286,10 +289,20 @@ describe('UI events: Scatter', () => {
     expect(updateSettingsSpy).not.toHaveBeenCalled();
     updateSettingsSpy.mockRestore();
 
-    const showErrorBars = document.getElementById('scatterShowErrorBars');
-    expect(showErrorBars).toBeTruthy();
-    showErrorBars.checked = true;
-    showErrorBars.dispatchEvent(new Event('change', { bubbles: true }));
+    // The visible grouped-mode selector owns the mutually exclusive
+    // individual/mean+SD modes; toggling its hidden backing flag alone
+    // creates a combination users cannot select.
+    const point = document.querySelector('#scatterPlot [data-scatter-point-interaction]');
+    expect(point).toBeTruthy();
+    point.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    const groupedMode = document.querySelector('[data-xy-uncertainty-controls] select[aria-label="Uncertainty display"]');
+    expect(groupedMode).toBeTruthy();
+    expect(groupedMode.value).toBe('individual');
+    groupedMode.value = 'bars';
+    groupedMode.dispatchEvent(new Event('change', { bubbles: true }));
+    await awaitScatterReady('grouped-mean-sd-mode');
+    expect(document.getElementById('scatterShowGroupedReplicates')?.checked).toBe(false);
+    expect(document.getElementById('scatterShowErrorBars')?.checked).toBe(true);
 
     const errorBarWidth = document.getElementById('scatterErrorBarWidth');
     expect(errorBarWidth).toBeTruthy();
@@ -323,8 +336,9 @@ describe('UI events: Scatter', () => {
 
     expect(document.getElementById('scatterTableFormat')?.value).toBe('grouped');
     expect(document.getElementById('scatterReplicates')?.value).toBe('3');
-    expect(document.getElementById('scatterShowErrorBars')?.checked).toBe(false);
-    expect(document.getElementById('scatterShowGroupedReplicates')?.checked).toBe(true);
+    expect(document.getElementById('scatterShowErrorBars')?.checked).toBe(true);
+    expect(document.getElementById('scatterShowGroupedReplicates')?.checked).toBe(false);
+    expect(document.querySelectorAll('#scatterPlot path[data-scatter-error-bar="1"]').length).toBeGreaterThan(0);
   }, 20000);
 
   test('Scatter Plot: grouped replicates can show individual values without horizontal jitter and hide the toggle when X replicates are enabled', async () => {

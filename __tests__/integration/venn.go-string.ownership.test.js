@@ -296,14 +296,22 @@ describe('Venn additional tabs — GO and STRING ownership', () => {
     expect(tabB.id).not.toBe(tabA.id);
 
     const beforeB = venn.__testHooks.captureRuntimeState({ tabId: tabB.id, tab: tabB, reason: 'capture-owner-b' });
+    // Switching away captures A again; the pre-switch record is obsolete.
+    expect(venn.__testHooks.applyRuntimeState(runtimeA, {
+      tabId: tabA.id, tab: tabA, reason: 'reject-stale-owner-a'
+    })).toBe(false);
+    const currentA = venn.__testHooks.captureRuntimeState({
+      tabId: tabA.id, tab: tabA, reason: 'capture-inactive-owner-a'
+    });
+    expect(currentA).toBeTruthy();
     const inactiveRuntime = {
-      ...runtimeA,
+      ...currentA,
       persistence: {
-        ...(runtimeA?.persistence || {}),
+        ...(currentA.persistence || {}),
         fileName: 'venn-owner-a-updated.graph'
       },
       ui: {
-        ...(runtimeA?.ui || {}),
+        ...(currentA.ui || {}),
         totalGenes: '12345'
       }
     };

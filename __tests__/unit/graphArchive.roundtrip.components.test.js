@@ -216,6 +216,27 @@ describe('graphArchive component round-trip', () => {
     delete window.Shared;
   });
 
+  test('older v4 archives without dataset binding fields still reopen', async () => {
+    const archive = window.Shared.graphArchive;
+    await archive.buildArchiveBlob({ tabs: [{ title: 'Box', type: 'box',
+      payload: { type: 'box', data: [['A'], [1]], config: {} } }], useWorker: false });
+    const files = JSZipMock.__lastFiles;
+    const manifest = JSON.parse(files['manifest.json']);
+    expect(manifest.version).toBe(4);
+    for (const entry of manifest.tabs) {
+      const info = JSON.parse(files[entry.files.tab]);
+      for (const key of ['datasetId', 'linkGroupId', 'dataBindings']) {
+        delete entry[key];
+        delete info[key];
+      }
+      files[entry.files.tab] = JSON.stringify(info);
+    }
+    files['manifest.json'] = JSON.stringify(manifest);
+    const parsed = await archive.parseArchiveBuffer(new Uint8Array([0x50, 0x4b, 0x03, 0x04]).buffer);
+    expect(parsed.session.tabs[0].datasetId).toBeNull();
+    expect(String(parsed.session.tabs[0].payload.data[1][0])).toBe('1');
+  });
+
   test('full-mode .graph archives round-trip payload and layout for every component fixture', async () => {
     const graphArchive = window.Shared.graphArchive;
     const tabs = createComponentFixtures().map(tab => ({

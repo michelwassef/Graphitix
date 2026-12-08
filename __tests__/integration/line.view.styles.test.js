@@ -75,7 +75,9 @@ describe('Line view — style and table edits', () => {
     const beforeHeader = normalizeHeaderCells(hot.getDataAtRow(0).slice());
     const namedLabels = beforeHeader.slice(1).filter(value => String(value || '').trim()).map(value => String(value).trim());
     expect(namedLabels.length).toBeGreaterThanOrEqual(4);
-    const beforeColors = Object.fromEntries(namedLabels.map(label => [label, session.state.labels.colors[label]]));
+    const colorForLabel = (owner, header, label) => owner.state.labels.colors['group:' + (header.indexOf(label) - 1)];
+    const beforeColors = Object.fromEntries(namedLabels.map(label => [label, colorForLabel(session, beforeHeader, label)]));
+    expect(Object.values(beforeColors).every(Boolean)).toBe(true);
     const beforeShapes = session.state.grouped.shapes.slice();
 
     let drawCursor = window.Shared.componentLifecycle.getLifecycleEventCursor();
@@ -89,7 +91,7 @@ describe('Line view — style and table edits', () => {
     expect(insertedHeader[4]).toBe(beforeHeader[3]);
     expect(insertedHeader[5]).toBe(beforeHeader[4]);
     namedLabels.forEach(label => {
-      expect(insertedSession.state.labels.colors[label]).toBe(beforeColors[label]);
+      expect(colorForLabel(insertedSession, insertedHeader, label)).toBe(beforeColors[label]);
     });
     expect(insertedSession.state.grouped.shapes[0]).toBe(beforeShapes[0]);
     expect(insertedSession.state.grouped.shapes[1]).toBe(beforeShapes[1]);
@@ -104,7 +106,7 @@ describe('Line view — style and table edits', () => {
     const restoredSession = lineComponent.__testHooks.getActiveSession();
     expect(normalizeHeaderCells(hot.getDataAtRow(0).slice(0, beforeHeader.length))).toEqual(beforeHeader);
     namedLabels.forEach(label => {
-      expect(restoredSession.state.labels.colors[label]).toBe(beforeColors[label]);
+      expect(colorForLabel(restoredSession, beforeHeader, label)).toBe(beforeColors[label]);
     });
     expect(restoredSession.state.grouped.shapes).toEqual(beforeShapes);
   });
@@ -119,28 +121,24 @@ describe('Line view — style and table edits', () => {
     const deletedColumn = hot.getData().map(row => row?.[3]);
     const deletedLabel = String(deletedColumn[0] || '').trim();
     expect(deletedLabel).toBeTruthy();
-    const beforeColor = session.state.labels.colors[deletedLabel];
+    const beforeColor = session.state.labels.colors['group:2'];
     const beforeShape = session.state.grouped.shapes[2];
     expect(beforeColor).toBeTruthy();
     expect(beforeShape).toBeTruthy();
 
     let drawCursor = window.Shared.componentLifecycle.getLifecycleEventCursor();
-    hot.alter('remove_col', 3, 1, 'header-menu');
+    expect(hot.spliceSourceColumns(3, 1, false)).toBe(true);
     await waitForLineLifecycle(drawCursor, { timeoutMs: 8000 });
     await flushAll(4);
 
     drawCursor = window.Shared.componentLifecycle.getLifecycleEventCursor();
-    hot.alter('insert_col_left', 3, 1, 'undo:delete-cols');
-    hot.setDataAtCell(
-      deletedColumn.map((value, rowIndex) => [rowIndex, 3, value]),
-      'test-line-delete-undo-restore'
-    );
+    expect(window.Shared.undoManager.undo()).toBe(true);
     await waitForLineLifecycle(drawCursor, { timeoutMs: 8000 });
     await flushAll(4);
 
     const restoredSession = lineComponent.__testHooks.getActiveSession();
     expect(normalizeHeaderCells(hot.getDataAtRow(0).slice(0, beforeHeader.length))).toEqual(beforeHeader);
-    expect(restoredSession.state.labels.colors[deletedLabel]).toBe(beforeColor);
+    expect(restoredSession.state.labels.colors['group:2']).toBe(beforeColor);
     expect(restoredSession.state.grouped.shapes[2]).toBe(beforeShape);
   });
 

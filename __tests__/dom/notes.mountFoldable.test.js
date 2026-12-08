@@ -19,6 +19,170 @@ describe('Shared.notes.mountFoldable', () => {
 
   afterEach(() => {
     container.remove();
+    delete window.Main;
+  });
+
+  test('plain-text example notes enter the rich editor without interpreting markup', () => {
+    const original = 'Colby & Bair\n\nX < Y > Z\n<b>literal</b>';
+    const canonical = notes.fromPlainText(original);
+    const control = notes.mountFoldable({container,value:canonical});
+    expect(control.getValue()).toBe(canonical);
+    expect(container.querySelector('.shared-notes__editor').textContent).toBe(original);
+    expect(container.querySelector('.shared-notes__editor b')).toBeNull();
+  });
+
+  test('document details persist independently of tab notes and reject stale source controls', () => {
+    require('../../js/shared/projectNotes.js');
+    const a = { id: 'a', type: 'box', prismBinding: { sourceId: 'source-a', dataSheetId: 'table-a' } };
+    const b = { id: 'b', type: 'box', prismBinding: { sourceId: 'source-b', dataSheetId: 'table-b' } };
+    const sourceA = { sourceId: 'source-a', projectNotes: [{ id: 'info', title: 'Project info', notes: 'A notes', fields: [{ name: 'ID', value: 'A' }] }] };
+    const sourceB = { sourceId: 'source-b', projectNotes: [{ id: 'info', title: 'Project info', notes: 'B notes', fields: [{ name: 'ID', value: 'B' }] }] };
+    const workspace = { tabs: [a, b], activeTabId: 'a', documentGeneration: 1, sourceDocuments: [sourceA, sourceB],
+      projectDetails: [{ id: 'project', title: 'Project details', notes: '', fields: [{ name: 'Batch', value: '' }] }] };
+    const dirty = jest.fn();
+    window.Shared.undoManager = { recordStateChange: jest.fn() };
+    window.Main = { session: { workspaceState: workspace, getActiveTab: () => workspace.tabs.find(tab => tab.id === workspace.activeTabId), markSessionDirty: dirty } };
+    require('../../js/main/projectDetails.js');
+    const control = notes.mountFoldable({ container, scopeId: 'box', value: 'tab notes', open: true });
+    const sourceInput = container.querySelector('[aria-label="Project info field 1 value"]');
+    sourceInput.value = 'A edited'; sourceInput.dispatchEvent(new Event('input'));
+    expect(sourceA.projectNotes[0].fields[0].value).toBe('A edited');
+    expect(sourceB.projectNotes[0].fields[0].value).toBe('B');
+    expect(control.getValue()).toBe('tab notes');
+    workspace.activeTabId = 'b'; window.Main.projectDetails.refresh();
+    sourceInput.value = 'stale'; sourceInput.dispatchEvent(new Event('input'));
+    expect(sourceA.projectNotes[0].fields[0].value).toBe('A edited');
+    expect(sourceB.projectNotes[0].fields[0].value).toBe('B');
+    expect(container.querySelector('[aria-label="Project info field 1 value"]').value).toBe('B');
+    const generic = container.querySelector('[aria-label="Project details field 1 value"]');
+    generic.value = 'Shared document context'; generic.dispatchEvent(new Event('input'));
+    expect(workspace.projectDetails[0].fields[0].value).toBe('Shared document context');
+    expect(dirty).toHaveBeenCalledWith('project-details-edit', { scope: 'workspace', origin: 'user' });
+    const change = window.Shared.undoManager.recordStateChange.mock.calls.at(-1)[0];
+    expect(change.tabId).toBe('b');
+    expect(change.apply(change.from, 'undo')).toBe(true);
+    expect(workspace.projectDetails[0].fields[0].value).toBe('');
+    expect(change.apply(change.to, 'redo')).toBe(true);
+    workspace.activeTabId = 'a'; window.Main.projectDetails.refresh();
+    expect(container.querySelector('[aria-label="Project details field 1 value"]').value).toBe('Shared document context');
+    workspace.documentGeneration++;
+    const stale = container.querySelector('[aria-label="Project info field 1 value"]');
+    stale.value = 'after replacement'; stale.dispatchEvent(new Event('input'));
+    expect(sourceA.projectNotes[0].fields[0].value).toBe('A edited');
+    a.prismBinding = null; window.Main.projectDetails.refresh();
+    expect(container.querySelector('[aria-label="Project info field 1 value"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Project details field 1 value"]').value).toBe('Shared document context');
+    const detached = container.querySelector('[aria-label="Project details field 1 value"]');
+    control.destroy();
+    detached.value = 'detached'; detached.dispatchEvent(new Event('input'));
+    expect(workspace.projectDetails[0].fields[0].value).toBe('Shared document context');
+  });
+
+  test('field deletion and insertion undo/redo retain source identities and reject stale callbacks', () => {
+    require('../../js/shared/projectNotes.js');
+    const tab = { id: 'a', type: 'box', prismBinding: { sourceId: 'source-a' } };
+    const source = { sourceId: 'source-a', projectNotes: [{ id: 'info', title: 'Info', notes: '', fields: [
+      { id: 'native:0', name: 'ID', value: 'A' },
+      { id: 'native:1', name: 'ID', value: 'B' },
+      { id: 'native:2', name: 'Protocol', value: 'C' }
+    ] }] };
+    const workspace = { tabs: [tab], activeTabId: tab.id, documentGeneration: 1,
+      sourceDocuments: [source], projectDetails: [] };
+    const recordStateChange = jest.fn();
+    window.Shared.undoManager = { recordStateChange };
+    window.Main = { session: { workspaceState: workspace, getActiveTab: () => tab, markSessionDirty: jest.fn() } };
+    require('../../js/main/projectDetails.js');
+    const control = notes.mountFoldable({ container, scopeId: 'box', value: '', open: true });
+    const details = () => container.querySelector('[data-section-id="source-a:info"]');
+    const read = () => source.projectNotes[0].fields;
+    const ids = () => read().map(field => field.id);
+    const stale = details().querySelector('[aria-label="Info field 1 value"]');
+    details().querySelector('[aria-label="Remove ID"]').click();
+    expect(ids()).toEqual(['native:1', 'native:2']);
+    const deletion = recordStateChange.mock.calls.at(-1)[0];
+    stale.value = 'stale'; stale.dispatchEvent(new Event('input'));
+    expect(read()[0].value).toBe('B');
+    expect(deletion.apply(deletion.from, 'undo')).toBe(true);
+    expect(ids()).toEqual(['native:0', 'native:1', 'native:2']);
+    expect(deletion.apply(deletion.to, 'redo')).toBe(true);
+    expect(ids()).toEqual(['native:1', 'native:2']);
+    Array.from(details().querySelectorAll('button')).find(button => button.textContent === 'Add field').click();
+    const insertion = recordStateChange.mock.calls.at(-1)[0];
+    const inserted = read().at(-1).id;
+    expect(inserted).toMatch(/^new:[a-f0-9]{32}$/);
+    expect(insertion.apply(insertion.from, 'undo')).toBe(true);
+    expect(ids()).toEqual(['native:1', 'native:2']);
+    expect(insertion.apply(insertion.to, 'redo')).toBe(true);
+    expect(ids()).toEqual(['native:1', 'native:2', inserted]);
+    control.destroy();
+  });
+
+  test('migrates only unchanged legacy source field sequences without changing notes or owner state', () => {
+    require('../../js/shared/projectNotes.js');
+    const { projectNotes } = window.Shared;
+    const fields = [{ name: 'ID', value: 'A' }, { name: 'ID', value: 'B' }];
+    const section = { id: 'info', title: 'Info', notes: 'original', fields };
+    const source = { baselineProjectNotes: [section], projectNotes: [
+      { ...section, notes: 'edited', fields: fields.map(field => ({ ...field })) }
+    ] };
+    const old = JSON.parse(JSON.stringify(source));
+    projectNotes.migrateUnchangedFieldIdentities(source);
+    expect(source.projectNotes[0].notes).toBe('edited');
+    expect(source.projectNotes[0].fields.map(field => field.id)).toEqual(['native:0', 'native:1']);
+    expect(source.baselineProjectNotes[0].fields).toEqual(source.projectNotes[0].fields);
+    old.projectNotes[0].fields.reverse();
+    projectNotes.migrateUnchangedFieldIdentities(old);
+    expect(old.projectNotes[0].fields.map(field => field.id)).toEqual([undefined, undefined]);
+    expect(old.baselineProjectNotes[0].fields.map(field => field.id)).toEqual([undefined, undefined]);
+    const added = projectNotes.createField('ID', 'A');
+    expect(added.id).toMatch(/^new:[0-9a-f]{32}$/);
+    expect(projectNotes.createField('ID', 'A').id).not.toBe(added.id);
+  });
+
+  test('native project notes merge changed owners and reject conflicts without mutating tab notes', () => {
+    require('../../js/shared/projectNotes.js');
+    const descriptor = { sourceId: 'source-a', projectNotes: [{ id: 'info', notes: 'original', fields: [] }] };
+    const entry = text => ({ binding: { sourceId: 'source-a', infoNoteId: 'info', infoNoteBaselineHtml: 'original' },
+      tab: { payload: { config: { notes: { text } } } } });
+    const a = entry('original'), b = entry('edited<br>second line');
+    const merged = window.Shared.projectNotes.prepareSave(descriptor, [a, b]);
+    expect(merged.descriptor.projectNotes[0].notes).toBe('edited\nsecond line');
+    expect(window.Shared.projectNotes.fromHtml('first<div>second</div>')).toBe('first\nsecond');
+    expect(merged.bindings[1].tab.payload.config.notes.text).toBe('original');
+    expect(b.tab.payload.config.notes.text).toBe('edited<br>second line');
+    expect(descriptor.projectNotes[0].notes).toBe('original');
+    expect(() => window.Shared.projectNotes.prepareSave(descriptor, [entry('first edit'), entry('second edit')])).toThrow(/conflicting/);
+    const sharedEdit = { ...descriptor, baselineProjectNotes: descriptor.projectNotes,
+      projectNotes: [{ ...descriptor.projectNotes[0], notes: 'Project Info edit' }] };
+    expect(() => window.Shared.projectNotes.prepareSave(sharedEdit, [entry('Graph Notes edit')])).toThrow(/Conflicting edits/);
+    expect(window.Shared.projectNotes.prepareSave(sharedEdit, [entry('Project Info edit')])
+      .descriptor.projectNotes[0].notes).toBe('Project Info edit');
+    const foreign = entry('edit'); foreign.binding.sourceId = 'source-b';
+    expect(() => window.Shared.projectNotes.prepareSave(descriptor, [foreign])).toThrow(/another source/);
+    for (const html of ['<b>bold</b>', 'H<sub>2</sub>O', '<sup>2</sup>', '<h1>original</h1>',
+      'original<img src="x">', '<span class="special">original</span>',
+      '<span style="color:red">original</span>', '<strike>original</strike>',
+      '<svg><text>original</text></svg>', '<script>original</script>', '<ul><li>original</li></ul>']) {
+      expect(() => window.Shared.projectNotes.prepareSave(descriptor, [entry(html)])).toThrow(/formatting/);
+    }
+    expect(window.Shared.projectNotes.prepareSave(descriptor, [entry('<div>original</div>')])
+      .descriptor.projectNotes[0].notes).toBe('original');
+    expect(window.Shared.projectNotes.prepareSave(descriptor, [entry('<span>New</span><br>line')])
+      .descriptor.projectNotes[0].notes).toBe('New\nline');
+  });
+
+  test('imports main note text only into its explicitly mounted active owner', () => {
+    window.Main = { session: { workspaceState: { activeTabId: 'a' } } };
+    const onChange = jest.fn();
+    const control = notes.mountFoldable({ container, ownerTabId: 'a', value: 'before', onChange });
+    expect(notes.importForOwner('b', 'foreign')).toBe(false);
+    expect(notes.importForOwner('a', 'imported')).toBe(true);
+    expect(control.getValue()).toBe('imported');
+    expect(onChange).toHaveBeenCalledWith('imported');
+    window.Main.session.workspaceState.activeTabId = 'b';
+    expect(notes.importForOwner('a', 'stale')).toBe(false);
+    expect(control.getValue()).toBe('imported');
+    control.destroy();
   });
 
   // ─── Basic mount ───────────────────────────────────────────────────────────

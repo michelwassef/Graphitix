@@ -83,9 +83,11 @@ describe('Line view — legend, 3D, and cache rendering', () => {
       reason: 'line-payload-signature-shape-regression'
     })).toBe(true);
     expect(manager.activateView('raw', { reason: 'line-payload-signature-shape-regression' })).toBeTruthy();
+    const derivedData = paddedRawData.map(row => Array.isArray(row) ? row.slice() : row);
+    derivedData[1][1] = 123456;
     const derived = manager.createDerivedView({
       title: 'Payload shape probe',
-      data: paddedRawData.map(row => Array.isArray(row) ? row.slice() : row),
+      data: derivedData,
       sourceViewId: 'raw',
       transformSpec: { type: 'line-payload-shape-probe' },
       activate: true,
@@ -96,9 +98,11 @@ describe('Line view — legend, 3D, and cache rendering', () => {
 
     const payload = window.Components?.line?.getPayload?.();
     const persistedRaw = payload?.dataViews?.views?.find(view => view?.id === 'raw') || null;
-    expect(manager.getView('raw')?.data?.[0]?.length).toBeGreaterThan(hot.getData()?.[0]?.length || 0);
-    expect(persistedRaw).toBeTruthy();
+    expect(hot.getData()?.[1]?.[1]).toBe(123456);
+    expect(manager.getView('raw')?.data).toEqual(paddedRawData);
+    expect(persistedRaw?.data).toEqual(paddedRawData);
     expect(payload.data).toEqual(persistedRaw.data);
+    expect(payload.data[1][1]).not.toBe(123456);
   });
 
   test('inactive axes-length controls cannot change the active Line tab', async () => {

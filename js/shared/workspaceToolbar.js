@@ -199,6 +199,45 @@
   const TRANSFORM_CUSTOM_INPUT_SELECTOR = 'input[data-transform-custom-input="1"]';
   const TRANSFORM_CUSTOM_APPLY_SELECTOR = '.workspace-toolbar__button[data-transform-custom-apply="1"]';
   const TRANSFORM_CUSTOM_CLOSE_SELECTOR = '.workspace-toolbar__button[data-transform-custom-close="1"]';
+  // One catalog supplies the toolbar presentation and the ordinary execution
+  // recipe. A component supplies its input layout, not its own preset list.
+  const TRANSFORM_OPTIONS = Object.freeze({
+    cpm: { suffix: 'Cpm', label: 'CPM', tooltip: 'Create a CPM-normalized data tab',
+      spec: { type: 'cpm', orientation: 'column' } },
+    log2p1: { suffix: 'Log2p1', label: 'Log2+1', tooltip: 'Create a log2(x+1) transformed data tab',
+      spec: { type: 'log', base: 2, pseudoCount: 1 }, title: 'log2(x+1)' },
+    log10: { suffix: 'Log10', label: 'Log10', tooltip: 'Apply log10(x); zero and negative values become missing',
+      spec: { type: 'log', base: 10, pseudoCount: 0, invalidNumeric: 'missing' }, title: 'log10(x)' },
+    centerRowsMean: { suffix: 'CenterRowsMean', label: 'Center rows (mean)', tooltip: 'Center rows by subtracting row mean',
+      spec: { type: 'centerRows', method: 'mean' } },
+    centerRowsMedian: { suffix: 'CenterRowsMedian', label: 'Center rows (median)', tooltip: 'Center rows by subtracting row median',
+      spec: { type: 'centerRows', method: 'median' } },
+    centerColsMean: { suffix: 'CenterColsMean', label: 'Center cols (mean)', tooltip: 'Center columns by subtracting column mean',
+      spec: { type: 'centerColumns', method: 'mean' } },
+    centerColsMedian: { suffix: 'CenterColsMedian', label: 'Center cols (median)', tooltip: 'Center columns by subtracting column median',
+      spec: { type: 'centerColumns', method: 'median' } },
+    normalizeRows: { suffix: 'NormalizeRows', label: 'Normalize rows (z)', tooltip: 'Normalize rows to z-score',
+      spec: { type: 'normalizeRows' } },
+    normalizeCols: { suffix: 'NormalizeCols', label: 'Normalize cols (z)', tooltip: 'Normalize columns to z-score',
+      spec: { type: 'normalizeColumns' } },
+    custom: { suffix: 'Custom', label: 'Custom', tooltip: 'Create a transformed data tab from a custom expression' }
+  });
+
+  function resolveTransformOption(optionKey, customExpression){
+    const key = String(optionKey || '').trim();
+    if(!Object.hasOwn(TRANSFORM_OPTIONS, key)) return null;
+    if(key === 'custom'){
+      const expression = String(customExpression || '').trim();
+      if(!expression) return null;
+      return {
+        spec: { type: 'custom', expression },
+        title: `Custom: ${expression.slice(0, 24)}${expression.length > 24 ? '...' : ''}`
+      };
+    }
+    const option = TRANSFORM_OPTIONS[key];
+    return { spec: { ...option.spec }, title: option.title || option.label };
+  }
+
   let undoSubscriptionCleanup = null;
   let menuHandlersBound = false;
   let transformHandlersBound = false;
@@ -296,7 +335,7 @@
   }
 
   function formatPxDisplayValue(value, step){
-    return formatNumericValue(value, step, { maxPrecision: 2 });
+    return formatNumericValue(value, step, { maxPrecision: step === 'any' ? 6 : 2 });
   }
 
   function fallbackNumericWheelStep(input){
@@ -734,10 +773,34 @@
       return () => {};
     }
     numericInputMirrorTargets.set(mirrorInput, canonicalInput);
+    const syncConstraints = () => {
+      ['min', 'max', 'step'].forEach(attribute => {
+        if(canonicalInput.hasAttribute?.(attribute)){
+          mirrorInput.setAttribute(attribute, canonicalInput.getAttribute(attribute));
+        }
+      });
+      const wheelStep = canonicalInput.dataset?.wheelStep;
+      if(wheelStep){
+        mirrorInput.dataset.wheelStep = wheelStep;
+      }
+      mirrorInput.title = canonicalInput.title || '';
+    };
     const forwardValue = type => {
       canonicalInput.value = mirrorInput.value;
       dispatchNumericWheelEvent(canonicalInput, type);
+      if (type === 'change' && mirrorInput.value !== canonicalInput.value) {
+        mirrorInput.value = canonicalInput.value;
+      }
+      syncConstraints();
+      const invalid = canonicalInput.getAttribute('aria-invalid') === 'true';
+      mirrorInput.setCustomValidity(invalid ? (canonicalInput.validationMessage || canonicalInput.title || '') : '');
+      if (invalid) {
+        mirrorInput.setAttribute('aria-invalid', 'true');
+      } else {
+        mirrorInput.removeAttribute('aria-invalid');
+      }
     };
+    syncConstraints();
     const onInput = () => forwardValue('input');
     const onChange = () => forwardValue('change');
     const onWheelEnd = event => {
@@ -1140,6 +1203,589 @@
     return { field, label };
   }
 
+  // A dialog is not a toolbar. Use semantic sections with a consistent field
+  // grid, independent of toolbar overflow and control sizing.
+  function createSummaryDialogSection(title){
+    const panel = doc.createElement('fieldset');
+    panel.className = 'summary-dialog-section';
+    const legend = doc.createElement('legend');
+    legend.textContent = title;
+    const row = doc.createElement('div');
+    row.className = 'summary-dialog-grid';
+    panel.append(legend, row);
+    return { panel, row };
+  }
+
+  // Format selection belongs to the new-table draft. Existing tables
+  // change their entered format only through their statistic headers.
+  function createSummaryFormatEditor(initialFormat){
+    const summary = Shared.summaryData;
+    let draft = summary.describeFormat(initialFormat);
+    const { panel, row } = createSummaryDialogSection('Summary format');
+    const makeSelect = label => {
+      const control = doc.createElement('select');
+      control.setAttribute('aria-label', label);
+      control.dataset.sessionIgnoreDirty = '1';
+      row.appendChild(createLabeledField({ label, control, fieldClass: 'summary-dialog-field' }).field);
+      return control;
+    };
+    const center = makeSelect('Estimate');
+    const uncertainty = makeSelect('Uncertainty');
+    const n = doc.createElement('input');
+    n.type = 'checkbox';
+    n.dataset.sessionIgnoreDirty = '1';
+    row.appendChild(createLabeledField({ label: 'Include sample size (N)', control: n, fieldClass: 'summary-sample-size' }).field);
+    const fill = (select, values) => {
+      select.replaceChildren(...values.map(value => {
+        const option = doc.createElement('option');
+        option.value = value;
+        option.textContent = summary.formatOptionLabel(value);
+        return option;
+      }));
+    };
+    fill(center, Object.keys(summary.formats));
+    function refresh(){
+      center.value = draft.center;
+      fill(uncertainty, summary.formats[draft.center]);
+      uncertainty.value = draft.uncertainty;
+      n.checked = draft.sampleSize;
+    }
+    function edit(){
+      draft = summary.changeFormat(draft, { center: center.value,
+        uncertainty: uncertainty.value, sampleSize: n.checked });
+      refresh();
+    }
+    [center, uncertainty, n].forEach(control => control.addEventListener('change', edit));
+    refresh();
+    return { panel, getFormat: () => draft };
+  }
+
+  // The Data toolbar chooses the input mode, not the statistic roles.
+  // Refresh from the owning tab after every request, including cancellation.
+  function createSummaryInputModePanel({ readFormat, requestMode }){
+    if(typeof readFormat !== 'function' || typeof requestMode !== 'function'){
+      throw new TypeError('An owner-controlled input-mode binding is required.');
+    }
+    const { panel, row } = createSubPanel({ title: 'Input data', role: 'group',
+      ariaLabel: 'Input data', panelClass:'workspace-toolbar__panel--input-mode', rowClass: 'workspace-toolbar__replicate-segments' });
+    const modes = ['Raw values', 'Summary data'].map(label => {
+      const button = doc.createElement('button');
+      button.type = 'button';
+      button.className = 'workspace-toolbar__replicate-mode';
+      button.textContent = label;
+      button.dataset.sessionIgnoreDirty = '1';
+      row.appendChild(button);
+      return button;
+    });
+    function refresh(){
+      const typed = readFormat() !== undefined;
+      modes[0].setAttribute('aria-pressed', String(!typed));
+      modes[1].setAttribute('aria-pressed', String(typed));
+    }
+    let pending = false;
+    async function request(typed){
+      if(pending || typed === (readFormat() !== undefined)) return;
+      pending = true;
+      modes.forEach(control => { control.disabled = true; });
+      try { await requestMode(typed); }
+      finally {
+        pending = false;
+        modes.forEach(control => { control.disabled = false; });
+        refresh();
+      }
+    }
+    modes.forEach((button, index) => button.addEventListener('click', () => {
+      request(index === 1).catch(error => console.error('Input mode change failed', error));
+    }));
+    refresh();
+    return { panel, refresh };
+  }
+
+  // The setup dialog is a draft only. Empty independent sources can be
+  // replaced; populated or protected sources create an independent owner.
+  function requestSummaryTable(tab, format, requestedLayout){
+    const existing = Shared.hot.getOwnedTable(tab)?.getSummarySourceSchema?.();
+    const inPlace = global.Main.tabs.canReplaceInputSource(tab.id);
+    // Only categorical input owns a graph-type choice. A new empty XY
+    // editor may legitimately have no captured workspace payload yet.
+    const boxConfig = tab.type === 'box' && (existing || inPlace)
+      ? global.Components.box.getPayload({tabId:tab.id,reason:'summary-table-draft'})?.config : null;
+    const dialog = doc.createElement('dialog');
+    dialog.className = 'summary-source-dialog';
+    const title = inPlace ? 'Summary table' : 'New summary table';
+    dialog.setAttribute('aria-label', title);
+    const form = doc.createElement('form');
+    const heading = doc.createElement('h3');
+    heading.className = 'workspace-modal__title';
+    heading.textContent = title;
+    const note = doc.createElement('p');
+    note.className = 'workspace-modal__message';
+    note.textContent = inPlace ? 'Configure summary input for this graph.' :
+      'Configure summary input in a new tab. Your existing table stays unchanged.';
+    form.append(heading, note);
+    const controls = createSummaryFormatEditor(format);
+    const structure = createSummaryDialogSection('Table structure');
+    form.append(controls.panel, structure.panel);
+    function field(label, values, initial){
+      const control = doc.createElement(values ? 'select' : 'input');
+      control.setAttribute('aria-label', label);
+      control.dataset.sessionIgnoreDirty = '1';
+      if(values){
+        for(const [value, text] of values){
+          const option = doc.createElement('option');
+          option.value = value; option.textContent = text; control.appendChild(option);
+        }
+      }else{
+        control.type = 'number'; control.min = '1'; control.max = '1000'; control.step = '1'; control.required = true;
+      }
+      control.value = String(initial);
+      const { field: wrapper, label: text } = createLabeledField({ label, control, fieldClass: 'summary-dialog-field' });
+      structure.row.appendChild(wrapper);
+      return { control, wrapper, text };
+    }
+    const layouts = tab.type === 'box' ? [['column', 'Single'], ['grouped', 'Grouped']]
+      : tab.type === 'scatter' ? [['xy-labelled', 'XY with labels'], ['xy', 'XY']] : [['xy', 'XY']];
+    const layout = field('Table layout', layouts, requestedLayout || existing?.layout || (boxConfig?.tableFormat === 'grouped' ? 'grouped' : layouts[0][0]));
+    layout.wrapper.classList.add('summary-dialog-field--wide');
+    layout.wrapper.hidden = layouts.length === 1;
+    const groups = field('Datasets', null, existing ? existing.datasets / (existing.conditionsPerGroup || 1) : tab.type === 'box' ? 3 : 2);
+    groups.control.max = '100';
+    const conditions = field('Conditions per group', null, existing?.conditionsPerGroup || 2);
+    conditions.control.max = '100';
+    const rows = field('Data rows', null, 20);
+    rows.control.max = '100000';
+    const graph = tab.type === 'box' ? field('Graph type', [['bar', 'Bar plot'], ['point', 'Point plot']],
+      ['strip','point'].includes(boxConfig?.graphType) ? 'point' : 'bar') : null;
+    if(graph) graph.wrapper.classList.add('summary-dialog-field--wide');
+    function syncLayout(){
+      const grouped = layout.control.value === 'grouped';
+      groups.text.textContent = grouped ? 'Groups' : 'Datasets';
+      groups.control.setAttribute('aria-label', groups.text.textContent);
+      conditions.wrapper.hidden = !grouped; conditions.control.disabled = !grouped;
+      rows.wrapper.hidden = tab.type === 'box'; rows.control.disabled = tab.type === 'box';
+    }
+    layout.control.addEventListener('change', syncLayout); syncLayout();
+    const error = doc.createElement('p'); error.setAttribute('role', 'alert');
+    const actions = doc.createElement('div'); actions.className = 'workspace-modal__actions';
+    const cancel = doc.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel'; cancel.className = 'btn btn-secondary';
+    const create = doc.createElement('button'); create.type = 'submit'; create.textContent = inPlace ? 'Apply' : 'Create table'; create.className = 'btn summary-dialog-primary';
+    actions.append(cancel, create); form.append(error, actions); dialog.appendChild(form); doc.body.appendChild(dialog);
+    return new Promise(resolve => {
+      let busy = false;
+      dialog.addEventListener('cancel', event => { if(busy) event.preventDefault(); });
+      dialog.addEventListener('close', () => { dialog.remove(); resolve(); }, { once: true });
+      cancel.addEventListener('click', () => dialog.close());
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        if(busy || !form.reportValidity()) return;
+        const grouped = layout.control.value === 'grouped';
+        const n = grouped ? Number(conditions.control.value) : 1;
+        const source = { format: controls.getFormat(), layout: layout.control.value, datasets: Number(groups.control.value) * n,
+          ...(grouped ? { conditionsPerGroup: n } : {}) };
+        const count = tab.type === 'box' ? 1 : Number(rows.control.value);
+        busy = true; create.disabled = cancel.disabled = true;
+        try {
+          const settings = { rows: count, ...(graph ? {graphType:graph.control.value} : {}) };
+          if(await global.Main.tabs.changeInputMode(tab.id, source, settings,inPlace)) dialog.close();
+          else error.textContent = 'The source tab is no longer active.';
+        }catch(err){ error.textContent = err.message || String(err); }
+        finally { busy = false; create.disabled = cancel.disabled = false; }
+      });
+      dialog.showModal();
+    });
+  }
+
+  // Changing the entered meaning is distinct from graph-local display.
+  // Keep the old source and undo history, and require an explicit policy.
+  function requestSummaryFormatEdit(tab, format){
+    if(tab.datasetId){
+      global.alert?.('Detach this graph from its linked source before changing the entered statistic format.');
+      return false;
+    }
+    const summary = Shared.summaryData;
+    const describe = value => [summary.formatOptionLabel(value.center),
+      summary.formatOptionLabel(value.uncertainty),
+      ...(value.sampleSize ? ['N'] : [])].join(' + ');
+    const previous = tab.payload.config.inputData.format;
+    const hot = Shared.hot.__tabTablePools[tab.type]?.byTab?.[tab.id]?.instance;
+    const source = hot?.getSummarySourcePayload?.();
+    if(!source) return;
+    if(!summary.hasEnteredValues(source.schema,source.matrix)){
+      return global.Main.tabs.changeSummaryFormat(tab.id,format,'relabel');
+    }
+    const generation = global.Main.session.workspaceState.documentGeneration;
+    if(JSON.stringify(summary.describeFormat(previous)) === JSON.stringify(summary.describeFormat(format))) return;
+    const dialog = doc.createElement('dialog');
+    dialog.className = 'summary-source-dialog';
+    dialog.setAttribute('aria-label', 'Change summary input format');
+    const form = doc.createElement('form');
+    const heading = doc.createElement('h3'); heading.className = 'workspace-modal__title'; heading.textContent = 'Change summary input format';
+    const transition = doc.createElement('p'); transition.textContent = `${describe(previous)} → ${describe(format)}`;
+    const note = doc.createElement('p'); note.textContent = 'Updates this table and invalidates dependent analyses. You can undo the change.';
+    const conversion = doc.createElement('p'); conversion.textContent = 'Convert SD ↔ SEM using N ≥ 2. Mean and median cannot be calculated from one another.';
+    const correction = doc.createElement('p'); correction.textContent = 'Correct labels only: keep values in corresponding roles without recalculation. Removed roles are discarded; new roles are blank.';
+    const error = doc.createElement('p'); error.setAttribute('role', 'alert');
+    const actions = doc.createElement('div'); actions.className = 'workspace-modal__actions';
+    const button = label => { const control = doc.createElement('button'); control.type = 'button'; control.className = 'btn'; control.textContent = label; actions.appendChild(control); return control; };
+    const cancel = button('Cancel'), relabel = button('Correct labels only'), convert = button('Convert values');
+    cancel.classList.add('btn-secondary');
+    const convertible = summary.canConvertInPlace(previous,format);
+    convert.hidden = !convertible; conversion.hidden = !convertible;
+    // A semantic relabelling is never visually promoted over a valid conversion.
+    if(convertible) convert.classList.add('summary-dialog-primary');
+    form.append(heading, transition, note, conversion, correction, error, actions);
+    dialog.appendChild(form); doc.body.appendChild(dialog);
+    return new Promise(resolve => {
+      let busy = false;
+      form.addEventListener('submit', event => event.preventDefault());
+      dialog.addEventListener('cancel', event => { if(busy) event.preventDefault(); });
+      dialog.addEventListener('close', () => { dialog.remove(); resolve(); }, { once: true });
+      cancel.addEventListener('click', () => dialog.close());
+      async function apply(policy){
+        if(busy) return;
+        busy = true; [cancel, convert, relabel].forEach(control => { control.disabled = true; });
+        try {
+          const workspace = global.Main.session;
+          if(workspace.getActiveTab() === tab && workspace.workspaceState.documentGeneration === generation
+            && JSON.stringify(tab.payload?.config?.inputData?.format) === JSON.stringify(previous)
+            && global.Main.tabs.changeSummaryFormat(tab.id, format, policy)) dialog.close();
+          else error.textContent = 'The source tab is no longer active or the format has not changed.';
+        }catch(err){ error.textContent = err.message || String(err); }
+        finally { busy = false; [cancel, convert, relabel].forEach(control => { control.disabled = false; }); }
+      }
+      convert.addEventListener('click', () => apply('convert'));
+      relabel.addEventListener('click', () => apply('relabel'));
+      dialog.showModal();
+    });
+  }
+
+  // Statistic headers use the shared explicit conversion/correction dialog.
+  // A stale header from another tab must never act on the active owner.
+  workspaceToolbar.requestSummaryFormatChange = function(tabId, format){
+    const tab = global.Main?.session?.getActiveTab?.();
+    if(!tab || tab.id !== tabId || !tab.payload?.config?.inputData) return;
+    return requestSummaryFormatEdit(tab, Shared.summaryData.describeFormat(format));
+  };
+
+  const summaryInputPanels = new WeakMap();
+  function mountSummaryInputControls(toolbar){
+    if(!['box', 'scatter', 'line'].includes(toolbar.dataset.toolbarKey)) return;
+    const section = toolbar.querySelector(TRANSFORM_SECTION_SELECTOR);
+    if(!section) return;
+    const readOwner = () => global.Main?.session?.workspaceState?.tabs?.find(tab => tab.id === resolveToolbarTabIdFromNode(toolbar));
+    const activeOwner = () => {
+      const owner = readOwner();
+      return owner && owner.id === global.Main?.session?.getActiveTab?.()?.id ? owner : null;
+    };
+    const panel = createSummaryInputModePanel({
+      readFormat: () => readOwner()?.payload?.config?.inputData?.format,
+      async requestMode(typed){
+        const owner = activeOwner(); if(!owner) return;
+        // The shared transition admits in-place changes only for empty,
+        // independent sources. Populated or protected data is never reinterpreted.
+        if(typed) await requestSummaryTable(owner,
+          { version: 1, kind: 'summary', center: 'mean', uncertainty: 'sd', sampleSize: true });
+        else await global.Main.tabs.changeInputMode(owner.id, undefined);
+      }
+    });
+    const content = getOverflowApi()?.getSectionContent(section) || section;
+    content.prepend(panel.panel);
+    // Box has two distinct summary layouts. The same owner transition governs
+    // layout changes; populated tables are never regrouped implicitly.
+    const layoutPanel = toolbar.dataset.toolbarKey === 'box' ? createSubPanel({ title:'Replicates', role:'group',
+      ariaLabel:'Summary table layout', panelClass:'workspace-toolbar__panel--input-mode summary-layout-panel',
+      rowClass:'workspace-toolbar__replicate-segments' }) : null;
+    const layoutButtons = layoutPanel ? ['column','grouped'].map((layout,index) => {
+      const button = doc.createElement('button'); button.type = 'button';
+      button.className = 'workspace-toolbar__replicate-mode'; button.textContent = index ? 'Grouped' : 'Single';
+      button.dataset.sessionIgnoreDirty = '1';
+      button.addEventListener('click', () => {
+        const owner = activeOwner(), schema = owner?.payload?.config?.inputData;
+        if(schema && schema.layout !== layout) requestSummaryTable(owner,schema.format,layout).catch(error=>global.alert(error.message));
+      });
+      layoutPanel.row.appendChild(button); return button;
+    }) : [];
+    if(layoutPanel) panel.panel.after(layoutPanel.panel);
+    const transformPanel = toolbar.dataset.toolbarKey !== 'box' ? createSubPanel({title:'Transform X',role:'group',
+      ariaLabel:'Summary X transformation',panelClass:'workspace-toolbar__panel--input-mode',
+      rowClass:'workspace-toolbar__replicate-segments'}) : null;
+    if(transformPanel){
+      const button = doc.createElement('button');
+      button.type = 'button';
+      button.className = 'workspace-toolbar__replicate-mode';
+      button.textContent = 'log10(X)';
+      button.title = 'Create a linked read-only graph. Nonpositive X values become missing.';
+      button.setAttribute('aria-label','Create linked log10(X) summary graph');
+      button.dataset.sessionIgnoreDirty = '1';
+      button.addEventListener('click', () => {
+        const owner = activeOwner();
+        if(owner) global.Main.tabs.createComputedSummaryTab(owner.id).catch(error=>global.alert(error.message));
+      });
+      transformPanel.row.appendChild(button);
+      panel.panel.after(transformPanel.panel);
+    }
+    refreshToolbarOverflow(section);
+    summaryInputPanels.set(toolbar, { refresh(){
+      panel.refresh();
+      const owner = readOwner();
+      const schema = owner?.payload?.config?.inputData;
+      if(transformPanel) transformPanel.panel.hidden = !global.Main?.tabs?.canCreateComputedSummaryTab(owner);
+      if(layoutPanel){
+        layoutPanel.panel.hidden = !schema;
+        layoutButtons.forEach((button,index)=>button.setAttribute('aria-pressed',String(schema?.layout === (index?'grouped':'column'))));
+      }
+      panel.panel.title = schema
+        ? 'Enter summary statistics directly. Empty independent tables can change input mode in place.'
+        : 'Empty independent tables change input mode in place; populated tables create a new tab.';
+    } });
+  }
+
+  // Shared graph-local presentation controller. The component supplies its
+  // existing session resolver; no DOM or payload acts as a second state owner.
+  // Permanent, owner-scoped Graph controls. Raw observations and entered
+  // summaries share the view, not the physical source-data contract.
+  function bindXYUncertaintyOwner(component,key,adapter){
+    component.getXYUncertaintyControlModel = tabId => {
+      const session = adapter.resolveSession(tabId);
+      if(!session || session.tabId !== tabId) return null;
+      const schema = session.managers?.hot?.getSummarySourceSchema?.();
+      if(!adapter.available(session,schema)) return null;
+      const state = adapter.capture(session);
+      const summary = schema && Shared.summaryData.normalizeDisplaySettings(state.summaryDisplay,schema.format);
+      let display = summary?.metric === 'none' ? 'none' : state.uncertaintyDisplay;
+      const individual = !summary && adapter.allowIndividual(session);
+      if(!individual && ['individual','individual-means'].includes(display)) display = summary ? 'bars' : 'none';
+      const options = [];
+      if(individual){
+        options.push({value:'individual',label:key === 'line' ? 'Individual values (replicates connected)' : 'Individual values'});
+        if(key === 'line') options.push({value:'individual-means',label:'Individual values + connected means'});
+      }
+      options.push({value:'bars',label:'Error bars'});
+      if(key === 'line') options.push({value:'band',label:'Shaded band'});
+      options.push({value:'none',label:'No uncertainty'});
+      if(display === 'mixed') options.push({value:'mixed',label:'Mixed (per series)',disabled:true});
+      const metric = summary ? (summary.metric === 'none' ? 'entered' : summary.metric) : state.uncertaintyMetric;
+      const metricOptions = summary
+        ? Shared.summaryData.displayOptions(schema.format).filter(option=>option.value !== 'none')
+        : Shared.datasetPresentation.XY_UNCERTAINTY_OPTIONS.filter(option=>option.value !== 'mixed' || metric === 'mixed');
+      const mixedIntervals = !summary && display === 'mixed'
+        && state.prismDatasetPresentation?.some(record => ['bars','band'].includes(
+          Shared.datasetPresentation.xyUncertaintyDisplayForRecord(record,key)));
+      return {display,metric,displayOptions:options,metricOptions,
+        confidenceLevel:summary?.confidenceLevel ?? 0.95,
+        configurableConfidence:!!summary,showMetric:['bars','band'].includes(display) || !!mixedIntervals};
+    };
+    component.setXYUncertaintyControls = (tabId,patch) => {
+      const session = adapter.resolveSession(tabId);
+      const model = component.getXYUncertaintyControlModel(tabId);
+      if(!session || !model || global.Main?.session?.getActiveTab?.()?.id !== tabId) return false;
+      if(patch.uncertaintyDisplay !== undefined && !model.displayOptions.some(option=>option.value === patch.uncertaintyDisplay && !option.disabled)) return false;
+      if(patch.uncertaintyMetric !== undefined && (patch.uncertaintyMetric === 'mixed' || !model.metricOptions.some(option=>option.value === patch.uncertaintyMetric))) return false;
+      return adapter.change(session,patch);
+    };
+  }
+
+  function refreshXYUncertaintyControls(tab = global.Main?.session?.getActiveTab?.()){
+    if(!tab || !['line','scatter'].includes(tab.type)) return;
+    const root = Shared.workspaceTabs?.getMountedRoot?.(tab,tab.type);
+    if(!root || root.dataset.workspaceTabId !== tab.id) return;
+    const host = root.querySelector('[data-graph-selection-fieldset="1"]');
+    if(!host) return;
+    let row = host.querySelector('[data-xy-uncertainty-controls]');
+    const component = global.Components?.[tab.type];
+    const model = component?.getXYUncertaintyControlModel?.(tab.id);
+    if(!model){if(row) row.hidden = true;return;}
+    if(!row){
+      row = doc.createElement('div');
+      row.className = 'xy-uncertainty-controls';
+      row.dataset.xyUncertaintyControls = '1';
+      row.dataset.ownerTabId = tab.id;
+      for(const [field,label,aria] of [['display','Display','Uncertainty display'],['metric','Uncertainty type','Uncertainty type'],['confidence','Confidence level','Confidence level']]){
+        const select = Shared.formControls.createCustomizableSelect(doc);
+        select.setAttribute('aria-label',aria);
+        select.dataset.xyUncertaintyField = field;
+        select.dataset.undoIgnore = '1';
+        select.dataset.sessionIgnoreDirty = '1';
+        const {field:wrapper} = createLabeledField({label,fieldClass:'xy-uncertainty-control',control:select});
+        if(field === 'confidence') wrapper.dataset.summaryConfidenceLevel = '1';
+        row.appendChild(wrapper);
+        select.addEventListener('change',event=>{
+          const active = global.Main?.session?.getActiveTab?.();
+          if(!active || active.id !== row.dataset.ownerTabId || root.dataset.workspaceTabId !== active.id
+            || Shared.componentLifecycle.resolveControlEventTabId(event,{tabId:active.id}) !== active.id) return;
+          const patch = field === 'display' ? {uncertaintyDisplay:select.value}
+            : field === 'metric' ? {uncertaintyMetric:select.value} : {confidenceLevel:Number(select.value)};
+          global.Components?.[active.type]?.setXYUncertaintyControls?.(active.id,patch);
+          refreshXYUncertaintyControls(active);
+        });
+      }
+      host.insertBefore(row,host.querySelector(':scope > .stats-figure-controls'));
+    }
+    const display = row.querySelector('[data-xy-uncertainty-field="display"]');
+    const metric = row.querySelector('[data-xy-uncertainty-field="metric"]');
+    const confidence = row.querySelector('[data-xy-uncertainty-field="confidence"]');
+    const update = (select,options,value)=>{
+      const signature = JSON.stringify(options);
+      if(select.dataset.optionsSignature !== signature){
+        select.options.length = 0;
+        select.append(...options.map(option=>{
+          const node = doc.createElement('option');
+          node.value = String(option.value);node.textContent = option.label;
+          node.disabled = option.disabled === true;
+          return node;
+        }));
+        select.dataset.optionsSignature = signature;
+      }
+      select.value = String(value);
+    };
+    update(display,model.displayOptions,model.display);
+    update(metric,model.metricOptions.map(option=>({...option,disabled:option.value === 'mixed'})),model.metric);
+    metric.closest('label').hidden = !model.showMetric;
+    const levels = [...new Set([0.90,0.95,0.99,model.confidenceLevel])].sort((a,b)=>a-b);
+    update(confidence,levels.map(value=>({value,label:`${Number((value*100).toPrecision(12))}%`})),model.confidenceLevel);
+    confidence.closest('label').hidden = !model.showMetric || model.metric !== 'ci' || !model.configurableConfidence;
+    row.hidden = false;
+  }
+
+  function commitUncertaintyChange({tabId, previous, next, apply, label = 'XY uncertainty'}){
+    const workspace = global.Main?.session;
+    const owner = workspace?.getActiveTab?.();
+    const history = Shared.undoManager;
+    if(!owner || !tabId || owner.id !== tabId || next === previous) return false;
+    const identity = Shared.hot.getSourceIdentity(owner);
+    const datasetId = owner.datasetId || null;
+    const generation = workspace.workspaceState.documentGeneration;
+    const current = () => workspace.getActiveTab() === owner
+      && workspace.workspaceState.documentGeneration === generation
+      && Shared.hot.getSourceIdentity(owner) === identity
+      && (owner.datasetId || null) === datasetId;
+    if(!current() || !apply(next)) return false;
+    // A replaced source or inactive owner must not consume the history entry.
+    const replay = value => current() && apply(value) ? true : history.BLOCKED;
+    history?.record({tabId,label,undo:()=>replay(previous),redo:()=>replay(next)});
+    return true;
+  }
+
+  function bindSummaryDisplayOwner(component, resolveSession){
+    function resolve(tabId){
+      if(typeof tabId !== 'string' || !tabId) return null;
+      const session = resolveSession(tabId);
+      const schema = session?.managers?.hot?.getSummarySourceSchema?.();
+      return session?.tabId === tabId && schema ? { session, schema } : null;
+    }
+    component.getSummaryDisplaySettings = tabId => {
+      const owner = resolve(tabId);
+      return owner ? Shared.summaryData.normalizeDisplaySettings(owner.session.state.summaryDisplay, owner.schema.format) : null;
+    };
+    component.setSummaryDisplaySettings = (tabId, settings) => {
+      const owner = resolve(tabId);
+      const workspace = global.Main?.session;
+      if(!owner || workspace?.getActiveTab?.()?.id !== tabId) return false;
+      const next = Shared.summaryData.normalizeDisplaySettings(settings, owner.schema.format);
+      const previous = component.getSummaryDisplaySettings(tabId);
+      if(previous.metric === next.metric && previous.confidenceLevel === next.confidenceLevel) return false;
+      function apply(value){
+        const target = resolve(tabId);
+        const tab = workspace.getActiveTab();
+        if(!target || tab?.id !== tabId) return false;
+        target.session.state.summaryDisplay = Shared.summaryData.normalizeDisplaySettings(value, target.schema.format);
+        workspace.persistUserModifiedTabState(tab, { reason: 'summary-uncertainty-display' });
+        refreshInputData(tab);
+        component.draw({ tabId, reason: 'summary-uncertainty-display', force: true,
+          invalidate: 'data', renderImpact: 'structural' });
+        return true;
+      }
+      return commitUncertaintyChange({tabId,previous,next,apply,label:'Summary uncertainty display'});
+    };
+  }
+
+  function refreshSummaryDisplay(root, tab){
+    const format = tab.payload?.config?.inputData?.format;
+    const host = root.querySelector('[data-graph-selection-fieldset="1"]');
+    if(!host) return;
+    let row = host.querySelector('[data-summary-display-control]');
+    if(!format){ if(row) row.hidden = true; return; }
+    const component = global.Components?.[tab.type];
+    const current = component?.getSummaryDisplaySettings?.(tab.id);
+    if(!current){ if(row) row.hidden = true; return; }
+    if(!row){
+      row = doc.createElement('div'); row.className = 'control summary-display-control';
+      row.dataset.summaryDisplayControl = '1';
+      const metric = doc.createElement('select'); metric.setAttribute('aria-label', 'Displayed uncertainty');
+      const level = doc.createElement('select'); level.setAttribute('aria-label', 'Confidence level');
+      for(const select of [metric, level]){
+        select.dataset.undoIgnore = '1'; select.dataset.sessionIgnoreDirty = '1';
+      }
+      const metricField = createLabeledField({ label: 'Displayed uncertainty', control: metric });
+      const levelField = createLabeledField({ label: 'Confidence level', control: level });
+      levelField.field.dataset.summaryConfidenceLevel = '1';
+      row.append(metricField.field, levelField.field);
+      host.appendChild(row);
+      const change = event => {
+        const active = global.Main?.session?.getActiveTab?.();
+        if(!active || root.dataset.workspaceTabId !== active.id
+          || Shared.componentLifecycle.resolveControlEventTabId(event, { tabId: active.id }) !== active.id) return;
+        const ownerComponent = global.Components?.[active.type];
+        if(!ownerComponent?.setSummaryDisplaySettings?.(active.id, { metric: metric.value, confidenceLevel: Number(level.value) })){
+          refreshSummaryDisplay(root, active);
+        }
+      };
+      metric.addEventListener('change', change); level.addEventListener('change', change);
+    }
+    const metric = row.querySelector('select[aria-label="Displayed uncertainty"]');
+    const level = row.querySelector('select[aria-label="Confidence level"]');
+    const updateOptions = (select, options, value) => {
+      select.replaceChildren(...options.map(({ value, label }) => {
+        const option = doc.createElement('option'); option.value = String(value); option.textContent = label; return option;
+      }));
+      select.value = String(value);
+    };
+    updateOptions(metric, Shared.summaryData.displayOptions(format), current.metric);
+    const levels = [...new Set([0.90, 0.95, 0.99, current.confidenceLevel])].sort((a,b) => a-b);
+    updateOptions(level, levels.map(value => ({ value, label: `${Number((value * 100).toPrecision(12))}%` })), current.confidenceLevel);
+    level.closest('[data-summary-confidence-level]').hidden = current.metric !== 'ci';
+    metric.title = ['ci', 'sem', 'sd'].includes(current.metric)
+      ? 'Calculated from the entered mean and uncertainty. Records without a valid N ≥ 2 have no displayed interval.' : '';
+    row.hidden = false;
+  }
+
+  function refreshInputData(tab){
+    const root = Shared.workspaceTabs?.getMountedRoot?.(tab, tab?.type);
+    if(!root || root.dataset.workspaceTabId !== tab?.id) return;
+    const typed = tab.payload?.config?.inputData !== undefined;
+    root.toggleAttribute('data-entered-summary', typed);
+    root.toggleAttribute('data-summary-mean-inference', typed
+      && Shared.summaryData.supportsIndependentMeanInference(tab.type, tab.payload.config.inputData));
+    const summaryRegression = typed && Shared.summaryData.supportsXYMeanRegression(tab.type, tab.payload.config.inputData);
+    root.toggleAttribute('data-summary-xy-regression', summaryRegression);
+    if(['line', 'scatter'].includes(tab.type)){
+      for(const option of root.querySelectorAll(`#${tab.type}RegressionMode option`)){
+        const unsupported = summaryRegression && !Shared.regressionTools.supportsSummaryRegression(option.value);
+        option.disabled = unsupported;
+        option.hidden = unsupported && !option.selected;
+        if(option.value !== 'doseResponse4pl' && Shared.regressionTools.summaryRegressionUsesLogConcentration(option.value)){
+          // The text remains the ordinary (raw) model label; label is a
+          // projection of the mounted typed source, restored on raw activation.
+          if(summaryRegression) option.label = `${option.textContent} (log10 X)`;
+          else option.removeAttribute('label');
+        }
+      }
+    }
+    const toolbar = root.querySelector('.workspace-toolbar');
+    if(toolbar && !summaryInputPanels.has(toolbar)) mountSummaryInputControls(toolbar);
+    summaryInputPanels.get(toolbar)?.refresh();
+    refreshXYTransformScope(toolbar?.querySelector(TRANSFORM_SECTION_SELECTOR));
+    if(['line','scatter'].includes(tab.type)) refreshXYUncertaintyControls(tab);
+    else refreshSummaryDisplay(root, tab);
+    if(tab.type === 'box'){
+      for(const option of root.querySelectorAll('#boxGraphType option')){
+        option.hidden = option.disabled = typed && !['bar', 'point'].includes(option.value);
+      }
+      const stacked = root.querySelector('#boxLayoutMode option[value="stacked"]');
+      if(stacked) stacked.hidden = typed;
+    }
+  }
+
   function createBorderStyleControl(options){
     if(!doc){ return null; }
     const config = options && typeof options === 'object' ? options : {};
@@ -1285,6 +1931,7 @@
     const input = ownerDoc.createElement('input');
     input.className = 'shared-color-picker__scatter-style-input';
     input.type = 'number';
+    input.title = resolveInputAttribute('title', '');
     const min = resolveInputAttribute('min', '0');
     const max = resolveInputAttribute('max', '10');
     const step = resolveInputAttribute('step', '0.25');
@@ -1294,6 +1941,8 @@
     const rawValue = canonicalInput.value || String(config.value ?? '0');
     const formattedValue = formatPxDisplayValue(rawValue, step);
     input.value = formattedValue || String(rawValue);
+    const wheelStep = canonicalInput.dataset?.wheelStep || config.wheelStep;
+    if(wheelStep){ input.dataset.wheelStep = String(wheelStep); }
     input.setAttribute('aria-label', String(config.ariaLabel || config.title || 'Thickness'));
 
     const mirrorCleanup = bindNumericInputMirror(input, canonicalInput);
@@ -1688,6 +2337,7 @@
     if(transformHandlersBound || !doc){ return; }
     doc.addEventListener('click', handleTransformToolbarClick, true);
     doc.addEventListener('change', handleTransformToolbarChange, true);
+    doc.addEventListener('change', handleXColumnFormatChange);
     doc.addEventListener('keydown', handleTransformToolbarKeydown, true);
     transformHandlersBound = true;
   }
@@ -1987,6 +2637,7 @@
       clearContext: options.clearContext === true
     });
     const activeSection = toolbar.querySelector(`${sectionSelector}[data-toolbar-section-id="${sectionId}"]`);
+    refreshXColumnFormat(toolbar);
     getOverflowApi()?.activateSection?.(toolbar, activeSection, {
       ownerId: resolveToolbarTabIdFromNode(toolbar),
       reset: previousSectionId !== sectionId || options.resetOverflow === true
@@ -2300,6 +2951,83 @@
     });
   }
 
+  function resolveTransformControlOwner(section){
+    const key=section?.dataset.transformKey;
+    const owner=global.Main?.session?.getActiveTab?.();
+    const root=owner&&owner.type===key?Shared.workspaceTabs?.getMountedRoot?.(owner.id,key):null;
+    return root?.isConnected&&root.contains(section)&&resolveToolbarTabIdFromNode(section)===owner.id?owner:null;
+  }
+
+  function readXYTransformScope(owner){
+    const state=owner&&ensureToolbarState(owner.id,'xy-transform-scope');
+    const scope=state?.xyTransformScope;
+    return ['x','y','xy'].includes(scope)?scope:'y';
+  }
+
+  function refreshTransformOutput(section){
+    const field = section?.querySelector('[data-transform-output]');
+    if(!field) return;
+    const owner = resolveTransformControlOwner(section);
+    const allowed = !!owner && global.Main?.tabs?.canCreateComputedRawTab?.(owner) === true;
+    const state = owner && ensureToolbarState(owner.id, 'transform-output');
+    field.options[1].disabled = !allowed;
+    field.title = allowed ? 'Choose whether to create a data view or a separate source-linked graph.'
+      : 'Linked graph output is not available for this input layout.';
+    field.value = allowed && state?.transformOutput === 'linked' ? 'linked' : 'view';
+  }
+
+  function createTransformOutputField(){
+    const label = doc.createElement('label');
+    label.className = 'workspace-toolbar__input workspace-toolbar__transform-scope';
+    const caption = doc.createElement('span');
+    caption.textContent = 'Output';
+    const select = doc.createElement('select');
+    select.dataset.transformOutput = '1';
+    select.dataset.undoIgnore = '1';
+    select.dataset.sessionIgnoreDirty = '1';
+    select.setAttribute('aria-label', 'Transformation output');
+    for(const [value,text] of [['view','Data view'],['linked','Linked graph']]){
+      const option = doc.createElement('option');
+      option.value = value; option.textContent = text; select.appendChild(option);
+    }
+    label.append(caption, select);
+    return label;
+  }
+
+  function refreshXYTransformScope(section){
+    refreshTransformOutput(section);
+    const field=section?.querySelector('[data-xy-transform-scope]');
+    if(!field) return;
+    const owner=resolveTransformControlOwner(section);
+    const roles=owner&&Shared.dataTransforms?.rawXYTransformRoles(owner.type,owner.payload?.config);
+    field.parentElement.hidden=!roles;
+    if(roles){
+      field.value=readXYTransformScope(owner);
+      const duration=!!global.Components?.[owner.type]?.getXColumnFormat?.(owner.id);
+      for(const option of field.options) option.disabled=duration&&option.value!=='y';
+      if(duration) field.value='y';
+    }
+  }
+
+  function createXYTransformScopeField(){
+    const label=doc.createElement('label');
+    label.className='workspace-toolbar__input workspace-toolbar__transform-scope';
+    label.hidden=true;
+    const caption=doc.createElement('span');
+    caption.textContent='Apply to';
+    const select=doc.createElement('select');
+    select.dataset.xyTransformScope='1';
+    select.dataset.undoIgnore='1';
+    select.dataset.sessionIgnoreDirty='1';
+    select.setAttribute('aria-label','Transform target');
+    for(const [value,text] of [['x','X only'],['y','Y only'],['xy','X and Y']]){
+      const option=doc.createElement('option');
+      option.value=value;option.textContent=text;select.appendChild(option);
+    }
+    label.append(caption,select);
+    return label;
+  }
+
   function updateTransformSectionState(section, options){
     if(!section){ return; }
     const opts = options || {};
@@ -2322,6 +3050,7 @@
       setTransformCustomDropdownOpen(section, false);
     }
     syncTransformCustomInputFromStore(section);
+    refreshXYTransformScope(section);
   }
 
   function syncTransformSections(root){
@@ -2335,6 +3064,22 @@
   function handleTransformToolbarChange(event){
     const target = event?.target;
     if(!target || typeof target.closest !== 'function'){ return; }
+    if(target.matches('[data-transform-output]')){
+      const section = getTransformSection(target);
+      const owner = resolveTransformControlOwner(section);
+      if(!owner || !['view','linked'].includes(target.value)) return;
+      const state = ensureToolbarState(owner.id, 'transform-output');
+      if(state) state.transformOutput = target.value;
+      refreshTransformOutput(section);
+      return;
+    }
+    if(target.matches('[data-xy-transform-scope]')){
+      const owner=resolveTransformControlOwner(getTransformSection(target));
+      if(!owner||!['x','y','xy'].includes(target.value)) return;
+      const state=ensureToolbarState(owner.id,'xy-transform-scope');
+      if(state) state.xyTransformScope=target.value;
+      return;
+    }
     const customInput = target.closest(TRANSFORM_CUSTOM_INPUT_SELECTOR);
     if(customInput){
       const section = getTransformSection(customInput);
@@ -2625,6 +3370,76 @@
     replicateHandlersBound = true;
   }
 
+  function createXColumnFormatPanel(key){
+    const { panel, row } = createSubPanel({
+      title: 'X values', role: 'group', ariaLabel: 'X values',
+      panelClass: 'workspace-toolbar__panel--x-format',
+      rowClass: 'workspace-toolbar__buttons', dataset: { xColumnFormat: key }
+    });
+    const select = (name, label, options) => {
+      const field = doc.createElement('label');
+      field.className = 'workspace-toolbar__input';
+      const control = doc.createElement('select');
+      control.dataset.xColumnField = name;
+      control.setAttribute('aria-label', label);
+      for(const [value, text] of options){
+        const option = doc.createElement('option');
+        option.value = value;
+        option.textContent = text;
+        control.appendChild(option);
+      }
+      field.appendChild(control);
+      row.appendChild(field);
+      return { field, control };
+    };
+    select('type', 'X column type', [['number', 'Number'], ['duration', 'Duration']]);
+    const unit = select('unit', 'X duration units', Object.keys(Shared.columnFormats.durationUnits)
+      .map(name => [name, name.charAt(0).toUpperCase() + name.slice(1)]));
+    const display = select('axisDisplay', 'X duration axis labels', [
+      ['duration', 'Elapsed time'], ['numeric', 'Numeric'], ['clock', 'Clock']
+    ]);
+    unit.field.hidden = display.field.hidden = true;
+    return panel;
+  }
+
+  function readXColumnFormatPanel(panel){
+    const key = panel?.dataset.xColumnFormat;
+    const tab = global.Main?.session?.getActiveTab?.();
+    if(!key || tab?.type !== key) return null;
+    const root = Shared.workspaceTabs?.getMountedRoot?.(tab.id, key);
+    if(!root?.isConnected || root.dataset.workspaceTabId !== tab.id
+      || !root.contains(panel) || resolveToolbarTabIdFromNode(panel) !== tab.id) return null;
+    const component = global.Components?.[key];
+    return {
+      tab, component, format: component?.getXColumnFormat?.(tab.id),
+      type: panel.querySelector('[data-x-column-field="type"]'),
+      unit: panel.querySelector('[data-x-column-field="unit"]'),
+      display: panel.querySelector('[data-x-column-field="axisDisplay"]')
+    };
+  }
+
+  function refreshXColumnFormat(toolbar){
+    const panel = readXColumnFormatPanel(toolbar?.querySelector('[data-x-column-format]'));
+    if(!panel) return;
+    panel.type.value = panel.format ? 'duration' : 'number';
+    panel.unit.value = panel.format?.unit || 'hours';
+    panel.display.value = panel.format?.axisDisplay || 'duration';
+    panel.unit.parentElement.hidden = panel.display.parentElement.hidden = !panel.format;
+    refreshXYTransformScope(toolbar.querySelector(TRANSFORM_SECTION_SELECTOR));
+  }
+
+  function handleXColumnFormatChange(event){
+    if(!event.target?.dataset?.xColumnField) return;
+    const tabId = Shared.componentLifecycle?.resolveControlEventTabId?.(null, { target: event.target });
+    if(!tabId) return;
+    const toolbar = event.target.closest('.workspace-toolbar');
+    const panel = readXColumnFormatPanel(event.target.closest('[data-x-column-format]'));
+    if(tabId !== panel?.tab.id) return;
+    panel.component?.setXColumnFormat?.(tabId, panel.type.value === 'duration'
+      ? { ...panel.format, type: 'duration', unit: panel.unit.value, axisDisplay: panel.display.value } : null);
+    refreshXColumnFormat(toolbar);
+  }
+
   function createButtonsSection(section){
     if(!doc){ return null; }
     const sectionEl = doc.createElement('div');
@@ -2677,6 +3492,10 @@
       if(button){ targetRow.appendChild(button); }
     });
     if(transformPanel){
+      if(transformSelectionRow) transformSelectionRow.prepend(createTransformOutputField());
+      if(['scatter','line'].includes(section.transformKey)&&transformSelectionRow){
+        transformSelectionRow.prepend(createXYTransformScopeField());
+      }
       if(section.replicates){
         const replicates = createSubPanel({
           title: 'Replicates',
@@ -2689,6 +3508,9 @@
       const customDropdown = createTransformCustomDropdown(section);
       if(customDropdown){
         transformPanel.panel.appendChild(customDropdown);
+      }
+      if(Shared.columnFormats && ['line', 'scatter'].includes(section.transformKey)){
+        sectionEl.appendChild(createXColumnFormatPanel(section.transformKey));
       }
       sectionEl.appendChild(transformPanel.panel);
       return sectionEl;
@@ -2957,6 +3779,7 @@
       }
     }
     getOverflowApi()?.attach?.(toolbar);
+    refreshXColumnFormat(toolbar);
     attachContextObserver(toolbar);
     syncTransformSections(toolbar);
     refreshToolbarOverflow(toolbar);
@@ -3007,6 +3830,12 @@
   workspaceToolbar.setDockActiveState = setDockActiveState;
   workspaceToolbar.clearHostSizing = clearToolbarHostSizing;
   workspaceToolbar.createSubPanel = createSubPanel;
+  workspaceToolbar.createSummaryInputModePanel = createSummaryInputModePanel;
+  workspaceToolbar.refreshInputData = refreshInputData;
+  workspaceToolbar.bindSummaryDisplayOwner = bindSummaryDisplayOwner;
+  workspaceToolbar.bindXYUncertaintyOwner = bindXYUncertaintyOwner;
+  workspaceToolbar.refreshXYUncertaintyControls = refreshXYUncertaintyControls;
+  workspaceToolbar.commitXYUncertaintyChange = commitUncertaintyChange;
   workspaceToolbar.syncReplicateMode = syncReplicateMode;
   workspaceToolbar.createLabeledField = createLabeledField;
   workspaceToolbar.createBorderStyleControl = createBorderStyleControl;
@@ -3032,6 +3861,10 @@
   workspaceToolbar.formatPxDisplayValue = formatPxDisplayValue;
   workspaceToolbar.numericWheelCommitDelayMs = TOOLBAR_NUMERIC_WHEEL_COMMIT_DELAY_MS;
   workspaceToolbar.numericWheelEndEventName = TOOLBAR_NUMERIC_WHEEL_END_EVENT;
+  workspaceToolbar.refreshXColumnFormat = (key, tabId) => {
+    const root = tabId && Shared.workspaceTabs?.getMountedRoot?.(tabId, key);
+    refreshXColumnFormat(root?.querySelector('.workspace-toolbar'));
+  };
   workspaceToolbar.activateSectionById = function activateSectionById(toolbarOrKey, sectionId, options){
     if(!doc){ return false; }
     const normalizedSectionId = String(sectionId || '').trim();
@@ -3064,6 +3897,61 @@
     const sectionId = tab?.dataset?.toolbarSectionTarget || '';
     if(!sectionId){ return false; }
     return workspaceToolbar.activateSectionById(toolbar, sectionId, options);
+  };
+  // The component supplies exactly the request it would use for a DataView.
+  // Linked publication is asynchronous; ordinary view creation stays synchronous.
+  workspaceToolbar.submitLinkedTransform = function(type, table, manager, spec, options){
+    const section = findTransformSectionByToolbarKey(type);
+    const owner = resolveTransformControlOwner(section);
+    if(!owner || Shared.hot?.getOwnedTable(owner) !== table) return null;
+    const field = section.querySelector('[data-transform-output]');
+    if(field?.value !== 'linked') return null;
+    if(global.Main?.tabs?.canCreateComputedRawTab?.(owner) !== true) return Promise.resolve(false);
+    const sourceViewId = options.sourceViewId || manager.getActiveViewId();
+    const transformSpec = Array.isArray(spec) ? { type: 'pipeline', specs: spec } : spec;
+    const title = Shared.dataViews.describeTransformTitle(transformSpec, options);
+    return global.Main.tabs.createComputedRawTab(owner.id, {
+      sourceViewId, transformSpec, transformOptions: options.transformOptions, title
+    }).catch(error => {
+      global.alert?.('Unable to create linked graph: ' + (error?.message || String(error)));
+      return false;
+    });
+  };
+
+  workspaceToolbar.finishTransformSelection = function(type, result){
+    const section = findTransformSectionByToolbarKey(type);
+    const owner = resolveTransformControlOwner(section);
+    const finish = ok => {
+      if(ok && owner && resolveToolbarTabIdFromNode(section) === owner.id){
+        clearTransformSelections(section);
+        updateTransformSectionState(section, { preserveSelection: true });
+      }
+      return ok;
+    };
+    return result && typeof result.then === 'function' ? result.then(finish) : finish(result);
+  };
+
+  workspaceToolbar.resolveTransformOption = resolveTransformOption;
+  workspaceToolbar.getTransformActionButton = function(event, type){
+    const button = event?.target?.closest?.(
+      `${TRANSFORM_OPTION_SELECTOR}, ${TRANSFORM_APPLY_SELECTOR}, ${TRANSFORM_CUSTOM_APPLY_SELECTOR}`
+    );
+    if(!button || button.disabled) return null;
+    const section = getTransformSection(button);
+    if(section?.dataset.transformKey !== type || !resolveTransformControlOwner(section)) return null;
+    return button;
+  };
+
+  workspaceToolbar.resolveXYTransformRequest = function(type,table,specs,legacyOptions){
+    const section=findTransformSectionByToolbarKey(type);
+    const owner=resolveTransformControlOwner(section);
+    if(!owner||Shared.hot?.getOwnedTable(owner)!==table) return {ok:false,error:'The transformation owner is no longer active.'};
+    const payload=global.Components?.[type]?.getPayload?.({tabId:owner.id});
+    if(!payload||payload.type!==type) return {ok:false,error:'The current input layout is unavailable.'};
+    const config=payload.config||{};
+    if(!Shared.dataTransforms.rawXYTransformRoles(type,config)) return {ok:true,options:legacyOptions};
+    const scope=config.xColumnFormat?'y':readXYTransformScope(owner);
+    return Shared.dataTransforms.resolveRawXYTransformOptions(type,config,scope,specs);
   };
   workspaceToolbar.isTransformMultiMode = function isTransformMultiMode(toolbarKey){
     if(!doc){ return false; }
@@ -3234,51 +4122,13 @@
           transformRow: 'selection',
           dataset: { transformClear: '1' }
         }),
-        button(`${key}TransformCpm`, 'CPM', 'transform', {
-          classes: ['workspace-toolbar__button--text-only'],
-          title: 'Create a CPM-normalized data tab',
-          dataset: { transformOption: 'cpm' }
-        }),
-        button(`${key}TransformLog2p1`, 'Log2+1', 'transform', {
-          classes: ['workspace-toolbar__button--text-only'],
-          title: 'Create a log2(x+1) transformed data tab',
-          dataset: { transformOption: 'log2p1' }
-        }),
-        button(`${key}TransformCenterRowsMean`, 'Center rows (mean)', 'transform', {
-          classes: ['workspace-toolbar__button--text-only'],
-          title: 'Center rows by subtracting row mean',
-          dataset: { transformOption: 'centerRowsMean' }
-        }),
-        button(`${key}TransformCenterRowsMedian`, 'Center rows (median)', 'transform', {
-          classes: ['workspace-toolbar__button--text-only'],
-          title: 'Center rows by subtracting row median',
-          dataset: { transformOption: 'centerRowsMedian' }
-        }),
-        button(`${key}TransformCenterColsMean`, 'Center cols (mean)', 'transform', {
-          classes: ['workspace-toolbar__button--text-only'],
-          title: 'Center columns by subtracting column mean',
-          dataset: { transformOption: 'centerColsMean' }
-        }),
-        button(`${key}TransformCenterColsMedian`, 'Center cols (median)', 'transform', {
-          classes: ['workspace-toolbar__button--text-only'],
-          title: 'Center columns by subtracting column median',
-          dataset: { transformOption: 'centerColsMedian' }
-        }),
-        button(`${key}TransformNormalizeRows`, 'Normalize rows (z)', 'transform', {
-          classes: ['workspace-toolbar__button--text-only'],
-          title: 'Normalize rows to z-score',
-          dataset: { transformOption: 'normalizeRows' }
-        }),
-        button(`${key}TransformNormalizeCols`, 'Normalize cols (z)', 'transform', {
-          classes: ['workspace-toolbar__button--text-only'],
-          title: 'Normalize columns to z-score',
-          dataset: { transformOption: 'normalizeCols' }
-        }),
-        button(`${key}TransformCustom`, 'Custom', 'transform', {
-          classes: ['workspace-toolbar__button--text-only'],
-          title: 'Create a transformed data tab from a custom expression',
-          dataset: { transformOption: 'custom', transformCustomTrigger: '1' }
-        })
+        ...Object.entries(TRANSFORM_OPTIONS).map(([optionKey, option]) =>
+          button(`${key}Transform${option.suffix}`, option.label, 'transform', {
+            classes: ['workspace-toolbar__button--text-only'],
+            title: option.tooltip,
+            dataset: { transformOption: optionKey, ...(optionKey === 'custom' ? { transformCustomTrigger: '1' } : {}) }
+          })
+        )
       ]
     });
 
@@ -3291,7 +4141,7 @@
     ];
 
     const directSaveButton = (id) => button(id, 'Save', 'save', {
-      ariaLabel: 'Save to a .graph archive',
+      ariaLabel: 'Save changes',
       dataset: { fileAction: 'save' }
     });
 

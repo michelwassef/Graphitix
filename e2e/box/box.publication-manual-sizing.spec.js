@@ -26,7 +26,9 @@ async function inspect(page) {
       axes,
       blankRight: viewBox.x + viewBox.width - bounds.x - bounds.width,
       radii: [...new Set(Array.from(svg.querySelectorAll('[data-point-size]:not([data-point-proxy="1"]):not([data-box-point-hit-mask="1"])'), point => Number(point.dataset.pointSize) / 2))],
-      baseline: payload.layout.boxGeometry.graphGeometry.pointSizing,
+      baseline: payload.config.pointSizing,
+      graphType: payload.config.graphType,
+      markerSizing: payload.config.pointGlobalStyle,
       data,
       spacing: payload.config.axis.datasetSpacing.x,
       stroke: payload.config.axis.strokeWidth,
@@ -48,12 +50,30 @@ async function settle(page) {
   return inspect(page);
 }
 
-async function fresh(page) {
+async function fresh(page, graphType) {
   await page.goto('/index.html');
   await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true, loadExample: true });
   await settle(page);
+  if (graphType) await page.locator('#boxGraphType').selectOption(graphType);
   await page.locator('#boxPage').getByRole('button', { name: 'View graph at actual size', exact: true }).click();
   return settle(page);
+}
+
+// Seed responsive marker policy through ordinary owner hydration. The
+// paint-only palette path is not a geometry-changing authoring command.
+async function useResponsiveMarkers(page) {
+  await page.evaluate(() => {
+    const tabId = Main.session.getActiveTab().id;
+    const box = Components.box;
+    const payload = box.getPayload({ tabId });
+    const { size, ...style } = payload.config.pointGlobalStyle;
+    payload.config.pointGlobalStyle = { ...style, sizeMode: 'auto' };
+    box.loadFromPayload(payload, { tabId, reason: 'e2e-responsive-marker-fixture' });
+  });
+  const state = await settle(page);
+  expect(state.markerSizing.sizeMode).toBe('auto');
+  expect(state.radii).not.toEqual([3]);
+  return state;
 }
 
 async function change(page, selector, value) {
@@ -69,7 +89,12 @@ test('publication sizing matches manual axes and symbols, preserves baseline thr
   test.setTimeout(120000);
   await page.setViewportSize({ width: 1280, height: 720 });
   await installLocalCdnOverrides(page);
-  const before = await fresh(page);
+  // Responsive marker equivalence is a strip-plot contract. The default
+  // Bar graph now deliberately receives a manual publisher marker size.
+  const before = await fresh(page, 'strip');
+  expect(before.graphType).toBe('strip');
+  expect(before.markerSizing).toMatchObject({ sizeMode: 'manual', size: 3 });
+  expect(before.radii).toEqual([3]);
   await page.locator('#boxPage [data-publication-style-select]').selectOption('npg_single');
   await page.locator('#boxPage [data-publication-style-apply]').click();
   const preset = await settle(page);
@@ -77,6 +102,7 @@ test('publication sizing matches manual axes and symbols, preserves baseline thr
   expect(preset.spacing).toBe(before.spacing);
   expect(preset.blankRight).toBeLessThan(15);
   expect(preset.baseline).toEqual(before.baseline);
+  expect(preset.markerSizing.sizeMode).toBe('auto');
   expect(preset.defaults).toEqual(before.defaults);
   expect(preset.data).toEqual(before.data);
 
@@ -113,7 +139,9 @@ test('publication sizing matches manual axes and symbols, preserves baseline thr
   expect(reopened.stroke).toBe(preset.stroke);
   expect(reopened.data).toEqual(preset.data);
 
-  await fresh(page);
+  await fresh(page, 'strip');
+  const autoStart = await useResponsiveMarkers(page);
+  expect(autoStart.baseline).toEqual(preset.baseline);
   await change(page, '#boxPage #boxFontSize', 7);
   for (const key of ['x', 'y']) {
     await page.locator(`#boxPage [data-axis-control="1"][data-axis-key="${key}"]`).first().dispatchEvent('click');
@@ -121,6 +149,7 @@ test('publication sizing matches manual axes and symbols, preserves baseline thr
     await change(page, '.axis-controls-panel__input--length', Math.round(preset.axes[key === 'x' ? 0 : 1]));
   }
   const manual = await settle(page);
+  expect(manual.markerSizing.sizeMode).toBe('auto');
   expect(manual.baseline).toEqual(preset.baseline);
   expect(manual.radii).toEqual(preset.radii);
   expect(manual.blankRight).toBeLessThan(15);
@@ -128,6 +157,16 @@ test('publication sizing matches manual axes and symbols, preserves baseline thr
     expect(Math.abs(manual.axes[i] - preset.axes[i])).toBeLessThan(1);
     expect(Math.abs(manual.frame[i] - preset.frame[i])).toBeLessThanOrEqual(1);
   }
+  // Fixed markers are intentionally independent of the responsive baseline.
+  const fixed = await fresh(page, 'strip');
+  expect(fixed.markerSizing).toMatchObject({ sizeMode: 'manual', size: 3 });
+  expect(fixed.radii).toEqual([3]);
+  await page.locator('#boxPage [data-axis-control="1"][data-axis-key="x"]').first().dispatchEvent('click');
+  await change(page, '.axis-controls-panel__input--length', Math.round(fixed.axes[0] + 30));
+  const resizedFixed = await settle(page);
+  expect(resizedFixed.axes[0]).toBeGreaterThan(fixed.axes[0]);
+  expect(resizedFixed.baseline).toEqual(fixed.baseline);
+  expect(resizedFixed.radii).toEqual([3]);
 });
 
 test('publisher axis weights reach their width-based targets on the rendered graph', async ({ page }) => {

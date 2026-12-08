@@ -1,0 +1,364 @@
+{
+  "schemaVersion": "2026-11-07.v3",
+  "status": "empirical-incomplete; NOT a normative GraphPad format spec",
+  "context": {
+    "corpus": "Graphitix __tests__/fixtures/prism-binary",
+    "graphSections": 248,
+    "modernPrismFiles": 141,
+    "legacyPzfxFiles": 40,
+    "nativePrismOpenReSaveTestedHere": false
+  },
+  "evidenceTiers": {
+    "observed_exact": "Verified algebraic or structural equality across all stated applicable instances.",
+    "observed_intervention": "Controlled Prism-authored before/after pair; identifies candidate effects but not native authority.",
+    "external_independent": "Claim established in publicly documented independent PrismBinder corpus; Graphitix fixture coverage may differ.",
+    "hypothesis": "Interpretation or inverse mapping requiring native conflict/readback tests."
+  },
+  "rules": [
+    {
+      "id": "PCFF-OBJ-KIND",
+      "record": "0x8020",
+      "offset": 0,
+      "storage": "uint16-le",
+      "semantic": "graphicalObjectKind",
+      "evidenceTier": "observed_exact",
+      "instanceCount": 3328,
+      "frequencies": {
+        "2": 958,
+        "8": 496,
+        "9": 862,
+        "10": 248,
+        "12": 322,
+        "14": 442
+      },
+      "notes": "Class names infer graph structure, but precise kind mapping for 14 etc remains unproven."
+    },
+    {
+      "id": "PCFF-OBJ-COORDS-EXPANDED",
+      "record": "0x8020",
+      "parentSize": 30,
+      "childRecord": "0x00DB",
+      "childSizes": [
+        210,
+        286
+      ],
+      "semantic": "12 signed geometry coordinates in three 4-coordinate tuples",
+      "parent": {
+        "offset": 2,
+        "scalarType": "int16-le",
+        "count": 12
+      },
+      "child": {
+        "offset": 162,
+        "scalarType": "int32-le",
+        "count": 12
+      },
+      "encoding": "child[i] = signExtend32(parent[i])",
+      "evidenceTier": "observed_exact",
+      "instanceCount": 3181,
+      "verified": 3181,
+      "violations": 0,
+      "nativeAuthority": "unknown"
+    },
+    {
+      "id": "PCFF-OBJ-STATE-EXPANDED",
+      "record": "0x8020",
+      "parentSize": 30,
+      "childRecord": "0x00DB",
+      "childSizes": [
+        210,
+        286
+      ],
+      "semantic": "object state mirror",
+      "parent": {
+        "offset": 28,
+        "scalarType": "uint16-le"
+      },
+      "child": {
+        "offset": 36,
+        "scalarType": "uint16-le"
+      },
+      "encoding": "parent == child",
+      "evidenceTier": "observed_exact",
+      "instanceCount": 3181,
+      "violations": 0,
+      "nativeAuthority": "unknown"
+    },
+    {
+      "id": "PCFF-OBJ-SHORT-PROFILES",
+      "record": "0x00DB",
+      "childSizes": [
+        12,
+        150
+      ],
+      "semantic": "legacy/special object layouts",
+      "evidenceTier": "observed_exact",
+      "instanceCount": 147,
+      "policy": "Keep original bytes opaque; do not apply the expanded mirror rule."
+    },
+    {
+      "id": "PCFF-GRAPH-KIND",
+      "record": "0x0013",
+      "recordCount": 248,
+      "semantic": "graph family field",
+      "offset": 14,
+      "type": "uint16-le",
+      "mirrorCandidateA": {
+        "offset": 38,
+        "matches": 248,
+        "applicable": 248
+      },
+      "mirrorCandidateB": {
+        "offset": 40,
+        "matches": 248,
+        "applicable": 248,
+        "externalCounterexamplesExist": true
+      },
+      "evidenceTier": "observed_exact",
+      "nativeAuthority": "unknown"
+    },
+    {
+      "id": "PCFF-GRAPH-PIE-BIT",
+      "record": "0x0013",
+      "flagByteOffset": 29,
+      "flagMask": 8,
+      "additionalRecord": "0x80D6",
+      "truePositives": 17,
+      "falsePositives": 1,
+      "falseNegatives": 0,
+      "trueNegatives": 230,
+      "falsePositiveSource": "individual-baseline-xaxis-invisible.prism",
+      "semantic": "correlated with parts-of-whole; not a standalone classifier",
+      "evidenceTier": "observed_exact"
+    },
+    {
+      "id": "PCFF-AXIS-SEGMENT-REFERENCES",
+      "record": "0x0017",
+      "summaryFields": {
+        "offsets": [
+          54,
+          56,
+          58
+        ],
+        "type": "uint16-le",
+        "countPerSummary": 3
+      },
+      "axisSegmentRecord": {
+        "record": "0x8025",
+        "idOffset": 0,
+        "idType": "uint16-le",
+        "packedBounds": {
+          "lower": {
+            "offset": 2,
+            "type": "float64-le"
+          },
+          "upper": {
+            "offset": 10,
+            "type": "float64-le"
+          }
+        },
+        "boundsMirrors": {
+          "upperMatchesSummary0017offset24": "744/744",
+          "lowerMatchesSummary0017offset16": "727/744",
+          "lowerHalfShift": "17/744"
+        }
+      },
+      "drawnAxisObject": {
+        "objectRecord": "0x8020",
+        "kind": 8,
+        "childRecord": "0x002A",
+        "referenceOffset": 0,
+        "type": "uint16-le"
+      },
+      "exactEquations": [
+        "concat(axisSummary[0:3].segmentIds[0:3]) == [segment.id for segment in 0x8025 records in graph]",
+        "set([kind8.child002A.u16]) == set([segmentIds[0],segmentIds[3]])"
+      ],
+      "instanceCount": 248,
+      "matches": 248,
+      "contiguousIdsInstances": 146,
+      "nonContiguousIdInstances": 102,
+      "evidenceTier": "observed_exact",
+      "nativeAuthority": "reference graph validated; segment visual semantics not fully known",
+      "usage": "Resolve native segment IDs per graph, never assume IDs are array indices."
+    },
+    {
+      "id": "PCFF-AXIS-SUMMARY",
+      "record": "0x0017",
+      "payloadSize": 60,
+      "instances": 744,
+      "fields": [
+        {
+          "offset": 0,
+          "type": "float64-le",
+          "semantic": "observed data range minimum",
+          "tier": "external_independent"
+        },
+        {
+          "offset": 8,
+          "type": "float64-le",
+          "semantic": "observed data range maximum",
+          "tier": "external_independent"
+        },
+        {
+          "offset": 16,
+          "type": "float64-le",
+          "semantic": "drawn axis lower domain",
+          "tier": "external_independent"
+        },
+        {
+          "offset": 24,
+          "type": "float64-le",
+          "semantic": "drawn axis upper domain",
+          "tier": "external_independent"
+        },
+        {
+          "offset": 32,
+          "type": "float64-le",
+          "semantic": "other-axis crossing",
+          "tier": "hypothesis"
+        },
+        {
+          "offset": 40,
+          "type": "uint16-le",
+          "semantic": "axis range flags",
+          "tier": "hypothesis"
+        },
+        {
+          "offset": 42,
+          "type": "uint16-le",
+          "semantic": "geometry dimension",
+          "tier": "hypothesis"
+        },
+        {
+          "offset": 46,
+          "type": "uint16-le",
+          "semantic": "log/scale summary (not universal authority)",
+          "tier": "observed_intervention"
+        },
+        {
+          "offset": 48,
+          "type": "uint16-le",
+          "semantic": "text object ID candidate",
+          "tier": "hypothesis"
+        },
+        {
+          "offset": 54,
+          "type": "uint16-le[3]",
+          "semantic": "segment object refs candidate",
+          "tier": "hypothesis"
+        }
+      ]
+    },
+    {
+      "id": "PCFF-AXIS-SCALE-DISAGREEMENT",
+      "summary": {
+        "record": "0x0017",
+        "offset": 46,
+        "type": "uint16-le"
+      },
+      "scale": {
+        "record": "0x00A5",
+        "offset": 64,
+        "type": "uint16-le",
+        "profileSize": 68
+      },
+      "applicable": 723,
+      "matches": 720,
+      "conflicts": 3,
+      "conflictSources": [
+        "line-exchange-native.prism",
+        "scatter-exchange-native.prism",
+        "xy-individual-exchange-native.prism"
+      ],
+      "nativeAuthority": "unknown",
+      "evidenceTier": "observed_exact"
+    },
+    {
+      "id": "PCFF-PIE-BORDER-MODE",
+      "record": "0x80D6",
+      "profileSize": 612,
+      "offset": 16,
+      "type": "uint32-le",
+      "observedValues": {
+        "disabled": 8,
+        "enabled": 9
+      },
+      "latentValuePreservedOnDisable": true,
+      "evidenceTier": "observed_intervention",
+      "nativeAuthority": "unverified"
+    },
+    {
+      "id": "PCFF-PIE-BORDER-WIDTH",
+      "record": "0x80D6",
+      "profileSize": 612,
+      "quantities": [
+        {
+          "offset": 40,
+          "type": "uint32-le",
+          "candidateSemantic": "rememberedOuterBorderWidthPoints",
+          "observedEquation": "widthPoints = raw - 8",
+          "values": {
+            "1": 9,
+            "3": 11,
+            "6": 14
+          }
+        },
+        {
+          "offset": 592,
+          "type": "float32-le",
+          "candidateSemantic": "related geometric width",
+          "observedEquation": "raw = 6*(widthPoints+1)",
+          "values": {
+            "1": 12.0,
+            "3": 24.0,
+            "6": 42.0
+          }
+        }
+      ],
+      "disabledRetainsThreePointWidth": true,
+      "evidenceTier": "observed_intervention",
+      "supportsArbitraryFractionalValues": false,
+      "nativeAuthority": "unverified"
+    },
+    {
+      "id": "PCFF-PIE-INDEPENDENT-WIDTH",
+      "record": "0x80D6",
+      "profileSize": 612,
+      "offsetCode": 48,
+      "offsetGeometry": 596,
+      "observedEquation": "float32(+596) = 6*(uint32(+48)-7)",
+      "observedCodeValues": [
+        8,
+        10,
+        11
+      ],
+      "evidenceTier": "observed_intervention",
+      "semantic": "separate latent width/geometry quantity, not identical to outer-border selected width"
+    },
+    {
+      "id": "PRISM-GRAPH-CLASS-DISPATCH",
+      "semantic": "FENGraphSheet vs GraphSheet/MVGraph",
+      "families": [
+        "FENGraphSheet/PCFFGRA4",
+        "GraphSheet/MVGraph/JSON"
+      ],
+      "evidenceTier": "external_independent",
+      "source": "https://github.com/honeymaro/prismbinder/blob/master/docs/charts.md"
+    },
+    {
+      "id": "PRISM-DATA-ATTRIBUTES",
+      "semantic": "cell numeric value separated from EXCLUDED,CENSORED and other attributes",
+      "evidenceTier": "external_independent",
+      "source": "https://github.com/honeymaro/prismbinder/blob/master/docs/format/README.md"
+    },
+    {
+      "id": "PRISM-DT-SIDECAR",
+      "semantic": "content-sensitive marker/revision token, exact algorithm unknown",
+      "memberCount": 235,
+      "distinctContentMarkerPairs": 49,
+      "evidenceTier": "observed_exact",
+      "policy": "Preserve unchanged; do not invent hash/regeneration rules."
+    }
+  ]
+}

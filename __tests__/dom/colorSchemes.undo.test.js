@@ -65,6 +65,7 @@ describe('color scheme undo', () => {
     };
 
     require('../../js/shared/undo.js');
+    require('../../js/shared/theme/themeCatalog.js');
     require('../../js/shared/colorSchemes.js');
     window.Shared.colorSchemes.init();
 

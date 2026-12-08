@@ -40,6 +40,24 @@ async function clickReference(page) {
   await page.mouse.click(bounds.x + bounds.width * 0.45, bounds.y + bounds.height / 2);
 }
 
+// Reference lines are painted behind data. Click an exposed registered hit
+// target, rather than forcing a midpoint that may belong to a trace or symbol.
+async function clickExposedReference(page, line) {
+  await line.scrollIntoViewIfNeeded();
+  const point = await line.evaluate(element => {
+    const overlay = element.__additionalLineControlOverlay?.element;
+    const bounds = (overlay || element).getBoundingClientRect();
+    const hit = candidate => candidate === element || candidate === overlay;
+    for (let x = bounds.left + 1; x < bounds.right; x += 2) {
+      for (let y = bounds.top + 1; y < bounds.bottom; y += 2) {
+        if (hit(document.elementFromPoint(x, y))) return { x, y };
+      }
+    }
+    throw new Error('No exposed registered reference-line hit target');
+  });
+  await page.mouse.click(point.x, point.y);
+}
+
 async function assertPanels(page, titles) {
   await expect.poll(() => page.locator(`${HOST} > .workspace-toolbar__panel:visible`)
     .evaluateAll(panels => panels.map(panel => panel.querySelector('.workspace-toolbar__panel-title')?.textContent)))
@@ -146,6 +164,15 @@ test('Box toolbar replacement keeps reference edits through tab switching and re
   await activateTab(page, secondId, 'box');
   await clickReference(page);
   await expect(pattern).toHaveValue('dotted');
+  const expectedTracePanels = [];
+  for(const id of [firstId, secondId]) {
+    await activateTab(page, id, 'box');
+    await waitForComponentSnapshotReady(page, 'box');
+    await clickTrace(page);
+    const panels = await page.locator(`${HOST} > .workspace-toolbar__panel:visible`).evaluateAll(items => items.map(panel => panel.querySelector('.workspace-toolbar__panel-title')?.textContent));
+    expect([['Trace'], ['Symbol','Trace']]).toContainEqual(panels);
+    expectedTracePanels.push({ panels, pointMode: await page.locator('#boxPointMode').inputValue() });
+  }
   const archive = await buildWorkspaceArchive(page);
   await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'box' });
   const reopenedIds = await page.evaluate(() => window.Main.session.workspaceState.tabs
@@ -170,8 +197,9 @@ test('Box toolbar replacement keeps reference edits through tab switching and re
     expect(referenceBinding.index).toMatch(/^\d+$/);
     expect(referenceBinding.hasHandler).toBe(true);
     expect(referenceBinding.hasConfig).toBe(true);
+    await expect(page.locator('#boxPointMode')).toHaveValue(expectedTracePanels[index].pointMode);
     await clickTrace(page);
-    await assertPanels(page, ['Trace']);
+    await assertPanels(page, expectedTracePanels[index].panels);
     await clickReference(page);
     await assertPanels(page, ['Line']);
     await expect(pattern).toHaveValue(value);
@@ -204,9 +232,13 @@ for(const type of ['line', 'scatter']) {
     await referenceValueInput.fill(String(referenceValue));
     await referenceValueInput.dispatchEvent('change');
     await page.waitForFunction(type => window.Components[type].isIdleForSnapshot(), type);
+    // The open configuration dropdown physically covers this graph. Dismiss
+    // it via its own control before testing real SVG pointer interaction.
+    await additionalTicks.click();
+    await expect(page.locator('#axis-additional-ticks-dialog')).toBeHidden();
     const reference = root.locator('svg [data-additional-line-control="1"]:not([data-additional-line-overlay="1"])').first();
     await expect(reference).toHaveAttribute('data-additional-line-axis', 'y');
-    await reference.click({ force: true });
+    await clickExposedReference(page, reference);
     const pattern = page.locator('.additional-line-controls-panel[data-open="1"] select').last();
     await expect(pattern).toBeVisible();
     await pattern.selectOption('dashed');
@@ -221,8 +253,71 @@ for(const type of ['line', 'scatter']) {
     await waitForComponentSnapshotReady(page, type);
     const restoredReference = root.locator('svg [data-additional-line-control="1"]:not([data-additional-line-overlay="1"])').first();
     await expect(restoredReference).toHaveAttribute('data-additional-line-axis', 'y');
-    await restoredReference.click({ force: true });
+    await clickExposedReference(page, restoredReference);
     await expect(pattern).toHaveValue('dashed');
+  });
+}
+
+for(const type of ['box','line','scatter']) {
+  test(`${type} numeric reference edit and history remain bound to the original owner`, async ({page}) => {
+    test.setTimeout(120_000);
+    await installLocalCdnOverrides(page);
+    await page.goto('/index.html');
+    const component = getComponentByType(type);
+    if(type==='box') await openBox(page);
+    else {
+      await openComponentFromWelcome(page,component,{first:true,loadExample:true});
+      await waitForComponentSnapshotReady(page,type);
+      const root=page.locator(`#${component.pageId}:not([hidden])`);
+      await root.locator('svg [data-axis-control="1"][data-axis-key="y"]:visible').first().click({force:true});
+      const axisPanel=root.locator('.axis-controls-panel');
+      await axisPanel.getByRole('button',{name:'Additional ticks/lines'}).click();
+      await axisPanel.locator('.axis-controls-panel__button--add-extra').click();
+      const yTicks=await root.locator('svg text[data-font-role="yTick"]').evaluateAll(nodes=>nodes.map(node=>Number(String(node.textContent||'').replace(/,/g,''))).filter(Number.isFinite).sort((a,b)=>a-b));
+      expect(yTicks.length).toBeGreaterThan(1);
+      const i=Math.floor((yTicks.length-1)/2);
+      const input=axisPanel.locator('.axis-controls-panel__extra-input--value').last();
+      await input.fill(String((yTicks[i]+yTicks[i+1])/2));
+      await input.dispatchEvent('change');
+      await waitForComponentSnapshotReady(page,type);
+    }
+    const firstId=await getActiveTabId(page);
+    const reference=page.locator(`#${component.pageId}:not([hidden]) svg [data-additional-line-control="1"]:not([data-additional-line-overlay="1"])`).first();
+    await expect(reference).toHaveAttribute('data-additional-line-axis','y');
+    // Dispatch to the registered SVG element itself, so this test isolates
+    // ownership and history rather than depending on overlapping hit targets.
+    await reference.dispatchEvent('click');
+    const pattern=page.locator('.additional-line-controls-panel[data-open="1"] select').last();
+    await expect(pattern).toBeVisible();
+    const read=async id=>page.evaluate(id=>JSON.parse(JSON.stringify(window.Main.session.workspaceState.tabs.find(tab=>tab.id===id).payload.config.axis.additionalTicks)),id);
+    const originalTicks=await read(firstId);
+    const original=await pattern.inputValue();
+    const edited=original==='dashed'?'solid':'dashed';
+    await pattern.selectOption(edited);
+    await waitForComponentSnapshotReady(page,type);
+    const editedTicks=await read(firstId);
+    expect(editedTicks.y.some(tick=>tick.linePattern===edited)).toBe(true);
+    await openComponentFromWelcome(page,component,{first:false,loadExample:true});
+    await waitForComponentSnapshotReady(page,type);
+    const secondId=await getActiveTabId(page);
+    expect(secondId).not.toBe(firstId);
+    const sibling=await read(secondId);
+    expect(await page.evaluate(id=>window.Shared.undoManager.undo({tabId:id}),firstId)).toBe(true);
+    expect(await read(secondId)).toEqual(sibling);
+    expect(await read(firstId)).toEqual(originalTicks);
+    expect(await page.evaluate(id=>window.Shared.undoManager.redo({tabId:id}),firstId)).toBe(true);
+    expect(await read(firstId)).toEqual(editedTicks);
+    expect(await read(secondId)).toEqual(sibling);
+    await activateTab(page,firstId,type);
+    await waitForComponentSnapshotReady(page,type);
+    await reference.dispatchEvent('click');
+    await expect(pattern).toHaveValue(edited);
+    const archive=await buildWorkspaceArchive(page);
+    await openWorkspaceArchiveBuffer(page,Buffer.from(archive.base64,'base64'),{componentType:type});
+    const restoredIds=await page.evaluate(type=>window.Main.session.workspaceState.tabs.filter(t=>t.type===type).map(t=>t.id),type);
+    expect(restoredIds).toHaveLength(2);
+    expect(await read(restoredIds[0])).toEqual(editedTicks);
+    expect(await read(restoredIds[1])).toEqual(sibling);
   });
 }
 

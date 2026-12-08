@@ -109,6 +109,23 @@ describe('documentState recovery snapshot throttling', () => {
     expect(sessionActions.buildWorkspaceArchiveBlob).toHaveBeenCalledTimes(1);
   });
 
+  test('committed payload persists without a drawing event; rich capture uses its readiness contract', async () => {
+    const { sessionActions } = installDocumentState();
+    window.dispatchEvent(new CustomEvent('graphitix:document-state-change', {
+      detail: {
+        type: 'dirty', revision: 1, reason: 'table-paste',
+        details: { tabId: 'tab-1', directPayloadMutation: true, origin: 'user' }
+      }
+    }));
+    expect(JSON.parse(window.localStorage.getItem('graphitix.canonical-journal.v1')).meta.revision).toBe(1);
+    jest.advanceTimersByTime(2499);
+    await flushTimers();
+    expect(sessionActions.buildWorkspaceArchiveBlob).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(1);
+    await flushTimers();
+    expect(sessionActions.buildWorkspaceArchiveBlob).toHaveBeenCalledTimes(1);
+  });
+
   test('direct recovery capture is deferred while a managed 3D rotation gesture is active', async () => {
     let rotationActive = true;
     window.Shared.plot3d = {
@@ -284,11 +301,11 @@ describe('documentState recovery snapshot throttling', () => {
     Object.defineProperty(window, 'indexedDB', { value: undefined, configurable: true });
     window.desktop.isDesktop = false;
     let journalValue = 'revision-1';
-    window.localStorage.getItem.mockImplementation(key => key === 'graphitix.canonical-journal.v1'
+    window.localStorage.getItem.mockImplementation(key => key === window.Main.documentState.getRecoveryStorageKeys().local
       ? journalValue
       : (key === 'graphitix.autosave.enabled' ? '0' : null));
     window.localStorage.removeItem.mockImplementation(key => {
-      if (key === 'graphitix.canonical-journal.v1') journalValue = null;
+      if (key === window.Main.documentState.getRecoveryStorageKeys().local) journalValue = null;
     });
     try {
       installDocumentState();
@@ -574,6 +591,64 @@ describe('documentState recovery snapshot throttling', () => {
     expect(window.desktop.writeRecoverySnapshot).not.toHaveBeenCalled();
   });
 
+  test('canonical journal restores pending linked owners against the current source, not their cached results', async () => {
+    require('../../js/shared/linkedDatasets.js');
+    require('../../js/shared/dataTransforms.js');
+    require('../../js/shared/dataViewPersistence.js');
+    const data = [['A', 'B'], [8, 2]];
+    const dataset = { id: 'source', revision: 1, data };
+    const makeOwner = (id, derived) => ({
+      id, title: id, type: 'box', datasetId: dataset.id, linkGroupId: 'group',
+      dataBindings: [{ role: 'primary', datasetId: dataset.id }],
+      linkedDatasetRevision: 0, linkedDatasetProjectionPending: true,
+      previewMarkup: '<svg xmlns="http://www.w3.org/2000/svg"><text>obsolete</text></svg>',
+      previewSignature: 'obsolete', previewMeta: { format: 'svg', layoutSignature: 'obsolete' },
+      payload: { type: 'box', data: null, activeDataViewId: 'derived', dataViews: {
+        activeViewId: 'derived', views: [
+          { id: 'raw', kind: 'raw', revision: 0, data: null },
+          { id: 'derived', kind: 'derived', sourceViewId: 'raw', sourceDatasetRevision: 0, ...derived }
+        ]
+      } }
+    });
+    const journal = {
+      meta: { kind: 'canonical-journal', version: 2, dirty: true, hasData: true,
+        revision: 2, tabCount: 2, tabOrder: ['replay', 'materialized'], activeIndex: 0,
+        datasets: [{ id: dataset.id, revision: dataset.revision }] },
+      datasets: [dataset],
+      tabs: [
+        makeOwner('replay', { replayable: true, transformSpec: { type: 'scale', factor: 2 },
+          transformOptions: { headerRows: 1, startCol: 0, endCol: 1 },
+          data: [['A', 'B'], [2, 4]] }),
+        makeOwner('materialized', { replayable: false, data: [[42]] })
+      ]
+    };
+    const archive = {};
+    window.Shared.graphArchive = { buildArchiveBlob: jest.fn().mockResolvedValue(archive) };
+    const applyArchiveBlob = jest.fn().mockResolvedValue({ status: 'loaded' });
+    installDocumentState({ sessionActions: { applyArchiveBlob }, session: { markSessionDirty: jest.fn() } });
+    window.desktop.readRecoverySnapshot = jest.fn().mockResolvedValue({ exists: false });
+    window.confirm = jest.fn(() => true);
+    window.localStorage.setItem('graphitix.canonical-journal.v1', JSON.stringify(journal));
+
+    await expect(window.Main.documentState.maybeRestoreRecovery()).resolves.toBe(true);
+    expect(applyArchiveBlob).toHaveBeenCalledWith(expect.anything(), archive,
+      expect.objectContaining({ reason: 'recovery-restore' }));
+    const { tabs } = window.Shared.graphArchive.buildArchiveBlob.mock.calls[0][0];
+    expect(tabs).toHaveLength(2);
+    expect(tabs.every(tab => !tab.previewMarkup && !tab.previewSignature && !tab.previewMeta)).toBe(true);
+    const [replay, materialized] = tabs.map(tab => tab.payload);
+    expect(replay.data).toEqual(data);
+    expect(replay.dataViews.activeViewId).toBe('derived');
+    expect(replay.dataViews.views[1]).toMatchObject({
+      data: [['A', 'B'], [16, 4]], sourceDataStale: false, sourceDatasetRevision: 1
+    });
+    expect(materialized.data).toEqual(data);
+    expect(materialized.activeDataViewId).toBe('raw');
+    expect(materialized.dataViews.activeViewId).toBe('raw');
+    expect(materialized.dataViews.views[1]).toMatchObject({ data: [[42]], sourceDataStale: true, replayProof: null });
+    expect(journal.tabs[0].payload.dataViews.views[1].data).toEqual([['A', 'B'], [2, 4]]);
+  });
+
   test('recovery restore blocks checkpoint creation until the shared restore transaction completes', async () => {
     let resolveRestore;
     const restoreBarrier = new Promise(resolve => {
@@ -600,7 +675,7 @@ describe('documentState recovery snapshot throttling', () => {
     window.confirm = jest.fn(() => true);
 
     const restorePromise = window.Main.documentState.maybeRestoreRecovery();
-    await flushTimers();
+    await expect(flushUntil(() => applyArchiveBlob.mock.calls.length === 1)).resolves.toBe(true);
     expect(applyArchiveBlob).toHaveBeenCalledTimes(1);
 
     await expect(window.Main.documentState.writeRecoverySnapshot('during-restore')).resolves.toEqual({

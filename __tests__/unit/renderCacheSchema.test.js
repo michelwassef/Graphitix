@@ -1,5 +1,5 @@
 const COMPONENT_TYPES = ['venn', 'box', 'scatter', 'pca', 'line', 'heatmap', 'surface', 'roc', 'survival', 'hist', 'pie'];
-const CURRENT_SCHEMA_VERSION = 3;
+const CURRENT_SCHEMA_VERSION = 5;
 
 describe('Shared.renderCacheSchema', () => {
   let schema;
@@ -36,10 +36,10 @@ describe('Shared.renderCacheSchema', () => {
     })).toEqual(expect.objectContaining({ ok: true }));
   });
 
-  test('rejects version-2 caches after the restore-interaction contract changes', () => {
+  test.each([2, 3, 4])('rejects version-%s caches with obsolete rendering contracts', version => {
     const legacyCache = {
       __graphitixRenderCache: {
-        version: 2,
+        version,
         component: 'box',
         type: 'box',
         tabId: 'workspace-1',

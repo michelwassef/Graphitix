@@ -15,6 +15,7 @@ describe('Shared.hot AG Grid dimensions', () => {
     const api = {
       getColumnState: jest.fn(() => [{ colId: '__rowHeader', width: 30 }]),
       applyColumnState: jest.fn(),
+      setGridOption: jest.fn(),
       addEventListener: jest.fn((eventName, handler) => { listeners[eventName] = handler; }),
       removeEventListener: jest.fn()
     };
@@ -43,6 +44,63 @@ describe('Shared.hot AG Grid dimensions', () => {
     expect(window.__getCapturedGridOptions().rowHeight).toBe(24);
     expect(window.__getCapturedGridOptions().headerHeight).toBe(24);
     expect(window.__getCapturedGridOptions().defaultColDef.width).toBe(80);
+  });
+
+  test('starts with the large-data row buffer to avoid a first-growth re-layout', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+
+    window.Shared.hot.createStandardTable(container, { rows: 100, cols: 3 }, () => {}, {
+      debugLabel: 'stable-large-row-buffer-test'
+    });
+
+    expect(window.__getCapturedGridOptions().rowBuffer).toBe(6);
+  });
+
+  test('does not reapply the same row buffer when data crosses the large-table threshold', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+
+    const table = window.Shared.hot.createStandardTable(container, { rows: 100, cols: 3 }, () => {}, {
+      debugLabel: 'no-row-buffer-reapply-test'
+    });
+
+    table.loadData(Array.from({ length: 7753 }, () => ['', '', '']));
+
+    expect(window.__getGridApi().setGridOption).not.toHaveBeenCalledWith('rowBuffer', 6);
+  });
+
+  test.each(['view-projection', 'hydrate'])('%s preserves source shape while dataset replacement trims spare capacity', (operation) => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const table = window.Shared.hot.createStandardTable(container, { rows: 4, cols: 12 }, () => {}, {
+      debugLabel: 'view-projection-shape'
+    });
+    const matrix = Array.from({ length: 10 }, () => Array(42).fill(''));
+    matrix[0][0] = 'A';
+    matrix[1][0] = 4;
+    table.loadData(matrix, { structureOperation: operation });
+    expect(table.getData()).toEqual(matrix);
+    expect(table.countRows()).toBe(10);
+    expect(table.countCols()).toBe(42);
+    table.loadData(matrix);
+    expect(table.countRows()).toBe(4);
+    expect(table.countCols()).toBe(12);
+    expect(table.getDataAtCell(1, 0)).toBe(4);
+    table.destroy();
+  });
+
+  test('provides stable physical row identity for AG Grid transactions', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+
+    window.Shared.hot.createStandardTable(container, { rows: 2, cols: 2 }, () => {}, {
+      debugLabel: 'stable-row-id-test'
+    });
+
+    const getRowId = window.__getCapturedGridOptions().getRowId;
+    expect(getRowId({ data: { __rowIndex: 17 } })).toBe('17');
+    expect(getRowId({ data: { __rowIndex: -1 } })).toBe('');
   });
 
   test('keeps header target height independent from compact body-row height', () => {

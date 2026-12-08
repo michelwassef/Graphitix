@@ -766,7 +766,7 @@
     const doc = global.document;
     if(!doc || !doc.body){
       console.warn('fileIO.downloadURL missing document body');
-      return;
+      return false;
     }
     const a = doc.createElement('a');
     a.href = url;
@@ -774,6 +774,7 @@
     doc.body.appendChild(a);
     a.click();
     a.remove();
+    return true;
   }
 
   async function writeToHandle(handle, payload, context){
@@ -830,13 +831,15 @@
         blob = new BlobCtor([normalized.value], { type: mimeType || normalized.mimeType || 'application/octet-stream' });
       }
       const url = URLCtor.createObjectURL(blob);
-      downloadURL(url, fileName);
+      const dispatched = downloadURL(url, fileName);
       global.setTimeout?.(() => {
         URLCtor.revokeObjectURL(url);
         debug('downloadBlob.revoke', { fileName });
       }, 5000);
+      return dispatched;
     }catch(err){
       console.error('fileIO.downloadBlob error', err);
+      return false;
     }
   };
 

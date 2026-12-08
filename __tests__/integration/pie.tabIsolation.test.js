@@ -186,6 +186,37 @@ describe('Pie tab host isolation', () => {
     expect(rootB?.querySelector('#pieLoadExample')).toBeTruthy();
   });
 
+  test('retained inactive Pie statistics controls cannot mutate either owner', async () => {
+    const Main = window.Main;
+    await handleGraphSelection(Main, 'pie');
+    const pie = window.Components.pie;
+    const tabA = Main.session.getActiveTab();
+    const rootA = window.Shared.workspaceTabs.getMountedRoot(tabA, 'pie') || document.getElementById('piePage');
+    rootA.querySelector('#pieLoadExample').click();
+    await flush();
+    const sessionA = pie.__testHooks.getSession(tabA.id);
+    const oldScope = rootA.querySelector('#pieStatsControls .box-stats-options__column--primary select');
+    expect(sessionA && oldScope).toBeTruthy();
+    const originalA = sessionA.state.stats.scope;
+
+    Main.tabs.handleAddTabClick();
+    await flush();
+    await handleGraphSelection(Main, 'pie');
+    const tabB = Main.session.getActiveTab();
+    const rootB = window.Shared.workspaceTabs.getMountedRoot(tabB, 'pie') || document.getElementById('piePage');
+    rootB.querySelector('#pieLoadExample').click();
+    await flush();
+    const sessionB = pie.__testHooks.getSession(tabB.id);
+    const originalB = sessionB.state.stats.scope;
+
+    oldScope.value = originalA === 'gof' ? 'all' : 'gof';
+    oldScope.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(Main.session.getActiveTab().id).toBe(tabB.id);
+    expect(sessionA.state.stats.scope).toBe(originalA);
+    expect(sessionB.state.stats.scope).toBe(originalB);
+    expect(pie.__boundTabId).toBe(tabB.id);
+  });
+
   test('an inactive Pie payload cannot replace the active sibling projection', async () => {
     const Main = window.Main;
     await handleGraphSelection(Main, 'pie');

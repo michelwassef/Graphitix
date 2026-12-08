@@ -41,7 +41,7 @@ describe('Scatter LOWESS model', () => {
     expect(fitScatterLowessRegression(points, { fitSpec: { span: 'invalid' } }).summary.parameters.Span).toBe(0.75);
   });
 
-  test('delegates information criteria and keeps prediction and label formatting in the model result', () => {
+  test('descriptive smoothing never delegates information criteria and preserves prediction', () => {
     const points = [
       { x: 0, y: 1 },
       { x: 1, y: 3 },
@@ -54,8 +54,10 @@ describe('Scatter LOWESS model', () => {
       formatSpanLabel: span => `${Math.round(span * 100)}%`
     }, { computeInformationCriteria });
 
-    expect(computeInformationCriteria).toHaveBeenCalledWith(result.metrics.sse, 4, 3);
-    expect(result.metrics).toEqual(expect.objectContaining({ aic: 1, aicc: 2, bic: 3 }));
+    expect(computeInformationCriteria).not.toHaveBeenCalled();
+    expect(result.metrics.aic).toBeNaN();
+    expect(result.metrics.aicc).toBeNaN();
+    expect(result.metrics.bic).toBeNaN();
     expect(result.summary.equation).toBe('LOWESS smoother (span = 75%)');
     expect(result.predict(0)).toBeCloseTo(1, 10);
     expect(result.predict(3)).toBeCloseTo(7, 10);

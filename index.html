@@ -6,7 +6,7 @@
   <title>Graphitix | Scientific graphing and statistics</title>
   <meta name="description" content="Graphitix is a browser-based scientific plotting and statistics application for publication-ready graphs, statistical reports, and reusable multi-tab workspaces." />
   <meta name="keywords" content="Graphitix, scientific graphing, statistics software, publication-ready figures, data visualization, box plot, scatter plot, heatmap, PCA, ROC curve, survival analysis, Venn diagram, UpSet plot" />
-  <meta name="author" content="Graphitix" />
+  <meta name="author" content="Michel Wassef" />
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
   <meta name="googlebot" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
   <meta name="bingbot" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
@@ -74,7 +74,9 @@
   <script defer src="js/shared/colorSchemes.js"></script>
   <script defer src="js/shared/publicationStyles.js"></script>
   <script defer src="js/shared/fileIO.js"></script>
+  <script defer src="js/shared/delimitedText.js"></script>
   <script defer src="js/shared/graphArchiveSchema.js"></script>
+  <script defer src="js/shared/histFrequencyModel.js"></script>
   <script defer src="js/shared/dataViewPersistence.js"></script>
   <script defer src="js/shared/graphArchive.js"></script>
   <script defer src="js/shared/focusModality.js"></script>
@@ -84,6 +86,7 @@
   <script defer src="js/shared/jobs.js"></script>
   <script defer src="js/shared/dataPipeline.js"></script>
   <script defer src="js/shared/dataTransforms.js"></script>
+  <script defer src="js/shared/linkedDatasets.js"></script>
   <script defer src="js/shared/dataViews.js"></script>
   <script defer src="js/shared/workspaceTabs.js"></script>
   <script defer src="js/shared/tabContext.js"></script>
@@ -104,6 +107,8 @@
   <script defer src="js/shared/exporter.js"></script>
   <script defer src="js/shared/chartStyle.js"></script>
   <script defer src="js/shared/cartesianLayout.js"></script>
+  <script defer src="js/shared/cartesianAxisPresentation.js"></script>
+  <script defer src="js/shared/cartesianAxisPresentationControls.js"></script>
   <script defer src="js/shared/axisRange.js"></script>
   <script defer src="js/shared/visualProjection.js"></script>
   <script defer src="js/shared/plot3d.js"></script>
@@ -111,14 +116,32 @@
   <script defer src="js/shared/boxPointSizing.js"></script>
   <script defer src="js/shared/regression.js"></script>
   <script defer src="js/shared/resampling.js"></script>
+  <script defer src="js/shared/numericMoments.js"></script>
+  <script defer src="js/shared/heatmapClustering.js"></script>
   <script defer src="js/shared/stats.js"></script>
+  <script defer src="js/shared/summaryData.js"></script>
   <script defer src="js/shared/statsFigureSummary.js"></script>
   <script defer src="js/shared/statsInference.js"></script>
+  <script defer src="js/shared/mixedEffectsModel.js"></script>
+  <script defer src="js/shared/mixedEffectsAnalysis.js"></script>
   <script defer src="js/shared/boxStatsModel.js"></script>
   <script defer src="js/shared/stats-table.js"></script>
   <script defer src="js/shared/statsAdvisor.js"></script>
   <script defer src="js/shared/colorPicker.js"></script>
+  <script defer src="js/shared/prismCapabilities.js"></script>
+  <script defer src="js/shared/prismDocument.js"></script>
+  <script defer src="js/shared/projectNotes.js"></script>
+  <script defer src="js/shared/prismAssetStore.js"></script>
   <script defer src="js/shared/prismBinary.js"></script>
+    <script defer src="js/shared/prismSourceModel.js"></script>
+  <script defer src="js/shared/pzfxTransport.js"></script>
+  <script defer src="js/shared/prismCodec.js"></script>
+  <script defer src="js/shared/prismWriter.js"></script>
+  <script defer src="js/shared/datasetPresentation.js"></script>
+  <script defer src="js/shared/prismGraphSemantics.js"></script>
+  <script defer src="js/shared/prismSemanticProjection.js"></script>
+  <script defer src="js/shared/prismDerivedHeatmap.js"></script>
+  <script defer src="js/shared/prismAnalyses.js"></script>
   <script defer src="js/shared/tableImport.js"></script>
   <script defer src="js/shared/workspaceToolbarAccess.js"></script>
   <script defer src="js/shared/tabListKeyboard.js"></script>
@@ -131,6 +154,7 @@
   <script defer src="js/shared/checkboxDropdown.js"></script>
   <script defer src="js/shared/workspaceToolbar.js"></script>
   <script defer src="js/shared/styleUndo.js"></script>
+  <script defer src="js/shared/fillPatterns.js"></script>
   <script defer src="js/shared/symbolToolbar.js"></script>
   <script defer src="js/shared/editHighlight.js"></script>
   <script defer src="js/shared/axisControls.js"></script>
@@ -151,6 +175,7 @@
   <script defer src="js/shared/agGridAdapter.js"></script>
   <script defer src="js/shared/hotUiStateAdapter.js"></script>
   <script defer src="js/shared/hot.js"></script>
+  <script defer src="js/shared/prismFidelityDetails.js"></script>
   <script defer src="js/shared/formulaEngine.js"></script>
   <script defer src="js/shared/componentLayout.js"></script>
   <script defer src="js/shared/loadingOverlay.js"></script>
@@ -159,6 +184,9 @@
   <script defer src="js/shared/stringAnalysis.js"></script>
   <script defer src="js/main/components.js"></script>
   <script defer src="js/main/session.js"></script>
+  <script defer src="js/main/prismDocuments.js"></script>
+  <script defer src="js/main/projectDetails.js"></script>
+  <script defer src="js/main/saveFormatPrompt.js"></script>
   <script defer src="js/main/workspacePresentation.js"></script>
   <script defer src="js/main/workspacePreparation.js"></script>
   <script defer src="js/main/snapshotPolicy.js"></script>
@@ -171,6 +199,7 @@
   <script defer src="js/main/tabDrag.js"></script>
   <script defer src="js/main/previews.js"></script>
   <script defer src="js/main/tabs/render.js"></script>
+  <script defer src="js/main/tabs/gallery.js"></script>
   <script defer src="js/main/tabs/unsavedPrompt.js"></script>
   <script defer src="js/main/tabs/duplicatePrompt.js"></script>
   <script defer src="js/main/tabs.js"></script>
@@ -210,7 +239,7 @@
                 <span class="welcome-drop-zone__action" aria-hidden="true">Browse</span>
               </div>
               <input type="file" id="welcomeGraphFileInput" data-file-formats="welcome" class="u-hidden" />
-              <div class="welcome-graph-finder welcome-picker welcome-panel" aria-labelledby="welcomeGraphFinderTitle">
+              <div class="welcome-graph-finder welcome-picker welcome-panel" role="group" aria-labelledby="welcomeGraphFinderTitle">
                 <div class="welcome-panel__header welcome-panel__header--compact">
                   <svg class="welcome-panel__icon welcome-graph-finder__icon" viewBox="0 0 24 24" aria-hidden="true">
                     <circle cx="11" cy="11" r="7" />
@@ -301,58 +330,319 @@
         <div class="welcome-dialog__panel help-dialog__panel">
           <div class="welcome-dialog__header">
             <div class="welcome-dialog__copy">
-              <p class="welcome-dialog__eyebrow">Graphitix support</p>
               <h2 id="helpAboutDialogTitle" class="welcome-dialog__title">Help &amp; About</h2>
-              <p id="helpAboutDialogDescription" class="welcome-dialog__subtitle">Get started, find answers, learn about Graphitix, or send feedback.</p>
+              <p id="helpAboutDialogDescription" class="welcome-dialog__subtitle">User guide, common questions and support.</p>
             </div>
             <button id="helpAboutDialogClose" type="button" class="welcome-dialog__close" aria-label="Close Help and About">Close</button>
           </div>
           <div class="help-center">
             <nav class="help-center__navigation" role="tablist" aria-label="Help topics" aria-orientation="horizontal">
-              <button id="helpTabGettingStarted" class="help-center__tab" type="button" role="tab" aria-selected="true" aria-controls="helpPanelGettingStarted" tabindex="0" data-help-section-target="getting-started">Getting started</button>
+              <button id="helpTabUserGuide" class="help-center__tab" type="button" role="tab" aria-selected="true" aria-controls="helpPanelUserGuide" tabindex="0" data-help-section-target="user-guide">User guide</button>
               <button id="helpTabCommonQuestions" class="help-center__tab" type="button" role="tab" aria-selected="false" aria-controls="helpPanelCommonQuestions" tabindex="-1" data-help-section-target="common-questions">Common questions</button>
               <button id="helpTabAbout" class="help-center__tab" type="button" role="tab" aria-selected="false" aria-controls="helpPanelAbout" tabindex="-1" data-help-section-target="about">About Graphitix</button>
               <button id="helpTabFeedback" class="help-center__tab" type="button" role="tab" aria-selected="false" aria-controls="helpPanelFeedback" tabindex="-1" data-help-section-target="feedback">Send feedback</button>
             </nav>
             <div class="help-center__content">
-              <section id="helpPanelGettingStarted" class="help-center__panel" role="tabpanel" aria-labelledby="helpTabGettingStarted" tabindex="0" data-help-section="getting-started">
-                <h3>Getting started</h3>
-                <ol class="help-center__steps">
-                  <li><strong>Choose a graph.</strong> Use the graph finder or choose a category on the Welcome page. Select an example to explore a complete editable workspace.</li>
-                  <li><strong>Add your data.</strong> Paste a table into the data grid, or use Open or Import for a supported file. The first row can contain column titles.</li>
-                  <li><strong>Set up the figure.</strong> Use the General, Data, and Format toolbar tabs to choose the graph, prepare data, and adjust its appearance. Graph-specific settings are available beside the figure.</li>
-                  <li><strong>Save or export.</strong> Save a <code>.graph</code> file to reopen the workspace later. Export a figure as SVG or PNG when you are ready to use it elsewhere.</li>
-                </ol>
+              <section id="helpPanelUserGuide" class="help-center__panel help-guide" role="tabpanel" aria-labelledby="helpTabUserGuide" tabindex="0" data-help-section="user-guide">
+                <aside class="help-guide__sidebar">
+                  <label for="helpGuideSearch" class="help-guide__search-label">Find in guide</label>
+                  <input id="helpGuideSearch" class="help-guide__search" type="search" placeholder="Search the guide" autocomplete="off" />
+                  <p id="helpGuideSearchStatus" class="help-guide__search-status" role="status"></p>
+                  <nav class="help-guide__chapter-list" aria-label="User guide chapters" id="helpGuideChapters"></nav>
+                </aside>
+                <div class="help-guide__reader">
+                  <section class="help-guide__chapter" data-guide-chapter="start">
+                    <h3>Quick start</h3>
+                    <p class="help-guide__lede">Create, analyze and export a figure.</p>
+                    <ol class="help-center__steps">
+                      <li><strong>Choose a graph.</strong> On Welcome, use the graph finder, choose a graph category, or open a built-in example.</li>
+                      <li><strong>Add data.</strong> Paste from a spreadsheet into the input grid or import a file. Follow the selected graph's table layout.</li>
+                      <li><strong>Prepare and format.</strong> Use the General, Data and Format toolbars and the graph-specific controls beside the figure.</li>
+                      <li><strong>Analyze and review.</strong> Open Statistics where available, select the analysis and inspect the results and warnings.</li>
+                      <li><strong>Keep your work.</strong> Save a <code>.graph</code> project to continue editing later; export SVG or PNG for a figure.</li>
+                    </ol>
+                    <div class="help-guide__note"><strong>Learn with examples.</strong> Every graph family has a built-in editable example. Inspect its data, controls and notes before replacing the values with your own.</div>
+                  </section>
+                  <section class="help-guide__chapter" data-guide-chapter="graphs" hidden>
+                    <h3>Graphs and analyses</h3>
+                    <p class="help-guide__lede">Expand a component to review its input structure, available analyses and important interpretation notes. Options depend on the data and selected mode.</p>
+                    <div class="help-disclosure-list">
+                      <details class="help-disclosure help-guide__component" data-guide-component="box">
+                        <summary><span class="help-guide__component-name">Box / Bar</span><span class="help-guide__component-description">Group comparisons · distributions</span></summary>
+                        <div class="help-disclosure__body help-guide__component-body">
+                          <p><strong>Input and graphs.</strong> Raw observations in dataset columns or grouped replicate layouts; entered mean, median or estimate with uncertainty and optional N are supported. Box, notched box, violin, individual values and bar plots.</p>
+                          <h4>Available analyses</h4>
+                          <dl class="help-guide__definitions">
+                            <dt>Single-factor comparisons</dt><dd>One-sample, paired, unpaired and Welch t-tests; ratio and log-normal t-tests. One-way, Welch, Brown–Forsythe and repeated-measures ANOVA, including supported log-normal variants.</dd>
+                            <dt>Rank and distribution tests</dt><dd>Wilcoxon signed-rank, Mann–Whitney, two-sample Kolmogorov–Smirnov, Kruskal–Wallis and Friedman.</dd>
+                            <dt>Grouped designs</dt><dd>Two-way ANOVA (Type III), supported repeated/nested or mixed designs, per-condition Welch tests and multiple comparisons. Available models depend on the replicate layout.</dd>
+                            <dt>Diagnostics and reporting</dt><dd>Normality (Shapiro–Wilk, D’Agostino–Pearson), variance tests (Brown–Forsythe, Bartlett), normal versus log-normal fits, effect sizes, confidence intervals, post-hoc comparisons (including Tukey, Games–Howell, Dunnett and Dunn, as applicable) and multiplicity correction.</dd>
+                          </dl>
+                          <p class="help-guide__component-note"><strong>Interpretation.</strong> Keep matched subjects aligned. Entered summaries support restricted mean-based inference, not raw-data diagnostics or rank tests.</p>
+                        </div>
+                      </details>
+                      <details class="help-disclosure help-guide__component" data-guide-component="scatter">
+                        <summary><span class="help-guide__component-name">Scatter</span><span class="help-guide__component-description">Association · regression · dose-response</span></summary>
+                        <div class="help-disclosure__body help-guide__component-body">
+                          <p><strong>Input and graphs.</strong> Matched X/Y observations, grouped replicates or entered summaries; additional values for bubble size or Z coordinates in 3D. Volcano and MA modes require the corresponding effect, expression or p-value fields.</p>
+                          <h4>Available analyses</h4>
+                          <dl class="help-guide__definitions">
+                            <dt>Association</dt><dd>Pearson and Spearman correlations, with inferential summaries where supported.</dd>
+                            <dt>Regression</dt><dd>Linear (including through origin), polynomial, Deming, orthogonal, exponential, power, Gaussian, Gompertz, smoothing and spline models where applicable.</dd>
+                            <dt>Biological models</dt><dd>3PL, 4PL and 5PL dose-response; one-phase association/decay, saturation and competitive binding, and enzyme kinetics models.</dd>
+                            <dt>Inference</dt><dd>Ordinary, weighted or robust least squares where supported; parameter estimates, confidence/prediction intervals, residual diagnostics and compatible between-series comparisons.</dd>
+                          </dl>
+                          <p class="help-guide__component-note"><strong>Interpretation.</strong> Check the X scale, model domain, measurement error and fit assumptions. Not every model supports every fitting method or interval.</p>
+                        </div>
+                      </details>
+                      <details class="help-disclosure help-guide__component" data-guide-component="line">
+                        <summary><span class="help-guide__component-name">Line / Area</span><span class="help-guide__component-description">Trends · repeated series · forecasting</span></summary>
+                        <div class="help-disclosure__body help-guide__component-body">
+                          <p><strong>Input and graphs.</strong> X and Y series, single or grouped replicates, or entered summaries; X/Y/Z datasets in 3D. Replicate displays include individual values and connected means.</p>
+                          <h4>Available analyses</h4>
+                          <dl class="help-guide__definitions">
+                            <dt>Association and fitting</dt><dd>Pearson or Spearman correlation; linear, quadratic/cubic polynomial, exponential, power, spline and logistic fits.</dd>
+                            <dt>Forecasting</dt><dd>Differenced autoregression AR(p) (with differencing order d and no moving-average term) and additive Holt–Winters. AIC/BIC criteria are available for model selection where applicable; prediction bands are approximate.</dd>
+                            <dt>Reporting</dt><dd>Fitted trends, model parameters and available confidence/prediction intervals; uncertainty bands or error bars for supported series.</dd>
+                          </dl>
+                          <p class="help-guide__component-note"><strong>Interpretation.</strong> Use the correct time order and spacing. A trend fit is not a causal model; check forecast assumptions and uncertainty.</p>
+                        </div>
+                      </details>
+                      <details class="help-disclosure help-guide__component" data-guide-component="hist">
+                        <summary><span class="help-guide__component-name">Histogram / Density</span><span class="help-guide__component-description">Distributions · goodness of fit</span></summary>
+                        <div class="help-disclosure__body help-guide__component-body">
+                          <p><strong>Input and graphs.</strong> Numeric observations in separate series columns. Choose histogram, density, frequency or cumulative frequency; adjust bins, units and overlay/separate presentation.</p>
+                          <h4>Available analyses</h4>
+                          <dl class="help-guide__definitions">
+                            <dt>Descriptive statistics</dt><dd>Sample size, central tendency, dispersion, range, skewness and excess kurtosis.</dd>
+                            <dt>Distribution fits</dt><dd>Normal and log-normal comparisons using AICc; available normal, log-normal and exponential overlays.</dd>
+                            <dt>Comparison</dt><dd>Two-sample Kolmogorov–Smirnov test with permutation inference for exactly two visible series.</dd>
+                          </dl>
+                          <p class="help-guide__component-note"><strong>Interpretation.</strong> Check binning, missing values and model domain. A smaller AICc is relative evidence between candidate models, not proof of fit.</p>
+                        </div>
+                      </details>
+                      <details class="help-disclosure help-guide__component" data-guide-component="heatmap">
+                        <summary><span class="help-guide__component-name">Heatmap</span><span class="help-guide__component-description">Matrix exploration · correlations · clustering</span></summary>
+                        <div class="help-disclosure__body help-guide__component-body">
+                          <p><strong>Input and graphs.</strong> Labeled numeric matrix; display data values or row/column correlations. Adjust filtering, centering, scaling and clustering where appropriate.</p>
+                          <h4>Available analyses</h4>
+                          <dl class="help-guide__definitions">
+                            <dt>Correlation</dt><dd>Pearson, Spearman or uncentered correlation; signed or absolute display. Pearson and Spearman support nominal Fisher-z intervals (approximate for Spearman) and applicable p-values. Uncentered correlation has no p-values or Fisher-z intervals.</dd>
+                            <dt>Multiplicity</dt><dd>Benjamini–Hochberg or Benjamini–Yekutieli FDR, Holm or unadjusted p-values.</dd>
+                            <dt>Clustering</dt><dd>Pearson, Spearman, uncentered correlation or root-mean-square Euclidean distances; average, complete, single or centroid linkage. Centroid compares mean profiles using the selected metric, with available-coordinate means. Non-Euclidean centroid is a generalized profile-distance method. Inspect dendrograms and computed tables.</dd>
+                          </dl>
+                          <p class="help-guide__component-note"><strong>Interpretation.</strong> Choose matrix orientation deliberately. Correlation is not causation, and a dendrogram is not a significance test.</p>
+                        </div>
+                      </details>
+                      <details class="help-disclosure help-guide__component" data-guide-component="pca">
+                        <summary><span class="help-guide__component-name">PCA / MDS / t-SNE / UMAP</span><span class="help-guide__component-description">Dimensionality reduction · embeddings</span></summary>
+                        <div class="help-disclosure__body help-guide__component-body">
+                          <p><strong>Input and graphs.</strong> Variables in rows, samples in columns. Keep the Label point row and the sample names in the header row. Grouped mode uses separate Group and Sample rows. Choose preprocessing and 2D/3D presentation.</p>
+                          <h4>Available analyses</h4>
+                          <dl class="help-guide__definitions">
+                            <dt>PCA</dt><dd>Scores, loadings, eigenvalues, explained variance, scree plots, biplots and component-retention summaries; optional variable standardization.</dd>
+                            <dt>MDS</dt><dd>Coordinate representation, inertia summaries and Stress-1 where available.</dd>
+                            <dt>t-SNE and UMAP</dt><dd>Configurable embedding parameters and available optimization summaries; t-SNE reports final KL divergence when available.</dd>
+                          </dl>
+                          <p class="help-guide__component-note"><strong>Interpretation.</strong> Scaling and preprocessing change the result. Apparent separation in a projection is exploratory, not a statistical test of group differences.</p>
+                        </div>
+                      </details>
+                      <details class="help-disclosure help-guide__component" data-guide-component="surface">
+                        <summary><span class="help-guide__component-name">Surface</span><span class="help-guide__component-description">3D geometry · descriptive summaries</span></summary>
+                        <div class="help-disclosure__body help-guide__component-body">
+                          <p><strong>Input and graphs.</strong> Numeric X, Y and Z columns. Choose rectangular-grid interpretation or points and adjust the 3D view.</p>
+                          <h4>Available analyses</h4>
+                          <dl class="help-guide__definitions">
+                            <dt>Surface summary</dt><dd>Generated vertices and faces, Z range, grid dimensions and completeness, skipped invalid rows and resource-limit notices.</dd>
+                          </dl>
+                          <p class="help-guide__component-note"><strong>Interpretation.</strong> This component describes coordinate geometry; it does not fit an inferential response-surface model.</p>
+                        </div>
+                      </details>
+                      <details class="help-disclosure help-guide__component" data-guide-component="roc">
+                        <summary><span class="help-guide__component-name">ROC / Precision–Recall</span><span class="help-guide__component-description">Classification · model comparison</span></summary>
+                        <div class="help-disclosure__body help-guide__component-body">
+                          <p><strong>Input and graphs.</strong> One class-label column and one or more numeric score columns on the same observations. Set the positive class and score direction in Classification setup.</p>
+                          <h4>Available analyses</h4>
+                          <dl class="help-guide__definitions">
+                            <dt>Curve summaries</dt><dd>ROC AUC or average precision (AP), available confidence intervals and threshold metrics including sensitivity, specificity and precision. Optional two-sided Mann–Whitney inference for ROC AUC against 0.5.</dd>
+                            <dt>Threshold selection</dt><dd>Available cutoff criteria including Youden index for ROC; inspect the reported cutoff rule and classification metrics.</dd>
+                            <dt>Paired model comparisons</dt><dd>DeLong or stratified paired bootstrap for ROC AUC; paired bootstrap or permutation comparisons for precision–recall, as supported.</dd>
+                          </dl>
+                          <p class="help-guide__component-note"><strong>Interpretation.</strong> Preserve observation matching between scores. Perfect sample separation can yield degenerate intervals. DeLong significance testing is not valid for nested models developed and evaluated on the same sample. Training-set performance is not independent validation.</p>
+                        </div>
+                      </details>
+                      <details class="help-disclosure help-guide__component" data-guide-component="survival">
+                        <summary><span class="help-guide__component-name">Survival</span><span class="help-guide__component-description">Time-to-event · hazard models</span></summary>
+                        <div class="help-disclosure__body help-guide__component-body">
+                          <p><strong>Input and graphs.</strong> Group, follow-up time and event indicator (1 = event, 0 = censored). Optional Entry Time and covariate columns support compatible Cox workflows.</p>
+                          <h4>Available analyses</h4>
+                          <dl class="help-guide__definitions">
+                            <dt>Kaplan–Meier</dt><dd>Survival curves, censor marks, confidence intervals and available survival summaries.</dd>
+                            <dt>Group comparisons</dt><dd>Overall and pairwise log-rank, Gehan–Breslow–Wilcoxon and ordered-group log-rank trend tests where applicable.</dd>
+                            <dt>Cox regression</dt><dd>Hazard ratios, confidence intervals, Wald inference, overall likelihood-ratio test and proportional-hazards diagnostics; optional covariates and supported time-dependent intervals.</dd>
+                          </dl>
+                          <p class="help-guide__component-note"><strong>Interpretation.</strong> Check event coding, time units, censoring, entry times and the proportional-hazards assumption.</p>
+                        </div>
+                      </details>
+                      <details class="help-disclosure help-guide__component" data-guide-component="pie">
+                        <summary><span class="help-guide__component-name">Pie / Donut / Stacked bar</span><span class="help-guide__component-description">Categorical distributions · counts</span></summary>
+                        <div class="help-disclosure__body help-guide__component-body">
+                          <p><strong>Input and graphs.</strong> Categories in rows, numerical values or counts in series columns. Choose pie, donut or stacked bar.</p>
+                          <h4>Available analyses</h4>
+                          <dl class="help-guide__definitions">
+                            <dt>Categorical inference</dt><dd>Pearson chi-square, likelihood-ratio G-test and exact conditional/multinomial procedures where applicable.</dd>
+                            <dt>Comparison scopes</dt><dd>Overall and pairwise distribution comparisons; observed versus expected goodness-of-fit.</dd>
+                            <dt>Reporting</dt><dd>Expected counts, effect sizes (Cramér’s V or Cohen’s w), available p-values and multiplicity correction.</dd>
+                          </dl>
+                          <p class="help-guide__component-note"><strong>Interpretation.</strong> Use complete, non-negative integer counts for count-based tests, not percentages or normalized values. Check sparse expected counts and independence.</p>
+                        </div>
+                      </details>
+                      <details class="help-disclosure help-guide__component" data-guide-component="venn">
+                        <summary><span class="help-guide__component-name">Venn / UpSet</span><span class="help-guide__component-description">Set intersections · enrichment</span></summary>
+                        <div class="help-disclosure__body help-guide__component-body">
+                          <p><strong>Input and graphs.</strong> Set members in separate columns, or numeric mode for counts only. Review case sensitivity and inspect intersection regions.</p>
+                          <h4>Available analyses</h4>
+                          <dl class="help-guide__definitions">
+                            <dt>Overlap significance</dt><dd>One-sided hypergeometric enrichment with Holm adjustment over the displayed overlap family; supply an appropriate universe size.</dd>
+                            <dt>Biological interpretation</dt><dd>Optional GO enrichment and STRING analysis for supported identifiers/species; UniProt lookups where offered.</dd>
+                          </dl>
+                          <p class="help-guide__component-note"><strong>Interpretation.</strong> A counts-only diagram has no member identities. External analyses require suitable identifiers and authorized data submission.</p>
+                        </div>
+                      </details>
+                    </div>
+                  </section>
+                  <section class="help-guide__chapter" data-guide-chapter="data" hidden>
+                    <h3>Enter and edit data</h3>
+                    <h4>Paste or import</h4>
+                    <p>Select the starting cell and paste spreadsheet data. Use the context menu for transposed paste when rows and columns are reversed. Open or import CSV, TSV, TXT, Excel, ODS or supported JSON files; review the import preview, sheet, delimiter and header options where offered.</p>
+                    <h4>Respect the table structure</h4>
+                    <p>Use the header rows provided by the selected graph and replicate layout. Keep paired measurements aligned by row; do not independently sort values that belong to the same observation. Leave missing observations blank rather than entering zero. Check how the selected analysis handles missing data.</p>
+                    <h4>Edit and organize</h4>
+                    <p>Use the grid context menus to insert, delete, sort or exclude data where supported. Exclusion removes values from the analysis without deleting the original entries. Undo and Redo reverse supported edits. Use formulas where available; verify the resulting numeric values.</p>
+                    <div class="help-guide__note"><strong>Check before analyzing.</strong> Confirm the active graph, input format, labels, units and replicate structure. Examples show the expected layout for each graph mode.</div>
+                  </section>
+                  <section class="help-guide__chapter" data-guide-chapter="summary" hidden>
+                    <h3>Raw and summary data</h3>
+                    <p class="help-guide__lede">Box, Scatter and Line accept entered summary statistics as an alternative to raw observations.</p>
+                    <p>Under <strong>Data → Input data</strong>, choose Raw values or Summary data. Changing mode creates an independent tab, preserving the original. Box also offers single and grouped summary layouts.</p>
+                    <dl class="help-guide__definitions">
+                      <dt>Estimate</dt><dd>Mean, median or a supplied estimate.</dd>
+                      <dt>Uncertainty</dt><dd>Choose the available SD, SEM, SE, SE of median or lower/upper limits appropriate to the estimate.</dd>
+                      <dt>Sample size (N)</dt><dd>Enter the number of observations represented by each estimate, when known and required.</dd>
+                    </dl>
+                    <p>In Box, the summary roles are rows; in Scatter and Line they are columns. Change the statistic format from the relevant row or column header. Review the confirmation and the new table after changing roles.</p>
+                    <p>SD describes dispersion; SEM or another SE describes sampling uncertainty of an estimate. Entered limits are the limits you supply, not automatically a 95% confidence interval. Summary data cannot recover individual values, their ranks or paired observations. Some graphs, transformations and statistical tests therefore require raw data.</p>
+                  </section>
+                  <section class="help-guide__chapter" data-guide-chapter="transforms" hidden>
+                    <h3>Transform and link data</h3>
+                    <h4>Data views</h4>
+                    <p>Where supported, use Data to create a transformed data view: CPM, log2(x+1), row/column mean or median centering, z-score normalization or a custom expression. Select Multiple to apply a combination. Keep Raw as the original input; switch between the available data-view tabs to inspect the results.</p>
+                    <p>Calculated views are read-only. Edit the source input or analysis settings; if a result becomes unavailable after a source change, recompute it before reopening that view. Use the available export controls for derived data and statistics.</p>
+                    <h4>Independent and linked tabs</h4>
+                    <p>Use the workspace tab context menu to duplicate a graph with reused data or start empty. A duplicate is an independent workspace. <strong>Create linked tab…</strong> intentionally shares a compatible data source across graphs while allowing separate graph styles and analysis settings. <strong>Unlink (independent data copy)</strong> breaks that relationship.</p>
+                    <div class="help-guide__note"><strong>Two kinds of tabs.</strong> Workspace tabs along the bottom represent graphs; the data-view tabs within a workspace represent raw or derived datasets. Linked workspaces share a source by design, unlike independent workspaces.</div>
+                  </section>
+                  <section class="help-guide__chapter" data-guide-chapter="format" hidden>
+                    <h3>Format a figure</h3>
+                    <h4>Graph controls</h4>
+                    <p>Choose the graph type and adjust traces, symbols, fills, line widths, palettes, labels, legends and uncertainty display using the available Format and graph-specific controls. Some traces have individual style settings. Drag supported graph labels to refine their positions.</p>
+                    <h4>Axes and size</h4>
+                    <p>Set axis titles, range, ticks, number formatting, grid, reference lines and axis presentation where available. Logarithmic display requires an appropriate numeric domain; it is not the same as transforming the data. Check plotted values and labels when switching scales.</p>
+                    <p>Resize the figure using its size controls or handles. Zoom changes the view; check the actual graph dimensions for export. In 3D workspaces, rotate the view to the desired orientation. The availability of each control depends on the graph type.</p>
+                    <h4>Consistent figures</h4>
+                    <p>Use <strong>Match Styles</strong> to apply selected appearance properties across compatible open graphs. This is an explicit style-copy operation, not a link between the datasets. Check each graph's axis units, range and annotations after matching.</p>
+                  </section>
+                  <section class="help-guide__chapter" data-guide-chapter="stats" hidden>
+                    <h3>Statistics and results</h3>
+                    <p class="help-guide__lede">The available analyses depend on the graph, table layout, input data and model.</p>
+                    <h4>Set up the analysis</h4>
+                    <p>Open Statistics, choose the test or model, then set the relevant options before calculating. For group comparisons, distinguish independent from paired or repeated observations; preserve the matching structure. Review multiple-comparison adjustments, confidence levels and model assumptions where offered.</p>
+                    <h4>Review and present</h4>
+                    <p>Inspect the detailed analysis results, including sample sizes, estimates, intervals, p-values, adjusted p-values, model diagnostics and any warnings that apply. Use the available significance annotations or figure summary table to display results; hiding an annotation does not change the statistical result.</p>
+                    <p>For component-specific tests and models, see <strong>Graphs and analyses</strong>. Verify class coding for ROC/PR, event coding for survival and preprocessing for multivariate methods.</p>
+                    <div class="help-guide__note"><strong>Scientific responsibility.</strong> A small p-value does not quantify the effect size or establish clinical relevance. Verify the analysis assumptions, exclusions, uncertainty and multiplicity. Recalculate after changing inputs or analysis parameters if results are invalidated. Independently verify analyses before scientific or clinical interpretation.</div>
+                  </section>
+                  <section class="help-guide__chapter" data-guide-chapter="save" hidden>
+                    <h3>Save, reopen and export</h3>
+                    <h4>Save a project</h4>
+                    <p>Use Save or Save As to keep the workspace as a <code>.graph</code> file. A project can contain multiple graph tabs, data, graph settings, notes, analysis state and previews. Open it later to continue working. Use the tab context menu to save only one tab when needed.</p>
+                    <p>Autosave is available for eligible projects when the application can save to the destination. Check the document status and keep explicit copies of important projects; browser recovery is not a substitute for a backup.</p>
+                    <h4>Export a figure or table</h4>
+                    <p>Use the figure's export controls to save SVG (scalable figure, with raster elements in some modes) or PNG (raster image). Review the exported file, including labels, font sizes, axes, legends, dimensions and annotations, before publication. Use the table or analysis export controls for data and results where provided.</p>
+                    <p>Keep the original <code>.graph</code> alongside exported figures. An SVG or PNG is not an editable Graphitix project.</p>
+                  </section>
+                  <section class="help-guide__chapter" data-guide-chapter="prism" hidden>
+                    <h3>Prism compatibility</h3>
+                    <p>Open GraphPad Prism <code>.prism</code> and <code>.pzfx</code> projects to import supported tables, graphs and settings. Graphitix can reconstruct supported graph presentations and statistical settings, but compatibility is experimental and not every Prism feature is supported.</p>
+                    <p>Review the import warning and <strong>Prism details</strong> for limitations. Inspect data, series identities, styling, graph dimensions and analysis parameters against the original. Imported calculations may be recomputed by Graphitix; do not assume numerical identity with Prism.</p>
+                    <p>Save a <code>.graph</code> project to preserve Graphitix settings and retained Prism sources. When saving compatible edits to a separate Prism copy, review the export details and any unsupported changes. Graphitix does not overwrite the original Prism file. Keep the original and verify the exported copy in Prism.</p>
+                  </section>
+                  <section class="help-guide__chapter" data-guide-chapter="privacy" hidden>
+                    <h3>Privacy and reproducibility</h3>
+                    <p>Plotting, data processing and most statistical analyses run locally. Venn's automatic species detection may send up to 20 supplied gene identifiers in separate requests to MyGene.info when no cached detection is available. Optional GO, STRING and UniProt functions also contact external services and may transmit identifiers; use them only with data you are authorized to submit.</p>
+                    <p>Keep notes on the source dataset, units, transformations, exclusions, statistical choices and software version. Save a project and the original data so the analysis can be reviewed and reproduced. Check all results independently before publication.</p>
+                    <p>For troubleshooting, use Common questions or Send feedback. Include the graph type, software version, steps to reproduce and a non-sensitive example where possible. Do not share confidential data in public issue reports.</p>
+                  </section>
+                  <p id="helpGuideNoResults" hidden>No matching chapters. Try a graph type, feature or file format.</p>
+                </div>
               </section>
-              <section id="helpPanelCommonQuestions" class="help-center__panel" role="tabpanel" aria-labelledby="helpTabCommonQuestions" tabindex="0" data-help-section="common-questions" hidden>
+              <section id="helpPanelCommonQuestions" class="help-center__panel help-center__reading-panel" role="tabpanel" aria-labelledby="helpTabCommonQuestions" tabindex="0" data-help-section="common-questions" hidden>
                 <h3>Common questions</h3>
-                <details class="help-center__question">
-                  <summary>Which files can I open?</summary>
-                  <p>Graphitix workspaces (<code>.graph</code>), Prism data files (<code>.prism</code> and <code>.pzfx</code>), CSV, TSV, TXT, Excel (<code>.xls</code> and <code>.xlsx</code>), and ODS files are supported.</p>
-                </details>
-                <details class="help-center__question">
-                  <summary>How do I save and reopen my work?</summary>
-                  <p>Choose Save or Save As to download a <code>.graph</code> workspace. Open that file later to restore its tabs, data, graph settings, and saved analysis state.</p>
-                </details>
-                <details class="help-center__question">
-                  <summary>Does Graphitix upload my data?</summary>
-                  <p>Graphitix runs plotting and most analyses in your browser. Optional GO, STRING, and UniProt lookups contact those services when you use them. Feedback links open GitHub or your email app; Graphitix does not automatically send or attach your graph or data.</p>
-                </details>
-                <details class="help-center__question">
-                  <summary>How can I report a problem or suggest an improvement?</summary>
-                  <p>Open <strong>Send feedback</strong> to file an issue in the Graphitix GitHub repository or email me directly.</p>
-                </details>
+                <p class="help-guide__lede">Practical answers about files, analysis and support.</p>
+                <div class="help-disclosure-list">
+                  <details class="help-disclosure">
+                    <summary><span>Which files can I open?</span></summary>
+                    <div class="help-disclosure__body"><p>Open Graphitix projects (<code>.graph</code>), experimental Prism imports (<code>.prism</code>, <code>.pzfx</code>), or tabular data (CSV, TSV, TXT, Excel <code>.xls</code>/<code>.xlsx</code>, ODS and supported JSON). A project restores a workspace; importing a table supplies data to a graph.</p></div>
+                  </details>
+                  <details class="help-disclosure">
+                    <summary><span>How do I save and reopen my work?</span></summary>
+                    <div class="help-disclosure__body"><p>Use Save or Save As to create a <code>.graph</code> project containing the graph tabs, data, settings and saved analysis state. Export SVG or PNG for publication, not for reopening an editable workspace.</p></div>
+                  </details>
+                  <details class="help-disclosure">
+                    <summary><span>Why is a statistical test unavailable?</span></summary>
+                    <div class="help-disclosure__body"><p>The available tests depend on the component, graph mode, input format and data layout. For example, entered summary statistics cannot provide ranks or matched individual observations. See Graphs and analyses in the User guide.</p></div>
+                  </details>
+                  <details class="help-disclosure">
+                    <summary><span>Why can I not edit a calculated table?</span></summary>
+                    <div class="help-disclosure__body"><p>Calculated views are read-only. Edit the Raw table or change the settings that produce the view. If the result is invalidated, recompute it. Linked workspaces intentionally share their source data; unlink to create an independent copy.</p></div>
+                  </details>
+                  <details class="help-disclosure">
+                    <summary><span>Can I edit a Prism project?</span></summary>
+                    <div class="help-disclosure__body"><p>Prism compatibility is experimental. Review the import and export details, save a <code>.graph</code> project to retain Graphitix-specific settings, and export a separate Prism copy when supported. The original Prism file is not modified.</p></div>
+                  </details>
+                  <details class="help-disclosure">
+                    <summary><span>Does Graphitix upload my data?</span></summary>
+                    <div class="help-disclosure__body"><p>Plotting and most analyses run locally. Venn's automatic species detection may send up to 20 supplied gene identifiers in separate requests to MyGene.info when no cached detection is available. Optional GO, STRING and UniProt features may also transmit identifiers to external services. Feedback links open GitHub or your email app; Graphitix does not automatically attach your graph or data.</p></div>
+                  </details>
+                  <details class="help-disclosure">
+                    <summary><span>How can I report a problem or suggest an improvement?</span></summary>
+                    <div class="help-disclosure__body"><p>Use Send feedback. Include the graph type, software version, steps to reproduce and, if possible, a non-sensitive example. GitHub issues are public.</p></div>
+                  </details>
+                </div>
               </section>
-              <section id="helpPanelAbout" class="help-center__panel" role="tabpanel" aria-labelledby="helpTabAbout" tabindex="0" data-help-section="about" hidden>
+              <section id="helpPanelAbout" class="help-center__panel help-center__reading-panel" role="tabpanel" aria-labelledby="helpTabAbout" tabindex="0" data-help-section="about" hidden>
                 <h3>About Graphitix</h3>
-                <p>Graphitix is a browser-based application for creating publication-ready scientific figures and running statistical analyses. It combines editable data tables, graph controls, analysis tools, and reusable multi-tab workspaces.</p>
-                <p>The application is free and open source under the MIT License.</p>
-                <p class="help-center__links"><a href="https://github.com/michelwassef/Graphitix" target="_blank" rel="noopener noreferrer">Graphitix on GitHub</a><a href="https://github.com/michelwassef/Graphitix/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Read the MIT License</a></p>
+                <p class="help-guide__lede">An open-source workspace for scientific data visualization and analysis.</p>
+                <p>Graphitix combines editable tables, configurable graphs, statistical analysis and reusable multi-tab projects. It runs in your browser. An Electron desktop version is under development.</p>
+                <dl class="help-guide__definitions">
+                  <dt>Author</dt><dd>Michel Wassef</dd>
+                  <dt>License</dt><dd>MIT License</dd>
+                </dl>
+                <div class="help-center__resource-list">
+                  <a href="https://github.com/michelwassef/Graphitix" target="_blank" rel="noopener noreferrer">Graphitix on GitHub</a>
+                  <a href="https://github.com/michelwassef/Graphitix/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Read the MIT License</a>
+                </div>
               </section>
-              <section id="helpPanelFeedback" class="help-center__panel" role="tabpanel" aria-labelledby="helpTabFeedback" tabindex="0" data-help-section="feedback" hidden>
+              <section id="helpPanelFeedback" class="help-center__panel help-center__reading-panel" role="tabpanel" aria-labelledby="helpTabFeedback" tabindex="0" data-help-section="feedback" hidden>
                 <h3>Send feedback</h3>
-                <p>Found a bug, have a question, or have an idea for improving Graphitix? You can <a href="https://github.com/michelwassef/Graphitix/issues" target="_blank" rel="noopener noreferrer">file an issue in the Graphitix GitHub repository</a> or <a href="mailto:michel.wassef@gmail.com?subject=Graphitix%20feedback">email me directly</a>.</p>
-                <p class="help-center__privacy-note">GitHub issues are public, so please leave out private or sensitive information. These links open GitHub or your email app; Graphitix does not automatically send or attach your graph or data, and you choose what to share.</p>
+                <p class="help-guide__lede">Report a bug, ask a question or suggest an improvement.</p>
+                <div class="help-center__resource-list">
+                  <a href="https://github.com/michelwassef/Graphitix/issues" target="_blank" rel="noopener noreferrer">File an issue in the Graphitix GitHub repository</a>
+                  <a href="mailto:michel.wassef@gmail.com?subject=Graphitix%20feedback">Email me directly</a>
+                </div>
+                <h4>What to include</h4>
+                <p>Describe the graph type, version, operating system or browser, steps to reproduce and expected behavior. A small, non-sensitive example is especially helpful.</p>
+                <p class="help-guide__note"><strong>Privacy.</strong> GitHub issues are public. Graphitix does not automatically send or attach your graph or data; you choose what to share.</p>
               </section>
             </div>
           </div>
@@ -362,12 +652,13 @@
   <!-- Venn diagram Section -->
   <div id="vennPage" class="workspace-page" role="tabpanel" aria-label="Venn workspace" tabindex="0" data-plot="venn" hidden>
     <div class="workspace-page__topbar" data-toolbar="venn">
-      <div data-toolbar-root></div>    </div>
+      <div data-toolbar-root></div>
+    </div>
     <div class="wrap">
       <div class="panel" id="vennInputPanel">
         <div id="vennTablePanel" class="venn-table-panel">
-          <div id="vennHotWrapper" class="venn-hot-wrapper" role="group" aria-label="Venn input table">
-            <div id="vennHot" class="venn-hot"></div>
+          <div id="vennHotWrapper" class="venn-hot-wrapper data-table-viewport" role="group" aria-label="Venn input table">
+            <div id="vennHot" class="venn-hot workspace-content-host"></div>
           </div>
           <div class="visually-hidden" aria-hidden="true">
             <textarea id="listA" tabindex="-1"></textarea>
@@ -753,7 +1044,8 @@
           </label>
         </div>
       </div>
-      <div data-toolbar-root></div>      <input type="file" id="boxFile" data-file-formats="table" class="u-hidden" />
+      <div data-toolbar-root></div>
+      <input type="file" id="boxFile" data-file-formats="table" class="u-hidden" />
     </div>
     <div class="wrap">
       <div class="panel" id="boxTablePanel">
@@ -786,16 +1078,17 @@
                       <select id="boxGraphType">
                         <option value="box">Box plot</option>
                         <option value="notched">Notched Box plot</option>
-                        <option value="bar">Bar plot</option>
-                        <option value="strip" selected>Individual values</option>
+                        <option value="bar" selected>Bar plot</option>
+                        <option value="point" title="Display a summary statistic as a symbol or line, with optional error bars.">Point plot</option>
+                        <option value="strip">Individual values</option>
                         <option value="violin">Violin plot</option>
                       </select>
                     </div>
                     <div class="control" id="boxPointModeCtl" hidden>
                       <label>Display points</label>
                       <select id="boxPointMode">
-                        <option value="none" selected>None</option>
-                        <option value="overlay">Overlay</option>
+                        <option value="none">None</option>
+                        <option value="overlay" selected>Overlay</option>
                         <option value="side">Side</option>
                         <option value="outliers">Outliers</option>
                       </select>
@@ -816,6 +1109,8 @@
                       <label for="boxWhiskerRule">Whisker rule</label>
                       <select id="boxWhiskerRule">
                         <option value="iqr15">1.5×IQR (Tukey)</option>
+                        <option value="range">Minimum to maximum</option>
+                        <option value="percentile10-90">10th to 90th percentile</option>
                         <option value="iqr3">3×IQR</option>
                         <option value="sd">Mean ± SD</option>
                         <option value="custom">Custom multiplier</option>
@@ -847,32 +1142,59 @@
                       <option value="none">None</option>
                     </select>
                   </div>
+                  <div id="boxSummaryWarning" class="config-panel__warning" role="status" aria-live="polite" hidden></div>
+                  <div class="control box-conditional-control-row" id="boxSummaryScopeCtl" hidden>
+                    <label class="graph-control-label" for="boxSummaryScope">Summary scope</label>
+                    <select id="boxSummaryScope" data-undo-ignore="1">
+                      <option value="series">Each series</option>
+                      <option value="category">Across series in each category</option>
+                    </select>
+                  </div>
+                  <div class="control box-conditional-control-row" id="boxSummaryCenterCtl" hidden>
+                    <label class="graph-control-label" for="boxSummaryCenter">Summary center</label>
+                    <select id="boxSummaryCenter" data-undo-ignore="1">
+                      <option value="line">Line</option>
+                      <option value="symbol">Symbol</option>
+                      <option value="both">Line + symbol</option>
+                    </select>
+                  </div>
+                  <div class="control box-conditional-control-row" id="boxPointErrorModeCtl" hidden>
+                    <label for="boxPointErrorMode">Error bars</label>
+                    <select id="boxPointErrorMode" data-undo-ignore="1">
+                      <option value="both">Both</option>
+                      <option value="upper">Upper only</option>
+                      <option value="lower">Lower only</option>
+                    </select>
+                  </div>
+                  <div class="control box-option-control" id="boxStripObservationsCtl" hidden>
+                    <label class="graph-control-label"><input type="checkbox" id="boxStripObservations" data-undo-ignore="1" checked /> Show individual values</label>
+                  </div>
                   <div class="control box-conditional-control-row" id="boxErrorModeCtl" hidden>
                     <label class="graph-control-label">Error bars</label>
                     <select id="boxErrorMode">
                       <option value="both">Bidirectional</option>
-                      <option value="upper">Upper only</option>
+                      <option value="upper" selected>Upper only</option>
                     </select>
                   </div>
-                  <div class="control box-violin-controls" id="boxViolinBandwidthCtl" hidden>
-                    <label>Violin bandwidth</label>
+                  <div class="control" id="boxViolinBandwidthCtl" hidden>
+                    <label for="boxViolinBandwidth">Violin bandwidth</label>
                     <input type="range" id="boxViolinBandwidth" min="0.05" max="5" step="0.05" value="1" />
-                    <input type="number" id="boxViolinBandwidthValue" min="0.01" step="0.01" value="1" class="box-violin-value-input" />
+                    <input type="number" id="boxViolinBandwidthValue" min="0.01" step="0.01" value="1" />
                     <label class="graph-control-label--inline">
                       <input type="checkbox" id="boxViolinBandwidthAuto" checked /> Auto
                     </label>
                   </div>
-                  <div class="control box-violin-controls" id="boxViolinExtentCtl" hidden>
+                  <div class="control" id="boxViolinExtentCtl" hidden>
                     <label for="boxViolinExtent">Violin extent</label>
                     <select id="boxViolinExtent">
                       <option value="trimmed">Truncated at data range</option>
                       <option value="extended" selected>Extended KDE tails</option>
                     </select>
                   </div>
-                  <div class="control box-violin-controls" id="boxViolinSamplesCtl" hidden>
-                    <label>Density samples</label>
+                  <div class="control" id="boxViolinSamplesCtl" hidden>
+                    <label for="boxViolinSamples">Density samples</label>
                     <input type="range" id="boxViolinSamples" min="8" max="512" step="8" value="80" />
-                    <input type="number" id="boxViolinSamplesValue" min="8" max="2048" step="1" value="80" class="box-violin-value-input" />
+                    <input type="number" id="boxViolinSamplesValue" min="8" max="2048" step="1" value="80" />
                   </div>
                   <div class="control-row box-graph-row box-graph-row--significance" id="boxGraphSignificanceRow" hidden></div>
                   <div class="control stats-figure-controls stats-figure-controls--grouped" id="boxStatsFigureControls">
@@ -896,22 +1218,22 @@
                   <legend>Grid &amp; axis</legend>
                   <div class="control graph-control-row--wrap">
                     <label class="graph-control-label"><input type="checkbox" id="boxShowGrid" /> Show horizontal grid</label>
-                    <label class="graph-control-label"><input type="checkbox" id="boxShowFrame" /> Show frame</label>
+                    <label hidden data-axis-presentation-legacy="1" class="graph-control-label"><input type="checkbox" id="boxShowFrame" /> Show frame</label>
                     <label class="graph-control-label"><input type="checkbox" id="boxFlipAxes" /> Flip axes</label>
                   </div>
-                  <div class="control graph-control-row--aligned">
-                    <label class="graph-control-label">Y min <input type="number" id="boxYMin" /></label>
-                    <label class="graph-control-label">Y max <input type="number" id="boxYMax" /></label>
-                    <label class="graph-control-label">
-                      <input type="checkbox" id="boxLogScale" /> <span id="boxLogScaleLabel">Log scale (Y)</span>
-                    </label>
-                    <label class="graph-control-label" id="boxLogBaseControl" hidden>
-                      Base
-                      <select id="boxLogBase" aria-label="Logarithm base for Y axis">
-                        <option value="10" selected>10</option>
-                        <option value="2">2</option>
-                      </select>
-                    </label>
+                  <div class="cartesian-axis-presentation" data-cartesian-axis-presentation-host="box"></div>
+                  <div class="axis-row" role="group" aria-label="Y axis">
+                    <span class="axis-row__name">Value</span>
+                    <label class="axis-field"><span>Min</span><input type="number" id="boxYMin" aria-label="Y axis minimum" /></label>
+                    <label class="axis-field"><span>Max</span><input type="number" id="boxYMax" aria-label="Y axis maximum" /></label>
+                    <div class="axis-scale" role="group" aria-label="Value-axis scale">
+                      <label class="axis-scale__toggle"><input type="checkbox" id="boxLogScale" /><span>Log</span></label>
+                      <select class="axis-scale__base" id="boxLogBase" aria-label="Logarithm base for value axis" title="Logarithm base" disabled><option value="10" selected>10</option><option value="2">2</option></select>
+                    </div>
+                  </div>
+                  <div class="axis-log-display" data-log-display-policy-row hidden>
+                    <span>Zero and negative values</span>
+                    <select class="axis-log-policy" id="boxLogDisplayPolicy" aria-label="Zero and negative values"><option value="hide">Hide on graph</option><option value="offset">Use log(x + 1)</option></select>
                   </div>
                 </fieldset>
                 <fieldset data-font-controls="1" hidden>
@@ -930,6 +1252,13 @@
                 <div class="stats-analysis-settings" role="group" aria-labelledby="boxStatsSettingsTitle">
                   <div id="boxStatsAdvisor"><h3 id="boxStatsSettingsTitle">Analysis settings</h3></div>
                   <div class="stats-analysis-settings__body">
+                    <div id="boxAnalysisRecipeControls" class="box-analysis-recipe" hidden>
+                      <label for="boxAnalysisRecipeSelect">Analysis</label>
+                      <select id="boxAnalysisRecipeSelect" aria-label="Box analysis">
+                        <option value="ordinary">Box statistics</option>
+                      </select>
+                      <div id="boxAnalysisRecipeDetails" class="stats-help-text" aria-live="polite"></div>
+                    </div>
                     <div id="statsControls"></div>
                     <div id="statsPostHocHelp" class="stats-help-text stats-help-text--spaced"></div>
                     <div id="statsCorrectionNote" class="stats-correction-note stats-correction-note--spaced"></div>
@@ -940,9 +1269,9 @@
                     </div>
                   </div>
                 </div>
-                <div id="statsResults" class="u-margin-top-8"></div>
-                <div id="statsTable" class="u-margin-top-8"></div>
-                <div id="boxStatsReportHost" class="u-margin-top-8"></div>
+                    <div id="statsResults" class="u-margin-top-8"></div>
+                    <div id="statsTable" class="u-margin-top-8"></div>
+                    <div id="boxStatsReportHost" class="u-margin-top-8"></div>
               </fieldset>
             </div>
           </div>
@@ -972,7 +1301,8 @@
           </label>
         </div>
       </div>
-      <div data-toolbar-root></div>      <input type="file" id="scatterFile" data-file-formats="table" class="u-hidden" />
+      <div data-toolbar-root></div>
+      <input type="file" id="scatterFile" data-file-formats="table" class="u-hidden" />
     </div>
     <div class="wrap">
       <div class="panel" id="scatterTablePanel">
@@ -1000,22 +1330,24 @@
                 <fieldset class="config-panel__fieldset" data-graph-selection-fieldset="1">
                   <legend>Graph</legend>
                   <div class="config-panel__line config-panel__line--separated">
-                    <label class="config-panel__item config-panel__item--select-auto">
-                      <span class="config-panel__label">Graph type</span>
+                    <div class="config-panel__item config-panel__item--select-auto">
+                      <label class="config-panel__label" for="scatterGraphType">Graph type</label>
                       <select id="scatterGraphType">
+                        <button type="button"><selectedcontent></selectedcontent></button>
                         <option value="scatter">Scatter plot</option>
                         <option value="volcano">Volcano plot</option>
                         <option value="ma">MA plot</option>
                       </select>
-                    </label>
-                    <label class="config-panel__item config-panel__item--select-auto" id="scatterViewControls" hidden>
-                      <span class="config-panel__label">View</span>
+                    </div>
+                    <div class="config-panel__item config-panel__item--select-auto" id="scatterViewControls" hidden>
+                      <label class="config-panel__label" for="scatterViewMode">View</label>
                       <select id="scatterViewMode">
+                        <button type="button"><selectedcontent></selectedcontent></button>
                         <option value="2d">2D</option>
                         <option value="bubble">Bubble</option>
                         <option value="3d">3D</option>
                       </select>
-                    </label>
+                    </div>
                     <div class="graph-overlay-picker">
                       <button type="button" class="graph-overlay-picker__trigger" id="scatterRegressionOverlayButton" aria-expanded="false" aria-controls="scatterRegressionOverlayMenu" data-checkbox-dropdown-empty-label="Overlays">
                         <span data-checkbox-dropdown-summary>Overlays</span>
@@ -1087,7 +1419,7 @@
                       <span class="config-panel__label">Density palette</span>
                       <select id="scatterDensityPalette">
                         <option value="grayscale">Grayscale</option>
-                        <option value="turbo">Turbo</option>
+                        <option value="turbo" selected>Turbo</option>
                         <option value="viridis">Viridis</option>
                         <option value="cividis">Cividis</option>
                         <option value="plasma">Plasma</option>
@@ -1102,43 +1434,36 @@
                   <legend>Grid &amp; axis</legend>
                   <div class="config-panel__line config-panel__line--checkboxes">
                     <label class="config-panel__checkbox"><input type="checkbox" id="scatterShowGrid" /> <span>Show grid</span></label>
-                    <label class="config-panel__checkbox"><input type="checkbox" id="scatterShowFrame" /> <span>Show frame</span></label>
+                    <label hidden data-axis-presentation-legacy="1" class="config-panel__checkbox"><input type="checkbox" id="scatterShowFrame" /> <span>Show frame</span></label>
                   </div>
-                  <div class="config-panel__line config-panel__line--split">
-                    <label class="config-panel__item config-panel__item--narrow">
-                      <span class="config-panel__label">X min</span>
-                      <input type="number" id="scatterXMin" />
-                    </label>
-                    <label class="config-panel__item config-panel__item--narrow">
-                      <span class="config-panel__label">X max</span>
-                      <input type="number" id="scatterXMax" />
-                    </label>
-                    <label class="config-panel__checkbox" title="Include zero in automatically chosen limits. Origin Zero includes it automatically. Manual limits stay exact; unavailable on a log scale.">
-                      <input type="checkbox" id="scatterIncludeZeroX" />
-                      <span>Include zero</span>
-                    </label>
-                    <label class="config-panel__checkbox">
-                      <input type="checkbox" id="scatterLogX" />
-                      <span>Log scale (x)</span>
-                    </label>
+                  <div class="cartesian-axis-presentation" data-cartesian-axis-presentation-host="scatter"></div>
+                  <div class="axis-row" role="group" aria-label="X axis">
+                    <span class="axis-row__name">X</span>
+                    <label class="axis-field"><span>Min</span><input type="number" id="scatterXMin" aria-label="X axis minimum" /></label>
+                    <label class="axis-field"><span>Max</span><input type="number" id="scatterXMax" aria-label="X axis maximum" /></label>
+                    <label class="axis-zero" title="Include zero in automatically chosen limits. Origin Zero includes it automatically. Manual limits stay exact; unavailable on a log scale."><input type="checkbox" id="scatterIncludeZeroX" /><span>Include zero</span></label>
+                    <div class="axis-scale" role="group" aria-label="X-axis scale">
+                        <label class="axis-scale__toggle"><input type="checkbox" id="scatterLogX" /><span>Log</span></label>
+                        <select class="axis-scale__base" id="scatterLogBaseX" aria-label="X-axis logarithm base" title="Logarithm base"><option value="10">10</option><option value="2">2</option></select>
+                    </div>
                   </div>
-                  <div class="config-panel__line config-panel__line--split">
-                    <label class="config-panel__item config-panel__item--narrow">
-                      <span class="config-panel__label">Y min</span>
-                      <input type="number" id="scatterYMin" />
-                    </label>
-                    <label class="config-panel__item config-panel__item--narrow">
-                      <span class="config-panel__label">Y max</span>
-                      <input type="number" id="scatterYMax" />
-                    </label>
-                    <label class="config-panel__checkbox" title="Include zero in automatically chosen limits. Origin Zero includes it automatically. Manual limits stay exact; unavailable on a log scale.">
-                      <input type="checkbox" id="scatterIncludeZeroY" />
-                      <span>Include zero</span>
-                    </label>
-                    <label class="config-panel__checkbox">
-                      <input type="checkbox" id="scatterLogY" />
-                      <span>Log scale (y)</span>
-                    </label>
+                  <div class="axis-log-display" data-log-display-policy-row hidden>
+                    <span>Zero and negative values</span>
+                    <select class="axis-log-policy" id="scatterLogDisplayPolicyX" aria-label="Zero and negative values"><option value="hide">Hide on graph</option><option value="offset">Use log(x + 1)</option></select>
+                  </div>
+                  <div class="axis-row" role="group" aria-label="Y axis">
+                    <span class="axis-row__name">Y</span>
+                    <label class="axis-field"><span>Min</span><input type="number" id="scatterYMin" aria-label="Y axis minimum" /></label>
+                    <label class="axis-field"><span>Max</span><input type="number" id="scatterYMax" aria-label="Y axis maximum" /></label>
+                    <label class="axis-zero" title="Include zero in automatically chosen limits. Origin Zero includes it automatically. Manual limits stay exact; unavailable on a log scale."><input type="checkbox" id="scatterIncludeZeroY" /><span>Include zero</span></label>
+                    <div class="axis-scale" role="group" aria-label="Y-axis scale">
+                        <label class="axis-scale__toggle"><input type="checkbox" id="scatterLogY" /><span>Log</span></label>
+                        <select class="axis-scale__base" id="scatterLogBaseY" aria-label="Y-axis logarithm base" title="Logarithm base"><option value="10">10</option><option value="2">2</option></select>
+                    </div>
+                  </div>
+                  <div class="axis-log-display" data-log-display-policy-row hidden>
+                    <span>Zero and negative values</span>
+                    <select class="axis-log-policy" id="scatterLogDisplayPolicyY" aria-label="Zero and negative values"><option value="hide">Hide on graph</option><option value="offset">Use log(x + 1)</option></select>
                   </div>
                   <p class="axis-range-hint">Leave min and max blank for an automatic range.</p>
                   <div class="config-panel__line config-panel__line--split">
@@ -1182,10 +1507,13 @@
                 <div class="stats-analysis-settings" role="group" aria-labelledby="scatterStatsSettingsTitle">
                   <div id="scatterStatsAdvisor"><h3 id="scatterStatsSettingsTitle">Analysis settings</h3></div>
                   <div class="stats-analysis-settings__body">
-                    <div class="config-panel__line config-panel__line--split">
+                    <div class="xy-analysis-grid">
+                      <div class="xy-analysis-column">
+                    <div class="xy-analysis-fields">
                       <label class="config-panel__item config-panel__item--wide">
                         <span class="config-panel__label stats-analysis-field-label">Regression</span>
                         <select id="scatterRegressionMode">
+                      <option value="none">None (association only)</option>
                       <optgroup label="Lines">
                         <option value="linear" selected>Linear</option>
                         <option value="linearThroughOrigin">Linear (through origin)</option>
@@ -1226,6 +1554,17 @@
                         </select>
                       </label>
                     </div>
+                    <div class="config-panel__line" id="scatterObservationUnitRow" hidden>
+                      <label class="config-panel__item config-panel__item--wide">
+                        <span class="config-panel__label stats-analysis-field-label">Observation unit</span>
+                        <select id="scatterObservationUnit" title="Use individual measurements only when the independence assumption is justified.">
+                          <option value="individual" selected>Individual measurements</option>
+                          <option value="mean">Mean per row</option>
+                        </select>
+                      </label>
+                    </div>
+                      </div>
+                      <div class="xy-analysis-column">
                     <div class="config-panel__line" id="scatterStatsAssociationRow">
                       <label class="config-panel__item config-panel__item--wide">
                         <span class="config-panel__label stats-analysis-field-label">Association metric (optional)</span>
@@ -1237,6 +1576,28 @@
                         </select>
                       </label>
                     </div>
+                    <div class="config-panel__line" id="scatterAssociationConfidenceRow">
+                      <label class="config-panel__item">
+                        <span class="config-panel__label">Association confidence (%)</span>
+                        <input type="number" id="scatterAssociationConfidenceLevel" min="50" max="99.9" step="0.1" placeholder="Same as fit" aria-label="Association confidence level, blank to match fitted model" />
+                      </label>
+                    </div>
+<label class="xy-analysis-field" hidden><span class="stats-analysis-field-label">Between-dataset comparisons</span><select id="scatterComparisonIntent" aria-describedby="scatterComparisonNote"><option value="none">None (separate analyses)</option></select></label>
+<label class="config-panel__item">
+                        <span class="config-panel__label">Confidence level (%)</span>
+                        <input type="number" id="scatterConfidenceLevel" min="50" max="99.9" step="0.1" value="95" />
+                      </label>
+                      <label class="xy-analysis-field" hidden>
+                        <span class="stats-analysis-field-label">Parameter confidence intervals</span>
+                        <select id="scatterParameterConfidenceMethod">
+                          <option value="auto" selected>Automatic</option>
+                          <option value="wald">Wald (local covariance)</option>
+                          <option value="profile-likelihood">Profile likelihood</option>
+                        </select>
+                      </label>
+                      </div>
+                    </div>
+                    <p id="scatterComparisonNote" class="xy-analysis-note" aria-live="polite" hidden></p>
                     <div id="scatterStatsInferenceControls" class="stats-inference-controls" role="group" aria-label="Statistical inference settings"></div>
                     <details class="fit-specification-foldable" id="scatterFitSpecControls">
                       <summary class="fit-specification-summary">
@@ -1254,9 +1615,13 @@
                         <span class="config-panel__label">Fit range max X</span>
                         <input type="number" id="scatterFitRangeMaxX" step="any" placeholder="Auto" />
                       </label>
-                      <label class="config-panel__item">
-                        <span class="config-panel__label">Confidence level (%)</span>
-                        <input type="number" id="scatterConfidenceLevel" min="50" max="99.9" step="0.1" value="95" />
+
+                      <label class="config-panel__item config-panel__item--wide" id="scatterDoseResponseXScaleRow" hidden>
+                        <span class="config-panel__label">X input scale</span>
+                        <select id="scatterDoseResponseXScale" title="Scale of the entered X values, independent of the graph axis scale">
+                          <option value="log10" selected>Log10 concentration</option>
+                          <option value="raw-concentration">Concentration (including zero)</option>
+                        </select>
                       </label>
                         </div>
                         <details class="scatter-fit-advanced-options">
@@ -1307,7 +1672,8 @@
           </label>
         </div>
       </div>
-      <div data-toolbar-root></div>      <input type="file" id="pcaFile" data-file-formats="table" class="u-hidden" />
+      <div data-toolbar-root></div>
+      <input type="file" id="pcaFile" data-file-formats="table" class="u-hidden" />
     </div>
     <div class="wrap">
         <div class="panel" id="pcaTablePanel">
@@ -1437,9 +1803,10 @@
                   <legend>Grid &amp; axis</legend>
                   <div class="control graph-control-row--wrap">
                     <label class="graph-control-label"><input type="checkbox" id="pcaShowGrid" /> Show grid</label>
-                    <label class="graph-control-label"><input type="checkbox" id="pcaShowFrame" checked /> Show frame</label>
+                    <label hidden data-axis-presentation-legacy="1" class="graph-control-label"><input type="checkbox" id="pcaShowFrame" checked /> Show frame</label>
                     <label class="graph-control-label"><input type="checkbox" id="pcaShowLegend" checked /> Show legend</label>
                   </div>
+                  <div class="cartesian-axis-presentation" data-cartesian-axis-presentation-host="pca"></div>
                 </fieldset>
                 <fieldset data-font-controls="1" hidden>
                   <legend>Font</legend>
@@ -1494,7 +1861,8 @@
 
   <div id="surfacePage" class="workspace-page" role="tabpanel" aria-label="Surface workspace" tabindex="0" hidden>
     <div class="workspace-page__topbar" data-toolbar="surface">
-      <div data-toolbar-root></div>      <input type="file" id="surfaceFile" data-file-formats="table" class="u-hidden" />
+      <div data-toolbar-root></div>
+      <input type="file" id="surfaceFile" data-file-formats="table" class="u-hidden" />
     </div>
     <div class="wrap">
       <div class="panel" id="surfaceTablePanel">
@@ -1617,11 +1985,12 @@
         <div id="lineGroupedControls" class="grouped-controls" hidden aria-hidden="true">
           <label class="grouped-config-inline">
             <span>n =</span>
-            <input type="number" id="lineReplicates" aria-label="Replicates per group" min="1" max="10" step="1" value="1" />
+            <input type="number" id="lineReplicates" aria-label="Replicates per group" min="1" max="1000" step="1" value="1" />
           </label>
         </div>
       </div>
-      <div data-toolbar-root></div>      <input type="file" id="lineFile" data-file-formats="table" class="u-hidden" />
+      <div data-toolbar-root></div>
+      <input type="file" id="lineFile" data-file-formats="table" class="u-hidden" />
     </div>
 
     <div class="wrap">
@@ -1703,28 +2072,49 @@
                 <input type="color" id="lineBorder" value="#0000ff" hidden />
                 <input type="number" id="lineErrorBarWidth" value="2" min="0" max="10" data-undo-ignore="1" hidden />
                 <select id="lineUncertaintyDisplay" data-undo-ignore="1" hidden>
+                  <option value="individual">Individual values (replicates connected)</option>
+                  <option value="individual-means">Individual values + connected means</option>
                   <option value="bars" selected>Error bars</option>
                   <option value="band">Shaded band</option>
+                  <option value="none">No uncertainty</option>
+                  <option value="mixed">Mixed (per series)</option>
                 </select>
                 <input type="number" id="lineUncertaintyBandTransparency" value="80" min="0" max="100" step="1" data-undo-ignore="1" hidden />
                 <fieldset>
                   <legend>Grid &amp; axis</legend>
                   <div class="control graph-control-row--wrap">
                     <label class="graph-control-label"><input type="checkbox" id="lineShowGrid" /> Show grid</label>
-                    <label class="graph-control-label"><input type="checkbox" id="lineShowFrame" /> Show frame</label>
+                    <label hidden data-axis-presentation-legacy="1" class="graph-control-label"><input type="checkbox" id="lineShowFrame" /> Show frame</label>
                     <label class="graph-control-label"><input type="checkbox" id="lineShowLegend" checked /> Show legend</label>
                   </div>
-                  <div class="control graph-control-row--compact">
-                    <label class="graph-control-label">X min <input type="number" id="lineXMin" /></label>
-                    <label class="graph-control-label">X max <input type="number" id="lineXMax" /></label>
-                    <label class="graph-control-label" title="Include zero in automatically chosen limits. Origin Zero includes it automatically. Manual limits stay exact; unavailable on a log scale."><input type="checkbox" id="lineIncludeZeroX" /> Include zero</label>
-                    <label class="graph-control-label"><input type="checkbox" id="lineLogX" /> Log scale (X)</label>
+                  <div class="cartesian-axis-presentation" data-cartesian-axis-presentation-host="line"></div>
+                  <div class="axis-row" role="group" aria-label="X axis">
+                    <span class="axis-row__name">X</span>
+                    <label class="axis-field"><span>Min</span><input type="number" id="lineXMin" aria-label="X axis minimum" /></label>
+                    <label class="axis-field"><span>Max</span><input type="number" id="lineXMax" aria-label="X axis maximum" /></label>
+                    <label class="axis-zero" title="Include zero in automatically chosen limits. Origin Zero includes it automatically. Manual limits stay exact; unavailable on a log scale."><input type="checkbox" id="lineIncludeZeroX" /><span>Include zero</span></label>
+                    <div class="axis-scale" role="group" aria-label="X-axis scale">
+                        <label class="axis-scale__toggle"><input type="checkbox" id="lineLogX" /><span>Log</span></label>
+                        <select class="axis-scale__base" id="lineLogBaseX" aria-label="X-axis logarithm base" title="Logarithm base"><option value="10">10</option><option value="2">2</option></select>
+                    </div>
                   </div>
-                  <div class="control graph-control-row--compact">
-                    <label class="graph-control-label">Y min <input type="number" id="lineYMin" /></label>
-                    <label class="graph-control-label">Y max <input type="number" id="lineYMax" /></label>
-                    <label class="graph-control-label" title="Include zero in automatically chosen limits. Origin Zero includes it automatically. Manual limits stay exact; unavailable on a log scale."><input type="checkbox" id="lineIncludeZeroY" checked /> Include zero</label>
-                    <label class="graph-control-label"><input type="checkbox" id="lineLogY" /> Log scale (Y)</label>
+                  <div class="axis-log-display" data-log-display-policy-row hidden>
+                    <span>Zero and negative values</span>
+                    <select class="axis-log-policy" id="lineLogDisplayPolicyX" aria-label="Zero and negative values"><option value="hide">Hide on graph</option><option value="offset">Use log(x + 1)</option></select>
+                  </div>
+                  <div class="axis-row" role="group" aria-label="Y axis">
+                    <span class="axis-row__name">Y</span>
+                    <label class="axis-field"><span>Min</span><input type="number" id="lineYMin" aria-label="Y axis minimum" /></label>
+                    <label class="axis-field"><span>Max</span><input type="number" id="lineYMax" aria-label="Y axis maximum" /></label>
+                    <label class="axis-zero" title="Include zero in automatically chosen limits. Origin Zero includes it automatically. Manual limits stay exact; unavailable on a log scale."><input type="checkbox" id="lineIncludeZeroY" checked /><span>Include zero</span></label>
+                    <div class="axis-scale" role="group" aria-label="Y-axis scale">
+                        <label class="axis-scale__toggle"><input type="checkbox" id="lineLogY" /><span>Log</span></label>
+                        <select class="axis-scale__base" id="lineLogBaseY" aria-label="Y-axis logarithm base" title="Logarithm base"><option value="10">10</option><option value="2">2</option></select>
+                    </div>
+                  </div>
+                  <div class="axis-log-display" data-log-display-policy-row hidden>
+                    <span>Zero and negative values</span>
+                    <select class="axis-log-policy" id="lineLogDisplayPolicyY" aria-label="Zero and negative values"><option value="hide">Hide on graph</option><option value="offset">Use log(x + 1)</option></select>
                   </div>
                   <small class="axis-range-hint">Leave min and max blank for an automatic range.</small>
                   <div class="control graph-control-row--compact">
@@ -1764,15 +2154,9 @@
                 <div class="stats-analysis-settings" role="group" aria-labelledby="lineStatsSettingsTitle">
                   <div id="lineStatsAdvisor"><h3 id="lineStatsSettingsTitle">Analysis settings</h3></div>
                   <div class="stats-analysis-settings__body">
-                    <div class="control line-stats-primary-row" id="lineStatsPrimaryRow">
-                      <label class="graph-control-label stats-analysis-field-label">
-                        Association method
-                        <select id="lineStatType">
-                          <option value="pearson">Parametric (Pearson)</option>
-                          <option value="spearman">Non-Parametric (Spearman)</option>
-                        </select>
-                      </label>
-                      <label class="graph-control-label stats-analysis-field-label">
+                    <div class="xy-analysis-grid" id="lineStatsPrimaryRow">
+                      <div class="xy-analysis-column">
+<label class="graph-control-label stats-analysis-field-label">
                         Regression
                         <select id="lineRegressionMode">
                       <option value="linear" selected>Linear</option>
@@ -1782,11 +2166,41 @@
                       <option value="power">Power</option>
                       <option value="spline">Spline</option>
                       <option value="logistic">Logistic</option>
-                      <option value="arima">ARIMA</option>
+                      <option value="arima">Differenced autoregression AR(p)</option>
                       <option value="holtWinters">Holt-Winters</option>
                         </select>
                       </label>
+<label class="graph-control-label stats-analysis-field-label" hidden>
+                      Observation unit
+                      <select id="lineObservationUnit" title="Use individual measurements only when the independence assumption is justified.">
+                        <option value="individual">Individual measurements</option>
+                        <option value="mean" selected>Mean per row</option>
+                      </select>
+                    </label>
+                      </div>
+                      <div class="xy-analysis-column">
+<label class="graph-control-label stats-analysis-field-label">
+                        Association metric (optional)
+                        <select id="lineStatType">
+                          <option value="pearson">Pearson (linear)</option>
+                          <option value="spearman">Spearman (rank)</option>
+                          <option value="none">None (model fit only)</option>
+                        </select>
+                      </label>
+<label class="xy-analysis-field" hidden><span class="stats-analysis-field-label">Between-dataset comparisons</span><select id="lineComparisonIntent" aria-describedby="lineComparisonNote"><option value="none">None (separate analyses)</option></select></label>
+<label class="xy-analysis-field"><span class="stats-analysis-field-label">Confidence level (%)</span><input type="number" id="lineConfidenceLevel" min="1" max="99.9" step="0.1" value="95" /></label>
+                      <label class="xy-analysis-field" hidden>
+                        <span class="stats-analysis-field-label">Parameter confidence intervals</span>
+                        <select id="lineParameterConfidenceMethod">
+                          <option value="auto" selected>Automatic</option>
+                          <option value="wald">Wald (local covariance)</option>
+                          <option value="profile-likelihood">Profile likelihood</option>
+                        </select>
+                      </label>
+                      </div>
                     </div>
+                    <p id="lineComparisonNote" class="xy-analysis-note" aria-live="polite" hidden></p>
+                    <p id="lineForecastGuidance" class="xy-analysis-note" aria-live="polite" hidden></p>
                     <div id="lineStatsInferenceControls" class="stats-inference-controls" role="group" aria-label="Statistical inference settings"></div>
                     <fieldset id="lineForecastControls" hidden>
                       <legend>Forecasting</legend>
@@ -1807,7 +2221,7 @@
                           <input type="checkbox" id="lineForecastAuto" checked /> Auto-tune parameters
                         </label>
                         <label class="stats-analysis-field-label">
-                          ARIMA selection criterion
+                          AR order selection criterion
                           <select id="lineForecastCriterion">
                             <option value="bic" selected>BIC</option>
                             <option value="aic">AIC</option>
@@ -1833,7 +2247,8 @@
   <!-- Correlation Heatmap Section -->
   <div id="heatmapPage" class="workspace-page" role="tabpanel" aria-label="Heatmap workspace" tabindex="0" hidden>
     <div class="workspace-page__topbar" data-toolbar="heatmap">
-      <div data-toolbar-root></div>      <input type="file" id="heatmapFile" data-file-formats="table" class="u-hidden" />
+      <div data-toolbar-root></div>
+      <input type="file" id="heatmapFile" data-file-formats="table" class="u-hidden" />
     </div>
     <div class="wrap">
       <div class="panel" id="heatmapTablePanel">
@@ -1907,6 +2322,7 @@
                         <span class="visually-hidden">Significance display</span>
                         <select id="heatmapSignificanceDisplay">
                           <option value="star" selected>Decision marker</option>
+                          <option value="stars" title="Conventional thresholds: 0.05, 0.01, 0.001, 0.0001. Other alpha levels and FDR use decision labels.">Graded stars</option>
                           <option value="pvalue">p / adjusted p</option>
                         </select>
                       </label>
@@ -1917,6 +2333,16 @@
                           <option value="by">FDR (Benjamini–Yekutieli)</option>
                           <option value="holm">Holm</option>
                           <option value="none">None (raw p)</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div class="heatmap-control-row heatmap-correlation-only">
+                      <label class="heatmap-control-block heatmap-control-grow" hidden>
+                        <span class="heatmap-nowrap">Confidence level</span>
+                        <select id="heatmapCorrelationConfidenceLevel" title="Nominal correlation confidence interval">
+                          <option value="90">90%</option>
+                          <option value="95" selected>95%</option>
+                          <option value="99">99%</option>
                         </select>
                       </label>
                     </div>
@@ -2085,7 +2511,8 @@
   <!-- ROC Section -->
   <div id="rocPage" class="workspace-page" role="tabpanel" aria-label="ROC workspace" tabindex="0" hidden>
     <div class="workspace-page__topbar" data-toolbar="roc">
-      <div data-toolbar-root></div>      <input type="file" id="rocFile" data-file-formats="table" class="u-hidden" />
+      <div data-toolbar-root></div>
+      <input type="file" id="rocFile" data-file-formats="table" class="u-hidden" />
     </div>
     <div class="wrap">
       <div class="panel" id="rocTablePanel">
@@ -2125,6 +2552,13 @@
                       </select>
                     </label>
                   </div>
+                  <div class="control graph-control-row--wrap" id="rocReferenceLineControls">
+                    <label class="graph-control-label"><input id="rocReferenceVisible" type="checkbox" checked data-undo-ignore="1" /> Chance diagonal</label>
+                    <label class="graph-control-label">Color <input id="rocReferenceColor" type="color" value="#888888" data-undo-ignore="1" /></label>
+                    <label class="graph-control-label">Width (px) <input id="rocReferenceWidth" type="number" min="0" step="any" value="1" data-undo-ignore="1" /></label>
+                    <label class="graph-control-label">Pattern <select id="rocReferencePattern" data-undo-ignore="1"><option value="solid">Solid</option><option value="dashed" selected>Dashed</option><option value="dotted">Dotted</option></select></label>
+                    <label class="graph-control-label">Opacity <input id="rocReferenceOpacity" type="number" min="0" max="1" step="any" value="1" data-undo-ignore="1" /></label>
+                  </div>
                   <div class="stats-figure-controls stats-figure-controls--grouped" id="rocStatsFigureControls">
                     <div class="stats-figure-controls__result-row">
                       <div class="stats-figure-controls__heading">Statistical results:</div>
@@ -2155,9 +2589,10 @@
                   <legend>Grid &amp; axis</legend>
                   <div class="control graph-control-row--wrap">
                     <label class="graph-control-label"><input type="checkbox" id="rocShowGrid" /> Show grid</label>
-                    <label class="graph-control-label"><input type="checkbox" id="rocShowFrame" /> Show frame</label>
+                    <label hidden data-axis-presentation-legacy="1" class="graph-control-label"><input type="checkbox" id="rocShowFrame" /> Show frame</label>
                     <label class="graph-control-label"><input type="checkbox" id="rocShowLegend" checked /> Show legend</label>
                   </div>
+                  <div class="cartesian-axis-presentation" data-cartesian-axis-presentation-host="roc"></div>
                 </fieldset>
                 <fieldset data-font-controls="1" hidden>
                   <legend>Font</legend>
@@ -2195,7 +2630,8 @@
   <!-- Survival Section -->
   <div id="survivalPage" class="workspace-page" role="tabpanel" aria-label="Survival workspace" tabindex="0" hidden>
     <div class="workspace-page__topbar" data-toolbar="survival">
-      <div data-toolbar-root></div>      <input type="file" id="survivalFile" data-file-formats="table" class="u-hidden" />
+      <div data-toolbar-root></div>
+      <input type="file" id="survivalFile" data-file-formats="table" class="u-hidden" />
     </div>
     <div class="wrap">
       <div class="panel" id="survivalTablePanel">
@@ -2246,9 +2682,10 @@
                   <legend>Grid &amp; axis</legend>
                   <div class="control graph-control-row--wrap">
                     <label class="graph-control-label"><input type="checkbox" id="survivalShowGrid" /> Show grid</label>
-                    <label class="graph-control-label"><input type="checkbox" id="survivalShowFrame" /> Show frame</label>
+                    <label hidden data-axis-presentation-legacy="1" class="graph-control-label"><input type="checkbox" id="survivalShowFrame" /> Show frame</label>
                     <label class="graph-control-label"><input type="checkbox" id="survivalShowLegend" /> Show legend</label>
                   </div>
+                  <div class="cartesian-axis-presentation" data-cartesian-axis-presentation-host="survival"></div>
                   <div class="control graph-control-row--compact">
                     <label class="graph-control-label">Time max <input type="number" id="survivalTimeMax" step="0.1" /></label>
                   </div>
@@ -2302,7 +2739,8 @@
   <!-- Histogram Section -->
   <div id="histPage" class="workspace-page" role="tabpanel" aria-label="Histogram workspace" tabindex="0" hidden>
     <div class="workspace-page__topbar" data-toolbar="hist">
-      <div data-toolbar-root></div>      <input type="file" id="histFile" data-file-formats="table" class="u-hidden" />
+      <div data-toolbar-root></div>
+      <input type="file" id="histFile" data-file-formats="table" class="u-hidden" />
     </div>
     <div class="wrap">
       <div class="panel" id="histTablePanel">
@@ -2437,22 +2875,20 @@
                   <legend>Grid &amp; axis</legend>
                   <div class="config-panel__line config-panel__line--checkboxes">
                     <label class="config-panel__checkbox"><input type="checkbox" id="histShowGrid" /> <span>Show grid</span></label>
-                    <label class="config-panel__checkbox"><input type="checkbox" id="histShowFrame" /> <span>Show frame</span></label>
-                    <label class="config-panel__checkbox"><input type="checkbox" id="histLogY" /> <span>Log scale (Y)</span></label>
+                    <label hidden data-axis-presentation-legacy="1" class="config-panel__checkbox"><input type="checkbox" id="histShowFrame" /> <span>Show frame</span></label>
                   </div>
-                  <div class="config-panel__line config-panel__line--split">
-                    <label class="config-panel__item config-panel__item--narrow">
-                      <span class="config-panel__label">X min</span>
-                      <input type="number" id="histXMin" placeholder="Auto" />
-                    </label>
-                    <label class="config-panel__item config-panel__item--narrow">
-                      <span class="config-panel__label">X max</span>
-                      <input type="number" id="histXMax" placeholder="Auto" />
-                    </label>
-                    <label class="config-panel__item config-panel__item--narrow">
-                      <span class="config-panel__label">Y max</span>
-                      <input type="number" id="histYMax" placeholder="Auto" />
-                    </label>
+                  <div class="cartesian-axis-presentation" data-cartesian-axis-presentation-host="hist"></div>
+                  <div class="axis-row" role="group" aria-label="X axis">
+                    <span class="axis-row__name">X</span>
+                    <label class="axis-field"><span>Min</span><input type="number" id="histXMin" placeholder="Auto" aria-label="X axis minimum" /></label>
+                    <label class="axis-field"><span>Max</span><input type="number" id="histXMax" placeholder="Auto" aria-label="X axis maximum" /></label>
+                  </div>
+                  <div class="axis-row" role="group" aria-label="Y axis">
+                    <span class="axis-row__name">Y</span>
+                    <label class="axis-field"><span>Max</span><input type="number" id="histYMax" placeholder="Auto" aria-label="Y axis maximum" /></label>
+                    <div class="axis-scale" role="group" aria-label="Y-axis scale">
+                      <label class="axis-scale__toggle"><input type="checkbox" id="histLogY" /><span>Log</span></label>
+                    </div>
                   </div>
                 </fieldset>
                 <fieldset>
@@ -2522,7 +2958,8 @@
   <!-- Proportion Graph Section -->
   <div id="piePage" class="workspace-page" role="tabpanel" aria-label="Pie workspace" tabindex="0" hidden>
     <div class="workspace-page__topbar" data-toolbar="pie">
-      <div data-toolbar-root></div>      <input type="file" id="pieFile" data-file-formats="table" class="u-hidden" />
+      <div data-toolbar-root></div>
+      <input type="file" id="pieFile" data-file-formats="table" class="u-hidden" />
     </div>
     <div class="wrap">
       <div class="panel" id="pieTablePanel">
@@ -2560,7 +2997,15 @@
                     </label>
                   </div>
                   <div class="control">
+                    <label class="graph-control-label" hidden>
+                      Stack order
+                      <select id="pieStackOrder">
+                        <option value="bottom-up">Bottom to top</option>
+                        <option value="top-down">Top to bottom</option>
+                      </select>
+                    </label>
                     <label><input type="checkbox" id="pieShowPercents" /> Show percentages</label>
+                    <label><input type="checkbox" id="pieShowTotal" data-undo-ignore="1" /> Show total</label>
                     <label><input type="checkbox" id="pieShowFrame" /> Show frame</label>
                     <label><input type="checkbox" id="pieShowLegend" checked /> Show legend</label>
                   </div>
@@ -2573,6 +3018,10 @@
                       </div>
                     </div>
                   </div>
+                </fieldset>
+                <fieldset data-cartesian-stacked-only="1" hidden>
+                  <legend>Grid &amp; axis — stacked bars</legend>
+                  <div class="cartesian-axis-presentation" data-cartesian-axis-presentation-host="pie"></div>
                 </fieldset>
                 <fieldset data-font-controls="1" hidden>
                   <legend>Font</legend>
@@ -2613,19 +3062,53 @@
     </div>
   </div>
       </section>
+      <section id="workspaceGallery" class="workspace-gallery" data-mode="compact" hidden aria-labelledby="workspaceGalleryTitle">
+        <header class="workspace-gallery__file-header" data-gallery-file-header hidden>
+          <div class="workspace-gallery__file-actions">
+            <button type="button" class="btn" data-file-action="open">Open</button>
+            <button type="button" class="btn" data-file-action="save">Save</button>
+            <button type="button" class="btn" data-file-action="saveAs">Save As</button>
+          </div>
+          <strong data-document-title="1"></strong>
+          <label><input type="checkbox" data-document-autosave="1" /> Autosave</label>
+          <span data-document-status="1"></span>
+        </header>
+        <div class="workspace-gallery__header">
+          <div class="workspace-gallery__heading">
+            <h2 id="workspaceGalleryTitle">Graph gallery</h2>
+            <span data-gallery-count aria-live="polite"></span>
+          </div>
+          <input type="search" data-gallery-search aria-label="Find a graph" placeholder="Find a graph..." />
+          <button type="button" class="workspace-gallery__action" data-gallery-expand aria-label="Expand gallery" title="Expand gallery">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5" /></svg>
+          </button>
+          <button type="button" class="btn workspace-gallery__dismiss" data-gallery-dismiss>Close</button>
+        </div>
+        <div class="workspace-gallery__scroll">
+          <div class="workspace-gallery__grid" data-gallery-grid></div>
+          <p class="workspace-gallery__empty" data-gallery-empty hidden></p>
+        </div>
+      </section>
     </main>
     <div id="workspaceTabsDock" class="workspace-tabs-dock" role="presentation">
+      <button id="workspaceGalleryButton" type="button" class="workspace-gallery-button" aria-label="Graph gallery" title="Graph gallery" aria-controls="workspaceGallery" aria-haspopup="dialog" aria-expanded="false" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><rect x="13.5" y="13.5" width="7" height="7" rx="1"/></svg>
+      </button>
       <button id="workspaceTabsScrollLeft" type="button" class="workspace-tabs-scroll-button workspace-tabs-scroll-button--left" aria-label="Scroll workspace tabs left" aria-controls="workspaceTabsList" hidden>‹</button>
       <div id="workspaceTabsList" class="workspace-tabs-list" role="tablist" aria-label="Workspace tabs"></div>
       <span id="workspaceTabsKeyboardHint" class="visually-hidden">Use the arrow keys to move between tabs, then Enter or Space to activate one. To reorder the focused tab, press Control+Shift+Left or Right Arrow; on Mac, use Command+Shift+Left or Right Arrow. Press F2 on a graph tab to rename it.</span>
       <button id="workspaceTabsScrollRight" type="button" class="workspace-tabs-scroll-button workspace-tabs-scroll-button--right" aria-label="Scroll workspace tabs right" aria-controls="workspaceTabsList" hidden>›</button>
       <button id="addWorkspaceTab" type="button" class="workspace-tab workspace-add-tab" aria-label="Add workspace tab">+</button>
+      <button id="prismFidelityDetailsButton" type="button" class="workspace-tab prism-fidelity-details-button" aria-label="View Prism fidelity details" hidden disabled>Prism details</button>
       <input id="workspaceSessionInput" type="file" data-file-formats="session" class="u-hidden" />
     </div>
     <div id="tabContextMenu" class="tab-context-menu" hidden role="menu" aria-label="Tab actions">
+      <button id="tabContextCreateLinked" type="button" role="menuitem" class="tab-context-menu__item" aria-expanded="false" aria-controls="tabContextLinkedTypes">Create linked tab…</button>
+      <div id="tabContextLinkedTypes" class="tab-context-linked-types" hidden role="group" aria-label="Linked tab graph type"></div>
+      <button id="tabContextUnlink" type="button" role="menuitem" class="tab-context-menu__item" hidden>Unlink (independent data copy)</button>
       <button id="tabContextDuplicateReuse" type="button" role="menuitem" class="tab-context-menu__item">Duplicate (Reuse data)</button>
       <button id="tabContextDuplicateEmpty" type="button" role="menuitem" class="tab-context-menu__item">Duplicate (Start empty)</button>
-      <button id="tabContextSaveCurrent" type="button" role="menuitem" class="tab-context-menu__item">Save this tab only...</button>
+      <button id="tabContextSaveCurrent" type="button" role="menuitem" class="tab-context-menu__item">Save this tab as .graph...</button>
       <button id="tabContextDelete" type="button" role="menuitem" class="tab-context-menu__item">Delete tab</button>
     </div>
     <div id="duplicatePrompt" class="workspace-modal" hidden role="dialog" aria-modal="true" aria-labelledby="duplicatePromptTitle" aria-describedby="duplicatePromptMessage">

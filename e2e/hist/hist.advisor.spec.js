@@ -120,10 +120,12 @@ test('Histogram alpha changes reclassify the saved KS result and keep its plot a
     [1, 10], [2, 11], [3, 12], [4, 13], [5, 14]
   ]);
   await page.locator('#histStatsComparisonMode').selectOption('ks');
-  await page.locator('#histShowStatsSummary').check();
   await expect(page.locator('#histComputeStats')).toBeEnabled();
   await page.locator('#histComputeStats').click();
   await expect(page.locator('#histStatsResults')).toContainText(/Kolmogorov.Smirnov/i);
+  // A figure summary is available only after the owner has calculated results.
+  await expect(page.locator('#histShowStatsSummary')).toBeEnabled();
+  await page.locator('#histShowStatsSummary').check();
   await expect(page.locator('#histPlot [data-hist-plot-stats="1"]')).toContainText(/Two.sample KS/i);
 
   const before = await page.evaluate(() => {
@@ -369,15 +371,36 @@ for (const width of [1500, 640]) {
     expect(await settings(page)).toEqual(original);
     await expect(apply(page)).toBeEnabled();
     await expect(panel(page).locator('.stats-advisor__summary')).toContainText('not an automatic selector');
-    const overflow = await panel(page).evaluate(root => {
+    const layout = await panel(page).evaluate(root => {
       const bounds = root.getBoundingClientRect();
-      if(bounds.left < 0 || bounds.right > window.innerWidth + 1){ return true; }
-      return [...root.querySelectorAll('fieldset, label, button, .stats-advisor__summary')].some(node => {
+      const pane = root.closest('.workspace-graph-content');
+      const track = pane.querySelector('.workspace-graph-track');
+      const diagram = track.querySelector('.diagram-area');
+      const escaped = [...root.querySelectorAll('fieldset, label, button, .stats-advisor__summary')].some(node => {
         const rect = node.getBoundingClientRect();
         return rect.width > 0 && (rect.left < bounds.left - 1 || rect.right > bounds.right + 1);
       });
+      const stats = root.closest('.statistics-panel-container');
+      const trackWidth = track.getBoundingClientRect().width;
+      const diagramWidth = diagram.getBoundingClientRect().width;
+      const paneWidth = pane.clientWidth;
+      const paneScrollable = pane.scrollWidth > pane.clientWidth;
+      const pageOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+      const originalDisplay = stats.style.display;
+      stats.style.display = 'none';
+      const trackWithoutStats = track.getBoundingClientRect().width;
+      stats.style.display = originalDisplay;
+      return { escaped, trackWidth, diagramWidth, trackWithoutStats, paneWidth, paneScrollable, pageOverflow };
     });
-    expect(overflow).toBe(false);
+    expect(layout.escaped).toBe(false);
+    expect(layout.pageOverflow).toBe(false);
+    // The shared graph pane may scroll for a wide figure/control panel, but
+    // opening the advisor must not independently enlarge its track.
+    expect(layout.trackWidth).toBeCloseTo(layout.diagramWidth, 0);
+    expect(layout.trackWidth).toBeCloseTo(layout.trackWithoutStats, 0);
+    if(layout.trackWidth > layout.paneWidth + 1){
+      expect(layout.paneScrollable).toBe(true);
+    }
     await toggle(page).scrollIntoViewIfNeeded();
     await page.screenshot({ path: testInfo.outputPath('advisor-expanded-top.png') });
     // Center the actions above the fixed workspace-tab bar, which does not
@@ -402,8 +425,22 @@ for (const width of [1500, 640]) {
       const last = node.querySelector('thead tr').lastElementChild.getBoundingClientRect();
       return { right: bounds.right, lastRight: last.right, scrollable: node.scrollWidth > node.clientWidth };
     });
-    expect(tableLayout.right).toBeLessThanOrEqual(width + 1);
     expect(tableLayout.lastRight).toBeLessThanOrEqual(tableLayout.right + 1);
+    const lastHeader = tableViewport.locator('thead tr').first().locator('th').last();
+    await lastHeader.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'end' }));
+    // A one-pixel border can be clipped by fractional scroll offsets. The
+    // complete header text must remain visible in both nested scrollports.
+    const headerVisible = await lastHeader.evaluate(node => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const text = range.getBoundingClientRect();
+      const bounds = [node.closest('.stats-table-viewport'), node.closest('.workspace-graph-content')]
+        .map(container => ({ left: container.getBoundingClientRect().left + container.clientLeft,
+          right: container.getBoundingClientRect().left + container.clientLeft + container.clientWidth }));
+      return text.left >= Math.max(0, ...bounds.map(b => b.left))
+        && text.right <= Math.min(window.innerWidth, ...bounds.map(b => b.right));
+    });
+    expect(headerVisible).toBe(true);
     if (width === 640) {
       expect(tableLayout.scrollable).toBe(true);
       await tableViewport.focus();

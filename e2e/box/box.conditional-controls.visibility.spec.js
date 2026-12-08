@@ -16,6 +16,7 @@ async function expectControlVisibility(locator, visible){
 }
 
 test('Box conditional graph controls follow graph type and table format', async ({ page }) => {
+  test.setTimeout(90_000);
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
   await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
@@ -36,6 +37,7 @@ test('Box conditional graph controls follow graph type and table format', async 
   const significanceRow = page.locator('#boxGraphSignificanceRow');
   const significanceControls = page.locator('#boxSignificanceControls');
 
+  await graphType.selectOption('strip');
   await expect(summary).toBeVisible();
   await expect(summary).not.toHaveAttribute('hidden');
   await expect(summary).toHaveJSProperty('style.display', '');

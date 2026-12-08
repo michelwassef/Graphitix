@@ -71,6 +71,21 @@ test('paste follows the highlighted AG Grid cell after new-tab creation and tab 
   expect(await dispatchPasteFromActiveTab(page, 'first')).toBe(true);
   await expect.poll(() => readTabCell(page, firstTabId, 0, 0)).toBe('first');
   await page.evaluate(tabId => {
+    const hot = window.Shared.hot.__tabTablePools.box.byTab[tabId].instance;
+    hot.populateFromArray(
+      100,
+      0,
+      Array.from({ length: 51 }, () => ['first-owner-only']),
+      150,
+      0,
+      'clipboard',
+      'paste'
+    );
+  }, firstTabId);
+  await expect.poll(() => page.evaluate(tabId =>
+    window.Shared.hot.__tabTablePools.box.byTab[tabId].instance.countRows(), firstTabId
+  )).toBeGreaterThan(150);
+  await page.evaluate(tabId => {
     window.Shared.hot.__tabTablePools.box.byTab[tabId].instance.selectCell(1, 0);
   }, firstTabId);
 
@@ -83,6 +98,10 @@ test('paste follows the highlighted AG Grid cell after new-tab creation and tab 
     window.Shared.hot.__tabTablePools.box.byTab[tabId].instance.getSelectedLast()
   , secondTabId);
   expect(secondInitialSelection).toEqual([0, 0, 0, 0]);
+  const secondInitialRows = await page.evaluate(tabId =>
+    window.Shared.hot.__tabTablePools.box.byTab[tabId].instance.countRows(), secondTabId
+  );
+  expect(secondInitialRows).toBe(100);
 
   expect(await dispatchPasteFromActiveTab(page, 'second')).toBe(true);
   await expect.poll(() => readTabCell(page, secondTabId, 0, 0)).toBe('second');
@@ -312,5 +331,87 @@ test('delayed header-menu paste stays with its table owner across a same-type sw
   await expect.poll(() => getActiveTabId(page)).toBe(firstTabId);
   await waitForActiveBoxGrid(page);
   await expect(page.locator('#boxPage:not([hidden]) #hot')).toContainText('A_LATE_HEADER');
+  expect(issues.critical).toEqual([]);
+});
+
+test('delayed clipboard Cut preserves source revisions and physical undo identity across owners',async({page})=>{
+  test.setTimeout(150_000);
+  const issues=registerIssueCollectors(page);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html',{waitUntil:'domcontentloaded'});
+  await openComponentFromWelcome(page,{type:'box',pageId:'boxPage'},{first:true});
+  await waitForActiveBoxGrid(page);
+  const first=await getActiveTabId(page);
+  const read=id=>page.evaluate(ownerId=>{
+    const hot=Shared.hot.__tabTablePools.box.byTab[ownerId]?.instance;
+    const tab=Main.session.workspaceState.tabs.find(t=>t.id===ownerId);
+    return {grid:hot?.getSourceData().slice(1,3).map(row=>row.slice(0,2)),
+      payload:tab?.payload?.data?.slice(1,3).map(row=>row.slice(0,2))};
+  },id);
+  await page.evaluate(id=>{
+    const hot=Shared.hot.__tabTablePools.box.byTab[id].instance;
+    hot.setDataAtCell([[1,0,'A'],[1,1,'B'],[2,0,'C'],[2,1,'D']],'edit');
+    window.__cutOperations=[];
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+      writeText:text=>new Promise(resolve=>window.__cutOperations.push({text,resolve}))
+    }});
+  },first);
+  const expectData=async(id,matrix)=>expect.poll(()=>read(id)).toEqual({grid:matrix,payload:matrix});
+  await expectData(first,[['A','B'],['C','D']]);
+  const start=async(id,key,row=1,col=0)=>{
+    const count=await page.evaluate(()=>window.__cutOperations.length);
+    await page.evaluate(({id,row,col})=>{
+      const hot=Shared.hot.__tabTablePools.box.byTab[id].instance;
+      hot.selectCell(row,col);
+      hot.rootElement.querySelector('.ag-body-viewport')?.focus();
+    },{id,row,col});
+    await page.keyboard.press('Control+'+key);
+    await expect.poll(()=>page.evaluate(()=>window.__cutOperations.length)).toBe(count+1);
+    return count;
+  };
+  const settle=async(index,text)=>{
+    expect(await page.evaluate(i=>window.__cutOperations[i].text,index)).toBe(text);
+    await page.evaluate(async i=>{
+      window.__cutOperations[i].resolve();
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    },index);
+  };
+  let operation=await start(first,'x');
+  await page.evaluate(id=>Shared.hot.__tabTablePools.box.byTab[id].instance.setDataAtCell(1,0,'NEW','edit'),first);
+  await expectData(first,[['NEW','B'],['C','D']]);
+  await settle(operation,'A');
+  await expectData(first,[['NEW','B'],['C','D']]);
+  operation=await start(first,'x');
+  const copy=await start(first,'c',1,1);
+  await settle(copy,'B');
+  await settle(operation,'NEW');
+  await expectData(first,[['NEW','B'],['C','D']]);
+  expect(await page.evaluate(()=>Shared.hot.__pendingClipboardMove)).toBeNull();
+
+  // An ordinary cut must still be a real owner mutation, with exact history.
+  operation=await start(first,'x');
+  await settle(operation,'NEW');
+  await expectData(first,[['','B'],['C','D']]);
+  expect(await page.evaluate(()=>Shared.undoManager.undo())).toBe(true);
+  await expectData(first,[['NEW','B'],['C','D']]);
+  expect(await page.evaluate(()=>Shared.undoManager.redo())).toBe(true);
+  await expectData(first,[['','B'],['C','D']]);
+  expect(await page.evaluate(()=>Shared.undoManager.undo())).toBe(true);
+  await expectData(first,[['NEW','B'],['C','D']]);
+
+  operation=await start(first,'x');
+  await openComponentFromWelcome(page,{type:'box',pageId:'boxPage'},{first:false});
+  await waitForActiveBoxGrid(page);
+  const second=await getActiveTabId(page);
+  expect(second).not.toBe(first);
+  await page.evaluate(id=>Shared.hot.__tabTablePools.box.byTab[id].instance.setDataAtCell(
+    [[1,0,'S'],[1,1,'T'],[2,0,'U'],[2,1,'V']],'edit'),second);
+  await expectData(second,[['S','T'],['U','V']]);
+  await settle(operation,'NEW');
+  await expectData(second,[['S','T'],['U','V']]);
+  await page.locator('#workspaceTabsList .workspace-tab[data-tab-id="'+first+'"]').first().click({force:true});
+  await expect.poll(()=>getActiveTabId(page)).toBe(first);
+  await waitForActiveBoxGrid(page);
+  await expectData(first,[['NEW','B'],['C','D']]);
   expect(issues.critical).toEqual([]);
 });

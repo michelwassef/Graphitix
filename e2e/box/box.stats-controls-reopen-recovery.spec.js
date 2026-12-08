@@ -36,8 +36,8 @@ function boxStatsControlsSnapshotInPage() {
   });
   return {
     hasControlsRoot: !!controls,
-    hasAdvisor: !!controls?.querySelector?.('.stats-advisor'),
-    advisorText: normalizeSnapshotText(controls?.querySelector?.('.stats-advisor')?.textContent || ''),
+    hasAdvisor: !!pageRoot.querySelector('#boxStatsAdvisor .stats-advisor'),
+    advisorText: normalizeSnapshotText(pageRoot.querySelector('#boxStatsAdvisor .stats-advisor')?.textContent || ''),
     conditionLabels: Array.from(controls?.querySelectorAll?.('.stats-conditions-item label') || [])
       .map(label => normalizeSnapshotText(label.textContent)),
     checkedConditionLabels: Array.from(controls?.querySelectorAll?.('.stats-conditions-item input:checked') || [])

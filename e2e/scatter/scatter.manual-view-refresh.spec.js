@@ -3,6 +3,7 @@ const { test, expect } = require('@playwright/test');
 const {
   openComponentFromWelcome,
   importDataFile,
+  confirmDataImportPrompt,
   getActiveWorkspaceTabMeta
 } = require('../helpers/workspaceDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
@@ -390,20 +391,23 @@ test.describe('Scatter live updates with view-only optimizations', () => {
         colorMode.value = 'auto';
         colorMode.dispatchEvent(new Event('change', { bubbles: true }));
       }
-      const hot = window.Components?.scatter?.__ensureHotForActiveTab?.();
-      const rows = [['label', 'x', 'y', 'z']];
-      for(let idx = 1; idx <= 20000; idx += 1){
-        const angle = idx / 37;
-        rows.push([
-          `POINT_${idx}`,
-          String((idx % 1000) / 10),
-          String(Math.sin(angle) * 20 + (idx % 400) / 8),
-          String((idx % 300) + 1)
-        ]);
-      }
-      hot.loadData(rows);
-      window.Components.scatter.draw();
     });
+    const rows = ['label,x,y,z'];
+    for(let idx = 1; idx <= 20000; idx += 1){
+      const angle = idx / 37;
+      rows.push([
+        `POINT_${idx}`,
+        String((idx % 1000) / 10),
+        String(Math.sin(angle) * 20 + (idx % 400) / 8),
+        String((idx % 300) + 1)
+      ].join(','));
+    }
+    await page.locator('#scatterFile').setInputFiles({
+      name: 'large-scatter.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from(rows.join('\n'))
+    });
+    await confirmDataImportPrompt(page, { timeout: 180000 });
 
     await page.waitForFunction(() => {
       const layer = document.querySelector('#scatterPage:not([hidden]) #scatterPlot svg [data-layer="points"]');
@@ -426,6 +430,12 @@ test.describe('Scatter live updates with view-only optimizations', () => {
         pointCount: 20000,
         viewMode: '2d'
       }) || {};
+      const solidMode = hooks?.resolveColorMode?.({
+        mode: 'solid',
+        graphType: 'scatter',
+        pointCount: 20000,
+        viewMode: '2d'
+      }) || {};
       const policy = hooks?.resolveLargeDatasetPolicy?.({
         graphType: 'scatter',
         rowCount: 20000,
@@ -438,6 +448,7 @@ test.describe('Scatter live updates with view-only optimizations', () => {
         ...state,
         autoApplied: autoMode.applied || null,
         explicitDensityApplied: explicitDensity.applied || null,
+        solidApplied: solidMode.applied || null,
         collectLabelSet: !!policy.collectLabelSet,
         useLargePointMode: !!policy.useLargePointMode,
         nodeCount: layer ? layer.querySelectorAll('*').length : 0,
@@ -449,6 +460,10 @@ test.describe('Scatter live updates with view-only optimizations', () => {
       };
     });
 
+    await expect(page.locator('#scatterPage:not([hidden]) #scatterDensityPalette')).toHaveValue('turbo');
+    expect(await page.evaluate(() => window.Components.scatter.getPayload().config.densityPalette)).toBe('turbo');
+    expect(await page.evaluate(() => window.Components.scatter.getPayload().config.preservePrismColors)).toBe(false);
+
     expect(summary.renderMode).toBe('canvas');
     expect(summary.canvasStrategy).toBe('indexed-sprite');
     expect(summary.indexedPoints).toBe(20000);
@@ -457,6 +472,7 @@ test.describe('Scatter live updates with view-only optimizations', () => {
     expect(summary.colorModeApplied).toBe('density');
     expect(summary.autoApplied).toBe('density');
     expect(summary.explicitDensityApplied).toBe('density');
+    expect(summary.solidApplied).toBe('solid');
     expect(summary.collectLabelSet).toBe(false);
     expect(summary.useLargePointMode).toBe(true);
     expect(summary.labelCount).toBe(0);

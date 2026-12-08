@@ -56,6 +56,7 @@ function createStatsFigureSummaryRendererHarness() {
     global.Shared = {};
     window.Shared = global.Shared;
     require('../js/shared/chartStyle.js');
+    require('../js/shared/pValueFormatter.js');
   }
 
   function cleanup() {

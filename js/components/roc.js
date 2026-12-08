@@ -14,24 +14,12 @@
     return Shared.componentLifecycle?.createRuntimeOwner?.(roc, { componentKey: 'roc' }) || null;
   }
 
-  function rememberRocOwnedRuntimeRecord(tabLike = null, snapshot = null, meta = {}){
-    if(!snapshot || typeof snapshot !== 'object'){
-      return null;
-    }
-    return getRocRuntimeOwner()?.capture(snapshot, {
-      ...(meta || {}),
-      tab: tabLike || meta?.tab || null,
-      componentKey: 'roc',
-      reason: meta?.reason || 'roc-owned-runtime-remember'
-    }) || snapshot;
-  }
-
   function resolveRocOwnedRuntimeSnapshot(snapshot = null, meta = {}){
     const resolved = getRocRuntimeOwner()?.bind(snapshot || null, {
       ...(meta || {}),
       componentKey: 'roc',
       reason: meta?.reason || 'roc-owned-runtime-resolve'
-    }) || snapshot || null;
+    }) || null;
     return resolved;
   }
 
@@ -115,9 +103,10 @@
       const ownerSession = getRocSessionForEvent(null, {
         target,
         reason: 'roc-curve-format-owner'
-      }, { create: true });
-      const ownerTabId = ownerSession?.tabId || getRocProjectionTabId() || null;
-      const canEditOwner = () => !ownerSession || isRocSessionActive(ownerSession);
+      }, { create: false });
+      if(!ownerSession || !isRocSessionActive(ownerSession)){ return; }
+      const ownerTabId = ownerSession.tabId;
+      const canEditOwner = () => isRocSessionActive(ownerSession);
       let seriesKey = target.getAttribute('data-series') || null;
       const knownSeriesKeys = () => {
         const keys = new Set();
@@ -605,6 +594,9 @@
   const ROC_DATA_VIEW_MAX = 15;
   const ROC_RESAMPLING_DEFAULT_SEED = 1337;
   const ROC_RESAMPLING_DEFAULT_ITERATIONS = 2000;
+  // Report projections can change independently of the numerical inference signatures.
+  const ROC_REPORT_VERSION = 7;
+  const ROC_COMPARISON_CONTRACT_VERSION = 3;
 
   function normalizeRocResamplingSeed(value, fallback = ROC_RESAMPLING_DEFAULT_SEED){
     if(typeof Shared.resampling?.normalizeSeed === 'function'){
@@ -662,15 +654,22 @@
     return {
       strokeWidth: 1,
       color: DEFAULT_AXIS_COLOR,
-      x: { tickInterval: null, majorTickLength: null, labelAngle: null, minorTicks: false, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS },
-      y: { tickInterval: null, majorTickLength: null, minorTicks: false, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS }
+      prismAxisTargetPx: null,
+      referenceLine: null,
+      x: { tickInterval: null, tickLabelMultiplier: 1, majorTickLength: null, labelAngle: null, minorTicks: false, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS, minorTickSpacing: 'auto' },
+      y: { tickInterval: null, tickLabelMultiplier: 1, majorTickLength: null, minorTicks: false, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS, minorTickSpacing: 'auto' }
     };
   }
 
   const DEFAULT_ROC_BORDER_WIDTH = 2;
   const ROC_SCORE_DIRECTIONS = new Set(['higher', 'lower']);
-  const SINGLE_ROC_P_METHODS = new Set(['off', 'auto', 'exact', 'asymptotic']);
+  const SINGLE_ROC_P_METHODS = new Set(['off', 'auto', 'exact', 'asymptotic', 'normal-null']);
   const ROC_EXACT_MANN_WHITNEY_MAX_TOTAL = 50;
+  const ROC_RATE_CI_LABELS = Object.freeze({
+    wilson: 'Wilson score',
+    'wilson-brown': 'Wilson/Brown hybrid',
+    'clopper-pearson': 'Clopper-Pearson exact'
+  });
 
   function normalizeSingleRocPMethod(value){
     const normalized = String(value || 'off').trim().toLowerCase();
@@ -773,6 +772,22 @@
     return graphType === 'roc' && (Array.isArray(stats) ? stats : []).some(stat => Number.isFinite(stat?.auc) && stat.auc < 0.5)
       ? 'AUC is below 0.5. Verify the positive class and score direction. The curve was not automatically reversed.'
       : '';
+  }
+
+  function getRocAucCiWarning(stat){
+    if(stat?.auc !== 1 && stat?.auc !== 0){ return ''; }
+    if(stat.aucSe === 0){
+      return rocAucVarianceLabel(stat) + ' CI unavailable: complete separation gives zero estimated variance, not zero population uncertainty.';
+    }
+    return rocAucVarianceLabel(stat) + ' CI unavailable at the AUC boundary; complete separation does not eliminate population uncertainty.';
+  }
+
+  function getRocAucCiWarnings(stats, graphType){
+    if(graphType !== 'roc' || !Array.isArray(stats)){ return []; }
+    return stats.flatMap((stat, index) => {
+      const warning = getRocAucCiWarning(stat);
+      return warning ? [stats.length > 1 ? `${stat.name || `Curve ${index + 1}`}: ${warning}` : warning] : [];
+    });
   }
 
   const state = {
@@ -892,6 +907,7 @@
   function createDefaultRocDurableState(source = {}){
     const src = source && typeof source === 'object' ? source : {};
     const controls = normalizeRocRuntimeControls(src.controls || src.config || {});
+    const bridges = normalizeRocPrismAnalysisBridges(src.prismAnalysisBridges);
     return {
       borderWidth: Number.isFinite(Number(src.borderWidth)) ? Number(src.borderWidth) : DEFAULT_ROC_BORDER_WIDTH,
       labelColors: cloneSimple(src.labelColors) || {},
@@ -916,6 +932,8 @@
       lastAutoDrawEvaluation: cloneSimple(src.lastAutoDrawEvaluation) || null,
       labelPositions: normalizeRocLabelPositions(src.labelPositions),
       statsPanelModel: createDefaultRocStatsPanelModel(src.statsPanelModel || src.statsPanel || src.stats || {}),
+      prismAnalysisBridges: bridges,
+      intervalSettings: restoreRocIntervalSettings(src, bridges),
       analysisSignature: src.analysisSignature == null ? '' : String(src.analysisSignature),
       statsPanelSignature: src.statsPanelSignature == null ? '' : String(src.statsPanelSignature),
       positiveClass: Object.prototype.hasOwnProperty.call(src, 'positiveClass') ? src.positiveClass : undefined,
@@ -932,8 +950,148 @@
       compareSelection: Object.prototype.hasOwnProperty.call(src, 'compareSelection') ? (src.compareSelection || null) : null,
       diffMethod: typeof src.diffMethod === 'string' && src.diffMethod.trim() ? src.diffMethod : 'delong',
       compareResult: normalizeRocCompareResultModel(src.compareResult || null),
-      singleCurveInference: normalizeRocSingleCurveInference(src.singleCurveInference || src.stats?.singleCurveInference)
+      singleCurveInference: normalizeRocSingleCurveInference(src.singleCurveInference || src.stats?.singleCurveInference),
+      curveEstimates: normalizeRocCurveEstimates(src.curveEstimates)
     };
+  }
+
+  // The numerical report is the ordinary engine's accepted result, not a
+  // second calculation cache. Infinity is a valid likelihood-ratio outcome;
+  // JSON null denotes an unavailable estimate, not infinity or zero.
+  function normalizeRocCutoffResults(source, positiveCount, negativeCount){
+    if(!source || !['≥','≤'].includes(source.operator)
+      || !['Youden index','maximum F1 score'].includes(source.method)
+      || !Array.isArray(source.rows)){
+      return null;
+    }
+    const ratio = value => value === Infinity || value === 'Infinity'
+      ? 'Infinity' : typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+    const probability = value => typeof value === 'number' && Number.isFinite(value)
+      && value >= 0 && value <= 1 ? value : null;
+    const rows = [];
+    let previous = null;
+    for(const row of source.rows){
+      if(!row || !Number.isFinite(row.threshold) || !Number.isFinite(row.analysisThreshold)
+        || row.threshold !== (source.operator === '≤' ? -row.analysisThreshold : row.analysisThreshold)
+        || row.cutoffOperator !== source.operator
+        || !Object.hasOwn(ROC_RATE_CI_LABELS, row.rateCiMethod)
+        || !['tp','fp','tn','fn'].every(key => Number.isSafeInteger(row[key]) && row[key] >= 0)
+        || row.tp + row.fn !== positiveCount || row.fp + row.tn !== negativeCount
+        || (previous && (row.analysisThreshold >= previous.analysisThreshold
+          || row.tp < previous.tp || row.fp < previous.fp
+          || row.tp + row.fp <= previous.tp + previous.fp))
+        || row.tp + row.fp === 0){
+        return null;
+      }
+      const result = {
+        threshold:row.threshold, analysisThreshold:row.analysisThreshold, cutoffOperator:source.operator,
+        tp:row.tp, fp:row.fp, tn:row.tn, fn:row.fn, rateCiMethod:row.rateCiMethod
+      };
+      for(const field of ['sensitivity','specificity','ppv','npv','accuracy','f1']){
+        const value = probability(row[field]);
+        if(value === null && !(field === 'npv' && row.tn + row.fn === 0)){
+          return null;
+        }
+        result[field] = value;
+      }
+      if(!Number.isFinite(row.youden) || row.youden < -1 || row.youden > 1
+        || !Number.isFinite(row.distanceToTopLeft) || row.distanceToTopLeft < 0){
+        return null;
+      }
+      result.youden = row.youden;
+      result.distanceToTopLeft = row.distanceToTopLeft;
+      for(const field of ['lrPositive','lrNegative']){
+        result[field] = ratio(row[field]);
+        if(result[field] === null){ return null; }
+      }
+      for(const field of ['sensitivityCi','specificityCi','ppvCi','npvCi','accuracyCi','lrPositiveCi','lrNegativeCi']){
+        const interval = row[field];
+        if(interval == null){
+          result[field] = null;
+          continue;
+        }
+        const convert = field.startsWith('lr') ? ratio : probability;
+        const low = convert(interval.low), high = convert(interval.high);
+        if(low === null || high === null || Number(low) > Number(high)){
+          return null;
+        }
+        result[field] = {low,high};
+      }
+      rows.push(result);
+      previous = result;
+    }
+    if(rows.length){
+      if(!positiveCount || !negativeCount || previous.tp !== positiveCount || previous.fp !== negativeCount
+        || !Number.isSafeInteger(source.selectedIndex) || source.selectedIndex < 0 || source.selectedIndex >= rows.length){
+        return null;
+      }
+    }else if((positiveCount && negativeCount) || source.selectedIndex !== null){
+      return null;
+    }
+    return {operator:source.operator, method:source.method, selectedIndex:source.selectedIndex, rows};
+  }
+
+  // Version 1 held only scalar curve estimates. Old archives use the ordinary
+  // redraw to reconstruct the missing cutoff report instead of guessing it.
+  function normalizeRocCurveEstimates(source){
+    if(!source || source.version !== 2 || typeof source.signature !== 'string'
+      || !source.signature || !Array.isArray(source.curves) || !source.curves.length){
+      return null;
+    }
+    const numberOrNull = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
+    const probability = value => {
+      const n = numberOrNull(value);
+      return n !== null && n >= 0 && n <= 1 ? n : null;
+    };
+    const textOrNull = value => typeof value === 'string' ? value : null;
+    const curves = [];
+    for(const [index, curve] of source.curves.entries()){
+      if(!curve || curve.index !== index || typeof curve.name !== 'string'
+        || !Number.isSafeInteger(curve.positiveCount) || curve.positiveCount < 0
+        || !Number.isSafeInteger(curve.negativeCount) || curve.negativeCount < 0
+        || !(typeof curve.ciLevel === 'number' && curve.ciLevel > 0 && curve.ciLevel < 1)){
+        return null;
+      }
+      const aucSe = numberOrNull(curve.aucSe);
+      const aucCiLow = probability(curve.aucCiLow), aucCiHigh = probability(curve.aucCiHigh);
+      if(aucSe !== null && aucSe < 0
+        || (aucCiLow === null) !== (aucCiHigh === null)
+        || (aucCiLow !== null && aucCiLow > aucCiHigh)){
+        return null;
+      }
+      const cutoff = normalizeRocCutoffResults(curve.cutoff, curve.positiveCount, curve.negativeCount);
+      if(!cutoff){ return null; }
+      curves.push({
+        index, name:curve.name, cutoff,
+        aucZ:numberOrNull(curve.aucZ), mannWhitneyU:numberOrNull(curve.mannWhitneyU),
+        auc:probability(curve.auc), avgPrecision:probability(curve.avgPrecision),
+        aucSe, aucCiLow, aucCiHigh, ciLevel:curve.ciLevel,
+        aucCiMethod:textOrNull(curve.aucCiMethod), aucVarianceMethod:textOrNull(curve.aucVarianceMethod),
+        rateCiMethod:textOrNull(curve.rateCiMethod),
+        positiveCount:curve.positiveCount, negativeCount:curve.negativeCount,
+        pVal:probability(curve.pVal), pRequestedMethod:textOrNull(curve.pRequestedMethod),
+        pMethod:textOrNull(curve.pMethod), pFallbackReason:textOrNull(curve.pFallbackReason)
+      });
+    }
+    return {version:2, signature:source.signature, curves};
+  }
+
+  function captureRocCurveEstimates(stats, signature){
+    return normalizeRocCurveEstimates({
+      version:2, signature,
+      curves:(Array.isArray(stats) ? stats : []).map((stat,index)=>{
+        const rows = stat.thresholdRows;
+        return {...stat,index,cutoff:{
+          operator:stat.cutoffOperator, method:stat.thresholdMethod, rows,
+          selectedIndex:Array.isArray(rows) && rows.length ? rows.findIndex(row=>row.threshold === stat.thr) : null
+        }};
+      })
+    });
+  }
+
+  function currentRocCurveEstimates(owner){
+    const estimates = normalizeRocCurveEstimates(owner?.results?.curveEstimates);
+    return estimates && estimates.signature === owner?.state?.analysisSignature ? estimates : null;
   }
 
   function normalizeRocSingleCurveInference(source){
@@ -953,9 +1111,6 @@
         index: Number.isInteger(Number(value.index)) ? Number(value.index) : index,
         name: String(value.name || ''),
         aucUncertainty: {
-          se: numberOrNull(uncertainty.se),
-          ciLow: numberOrNull(uncertainty.ciLow),
-          ciHigh: numberOrNull(uncertainty.ciHigh),
           pValue,
           pMethod: uncertainty.pMethod == null ? null : String(uncertainty.pMethod),
           pRequestedMethod: uncertainty.pRequestedMethod == null ? null : String(uncertainty.pRequestedMethod),
@@ -966,7 +1121,49 @@
         }
       };
     }).filter(Boolean);
-    return curves.length ? { signature: src.signature, curves } : null;
+    return curves.length ? { signature: migrateRocSingleCurveSignature(src.signature), curves } : null;
+  }
+
+  function normalizeRocPrismAnalysisBridges(value){
+    return (Array.isArray(value) ? value : [])
+      .map(entry => Shared.prismAnalyses?.parameterOnlyBridge?.(entry))
+      .filter(Boolean);
+  }
+
+  function attachRocPrismAnalyses(result, ownerSession){
+    if(!ownerSession?.state || !result){ return null; }
+    const bridges = Shared.prismAnalyses?.createNativeAnalysisBridges?.(result.prismAnalyses, {
+      analysisClasses: ['ROC_CURVE'],
+      sourceSheetId: result?.prismTableId,
+      sourceDatasetIds: [
+        ...(result?.prismSourceBinding?.viewDatasetIds || result?.prismSourceBinding?.datasetIds || []),
+        ...(result?.prismSourceBinding?.graphDatasetIds || [])
+      ]
+    }) || [];
+    const verified = result.prismMeta?.graphTypeSource === 'verified-native-roc-recomputed';
+    const selectedIds = verified ? result.prismMeta.nativeAnalysisUids : [];
+    if(verified && selectedIds?.length !== 1) throw new Error('Verified ROC graph must select one analysis.');
+    const normalized = normalizeRocPrismAnalysisBridges(bridges);
+    const imported = resolveRocImportedIntervalSettings(normalized, selectedIds?.[0]);
+    ownerSession.state.prismAnalysisBridges = normalized;
+    const calculated = Shared.prismAnalyses.selectCalculatedNativeImportBridge(result, normalized, 'roc');
+    if(calculated){
+      ownerSession.state.singleRocPMethod = normalizeSingleRocPMethod(calculated.settings.aucHypothesisMethod);
+      if(isRocSessionActive(ownerSession)) state.singleRocPMethod = ownerSession.state.singleRocPMethod;
+    }
+    if(normalized.length || ownerSession.state.intervalSettings === null){
+      ownerSession.state.intervalSettings = imported;
+    }
+    ownerSession.updatedAt = Date.now();
+    return rocAnalysisImportPayloadPatch(ownerSession);
+  }
+
+  function rocAnalysisImportPayloadPatch(owner){
+    return {
+      config: { prismAnalysisBridges: cloneSimple(owner.state.prismAnalysisBridges) },
+      stats: { intervalSettings: cloneSimple(owner.state.intervalSettings),
+        singleRocPMethod: owner.state.singleRocPMethod }
+    };
   }
 
   function createDefaultRocNotesState(source = {}){
@@ -977,17 +1174,30 @@
     };
   }
 
+  // The comparison result is an owner-local numerical record, not a
+  // presentation string. In particular a missing p-value is never zero.
+  function normalizeRocComparisonResult(result){
+    if(!result||!Number.isFinite(result.diff)) return null;
+    const finite=value=>Number.isFinite(value)?value:null;
+    const ci=Array.isArray(result.ci)&&result.ci.length===2&&result.ci.every(Number.isFinite)
+      ? result.ci.slice():null;
+    const available=result.inferenceAvailable!==false&&isValidPValue(result.p);
+    return {
+      diff:result.diff,p:available?toNumericPValue(result.p):null,ci:available?ci:null,
+      inferenceAvailable:available,
+      warning:typeof result.warning==='string'?result.warning:null,
+      method:typeof result.method==='string'?result.method:null,
+      ciLevel:finite(result.ciLevel),se:finite(result.se),z:finite(result.z),
+      pairedCount:finite(result.pairedCount),positiveCount:finite(result.positiveCount),
+      negativeCount:finite(result.negativeCount),seed:finite(result.seed),iterations:finite(result.iterations)
+    };
+  }
+
   function normalizeRocCompareResultModel(source = null){
-    const src = source && typeof source === 'object' ? source : null;
-    if(!src){
-      return null;
-    }
-    const result = src.result && typeof src.result === 'object' ? src.result : src;
-    const diff = Number(result.diff);
-    const p = toNumericPValue(result.p);
-    const ci = Array.isArray(result.ci)
-      ? result.ci.map(value => Number(value)).filter(value => Number.isFinite(value))
-      : null;
+    const src=source&&typeof source==='object'?source:null;
+    if(!src) return null;
+    const result=normalizeRocComparisonResult(src.result||src);
+    if(!result) return null;
     return {
       graphType: String(src.graphType || '').toLowerCase() === 'pr' ? 'pr' : 'roc',
       diffMethod: typeof src.diffMethod === 'string' && src.diffMethod.trim() ? src.diffMethod : 'delong',
@@ -996,20 +1206,15 @@
       compareSelection: src.compareSelection == null ? null : String(src.compareSelection),
       signature: src.signature == null ? '' : String(src.signature),
       displayText: src.displayText == null ? '' : String(src.displayText),
-      result: {
-        diff: Number.isFinite(diff) ? diff : null,
-        p: isValidPValue(p) ? p : null,
-        ci: ci && ci.length >= 2 ? [ci[0], ci[1]] : null
-      }
+      result
     };
   }
 
   function buildRocCompareResultSignature({ graphType, diffMethod, compareSelection, pairsA, pairsB, resamplingSeed, resamplingIterations, positiveClass, negativeClass, scoreDirection, alpha = 0.05 } = {}){
-    const normalizePairs = pairs => (Array.isArray(pairs) ? pairs : []).map(pair => [
-      pair?.label === 1 ? 1 : 0,
-      Number.isFinite(Number(pair?.score)) ? Number(pair.score) : null
-    ]);
+    // Use the identical admitted, ordered subject set as the estimator.
+    const aligned=alignPairedCurveObservations(pairsA,pairsB);
     return JSON.stringify({
+      rocReportVersion:ROC_COMPARISON_CONTRACT_VERSION,
       graphType: String(graphType || 'roc').toLowerCase() === 'pr' ? 'pr' : 'roc',
       diffMethod: String(diffMethod || 'delong'),
       compareSelection: compareSelection == null ? null : String(compareSelection),
@@ -1019,8 +1224,7 @@
       negativeClass,
       scoreDirection: normalizeRocScoreDirection(scoreDirection),
       alpha: Number.isFinite(Number(alpha)) && Number(alpha) > 0 && Number(alpha) < 1 ? Number(alpha) : 0.05,
-      pairsA: normalizePairs(pairsA),
-      pairsB: normalizePairs(pairsB)
+      aligned:aligned.map(row=>[row.observationIndex,row.label,row.score1,row.score2])
     });
   }
 
@@ -1044,8 +1248,9 @@
     return normalized;
   }
 
-  function buildRocAnalysisSignature({ data, graphType, positiveClass, negativeClass, scoreDirection, singleRocPMethod, diffMethod, compareSelection, resamplingSeed, resamplingIterations, alpha = 0.05 } = {}){
+  function buildRocAnalysisSignature({ data, graphType, positiveClass, negativeClass, scoreDirection, singleRocPMethod, diffMethod, compareSelection, resamplingSeed, resamplingIterations, alpha = 0.05, intervalPlan = null } = {}){
     return JSON.stringify({
+      rocReportVersion: ROC_REPORT_VERSION,
       data: normalizeRocAnalysisSignatureData(data),
       graphType: String(graphType || 'roc').toLowerCase() === 'pr' ? 'pr' : 'roc',
       positiveClass,
@@ -1056,20 +1261,33 @@
       diffMethod: String(diffMethod || 'delong'),
       compareSelection: compareSelection == null ? null : String(compareSelection),
       resamplingSeed: normalizeRocResamplingSeed(resamplingSeed, ROC_RESAMPLING_DEFAULT_SEED),
-      resamplingIterations: normalizeRocResamplingIterations(resamplingIterations, ROC_RESAMPLING_DEFAULT_ITERATIONS)
+      resamplingIterations: normalizeRocResamplingIterations(resamplingIterations, ROC_RESAMPLING_DEFAULT_ITERATIONS),
+      intervalPlan: intervalPlan ? cloneSimple(intervalPlan) : null
     });
   }
 
-  function buildRocSingleCurveSignature({ data, graphType, positiveClass, negativeClass, scoreDirection, singleRocPMethod, alpha = 0.05 } = {}){
+  function buildRocSingleCurveSignature({ data, graphType, positiveClass, negativeClass, scoreDirection, singleRocPMethod } = {}){
     return JSON.stringify({
+      singleCurveContract: 1,
       data: normalizeRocAnalysisSignatureData(data),
       graphType: String(graphType || 'roc').toLowerCase() === 'pr' ? 'pr' : 'roc',
       positiveClass,
       negativeClass,
       scoreDirection: normalizeRocScoreDirection(scoreDirection),
-      alpha: Number.isFinite(Number(alpha)) && Number(alpha) > 0 && Number(alpha) < 1 ? Number(alpha) : 0.05,
       singleRocPMethod: normalizeSingleRocPMethod(singleRocPMethod)
     });
+  }
+
+  function migrateRocSingleCurveSignature(signature){
+    let source;
+    try{ source = JSON.parse(signature); }catch(_err){ return signature; }
+    if(source && !Object.hasOwn(source, 'singleCurveContract')
+      && Array.isArray(source.data) && Object.hasOwn(source, 'nativeAnalysisSettings')
+      && Object.hasOwn(source, 'alpha') && Object.hasOwn(source, 'singleRocPMethod')){
+      // The legacy Mann-Whitney p-value did not depend on either CI method or alpha.
+      return buildRocSingleCurveSignature(source);
+    }
+    return signature;
   }
 
   function captureRocSingleCurveInference(seriesAnalyses, signature){
@@ -1083,7 +1301,7 @@
 
   function applyRocSingleCurveInference(seriesAnalyses, savedModel, signature){
     const stored = normalizeRocSingleCurveInference(savedModel);
-    if(!stored || stored.signature !== signature || !Array.isArray(seriesAnalyses)){
+    if(!Shared.componentLifecycle.matchesComputedResultSignature(stored?.signature, signature) || !Array.isArray(seriesAnalyses)){
       return seriesAnalyses;
     }
     const updated = seriesAnalyses.slice();
@@ -1104,6 +1322,14 @@
     return updated;
   }
 
+  function resolveRocAnalysisColumns(data){
+    const header = Array.isArray(data?.[0]) ? data[0] : [];
+    const labelIndex = Math.max(0, header.findIndex(value => String(value).trim().toLowerCase() === 'label'));
+    const scoreColumns = header.map((_, index) => index)
+      .filter(index => index !== labelIndex && header[index] != null && String(header[index]).trim() !== '');
+    return { header, labelIndex, scoreColumns };
+  }
+
   function getRocAnalysisData(hotInstance = state.hot){
     if(typeof hotInstance?.getIncludedDataMatrix === 'function'){
       return hotInstance.getIncludedDataMatrix() || [];
@@ -1111,20 +1337,22 @@
     return Shared.hot?.getIncludedDataMatrix?.(hotInstance) || [];
   }
 
-  function formatRocCompareResultText(graphType, diffMethod, diffResult){
+  function formatRocCompareResultText(graphType, diffMethod, diffResult, options = {}){
     const result = diffResult && typeof diffResult === 'object' ? diffResult : {};
-    const diff = Number(result.diff);
+    const diff = result.diff;
     const p = toNumericPValue(result.p);
     const ci = Array.isArray(result.ci) ? result.ci : null;
-    const ciPercent = Math.round((Number.isFinite(Number(result.ciLevel)) ? Number(result.ciLevel) : 0.95) * 100);
+    const ciPercent = resolveRocComparisonCiPercent(result, options);
     const ciText = ci && Number.isFinite(Number(ci[0])) && Number.isFinite(Number(ci[1]))
       ? `; ${ciPercent}% CI [${Number(ci[0]).toFixed(3)}, ${Number(ci[1]).toFixed(3)}]`
       : '';
     const method = String(result.method || diffMethod || '').toLowerCase();
-    if(!Number.isFinite(diff) || !isValidPValue(p)){
-      return '';
-    }
+    if(!Number.isFinite(diff)) return '';
     const metric = graphType === 'roc' ? 'ΔAUC' : 'ΔAP';
+    if(result.inferenceAvailable===false){
+      return metric+' = '+diff.toFixed(3)+'; inference unavailable. '+(result.warning||'');
+    }
+    if(!isValidPValue(p)) return '';
     if(graphType === 'roc' && method === 'delong'){
       return `${metric} = ${diff.toFixed(3)}${ciText}; ${formatRocPExpression(p)}`;
     }
@@ -1286,7 +1514,8 @@
         compareSelection: durableSource.compareSelection || source.compareSelection || source.stats?.compareSelection,
         diffMethod: durableSource.diffMethod || source.diffMethod || source.stats?.diffMethod,
         compareResult: durableSource.compareResult || source.compareResult || source.stats?.compareResult,
-        singleCurveInference: source.results?.singleCurveInference || source.stats?.singleCurveInference
+        singleCurveInference: source.results?.singleCurveInference || source.stats?.singleCurveInference,
+        curveEstimates: source.results?.curveEstimates || source.stats?.curveEstimates || durableSource.curveEstimates
       }),
       refs: createDefaultRocRefs(root || null),
       cache: {
@@ -1420,18 +1649,19 @@
   }
 
   function getRocSessionForEvent(event = null, meta = {}, options = {}){
-    const target = event?.currentTarget || event?.target || meta?.target || null;
-    const tabId = normalizeRocSessionTabId(getRocTabIdFromTarget(target) || meta?.tabId || null, meta || {});
+    const ownerId = Shared.componentLifecycle.resolveControlEventTabId(event, meta);
+    if(ownerId === null){ return null; }
+    const tabId = normalizeRocSessionTabId(ownerId || null, meta);
     return tabId
       ? getRocSession(tabId, { ...(meta || {}), tabId, reason: meta?.reason || 'roc-event-owner' }, { create: options.create !== false })
       : getActiveRocSessionForState();
   }
 
   function runRocControlOwner(event, reason, callback){
-    const session = getRocSessionForEvent(event, { reason }, { create: true });
-    if(session?.tabId && !isRocSessionActive(session)){
+    const session = getRocSessionForEvent(event, { reason }, { create: false });
+    if(!session || !isRocSessionActive(session)){
       console.debug('Debug: roc control callback skipped for inactive owner', {
-        tabId: session.tabId || null,
+        tabId: session?.tabId || null,
         activeTabId: getRocProjectionTabId() || null,
         reason: reason || 'roc-control-owner'
       });
@@ -2010,6 +2240,8 @@
       lastAutoDrawEvaluation: state.lastAutoDrawEvaluation,
       labelPositions: state.labelPositions,
       statsPanelModel,
+      prismAnalysisBridges: shaped.state?.prismAnalysisBridges,
+      intervalSettings: shaped.state?.intervalSettings,
       analysisSignature: state.analysisSignature,
       statsPanelSignature: state.statsPanelSignature,
       positiveClass: state.positiveClass,
@@ -2022,7 +2254,8 @@
       compareSelection: shaped.state.compareSelection,
       diffMethod: shaped.state.diffMethod,
       compareResult: state.compareResultModel,
-      singleCurveInference: shaped.results?.singleCurveInference
+      singleCurveInference: shaped.results?.singleCurveInference,
+      curveEstimates: shaped.results?.curveEstimates
     });
     shaped.notes = captureRocNotesMirror();
     syncRocSessionRefsFromActive(shaped);
@@ -2144,7 +2377,8 @@
       compareSelection: runtimeState.compareSelection,
       diffMethod: runtimeState.diffMethod,
       compareResult: runtimeState.compareResult || record.compareResult || record.stats?.compareResult,
-      singleCurveInference: record.singleCurveInference || runtimeState.singleCurveInference || record.stats?.singleCurveInference
+      singleCurveInference: record.singleCurveInference || runtimeState.singleCurveInference || record.stats?.singleCurveInference,
+      curveEstimates: runtimeState.curveEstimates || record.stats?.curveEstimates
     });
     session.notes = createDefaultRocNotesState(record.notes || runtimeState.notes || {});
     session.advisor = createDefaultRocAdvisorState(record.advisor || record.stats?.advisor || {});
@@ -2170,6 +2404,8 @@
       axisSettings: config.axis || config.axisSettings || session.state.axisSettings,
       diffMethod: stats.diffMethod,
       singleRocPMethod: stats.singleRocPMethod,
+      prismAnalysisBridges: meta.styleOnly || meta.colorSchemeOnly ? session.state.prismAnalysisBridges : config.prismAnalysisBridges,
+      intervalSettings: meta.styleOnly || meta.colorSchemeOnly ? session.state.intervalSettings : stats.intervalSettings,
       resamplingSeed: stats.resamplingSeed,
       resamplingIterations: stats.resamplingIterations,
       compareSelection: stats.compareSelection,
@@ -2183,7 +2419,8 @@
       compareSelection: stats.compareSelection,
       diffMethod: stats.diffMethod,
       compareResult: stats.compareResult,
-      singleCurveInference: stats.singleCurveInference
+      singleCurveInference: stats.singleCurveInference,
+      curveEstimates: stats.curveEstimates
     });
     session.notes = createDefaultRocNotesState(config.notes || {});
     session.advisor = createDefaultRocAdvisorState(stats.advisor || {});
@@ -2379,6 +2616,9 @@
   }
 
   function scheduleRocControlDraw(reason, options = {}){
+    if(options?.event && Shared.componentLifecycle.resolveControlEventTabId(options.event, {
+      tabId: options.session?.tabId || options.tabId || null
+    }) === null){ return; }
     const ownerSession = ensureRocSessionOwnershipShape(options?.session || getRocSessionForEvent(options?.event || null, { tabId: options?.tabId || null, reason: reason || 'roc-control' }, { create: false }) || getActiveRocSessionForState());
     releaseRocPostRestoreSuppression(reason, { tabId: ownerSession?.tabId || options?.tabId || null, session: ownerSession });
     scheduleRocDrawForSession(ownerSession, {
@@ -2528,7 +2768,11 @@
   }
 
   function createDefaultRocRuntimeControls(){
-    return { graphType: 'roc', showGrid: false, showFrame: true, showLegend: true, showComparisonOnPlot: false, fontSize: '12' };
+    return { graphType: 'roc', showGrid: false, showFrame: true, showLegend: true, legendShowMetrics: true, showComparisonOnPlot: false, fontSize: '12' };
+  }
+
+  function getRocAxisPresentationHost(){
+    return refs.showFrame?.closest?.('fieldset')?.querySelector?.('[data-cartesian-axis-presentation-host="roc"]') || null;
   }
 
   function normalizeRocRuntimeControls(source = {}){
@@ -2538,7 +2782,12 @@
       graphType: String(src.graphType || defaults.graphType).toLowerCase() === 'pr' ? 'pr' : 'roc',
       showGrid: Object.prototype.hasOwnProperty.call(src, 'showGrid') ? !!src.showGrid : !!defaults.showGrid,
       showFrame: Object.prototype.hasOwnProperty.call(src, 'showFrame') ? !!src.showFrame : !!defaults.showFrame,
+      axisPresentation2d: Shared.cartesianAxisPresentation.fromControls({
+        axisPresentation2d: src.axisPresentation2d,
+        showFrame: Object.prototype.hasOwnProperty.call(src, 'showFrame') ? !!src.showFrame : defaults.showFrame
+      }),
       showLegend: Object.prototype.hasOwnProperty.call(src, 'showLegend') ? src.showLegend !== false : defaults.showLegend !== false,
+      legendShowMetrics: src.legendShowMetrics !== false,
       showComparisonOnPlot: Object.prototype.hasOwnProperty.call(src, 'showComparisonOnPlot') ? !!src.showComparisonOnPlot : !!defaults.showComparisonOnPlot,
       fontSize: src.fontSize != null ? String(src.fontSize) : defaults.fontSize
     };
@@ -2556,7 +2805,11 @@
       graphType: readTargetValue('rocGraphType', refs.graphType?.value),
       showGrid: readTargetChecked('rocShowGrid', refs.showGrid ? !!refs.showGrid.checked : state.controls?.showGrid),
       showFrame: readTargetChecked('rocShowFrame', refs.showFrame ? !!refs.showFrame.checked : state.controls?.showFrame),
+      axisPresentation2d: eventTarget?.dataset?.axisPresentationField
+        ? Shared.cartesianAxisPresentationControls.read(getRocAxisPresentationHost(), state.controls?.axisPresentation2d, { showFrame: state.controls?.showFrame })
+        : state.controls?.axisPresentation2d,
       showLegend: readTargetChecked('rocShowLegend', refs.showLegend ? !!refs.showLegend.checked : state.controls?.showLegend),
+      legendShowMetrics: state.controls?.legendShowMetrics !== false,
       showComparisonOnPlot: readTargetChecked('rocShowComparisonOnPlot', refs.showComparisonOnPlot ? !!refs.showComparisonOnPlot.checked : state.controls?.showComparisonOnPlot),
       fontSize: readTargetValue('rocFontSize', refs.fontSize?.value)
     });
@@ -2569,6 +2822,9 @@
   }
 
   function syncRocRuntimeControlsFromEvent(options = {}){
+    if(options?.event && Shared.componentLifecycle.resolveControlEventTabId(options.event, {
+      tabId: options.session?.tabId || options.tabId || null
+    }) === null){ return null; }
     const ownerSession = ensureRocSessionOwnershipShape(options?.session || getRocSessionForEvent(options?.event || null, { tabId: options?.tabId || null, reason: options?.reason || 'roc-control-event' }, { create: false }) || getActiveRocSessionForState());
     const previousControls = normalizeRocRuntimeControls(state.controls || {});
     const eventTarget = options?.event?.currentTarget || options?.event?.target || null;
@@ -2587,14 +2843,93 @@
     return nextControls;
   }
 
-  function buildRocSeriesAnalysis(serie, graphType, pMethod = state.singleRocPMethod, calculateHypothesisTest = false, alpha = 0.05){
+  function normalizeRocIntervalSettings(source = {}){
+    const level = Number(source?.confidenceLevel);
+    return {
+      confidenceLevel: Number.isFinite(level) && level > 0 && level < 1 ? level : null,
+      aucCiMethod: source?.aucCiMethod === 'normal' ? 'normal' : 'logit',
+      aucVarianceMethod: source?.aucVarianceMethod === 'hanley-mcneil-empirical' ? 'hanley-mcneil-empirical' : 'delong',
+      rateCiMethod: Object.hasOwn(ROC_RATE_CI_LABELS, source?.rateCiMethod) ? source.rateCiMethod : 'wilson'
+    };
+  }
+
+  function rocIntervalProfileFromNative(settings, legacy = false){
+    if(settings?.test !== 'roc') return null;
+    return normalizeRocIntervalSettings({
+      confidenceLevel: settings.confidenceLevel,
+      aucCiMethod: settings.aucConfidenceMethod,
+      aucVarianceMethod: legacy ? 'delong' : settings.aucVarianceMethod,
+      rateCiMethod: settings.confidenceMethod?.toLowerCase().replaceAll('_', '-')
+    });
+  }
+
+  function resolveRocImportedIntervalSettings(bridges, selectedAnalysisId = null, legacy = false){
+    const candidates = (Array.isArray(bridges) ? bridges : []).filter(entry =>
+      entry?.analysisClass === 'ROC_CURVE' && entry?.settings?.test === 'roc');
+    if(selectedAnalysisId){
+      const selected = candidates.filter(entry => entry.analysisId === selectedAnalysisId);
+      if(selected.length !== 1) throw new Error('Verified ROC analysis identity could not be resolved.');
+      return rocIntervalProfileFromNative(selected[0].settings, legacy);
+    }
+    const profiles = candidates.map(entry => rocIntervalProfileFromNative(entry.settings, legacy));
+    if(!profiles.length) return normalizeRocIntervalSettings();
+    return profiles.every(profile => JSON.stringify(profile) === JSON.stringify(profiles[0])) ? profiles[0] : null;
+  }
+
+  function restoreRocIntervalSettings(source, bridges){
+    // Explicit ordinary settings always win over retained source metadata.
+    if(source.intervalSettings !== undefined){
+      return source.intervalSettings === null ? null : normalizeRocIntervalSettings(source.intervalSettings);
+    }
+    // Older archives lacking explicit variance settings used DeLong. Preserve
+    // their computation policy rather than silently changing saved results.
+    return resolveRocImportedIntervalSettings(bridges, null, true);
+  }
+
+  function resolveRocLegacyMixedIntervalProfile(bridges, seriesName){
+    // Compatibility only: the old archive format did not retain a distinct
+    // graph-selected analysis identity. Do not assign new analyses by title.
+    const normalizeName = value => String(value || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const candidates = (Array.isArray(bridges) ? bridges : []).filter(entry =>
+      entry?.analysisClass === 'ROC_CURVE' && entry?.settings?.test === 'roc');
+    const matches = candidates.filter(entry => normalizeName(entry.nativeDescriptor?.parameters?.content?.data?.patientID?.col?.title) === normalizeName(seriesName));
+    return rocIntervalProfileFromNative(matches.length === 1 ? matches[0].settings : null, true);
+  }
+
+  function resolveRocIntervalPlan(session, seriesNames, decisionAlpha){
+    const names = Array.isArray(seriesNames) ? seriesNames : [];
+    const ordinary = session?.state?.intervalSettings;
+    const fallback = normalizeRocIntervalSettings(ordinary);
+    const profiles = names.map(name => ordinary === null
+      ? resolveRocLegacyMixedIntervalProfile(session.state.prismAnalysisBridges, name) : fallback);
+    const primary = profiles[0] || fallback;
+    const alpha = primary.confidenceLevel === null ? decisionAlpha : 1 - primary.confidenceLevel;
+    return { alpha, profiles: profiles.map(profile => ({
+      aucCiMethod: profile?.aucCiMethod || 'logit',
+      aucVarianceMethod: profile?.aucVarianceMethod || 'delong',
+      rateCiMethod: profile?.rateCiMethod || primary.rateCiMethod
+    })) };
+  }
+
+  function getRocConfidencePercent(stats, options = {}){
+    const level = stats?.[0]?.ciLevel;
+    const effectiveLevel = Number.isFinite(level) ? level
+      : options.session?.state?.intervalSettings?.confidenceLevel ?? (1 - getRocStatsAlpha(options));
+    return Number((effectiveLevel * 100).toPrecision(12));
+  }
+
+  function buildRocSeriesAnalysis(serie, graphType, pMethod = state.singleRocPMethod, calculateHypothesisTest = false, alpha = 0.05, intervalProfile = null){
     const pairs = Array.isArray(serie?.pairs) ? serie.pairs : [];
     const rankedCurve = buildRankedCurve(pairs, graphType);
     const normalizedGraphType = String(graphType || 'roc').toLowerCase();
+    const aucOptions = {
+      aucCiMethod: intervalProfile?.aucCiMethod || 'logit',
+      aucVarianceMethod: intervalProfile?.aucVarianceMethod || 'delong'
+    };
     const aucUncertainty = normalizedGraphType === 'roc'
       ? (calculateHypothesisTest && normalizeSingleRocPMethod(pMethod) !== 'off'
-        ? computeSingleAucInference(rankedCurve.sorted, alpha, pMethod)
-        : computeDeLongAucEstimate(rankedCurve.sorted, alpha))
+        ? computeSingleAucInference(rankedCurve.sorted, alpha, pMethod, aucOptions)
+        : computeRocAucEstimate(rankedCurve.sorted, alpha, aucOptions))
       : null;
     return {
       serie,
@@ -2738,6 +3073,7 @@
 
   function invalidateRocAnalysisResults(session){
     const owner = ensureRocSessionOwnershipShape(session || getActiveRocSessionForState());
+    Shared.componentLifecycle?.statsCalculation?.settingsChanged('roc', owner);
     const ownerIsActive = !owner?.tabId || isRocSessionActive(owner);
     const nextCompareSelection = owner?.results?.compareSelection || owner?.state?.compareSelection || null;
     const nextDiffMethod = owner?.results?.diffMethod || owner?.state?.diffMethod || state.diffMethod || 'delong';
@@ -2757,8 +3093,7 @@
         compareSelection: nextCompareSelection,
         diffMethod: nextDiffMethod,
         compareResult: null,
-        statsPanelModel: emptyStatsPanelModel,
-        singleCurveInference: owner.results?.singleCurveInference
+        statsPanelModel: emptyStatsPanelModel
       });
       owner.updatedAt = Date.now();
     }
@@ -2919,7 +3254,8 @@
         compareSelection: session.results?.compareSelection || session.state.compareSelection || state.compareSelection || state.compareSel?.value || null,
         diffMethod: session.results?.diffMethod || session.state.diffMethod || state.diffMethod,
         compareResult: session.results?.compareResult || session.state.compareResult || state.compareResultModel,
-        singleCurveInference: session.results?.singleCurveInference
+        singleCurveInference: session.results?.singleCurveInference,
+        curveEstimates: session.results?.curveEstimates
       });
       session.updatedAt = Date.now();
       if(isRocSessionActive(session)){
@@ -3023,7 +3359,8 @@
       compareSelection: session.results?.compareSelection || session.state.compareSelection || null,
       diffMethod: session.results?.diffMethod || session.state.diffMethod || 'delong',
       compareResult: session.results?.compareResult || null,
-      singleCurveInference: session.results?.singleCurveInference
+      singleCurveInference: session.results?.singleCurveInference,
+      curveEstimates: session.results?.curveEstimates
     });
     session.updatedAt = Date.now();
     if(isRocSessionActive(session)){
@@ -3083,7 +3420,8 @@
         compareSelection: session.results?.compareSelection || session.state.compareSelection || null,
         diffMethod: session.results?.diffMethod || session.state.diffMethod || 'delong',
         compareResult: session.results?.compareResult || session.state.compareResult || null,
-        singleCurveInference: session.results?.singleCurveInference
+        singleCurveInference: session.results?.singleCurveInference,
+        curveEstimates: session.results?.curveEstimates
       });
       session.updatedAt = Date.now();
       if(isRocSessionActive(session)){
@@ -3134,46 +3472,20 @@
     owner.updatedAt = Date.now();
     return owner.results.singleCurveInference;
   }
-  function persistRocDerivedResultsToOwnerPayload(session = null, reason = 'roc-draw-results-published'){
-    const shaped = ensureRocSessionOwnershipShape(session);
-    const tabId = String(shaped?.tabId || '').trim();
-    const sessionApi = global.Main?.session || null;
-    const tabs = Array.isArray(sessionApi?.workspaceState?.tabs) ? sessionApi.workspaceState.tabs : [];
-    const tab = tabId ? (tabs.find(item => item && String(item.id || '').trim() === tabId) || null) : null;
-    if(!shaped || !tab || tab.type !== 'roc' || typeof sessionApi?.updateTabPayload !== 'function'){
-      return false;
-    }
-    const panelModel = selectRocStatsPanelModel(
-      shaped.results?.statsPanelModel,
-      shaped.state?.statsPanelModel
-    );
-    const statsPatch = {
-      diffMethod: shaped.results?.diffMethod || shaped.state?.diffMethod || 'delong',
-      singleRocPMethod: normalizeSingleRocPMethod(shaped.state?.singleRocPMethod),
-      resamplingSeed: normalizeRocResamplingSeed(shaped.state?.resamplingSeed, ROC_RESAMPLING_DEFAULT_SEED),
-      resamplingIterations: normalizeRocResamplingIterations(shaped.state?.resamplingIterations, ROC_RESAMPLING_DEFAULT_ITERATIONS),
-      compareSelection: shaped.results?.compareSelection || shaped.state?.compareSelection || null,
-      compareResult: normalizeRocCompareResultModel(shaped.results?.compareResult || shaped.state?.compareResult || null),
-      analysisSignature: shaped.state?.analysisSignature || '',
-      statsPanelSignature: shaped.state?.statsPanelSignature || '',
-      advisor: createDefaultRocAdvisorState(getRocAdvisorState(shaped)),
-      resultsModel: panelModel.resultsModel || null,
-      reportModel: panelModel.reportModel || null,
-      singleCurveInference: normalizeRocSingleCurveInference(shaped.results?.singleCurveInference)
-    };
-    return sessionApi.updateTabPayload(tab, draft => {
-      const next = draft && typeof draft === 'object' ? draft : { type: 'roc' };
-      next.type = 'roc';
-      next.stats = {
-        ...(next.stats && typeof next.stats === 'object' ? next.stats : {}),
-        ...cloneSimple(statsPatch)
-      };
-      return next;
-    }, {
-      reason: reason || 'roc-draw-results-published',
-      origin: 'system',
-      renderEquivalent: true
-    });
+  function persistRocDerivedResultsToOwnerPayload(session, receipt, reason = 'roc-draw-results-published'){
+    const owner = ensureRocSessionOwnershipShape(session);
+    const sessionApi = global.Main?.session;
+    if(!owner || !receipt || receipt.tab.id !== owner.tabId) return false;
+    const panelModel = selectRocStatsPanelModel(owner.results?.statsPanelModel, owner.state?.statsPanelModel);
+    return sessionApi.publishDerivedTabPayload(receipt, {
+      'stats.compareResult': normalizeRocCompareResultModel(owner.results?.compareResult || owner.state?.compareResult || null),
+      'stats.analysisSignature': owner.state?.analysisSignature || '',
+      'stats.statsPanelSignature': owner.state?.statsPanelSignature || '',
+      'stats.resultsModel': panelModel.resultsModel || null,
+      'stats.reportModel': panelModel.reportModel || null,
+      'stats.singleCurveInference': normalizeRocSingleCurveInference(owner.results?.singleCurveInference),
+      'stats.curveEstimates': currentRocCurveEstimates(owner)
+    }, { reason, renderEquivalent: true });
   }
 
   let rocLegendControl = null;
@@ -3323,11 +3635,15 @@
     }
     const target = owner?.state?.axisSettings || state.axisSettings;
     if(!target.x || typeof target.x !== 'object'){
-      target.x = { tickInterval: null, majorTickLength: null, labelAngle: null, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS };
+      target.x = { tickInterval: null, tickLabelMultiplier: 1, majorTickLength: null, labelAngle: null, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS };
     }
     if(!target.y || typeof target.y !== 'object'){
-      target.y = { tickInterval: null, majorTickLength: null, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS };
+      target.y = { tickInterval: null, tickLabelMultiplier: 1, majorTickLength: null, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS };
     }
+    ['x', 'y'].forEach(axis => {
+      const multiplier = Number(target[axis].tickLabelMultiplier);
+      target[axis].tickLabelMultiplier = Number.isFinite(multiplier) && multiplier > 0 ? multiplier : 1;
+    });
     if(typeof target.x.minorTicks !== 'boolean'){
       target.x.minorTicks = false;
     }
@@ -3337,6 +3653,7 @@
     target.x.labelAngle = chartStyle.normalizeOptionalXAxisLabelAngle(target.x.labelAngle);
     target.x.minorTickSubdivisions = clampMinorTickSubdivisions(target.x.minorTickSubdivisions);
     target.y.minorTickSubdivisions = clampMinorTickSubdivisions(target.y.minorTickSubdivisions);
+    for(const axis of ['x', 'y']) target[axis].minorTickSpacing = chartStyle.normalizeMinorTickSpacing(target[axis].minorTickSpacing);
     const numericStroke = Number(target.strokeWidth);
     target.strokeWidth = Number.isFinite(numericStroke) && numericStroke > 0 ? numericStroke : 1;
     if(typeof target.color !== 'string' || !target.color.trim()){
@@ -3458,40 +3775,29 @@
     scheduleRocViewRefresh('roc-axis-x-label-angle', { tabId: owner?.tabId || null, userInitiated: true });
   }
 
-  function getAxisMinorTicksEnabled(axis){
-    if(axis !== 'x' && axis !== 'y'){ return false; }
-    const settings = ensureAxisSettings();
-    return !!settings[axis]?.minorTicks;
+  function getOwnedMinorTickSettings(axis, owner){
+    return owner?.state?.axisSettings?.[axis] || null;
   }
 
-  function updateAxisMinorTicks(axis, enabled){
-    if(axis !== 'x' && axis !== 'y'){ return; }
-    const settings = ensureAxisSettings();
-    const nextValue = !!enabled;
-    if(settings[axis].minorTicks === nextValue){
-      return;
-    }
-    settings[axis].minorTicks = nextValue;
-    console.debug('Debug: roc minor ticks updated',{ axis, enabled: nextValue });
-    scheduleActiveRocDraw({ reason: `roc-${axis}-minor-ticks-change` });
-  }
-
-  function getAxisMinorTickSubdivisions(axis){
-    if(axis !== 'x' && axis !== 'y'){ return DEFAULT_MINOR_TICK_SUBDIVISIONS; }
-    const settings = ensureAxisSettings();
-    return clampMinorTickSubdivisions(settings[axis]?.minorTickSubdivisions);
-  }
-
-  function updateAxisMinorTickSubdivisions(axis, value){
-    if(axis !== 'x' && axis !== 'y'){ return; }
-    const settings = ensureAxisSettings();
-    const nextValue = clampMinorTickSubdivisions(value);
-    if(settings[axis].minorTickSubdivisions === nextValue){
-      return;
-    }
-    settings[axis].minorTickSubdivisions = nextValue;
-    console.debug('Debug: roc minor tick subdivisions updated',{ axis, subdivisions: nextValue });
-    scheduleActiveRocDraw({ reason: `roc-${axis}-minor-subdivisions-change` });
+  function updateOwnedMinorTickSetting(axis, field, value, owner){
+    if(!['x', 'y'].includes(axis) || !owner?.tabId || getRocSession(owner.tabId, {}, { create: false }) !== owner) return false;
+    const previous = getOwnedMinorTickSettings(axis, owner);
+    if(!previous) return false;
+    const next = field === 'minorTicks' ? value === true
+      : field === 'minorTickSubdivisions' ? clampMinorTickSubdivisions(value)
+      : chartStyle.normalizeMinorTickSpacing(value);
+    if(Object.is(previous[field] ?? null, next)) return false;
+    const settings = { ...owner.state.axisSettings, [axis]: { ...previous, [field]: next } };
+    owner.state.axisSettings = settings;
+    owner.updatedAt = Date.now();
+    if(isRocSessionActive(owner)) state.axisSettings = cloneSimple(settings);
+    const reason = 'roc-axis-minor-ticks';
+    Shared.componentLifecycle.persistOwnedUserState('roc', owner, {
+      reason,
+      payloadPatch: { config: { axis: { [field + axis.toUpperCase()]: next } } }
+    });
+    scheduleRocDrawForSession(owner, { reason, renderImpact: 'layout' });
+    return true;
   }
 
   // PART: AXIS
@@ -3567,11 +3873,13 @@
       getTickIntervalDisabledMessage: () => 'Tick interval available for probability axes.',
       tickPlaceholder: 'Auto',
       onTickIntervalChange: value => updateAxisTickInterval(axis, value),
-      getMinorTicksEnabled: () => getAxisMinorTicksEnabled(axis),
-      onMinorTicksChange: value => updateAxisMinorTicks(axis, value),
+      getMinorTicksEnabled: () => getOwnedMinorTickSettings(axis, owner)?.minorTicks === true,
+      onMinorTicksChange: value => updateOwnedMinorTickSetting(axis, 'minorTicks', value, owner),
       isMinorTicksSupported: () => true,
-      getMinorTickSubdivisions: () => getAxisMinorTickSubdivisions(axis),
-      onMinorTickSubdivisionsChange: value => updateAxisMinorTickSubdivisions(axis, value),
+      getMinorTickSubdivisions: () => clampMinorTickSubdivisions(getOwnedMinorTickSettings(axis, owner)?.minorTickSubdivisions),
+      onMinorTickSubdivisionsChange: value => updateOwnedMinorTickSetting(axis, 'minorTickSubdivisions', value, owner),
+      getMinorTickSpacing: () => getOwnedMinorTickSettings(axis, owner)?.minorTickSpacing ?? null,
+      onMinorTickSpacingChange: value => updateOwnedMinorTickSetting(axis, 'minorTickSpacing', value, owner),
       onThicknessChange: value => updateAxisStrokeWidth(value),
       onColorChange: value => updateAxisColor(value)
     };
@@ -3623,10 +3931,20 @@
       if(typeof settings.color === 'string' && settings.color.trim()){
         base.color = settings.color;
       }
+      const targetX = Number(settings.prismAxisTargetPx?.x);
+      const targetY = Number(settings.prismAxisTargetPx?.y);
+      if(Number.isFinite(targetX) && targetX > 0 && Number.isFinite(targetY) && targetY > 0){
+        base.prismAxisTargetPx = { x: targetX, y: targetY };
+      }
+      base.referenceLine = cloneSimple(settings.referenceLine) || null;
       const xInterval = settings.tickIntervalX ?? settings.xTickInterval ?? settings?.x?.tickInterval ?? null;
       const yInterval = settings.tickIntervalY ?? settings.yTickInterval ?? settings?.y?.tickInterval ?? null;
       base.x.tickInterval = xInterval === '' ? null : xInterval;
       base.y.tickInterval = yInterval === '' ? null : yInterval;
+      const xMultiplier = Number(settings.tickLabelMultiplierX ?? settings?.x?.tickLabelMultiplier);
+      const yMultiplier = Number(settings.tickLabelMultiplierY ?? settings?.y?.tickLabelMultiplier);
+      base.x.tickLabelMultiplier = Number.isFinite(xMultiplier) && xMultiplier > 0 ? xMultiplier : 1;
+      base.y.tickLabelMultiplier = Number.isFinite(yMultiplier) && yMultiplier > 0 ? yMultiplier : 1;
       const xMajorTickLength = settings.majorTickLengthX ?? settings.xMajorTickLength ?? settings?.x?.majorTickLength ?? null;
       const yMajorTickLength = settings.majorTickLengthY ?? settings.yMajorTickLength ?? settings?.y?.majorTickLength ?? null;
       base.x.majorTickLength = chartStyle.normalizeOptionalMajorTickLength(xMajorTickLength);
@@ -3638,9 +3956,16 @@
       const yMinorSubdiv = settings.minorTickSubdivisionsY ?? settings.minorSubdivisionsY ?? settings.y?.minorTickSubdivisions ?? settings.y?.minorSubdivisions ?? null;
       base.x.minorTickSubdivisions = clampMinorTickSubdivisions(xMinorSubdiv);
       base.y.minorTickSubdivisions = clampMinorTickSubdivisions(yMinorSubdiv);
+      for(const axis of ['x', 'y']){
+        const field = 'minorTickSpacing' + axis.toUpperCase();
+        base[axis].minorTickSpacing = chartStyle.normalizeMinorTickSpacing(
+          Object.prototype.hasOwnProperty.call(settings, field) ? settings[field] : settings[axis]?.minorTickSpacing
+        );
+      }
     }
     state.axisSettings = base;
     ensureAxisSettings();
+    projectRocReferenceLineControls(state.axisSettings.referenceLine,state.controls?.graphType);
     console.debug('Debug: roc axis settings applied', { settings: state.axisSettings });
   }
 
@@ -4293,6 +4618,76 @@
     view.finish(wrapper);
   }
 
+  function renderRocIntervalControls(host, session, graphType){
+    const stored = session?.state?.intervalSettings;
+    const current = normalizeRocIntervalSettings(stored);
+    const update = (event, patch) => runRocControlOwner(event, 'roc-interval-settings-change', owner => {
+      const next = normalizeRocIntervalSettings({ ...current, ...patch });
+      if(JSON.stringify(owner.state.intervalSettings) === JSON.stringify(next)) return;
+      owner.state.intervalSettings = next;
+      owner.updatedAt = Date.now();
+      invalidateRocAnalysisResults(owner);
+      persistRocTabState('roc-interval-settings-change', owner);
+      renderStatsControls({ session: owner });
+      populateRocCompareOptions(getRocSeriesNamesFromHot(), owner);
+      scheduleRocDrawForSession(owner, { reason: 'roc-interval-settings-change', force: true, renderImpact: 'analysis' });
+    });
+    const field = (id, label, input) => {
+      const wrapper = document.createElement('div');
+      wrapper.className = 'roc-stats-field';
+      const caption = document.createElement('label');
+      caption.className = 'stats-analysis-field-label';
+      caption.textContent = label;
+      caption.htmlFor = id;
+      input.id = id;
+      wrapper.append(caption, input);
+      host.appendChild(wrapper);
+    };
+    const level = document.createElement('input');
+    level.type = 'number';
+    level.min = '0.0001';
+    level.max = '99.9999';
+    level.step = 'any';
+    level.placeholder = '1 - alpha';
+    level.value = current.confidenceLevel === null ? '' : String(Number((100 * current.confidenceLevel).toPrecision(12)));
+    level.title = 'Leave blank to use 1 minus the significance alpha. Otherwise enter a confidence percentage.';
+    level.addEventListener('change', event => {
+      if(!level.checkValidity()){
+        level.reportValidity();
+        level.value = current.confidenceLevel === null ? '' : String(100 * current.confidenceLevel);
+        return;
+      }
+      update(event, { confidenceLevel: level.value === '' ? null : Number(level.value) / 100 });
+    });
+    field('rocConfidenceLevel', 'Confidence level (%)', level);
+    if(graphType === 'roc'){
+      const select = (id, label, key, choices) => {
+        const control = document.createElement('select');
+        for(const [value, text] of choices){
+          const option = document.createElement('option');
+          option.value = value;
+          option.textContent = text;
+          control.appendChild(option);
+        }
+        control.value = current[key];
+        control.addEventListener('change', event => update(event, { [key]: control.value }));
+        field(id, label, control);
+      };
+      select('rocAucVarianceMethod', 'AUC variance estimator', 'aucVarianceMethod', [
+        ['delong', 'DeLong'], ['hanley-mcneil-empirical', 'Hanley–McNeil (empirical Q)']
+      ]);
+      select('rocAucCiMethod', 'AUC interval method', 'aucCiMethod', [['logit', 'Logit-transformed'], ['normal', 'Normal approximation']]);
+      select('rocRateCiMethod', 'Diagnostic rate intervals', 'rateCiMethod', Object.entries(ROC_RATE_CI_LABELS));
+    }
+    if(stored === null){
+      const notice = document.createElement('p');
+      notice.className = 'stats-help-text';
+      notice.setAttribute('role', 'status');
+      notice.textContent = 'This older file has differing curve interval settings. Changing an interval control applies one common profile to all curves.';
+      host.appendChild(notice);
+    }
+  }
+
   function renderStatsControls(options = {}){
     const session = ensureRocSessionOwnershipShape(options.session || getActiveRocSessionForState());
     if(!refs.statsControls){
@@ -4315,7 +4710,7 @@
       singlePLabel.className = 'stats-analysis-field-label';
       singlePLabel.textContent = 'Single-curve test';
       singlePLabel.htmlFor = 'rocSinglePMethod';
-      singlePLabel.title = 'Optional two-sided Mann–Whitney test of AUC = 0.5. Automatic selects exact inference for eligible untied samples and a tie-corrected asymptotic test otherwise.';
+      singlePLabel.title = 'Optional two-sided test of AUC = 0.5. Automatic Mann–Whitney uses exact inference for eligible untied samples and tie/continuity-corrected asymptotic inference otherwise. The normal null approximation uses the untied null variance without continuity or tie corrections.';
       const singlePField = document.createElement('div');
       singlePField.className = 'roc-stats-field';
       singlePField.appendChild(singlePLabel);
@@ -4326,7 +4721,8 @@
         ['off', 'Off'],
         ['auto', 'Mann–Whitney (automatic)'],
         ['exact', 'Mann–Whitney exact when eligible'],
-        ['asymptotic', 'Mann–Whitney asymptotic']
+        ['asymptotic', 'Mann–Whitney asymptotic'],
+        ['normal-null', 'AUC normal null (uncorrected)']
       ].forEach(([value, label]) => {
         const option = document.createElement('option');
         option.value = value;
@@ -4346,13 +4742,15 @@
           persistRocTabState('roc-single-p-method-change');
           setRocStatsStatus(session, state.singleRocPMethod === 'off'
             ? 'Single-curve testing is off.'
-            : 'Statistics settings changed. Calculate statistics to update the results.');
+            : Shared.componentLifecycle.statsCalculation.invalidationMessage('roc', session));
           syncRocStatsActionState(session);
         });
       });
       singlePField.appendChild(singlePSelect);
       refs.statsControls.appendChild(singlePField);
     }
+
+    renderRocIntervalControls(refs.statsControls, session, graphType);
 
     const comparisonControls = document.createElement('div');
     comparisonControls.className = 'roc-curve-comparison-controls';
@@ -4380,7 +4778,7 @@
         commitRocCompareStateToSession(session, { compareSelection: state.compareSelection, compareResult: null });
         persistRocTabState('roc-compare-change');
         setRocStatsStatus(session, state.compareSelection
-          ? 'Statistics settings changed. Calculate statistics to update the results.'
+          ? Shared.componentLifecycle.statsCalculation.invalidationMessage('roc', session)
           : 'No curve comparison is selected.');
         syncRocStatsActionState(session);
         console.debug('Debug: ROC compare pair change', state.compareSel.value);
@@ -4418,7 +4816,7 @@
         console.debug('Debug: ROC diff method change', state.diffMethod);
         renderStatsControls();
         populateRocCompareOptions(getRocSeriesNamesFromHot(), session);
-        setRocStatsStatus(session, 'Statistics settings changed. Calculate statistics to update the results.');
+        setRocStatsStatus(session, Shared.componentLifecycle.statsCalculation.invalidationMessage('roc', session));
       });
     });
     comparisonMethod.appendChild(select);
@@ -4457,7 +4855,7 @@
           invalidateRocAnalysisResults(session);
           commitRocCompareStateToSession(session, { compareResult: null });
           persistRocTabState('roc-resampling-iterations-change');
-          setRocStatsStatus(session, 'Statistics settings changed. Calculate statistics to update the results.');
+          setRocStatsStatus(session, Shared.componentLifecycle.statsCalculation.invalidationMessage('roc', session));
           syncRocStatsActionState(session);
         });
       });
@@ -4486,7 +4884,7 @@
           invalidateRocAnalysisResults(session);
           commitRocCompareStateToSession(session, { compareResult: null });
           persistRocTabState('roc-resampling-seed-change');
-          setRocStatsStatus(session, 'Statistics settings changed. Calculate statistics to update the results.');
+          setRocStatsStatus(session, Shared.componentLifecycle.statsCalculation.invalidationMessage('roc', session));
           syncRocStatsActionState(session);
         });
       });
@@ -4509,6 +4907,38 @@
     return true;
   }
 
+  function hasCurrentRocHypothesisResults(owner, { selectedSingleTest, selectedPair }){
+    const signature = owner?.state?.analysisSignature;
+    const matches = Shared.componentLifecycle.matchesComputedResultSignature;
+    if(!matches(owner?.state?.statsPanelSignature, signature)
+      || !(selectedSingleTest || selectedPair)) return false;
+    let source;
+    try{ source = JSON.parse(signature); }catch(_err){ return false; }
+    if(!source || !Array.isArray(source.data)) return false;
+    // Independent hypothesis results can survive a report-schema migration or
+    // a presentation redraw. Their existence alone says nothing about whether
+    // they describe the current scores and test method.
+    if(selectedSingleTest){
+      const inference = normalizeRocSingleCurveInference(owner.results?.singleCurveInference);
+      if(!matches(inference?.signature, buildRocSingleCurveSignature(source))) return false;
+    }
+    if(selectedPair){
+      const comparison = normalizeRocCompareResultModel(owner.results?.compareResult);
+      if(!comparison || !source.compareSelection) return false;
+      const { labelIndex, scoreColumns } = resolveRocAnalysisColumns(source.data);
+      const rows = source.data.slice(1);
+      const [a, b] = source.compareSelection.split(',').map(Number);
+      if(!Number.isInteger(a) || !Number.isInteger(b) || a === b
+        || scoreColumns[a] == null || scoreColumns[b] == null) return false;
+      const labels = rows.map(row => row[labelIndex]);
+      const pairs = index => buildCanonicalAnalysisPairs(labels, rows.map(row => row[scoreColumns[index]]), source);
+      const expected = buildRocCompareResultSignature({ ...source,
+        alpha: source.intervalPlan?.alpha ?? source.alpha, pairsA: pairs(a), pairsB: pairs(b) });
+      if(!matches(comparison.signature, expected)) return false;
+    }
+    return true;
+  }
+
   function syncRocStatsActionState(session = null, graphType = null){
     const owner = ensureRocSessionOwnershipShape(session || getActiveRocSessionForState());
     if(!owner || !isRocSessionActive(owner)){ return false; }
@@ -4522,7 +4952,12 @@
     const selectedPair = !!String(state.compareSel?.value || state.compareSelection || '').trim();
     const hasData = seriesCount > 0;
     const pairValid = !selectedPair || seriesCount > 1;
-    button.disabled = !hasData || !(selectedSingleTest || selectedPair) || !pairValid;
+    const current = hasCurrentRocHypothesisResults(owner, { selectedSingleTest, selectedPair });
+    Shared.statsReporting.projectCalculationAction(button, {
+      disabled: !hasData || !(selectedSingleTest || selectedPair) || !pairValid,
+      component: 'roc', owner,
+      phase: current ? 'current' : undefined
+    });
     button.title = !hasData
       ? 'Add labeled score data before calculating statistics.'
       : (!(selectedSingleTest || selectedPair)
@@ -4534,8 +4969,41 @@
       setRocStatsStatus(owner, 'Select two valid curves to run a curve comparison.');
     }else if(!selectedSingleTest && !selectedPair){
       setRocStatsStatus(owner, 'AUC metrics are available; select a test or curve pair to enable calculation.');
+    }else{
+      setRocStatsStatus(owner, current
+        ? 'Calculated results are current for this data and these settings.'
+        : Shared.componentLifecycle.statsCalculation.invalidationMessage('roc', owner));
     }
     return true;
+  }
+
+  Shared.componentLifecycle?.statsCalculation?.register('roc', {
+    buttonId: 'rocComputeStats',
+    run(tabId){
+      const owner = getActiveRocSessionForState();
+      if(owner?.tabId !== tabId) return false;
+      return requestRocStatistics(owner, false);
+    }
+  });
+
+  function requestRocStatistics(current, userInitiated){
+    if(!current || !isRocSessionActive(current)) return false;
+    const button = getRocNodeById('rocComputeStats', current.tabId);
+    Shared.statsReporting.projectCalculationAction(button, { component: 'roc', owner: current, disabled: true, phase: 'calculating' });
+    setRocStatsStatus(current, 'Calculating statistics…');
+    const scheduled = scheduleRocDrawForSession(current, {
+      reason: 'roc-calculate-statistics',
+      tabId: current.tabId || undefined,
+      calculateStatistics: true,
+      userInitiated,
+      force: true,
+      renderImpact: 'analysis'
+    });
+    if(!scheduled){
+      setRocStatsStatus(current, 'Statistics could not be scheduled. Try again.');
+      syncRocStatsActionState(current);
+    }
+    return !!scheduled;
   }
 
   function bindRocStatsActionButton(session = null){
@@ -4547,20 +5015,7 @@
         if(button.disabled){ return; }
         const current = ensureRocSessionOwnershipShape(actionOwner || owner);
         if(!current || !isRocSessionActive(current)){ return; }
-        button.disabled = true;
-        setRocStatsStatus(current, 'Calculating statistics…');
-        const scheduled = scheduleRocDrawForSession(current, {
-          reason: 'roc-calculate-statistics',
-          tabId: current.tabId || undefined,
-          calculateStatistics: true,
-          userInitiated: true,
-          force: true,
-          renderImpact: 'analysis'
-        });
-        if(!scheduled){
-          setRocStatsStatus(current, 'Statistics could not be scheduled. Try again.');
-          syncRocStatsActionState(current);
-        }
+        requestRocStatistics(current, true);
       });
     });
     rocStatsActionButtonsBound.add(button);
@@ -4574,15 +5029,8 @@
     if(!Array.isArray(data) || !data.length){
       return [];
     }
-    const header = Array.isArray(data[0]) ? data[0] : [];
-    let labelIndex = header.findIndex(h => String(h).trim().toLowerCase() === 'label');
-    if(labelIndex < 0){
-      labelIndex = 0;
-    }
-    return header
-      .map((value, idx) => ({ value, idx }))
-      .filter(entry => entry.idx !== labelIndex && entry.value != null && String(entry.value).trim() !== '')
-      .map((entry, index) => String(entry.value || `Model ${index + 1}`));
+    const { header, scoreColumns } = resolveRocAnalysisColumns(data);
+    return scoreColumns.map((column, index) => String(header[column] || `Model ${index + 1}`));
   }
 
   function populateRocCompareOptions(seriesNames, ownerSession = null){
@@ -4695,8 +5143,8 @@
 
   const bindRocControlHandler = Shared.componentLifecycle.createOwnerControlBinder({
     componentKey: 'roc',
-    resolveOwner: (event, meta) => getRocSessionForEvent(event, { reason: meta?.reason }, { create: true }),
-    isOwnerActive: session => !session?.tabId || isRocSessionActive(session)
+    resolveOwner: (event, meta) => getRocSessionForEvent(event, { reason: meta?.reason }, { create: false }),
+    isOwnerActive: session => !!session && isRocSessionActive(session)
   });
 
   function applyRocExampleDefaultScheme(session, reason){
@@ -4751,6 +5199,7 @@
         recordUndo: true,
         undoLabel: 'table:roc:example-load'
       });
+      syncRocActiveDataViewFromHot(ownerHot, 'roc-example-load');
       Shared.exampleDatasets?.applyNotesState?.(notesState, exampleRecord);
       captureRocSessionStateFromActive(session, { reason: 'roc-example-load', captureStatsPanel: false });
       console.debug('Debug: ROC biomedical example loaded', { rows: example.length - 1, curves: example[0].length - 1 });
@@ -4802,16 +5251,207 @@
       const importSession = ownerSession
         || getRocSessionForHot(importHot, { reason: 'roc-import-file' }, { create: false })
         || getActiveRocSessionForState();
-      const hasFile = !!(refs.fileInput?.files && refs.fileInput.files[0]);
-      let forcedOverlay = false;
-      if(hasFile && isRocSessionActive(importSession)){
-        forcedOverlay = !!forceRocOverlay('file-import', { message: 'Importing table data...' });
-        markRocOverlayPending('file-import');
-      }
       const fileName = refs.fileInput?.files?.[0]?.name || '';
       console.debug('Debug: ROC import start', {fileName}); // Debug: import start trace
       try{
+        const applyRocPrismStyle = (style, meta = {}) => {
+          if(!style || typeof style !== 'object') return false;
+          const tabId = String(meta.tabId || importSession?.tabId || '').trim();
+          const styleOwner = tabId
+            ? getRocSession(tabId, { tabId, reason: 'roc-prism-style-owner' }, { create: false })
+            : importSession || getActiveRocSessionForState();
+          if(!styleOwner?.state) return false;
+          const ownerActive = isRocSessionActive(styleOwner);
+          const verifiedRoc = meta.prismMeta?.graphTypeSource === 'verified-native-roc-recomputed';
+          styleOwner.state.controls = normalizeRocRuntimeControls({ ...styleOwner.state.controls,
+            ...(verifiedRoc ? { graphType: 'roc' } : {}), legendShowMetrics: false });
+          if(verifiedRoc){
+            // The verified source projection orders the native control and patient
+            // roles explicitly. Never inherit a previous ROC/PR owner's class choice.
+            const [negativeClass, positiveClass] = meta.prismMeta.classLabels;
+            Object.assign(styleOwner.state, { negativeClass, positiveClass, scoreDirection: 'higher' });
+          }
+          const prismAxisStyle = tableImport.resolvePrismAxisStyle(style);
+          const axis = cloneSimple(styleOwner.state.axisSettings) || createDefaultAxisSettings();
+          axis.x = { ...createDefaultAxisSettings().x, ...(axis.x || {}) };
+          axis.y = { ...createDefaultAxisSettings().y, ...(axis.y || {}) };
+          const percentScale = axisName => {
+            const range = prismAxisStyle.ranges?.[axisName] || prismAxisStyle.autoRanges?.[axisName];
+            const max = Number(range?.max);
+            if(Number.isFinite(max) && max > 1.5) return 100;
+            const text = `${style.xLabel || ''} ${style.yLabel || ''} ${(style.textObjects || []).map(item => item?.value || '').join(' ')}`;
+            return /%/.test(text) ? 100 : 1;
+          };
+          const xScale = percentScale('x');
+          const yScale = percentScale('y');
+          axis.x.tickLabelMultiplier = xScale;
+          axis.y.tickLabelMultiplier = yScale;
+          if(prismAxisStyle.strokeWidth != null) axis.strokeWidth = prismAxisStyle.strokeWidth;
+          if(prismAxisStyle.color) axis.color = prismAxisStyle.color;
+          if(prismAxisStyle.axisTargetPx) axis.prismAxisTargetPx = prismAxisStyle.axisTargetPx;
+          if(prismAxisStyle.tickLengths.x != null) axis.x.majorTickLength = prismAxisStyle.tickLengths.x;
+          if(prismAxisStyle.tickLengths.y != null) axis.y.majorTickLength = prismAxisStyle.tickLengths.y;
+          if(prismAxisStyle.tickIntervals.x != null) axis.x.tickInterval = prismAxisStyle.tickIntervals.x / xScale;
+          if(prismAxisStyle.tickIntervals.y != null) axis.y.tickInterval = prismAxisStyle.tickIntervals.y / yScale;
+          if(prismAxisStyle.showGrid != null) styleOwner.state.controls = normalizeRocRuntimeControls({ ...styleOwner.state.controls, showGrid: prismAxisStyle.showGrid });
+          styleOwner.state.controls = normalizeRocRuntimeControls({
+            ...styleOwner.state.controls, ...prismAxisStyle.presentationControls
+          });
+          for(const key of ['x', 'y']) Shared.prismSemanticProjection.projectMinorTickSettings(axis[key], prismAxisStyle.minorTicks?.[key]);
+          styleOwner.state.axisSettings = axis;
+          if(Object.prototype.hasOwnProperty.call(style, 'title')) styleOwner.state.titleText = String(style.title || '');
+          if(Object.prototype.hasOwnProperty.call(style, 'xLabel') || Object.prototype.hasOwnProperty.call(style, 'yLabel')){
+            const graphType = styleOwner.state.controls?.graphType || 'roc';
+            styleOwner.state.axisTitleOverrides = normalizeRocAxisTitleOverrides({
+              ...(styleOwner.state.axisTitleOverrides || {}),
+              [`${graphType}.x`]: String(style.xLabel || ''),
+              [`${graphType}.y`]: String(style.yLabel || '')
+            });
+          }
+          const fontStyles = tableImport.resolvePrismFontStyles?.(style) || {};
+          if(Object.keys(fontStyles).length){
+            importFontStyles('roc', fontStyles, { tabId: styleOwner.tabId, prune: false, broadcast: ownerActive });
+          }
+          const matrix = styleOwner.managers?.hot?.getData?.() || [];
+          const scoreNames = meta.prismMeta?.scoreTitles
+            || (Array.isArray(matrix[0]) ? matrix[0].slice(1).filter(value => String(value || '').trim()) : []);
+          const legendByIndex = new Map((Array.isArray(style.seriesLegendLabels) ? style.seriesLegendLabels : [])
+            .filter(item => Number.isInteger(item?.dataSetIndex) && String(item?.label || '').trim())
+            .map(item => [item.dataSetIndex, String(item.label).trim()]));
+          const sourceStyles = (Array.isArray(style.seriesStyles) ? style.seriesStyles : []).map(series => ({
+            ...series,
+            legendLabel: series?.legendLabel || legendByIndex.get(series?.dataSetIndex) || ''
+          }));
+          const referenceStyles = sourceStyles.filter(series => series.role === 'reference');
+          if(verifiedRoc && meta.prismMeta.referenceLineVisible === false){
+            axis.referenceLine = { visible: false };
+          }else if(verifiedRoc && prismAxisStyle.equationLines?.length === 1){
+            const reference = prismAxisStyle.equationLines[0];
+            axis.referenceLine = {
+              visible: true, color: reference.lineColor, width: reference.lineWidth,
+              pattern: reference.linePattern, opacity: 1 - reference.lineTransparency / 100
+            };
+          }else if(referenceStyles.length === 1){
+            const reference = referenceStyles[0];
+            axis.referenceLine = {
+              color: reference.lineColor?.hex,
+              width: reference.lineThickness?.cssPixels,
+              opacity: reference.lineColor?.opacity
+            };
+          }
+          const curveStyles = sourceStyles
+            .filter(series => series.role !== 'reference')
+            .sort((left, right) => Number(right?.dataSetIndex || 0) - Number(left?.dataSetIndex || 0));
+          const normalizeLabel = value => String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+          const nextColors = { ...(styleOwner.state.labelColors || {}) };
+          const nextWidths = { ...(styleOwner.state.labelStrokeWidth || {}) };
+          const nextOpacities = { ...(styleOwner.state.labelOpacity || {}) };
+          scoreNames.forEach((name, index) => {
+            const series = curveStyles.find(item => normalizeLabel(item?.legendLabel) === normalizeLabel(name))
+              || curveStyles[index] || curveStyles[0] || sourceStyles[index] || null;
+            const color = series?.lineColor?.hex || series?.symbolColor?.hex || '';
+            if(color) nextColors[String(name)] = color;
+            const width = Number(series?.lineThickness?.cssPixels);
+            if(Number.isFinite(width) && width > 0) nextWidths[String(name)] = width;
+            const opacity = Number(series?.lineColor?.opacity);
+            if(Number.isFinite(opacity)) nextOpacities[String(name)] = Math.max(0, Math.min(1, opacity));
+          });
+          styleOwner.state.labelColors = nextColors;
+          styleOwner.state.labelStrokeWidth = nextWidths;
+          styleOwner.state.labelOpacity = nextOpacities;
+          styleOwner.state.controls = normalizeRocRuntimeControls(styleOwner.state.controls || {});
+          styleOwner.updatedAt = Date.now();
+          if(ownerActive){
+            applyRocSessionStateToActive(styleOwner, { syncUi: true });
+            scheduleRocDrawForSession(styleOwner, { force: true, reason: 'import-prism-style', renderImpact: 'layout', tabId: styleOwner.tabId });
+          }
+          const applied = [];
+          const unsupported = [];
+          const sameValue = (left, right) => {
+            if(left === right) return true;
+            const a = Number(left); const b = Number(right);
+            return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-9;
+          };
+          const recordField = (sourcePath, targetPath, expected, actual) => {
+            if(sameValue(expected, actual)){
+              applied.push({ sourcePath, targetPath, value: actual, evidence: { kind: 'owner-state-readback' } });
+            }else{
+              unsupported.push({ sourcePath, targetPath, reason: 'owner-state-readback-mismatch' });
+            }
+          };
+          const graphType = styleOwner.state.controls?.graphType || 'roc';
+          if(Object.hasOwn(style, 'title')){
+            recordField('graph.title', 'config.title', String(style.title || ''), styleOwner.state.titleText);
+          }
+          if(Object.hasOwn(style, 'xLabel')){
+            recordField('graph.axes.xLabel', `config.axisTitleOverrides.${graphType}.x`, String(style.xLabel || ''),
+              styleOwner.state.axisTitleOverrides?.[`${graphType}.x`]);
+          }
+          if(Object.hasOwn(style, 'yLabel')){
+            recordField('graph.axes.yLabel', `config.axisTitleOverrides.${graphType}.y`, String(style.yLabel || ''),
+              styleOwner.state.axisTitleOverrides?.[`${graphType}.y`]);
+          }
+          if(prismAxisStyle.strokeWidth != null){
+            recordField('graph.axes.thickness.strokeWidth', 'config.axis.strokeWidth', prismAxisStyle.strokeWidth,
+              styleOwner.state.axisSettings?.strokeWidth);
+          }
+          if(prismAxisStyle.color){
+            recordField('graph.axes.thickness.color', 'config.axis.color', prismAxisStyle.color,
+              styleOwner.state.axisSettings?.color);
+          }
+          Object.entries(prismAxisStyle.tickLengths || {}).forEach(([axisName, value]) => {
+            if(axisName === 'x' || axisName === 'y'){
+              recordField(`graph.axes.tickLengths.${axisName}.lengthPx`, `config.axis.${axisName}.majorTickLength`, value,
+                styleOwner.state.axisSettings?.[axisName]?.majorTickLength);
+            }
+          });
+          if(prismAxisStyle.showGrid != null){
+            recordField('graph.axes.frameGrid.gridAxes', 'config.showGrid', prismAxisStyle.showGrid,
+              styleOwner.state.controls?.showGrid);
+          }
+          if(prismAxisStyle.showFrame != null){
+            recordField('graph.axes.frameGrid.showFrame', 'config.showFrame', prismAxisStyle.showFrame,
+              styleOwner.state.controls?.showFrame);
+          }
+          const analysisPatch = rocAnalysisImportPayloadPatch(styleOwner);
+          return tableImport.createPrismImportReceipt({ ownerTabId: styleOwner.tabId, applied, unsupported, payloadPatch: { stats: analysisPatch.stats, config: {
+            ...analysisPatch.config,
+            title: styleOwner.state.titleText,
+            axisTitleOverrides: cloneSimple(styleOwner.state.axisTitleOverrides) || {},
+            labelColors: cloneSimple(nextColors) || {},
+            labelStrokeWidth: cloneSimple(nextWidths) || {},
+            labelOpacity: cloneSimple(nextOpacities) || {},
+            fontStyles: exportFontStyles('roc', { tabId: styleOwner.tabId }) || {},
+            showGrid: !!styleOwner.state.controls.showGrid,
+            showFrame: !!styleOwner.state.controls.showFrame,
+            axisPresentation2d: styleOwner.state.controls.axisPresentation2d,
+            legendShowMetrics: false,
+            ...(verifiedRoc ? {
+              graphType: 'roc', positiveClass: styleOwner.state.positiveClass,
+              negativeClass: styleOwner.state.negativeClass, scoreDirection: styleOwner.state.scoreDirection
+            } : {}),
+            axis: {
+              strokeWidth: axis.strokeWidth,
+              color: axis.color,
+              prismAxisTargetPx: axis.prismAxisTargetPx,
+              referenceLine: cloneSimple(axis.referenceLine),
+              tickIntervalX: axis.x.tickInterval,
+              tickIntervalY: axis.y.tickInterval,
+              tickLabelMultiplierX: axis.x.tickLabelMultiplier,
+              tickLabelMultiplierY: axis.y.tickLabelMultiplier,
+              majorTickLengthX: axis.x.majorTickLength,
+              majorTickLengthY: axis.y.majorTickLength,
+                minorTicksX: axis.x?.minorTicks === true,
+                minorTicksY: axis.y?.minorTicks === true,
+                minorTickSubdivisionsX: clampMinorTickSubdivisions(axis.x?.minorTickSubdivisions),
+                minorTickSubdivisionsY: clampMinorTickSubdivisions(axis.y?.minorTickSubdivisions),
+                minorTickSpacingX: chartStyle.normalizeMinorTickSpacing(axis.x?.minorTickSpacing),
+                minorTickSpacingY: chartStyle.normalizeMinorTickSpacing(axis.y?.minorTickSpacing)
+            }
+          } } });
+        };
         const result = await tableImport.openFile(refs.fileInput, {
+          componentKey: 'roc',
           hot: importSession?.managers?.hot || importHot,
           minCols: ROC_DEFAULT_COLS,
           minRows: DEFAULT_ROWS,
@@ -4824,6 +5464,39 @@
             scheduleRocDrawForSession(importSession || getActiveRocSessionForState(), { force: true, reason: 'import-load', skipThresholdEvaluation: true, tabId: importSession?.tabId || undefined });
           },
           debugLabel: 'roc',
+          onPrismStyle: applyRocPrismStyle,
+          onBeforeCompleted: (importResult, meta = {}) => {
+            const owner = getRocSession(meta.tabId, { tabId: meta.tabId, reason: 'roc-analysis-import' }, { create: false });
+            const patch = attachRocPrismAnalyses(importResult, owner);
+            if(patch && !importResult.prismStyle){
+              Shared.componentLifecycle.persistOwnedUserState('roc', { tabId: owner.tabId }, {
+                origin: 'import', reason: 'roc-analysis-import', payloadPatch: patch
+              });
+              if(isRocSessionActive(owner)) renderStatsControls({ session: owner });
+            }
+          },
+          onOwnerInactive: (inactiveResult, meta = {}) => {
+            const owner = getRocSession(meta.tabId, { tabId: meta.tabId, reason: 'roc-analysis-import' }, { create: false });
+            const patch = attachRocPrismAnalyses(inactiveResult, owner);
+            return patch ? { payloadPatch: patch } : null;
+          },
+          preparePrismSource: ({ tabId, result: importResult }) => {
+            const owner = getRocSession(tabId, { tabId, reason: 'roc-analysis-source-bound' }, { create: false });
+            if(!owner || !isRocSessionActive(owner)) return;
+            // Rebind after canonical source registration, which changes the
+            // owner's revision and may reproject its ordinary controls.
+            attachRocPrismAnalyses(importResult, owner);
+            const bridge = Shared.prismAnalyses.selectCalculatedNativeImportBridge(importResult, owner.state.prismAnalysisBridges, 'roc');
+            if(!bridge) return;
+            renderStatsControls({ session: owner });
+            global.Main?.session?.persistActiveTabState?.(global.Main.session.getActiveTab(), {
+              reason: 'roc-analysis-source-bound', origin: 'lifecycle',
+              snapshotIntent: { captureLivePayload: true, allowSkipLivePayloadCapture: false }
+            });
+            if(Shared.prismAnalyses.queueNativeStatsImport(owner, bridge)){
+              scheduleRocDrawForSession(owner, { reason: 'roc-native-analysis-source-bound', force: true, renderImpact: 'analysis' });
+            }
+          },
           onProcessed: info => {
             console.debug('Debug: ROC tableImport processed', info || {}); // Debug: processed callback
           },
@@ -4835,19 +5508,10 @@
             const renderReason = 'import-load';
             markRocOverlayPending(renderReason);
             forceRocOverlay(renderReason, { message: 'Rendering ROC/PR plot...' });
-          },
-          onOwnerInactive: (_result, meta) => {
-            resolveRocOverlay({ reason: 'file-import-owner-inactive', tabId: meta?.tabId || null });
           }
         });
-        if(!result && forcedOverlay && isRocSessionActive(importSession)){
-          resolveRocOverlay('file-import-empty');
-        }
         console.debug('Debug: ROC import finished', {rows: result?.rows || 0, cols: result?.cols || 0}); // Debug: import finish trace
       }catch(err){
-        if(forcedOverlay && isRocSessionActive(importSession)){
-          resolveRocOverlay('file-import-error');
-        }
         console.error('roc import failed', err);
       }
     });
@@ -4858,7 +5522,7 @@
     return (Array.isArray(pairs) ? pairs : [])
       .map((pair, index) => ({
         label: pair?.label === 1 ? 1 : (pair?.label === 0 ? 0 : null),
-        score: Number(pair?.score),
+        score: Shared.numericMoments.observation(pair?.score),
         analysisLabel: pair?.analysisLabel === 1 ? 1 : (pair?.analysisLabel === 0 ? 0 : undefined),
         analysisScore: Number.isFinite(Number(pair?.analysisScore)) ? Number(pair.analysisScore) : Number(pair?.score),
         rawLabel: pair?.rawLabel,
@@ -4938,30 +5602,95 @@
     return { low: Math.max(0, centre - spread), high: Math.min(1, centre + spread) };
   }
 
-  function computeDeLongAucEstimate(pairs, alpha = 0.05){
+  // Brown, Cai & DasGupta's modified Wilson interval uses a one-sided
+  // Poisson lower limit for rare successes (and its reflected upper limit
+  // for rare failures). Prism uses this hybrid without continuity correction.
+  function computeWilsonBrownInterval(successes, total, alpha = 0.05){
+    const safeAlpha = Number.isFinite(alpha) && alpha > 0 && alpha < 1 ? alpha : 0.05;
+    const interval = computeWilsonInterval(successes, total, safeAlpha);
+    if(!interval) return null;
+    // At either endpoint the published hybrid is the unmodified Wilson
+    // interval, including for denominators of one or two observations.
+    if(successes === 0 || successes === total) return interval;
+    const rare = count => count === 1 || count === 2 || (count === 3 && total > 50);
+    const chiSquareInv = global.jStat?.chisquare?.inv;
+    if((rare(successes) || rare(total - successes)) && typeof chiSquareInv !== 'function') return null;
+    const poissonLower = count => chiSquareInv(safeAlpha, 2 * count) / (2 * total);
+    const low = rare(successes) ? poissonLower(successes) : interval.low;
+    const high = rare(total - successes) ? 1 - poissonLower(total - successes) : interval.high;
+    // Very low confidence levels can produce an empty hybrid interval.
+    // Do not display inverted bounds or silently switch methods.
+    return Number.isFinite(low) && Number.isFinite(high) && low >= 0 && high <= 1 && low <= high
+      ? { low, high } : null;
+  }
+
+  function computeClopperPearsonInterval(successes, total, alpha = 0.05){
+    const n = Number(total);
+    const x = Number(successes);
+    if(!Number.isFinite(n) || !Number.isFinite(x) || n <= 0 || x < 0 || x > n){ return null; }
+    const z = Number.isFinite(alpha) && alpha > 0 && alpha < 1 ? alpha : 0.05;
+    const betaInv = global.jStat?.beta?.inv;
+    if(typeof betaInv !== 'function'){ return null; }
+    const low = x === 0 ? 0 : betaInv(z / 2, x, n - x + 1);
+    const high = x === n ? 1 : betaInv(1 - (z / 2), x + 1, n - x);
+    if(!Number.isFinite(low) || !Number.isFinite(high)){ return null; }
+    return { low: Math.max(0, low), high: Math.min(1, high) };
+  }
+
+  function computeRocAucEstimate(pairs, alpha = 0.05, options = {}){
     const clean = normalizeRocPairs(pairs);
     const positives = clean.filter(pair => pair.label === 1).map(pair => pair.score);
     const negatives = clean.filter(pair => pair.label === 0).map(pair => pair.score);
     const m = positives.length;
     const n = negatives.length;
     if(m < 1 || n < 1){ return null; }
-    const kernel = (positive, negative) => positive > negative ? 1 : (positive === negative ? 0.5 : 0);
-    const v10 = positives.map(score => negatives.reduce((sum, negative) => sum + kernel(score, negative), 0) / n);
-    const v01 = negatives.map(score => positives.reduce((sum, positive) => sum + kernel(positive, score), 0) / m);
+    const positivePlacements = Array(m).fill(0), negativePlacements = Array(n).fill(0);
+    const positiveTies = Array(m).fill(0), negativeTies = Array(n).fill(0);
+    for(let i = 0; i < m; i++){
+      for(let j = 0; j < n; j++){
+        const tied = positives[i] === negatives[j];
+        const placement = tied ? 0.5 : positives[i] > negatives[j] ? 1 : 0;
+        positivePlacements[i] += placement;
+        negativePlacements[j] += placement;
+        if(tied){ positiveTies[i]++; negativeTies[j]++; }
+      }
+    }
+    const v10 = positivePlacements.map(value => value / n);
+    const v01 = negativePlacements.map(value => value / m);
     const auc = v10.reduce((sum, value) => sum + value, 0) / m;
-    const variance = m > 1 && n > 1
+    const varianceMethod = options?.aucVarianceMethod === 'hanley-mcneil-empirical'
+      ? 'hanley-mcneil-empirical' : 'delong';
+    const deLongVariance = m > 1 && n > 1
       ? Math.max(0, (computeSampleVariance(v10) / m) + (computeSampleVariance(v01) / n))
       : NaN;
+    // Empirical Hanley–McNeil Q terms describe joint rankings. If all
+    // three scores tie, the probability of one score ranking first is 1/3,
+    // not the product of two independent half-tie placements (1/4).
+    // Add this joint-tie correction to the centered placement variance.
+    const squaredSum = counts => counts.reduce((sum, count) => sum + count * count, 0);
+    const q1TieCorrection = squaredSum(negativeTies) / (12 * n * m * m);
+    const q2TieCorrection = squaredSum(positiveTies) / (12 * m * n * n);
+    const variance = varianceMethod === 'hanley-mcneil-empirical'
+      ? ((m - 1) * (n - 1) * deLongVariance + auc * (1 - auc)
+        + (m - 1) * q1TieCorrection + (n - 1) * q2TieCorrection) / (m * n)
+      : deLongVariance;
     const se = Math.sqrt(variance);
     const zCritical = resolveRocZCritical(alpha);
     let ciLow = null;
     let ciHigh = null;
+    // Scientific results must be independently computed from the observations.
+    // Never substitute Prism's stored AUC uncertainty into the estimator.
     if(auc > 0 && auc < 1 && Number.isFinite(se) && se > 0 && Number.isFinite(zCritical)){
-      const logit = Math.log(auc) - Math.log1p(-auc);
-      const logitSe = se / (auc * (1 - auc));
-      const inverseLogit = value => value >= 0 ? 1 / (1 + Math.exp(-value)) : Math.exp(value) / (1 + Math.exp(value));
-      ciLow = inverseLogit(logit - zCritical * logitSe);
-      ciHigh = inverseLogit(logit + zCritical * logitSe);
+      if(options?.aucCiMethod === 'normal'){
+        ciLow = Math.max(0, auc - (zCritical * se));
+        ciHigh = Math.min(1, auc + (zCritical * se));
+      }else{
+        const logit = Math.log(auc) - Math.log1p(-auc);
+        const logitSe = se / (auc * (1 - auc));
+        const inverseLogit = value => value >= 0 ? 1 / (1 + Math.exp(-value)) : Math.exp(value) / (1 + Math.exp(value));
+        ciLow = inverseLogit(logit - zCritical * logitSe);
+        ciHigh = inverseLogit(logit + zCritical * logitSe);
+      }
     }
     return {
       auc,
@@ -4970,7 +5699,9 @@
       ciLow,
       ciHigh,
       ciLevel: 1 - alpha,
-      method: 'DeLong'
+      method: varianceMethod === 'hanley-mcneil-empirical' ? 'Hanley–McNeil (empirical Q)' : 'DeLong',
+      varianceMethod,
+      ciMethod: options?.aucCiMethod === 'normal' ? 'normal' : 'logit'
     };
   }
 
@@ -5029,6 +5760,17 @@
     const u = positiveRankSum - ((m * (m + 1)) / 2);
     const auc = u / (m * n);
     const normalizedRequested = normalizeSingleRocPMethod(requestedMethod);
+    if(normalizedRequested === 'normal-null'){
+      // Under AUC = 1/2, Var(U) = mn(m+n+1)/12 for an untied null.
+      // This ordinary option intentionally applies neither correction;
+      // the result metadata and control disclose that assumption.
+      const z = (u - m * n / 2) / Math.sqrt(m * n * (m + n + 1) / 12);
+      return {
+        auc, u, z, pValue: rocNormalTwoSidedPValue(z),
+        requestedMethod: normalizedRequested, method: 'normal AUC null, no tie or continuity correction',
+        exact: false, fallbackReason: null, positives: m, negatives: n, hasTies
+      };
+    }
     const exactEligible = !hasTies && clean.length <= ROC_EXACT_MANN_WHITNEY_MAX_TOTAL;
     const useExact = normalizedRequested === 'exact' ? exactEligible : (normalizedRequested === 'auto' && exactEligible);
     if(useExact){
@@ -5055,8 +5797,8 @@
     };
   }
 
-  function computeSingleAucInference(pairs, alpha = 0.05, pMethod = 'auto'){
-    const estimate = computeDeLongAucEstimate(pairs, alpha);
+  function computeSingleAucInference(pairs, alpha = 0.05, pMethod = 'auto', options = {}){
+    const estimate = computeRocAucEstimate(pairs, alpha, options);
     const significance = computeMannWhitneyInference(pairs, pMethod);
     if(!estimate || !significance){ return null; }
     return {
@@ -5071,12 +5813,15 @@
     };
   }
 
-  function buildRocThresholdMetricsTable(pairs, alpha = 0.05){
+  function buildRocThresholdMetricsTable(pairs, alpha = 0.05, intervalMethod = 'wilson'){
     const ranked = buildRankedCurve(pairs, 'roc');
     const sorted = ranked.sorted;
     const positives = ranked.positives;
     const negatives = ranked.negatives;
     if(!sorted.length || positives < 1 || negatives < 1){ return []; }
+    const rateCiMethod = Object.hasOwn(ROC_RATE_CI_LABELS, intervalMethod) ? intervalMethod : 'wilson';
+    const interval = rateCiMethod === 'clopper-pearson' ? computeClopperPearsonInterval
+      : rateCiMethod === 'wilson-brown' ? computeWilsonBrownInterval : computeWilsonInterval;
     let tp = 0;
     let fp = 0;
     let tn = negatives;
@@ -5098,13 +5843,41 @@
       const distanceToTopLeft = Math.hypot(1 - sensitivity, 1 - specificity);
       const lrPositive = specificity < 1 ? sensitivity / (1 - specificity) : Infinity;
       const lrNegative = specificity > 0 ? (1 - sensitivity) / specificity : Infinity;
+      // Likelihood-ratio intervals use the log method; the Wilson interval does
+      // not apply to a ratio of proportions.
+      const zCritical = resolveRocZCritical(alpha);
+      const logRatioInterval = (estimate, varianceTerms) => {
+        if(!Number.isFinite(estimate) || !(estimate > 0) || !varianceTerms.every(term => Number.isFinite(term))){
+          return null;
+        }
+        const variance = varianceTerms.reduce((sum, term) => sum + term, 0);
+        if(!Number.isFinite(variance) || variance <= 0 || !Number.isFinite(zCritical)){
+          return null;
+        }
+        const se = Math.sqrt(variance);
+        return { low: estimate * Math.exp(-zCritical * se), high: estimate * Math.exp(zCritical * se) };
+      };
       rows.push({
         threshold, tp, fp, tn, fn, sensitivity, specificity, ppv, npv, accuracy, f1, youden,
+        rateCiMethod,
         distanceToTopLeft, lrPositive, lrNegative,
-        sensitivityCi: computeWilsonInterval(tp, positives, alpha),
-        specificityCi: computeWilsonInterval(tn, negatives, alpha),
-        ppvCi: computeWilsonInterval(tp, tp + fp, alpha),
-        npvCi: computeWilsonInterval(tn, tn + fn, alpha)
+        sensitivityCi: interval(tp, positives, alpha),
+        specificityCi: interval(tn, negatives, alpha),
+        ppvCi: interval(tp, tp + fp, alpha),
+        npvCi: interval(tn, tn + fn, alpha),
+        accuracyCi: computeWilsonInterval(tp + tn, sorted.length, alpha),
+        lrPositiveCi: logRatioInterval(lrPositive, [
+          tp > 0 ? 1 / tp : NaN,
+          positives > 0 ? -1 / positives : NaN,
+          fp > 0 ? 1 / fp : NaN,
+          negatives > 0 ? -1 / negatives : NaN
+        ]),
+        lrNegativeCi: logRatioInterval(lrNegative, [
+          fn > 0 ? 1 / fn : NaN,
+          positives > 0 ? -1 / positives : NaN,
+          tn > 0 ? 1 / tn : NaN,
+          negatives > 0 ? -1 / negatives : NaN
+        ])
       });
     }
     return rows;
@@ -5137,8 +5910,11 @@
   }
 
   function alignPairedCurveObservations(pairs1, pairs2){
-    const first = new Map(normalizeRocPairs(pairs1).map(pair => [pair.observationIndex, pair]));
-    const second = new Map(normalizeRocPairs(pairs2).map(pair => [pair.observationIndex, pair]));
+    const left=normalizeRocPairs(pairs1),right=normalizeRocPairs(pairs2);
+    const first=new Map(left.map(pair=>[pair.observationIndex,pair]));
+    const second=new Map(right.map(pair=>[pair.observationIndex,pair]));
+    // Repeated subject keys are ambiguous, not additional paired subjects.
+    if(first.size!==left.length||second.size!==right.length) return [];
     const aligned = [];
     first.forEach((a, observationIndex) => {
       const b = second.get(observationIndex);
@@ -5170,6 +5946,22 @@
     return Math.max(1, Math.min(64, Math.floor(4096 / observationCount)));
   }
 
+  function summarizePairedBootstrap(diffs,baseDiff,aligned,config,options){
+    if(!diffs.length||!Number.isFinite(baseDiff)) return null;
+    const ciLevel=Number.isFinite(Number(options?.ciLevel))&&Number(options.ciLevel)>0.5&&Number(options.ciLevel)<1?Number(options.ciLevel):0.95;
+    const result={diff:baseDiff,ciLevel,seed:config.seed,iterations:config.iterations,pairedCount:aligned.length,
+      positiveCount:aligned.filter(row=>row.label===1).length,negativeCount:aligned.filter(row=>row.label===0).length,method:'paired-bootstrap'};
+    // Identical replicate statistics do not identify uncertainty, including
+    // when both empirical classifiers separate the observed classes perfectly.
+    if(diffs.every(value=>value===diffs[0])){
+      return {...result,p:null,ci:null,inferenceAvailable:false,warning:'Bootstrap replicates have zero variation; comparison uncertainty is not estimable.'};
+    }
+    const centeredExtreme=diffs.filter(diff=>Math.abs(diff-baseDiff)>=Math.abs(baseDiff)).length;
+    diffs.sort((a,b)=>a-b);
+    const tail=(1-ciLevel)/2;
+    return {...result,p:(centeredExtreme+1)/(diffs.length+1),ci:[percentile(diffs,tail),percentile(diffs,1-tail)],inferenceAvailable:true};
+  }
+
   function bootstrapCurveDiff(pairs1, pairs2, graphType, options = {}){
     const aligned = alignPairedCurveObservations(pairs1, pairs2);
     const config = normalizeRocResamplingOptions(options, ['roc-bootstrap-diff', graphType, aligned]);
@@ -5182,23 +5974,7 @@
       const diff = computeCurveMetric(asPairs(sample, 'score1'), graphType) - computeCurveMetric(asPairs(sample, 'score2'), graphType);
       if(Number.isFinite(diff)){ diffs.push(diff); }
     }
-    if(!diffs.length){ return null; }
-    const centeredExtreme = diffs.filter(diff => Math.abs(diff - baseDiff) >= Math.abs(baseDiff)).length;
-    diffs.sort((a, b) => a - b);
-    const ciLevel = Number.isFinite(Number(options?.ciLevel)) && Number(options.ciLevel) > 0.5 && Number(options.ciLevel) < 1
-      ? Number(options.ciLevel)
-      : 0.95;
-    const tail = (1 - ciLevel) / 2;
-    return {
-      p: (centeredExtreme + 1) / (diffs.length + 1),
-      ci: [percentile(diffs, tail), percentile(diffs, 1 - tail)],
-      ciLevel,
-      diff: baseDiff,
-      seed: config.seed,
-      iterations: config.iterations,
-      pairedCount: aligned.length,
-      method: 'paired-bootstrap'
-    };
+    return summarizePairedBootstrap(diffs,baseDiff,aligned,config,options);
   }
 
   async function bootstrapCurveDiffCooperative(pairs1, pairs2, graphType, options, checkpoint){
@@ -5217,14 +5993,7 @@
         if(!(await checkpoint())){ return null; }
       }
     }
-    if(!diffs.length){ return null; }
-    const centeredExtreme = diffs.filter(diff => Math.abs(diff - baseDiff) >= Math.abs(baseDiff)).length;
-    diffs.sort((a, b) => a - b);
-    const ciLevel = Number.isFinite(Number(options?.ciLevel)) && Number(options.ciLevel) > 0.5 && Number(options.ciLevel) < 1
-      ? Number(options.ciLevel)
-      : 0.95;
-    const tail = (1 - ciLevel) / 2;
-    return { p:(centeredExtreme + 1)/(diffs.length + 1), ci:[percentile(diffs,tail),percentile(diffs,1-tail)], ciLevel, diff:baseDiff, seed:config.seed, iterations:config.iterations, pairedCount:aligned.length, method:'paired-bootstrap' };
+    return summarizePairedBootstrap(diffs,baseDiff,aligned,config,options);
   }
 
   function permutationCurveDiff(pairs1, pairs2, graphType, options = {}){
@@ -5276,21 +6045,23 @@
     };
     const first=calcPlacements('score1');
     const second=calcPlacements('score2');
-    const covariance=(a,b)=>{
-      const meanA=a.reduce((sum,value)=>sum+value,0)/a.length;
-      const meanB=b.reduce((sum,value)=>sum+value,0)/b.length;
-      return a.reduce((sum,value,index)=>sum+((value-meanA)*(b[index]-meanB)),0)/(a.length-1);
+    // Variance of the paired placement DIFFERENCES, rather than subtracting
+    // nearly equal variances/covariances. This is the same DeLong contrast.
+    const placementVariance=(a,b)=>{
+      const differences=a.map((value,i)=>value-b[i]);
+      return Shared.numericMoments.variance(Shared.numericMoments.collect(differences));
     };
-    const variance = Math.max(0,
-      (covariance(first.v10,first.v10)+covariance(second.v10,second.v10)-2*covariance(first.v10,second.v10))/m +
-      (covariance(first.v01,first.v01)+covariance(second.v01,second.v01)-2*covariance(first.v01,second.v01))/n
-    );
-    const se=Math.sqrt(variance);
-    const diff=first.auc-second.auc;
-    const z=se>0?diff/se:(diff===0?0:Math.sign(diff)*Infinity);
-    const p=se>0?rocNormalTwoSidedPValue(z):(diff===0?1:0);
-    const critical=resolveRocZCritical(alpha);
-    return { p, diff, ci:[diff-critical*se,diff+critical*se], ciLevel:1-alpha, se, z, pairedCount:aligned.length, method:'DeLong' };
+    const variance=placementVariance(first.v10,second.v10)/m+
+      placementVariance(first.v01,second.v01)/n;
+    const se=Math.sqrt(variance),diff=first.auc-second.auc;
+    const base={diff,se,ciLevel:1-alpha,pairedCount:aligned.length,
+      positiveCount:m,negativeCount:n,method:'DeLong'};
+    if(!(se>0)||!Number.isFinite(se)){
+      return {...base,inferenceAvailable:false,p:null,z:null,ci:null,
+        warning:'Estimated DeLong contrast variance is zero or undefined; the normal approximation cannot establish uncertainty.'};
+    }
+    const z=diff/se,p=rocNormalTwoSidedPValue(z),critical=resolveRocZCritical(alpha);
+    return {...base,inferenceAvailable:true,p,z,ci:[diff-critical*se,diff+critical*se]};
   }
 
   function toNumericPValue(value){
@@ -5319,6 +6090,9 @@
       target: rocRefs.statsResults || null,
       tabId: session?.tabId || normalizeRocSessionTabId(options.tabId || null, { tabId: options.tabId || null }) || null
     }) === true;
+    if(Shared.statsReporting?.formatPValueNumber){
+      return Shared.statsReporting.formatPValueNumber(value, { scientific });
+    }
     if(typeof formatter === 'function'){
       return formatter(value, {
         scientific,
@@ -5381,8 +6155,9 @@
       onChange: () => {
         const session = getActiveRocSessionForState();
         invalidateRocAnalysisResults(session);
-        setRocStatsStatus(session, 'Statistics settings changed. Calculate statistics to update the results.');
+        setRocStatsStatus(session, Shared.componentLifecycle.statsCalculation.invalidationMessage('roc', session));
         syncRocStatsActionState(session);
+        scheduleRocDrawForSession(session, { reason: 'roc-inference-level-change', force: true, renderImpact: 'analysis' });
       }
     });
   }
@@ -5505,24 +6280,51 @@
     return `${formatValue(interval.low)} to ${formatValue(interval.high)}`;
   }
 
-  function renderRocAucDirectionWarning(stats, graphType, options = {}){
+  function formatRocAucInterval(stat){
+    if(getRocAucCiWarning(stat)){
+      return 'Unavailable (complete separation; uncertainty remains)';
+    }
+    const interval = Number.isFinite(stat.aucCiLow) && Number.isFinite(stat.aucCiHigh)
+      ? { low: stat.aucCiLow, high: stat.aucCiHigh }
+      : null;
+    return formatRocInterval(interval, value => formatRocDecimal(value, 3));
+  }
+
+  function formatRocRatioWithInterval(value, interval){
+    if(!Number.isFinite(value)){
+      return value === Infinity ? '∞' : '—';
+    }
+    const point = formatRocDecimal(value, 3);
+    return interval ? `${point} (${formatRocInterval(interval)})` : point;
+  }
+
+  function renderRocAucWarnings(stats, graphType, options = {}){
     const session = ensureRocSessionOwnershipShape(options.session || getActiveRocSessionForState());
     const rocRefs = resolveRocStatsRefsForSession(session, options);
     const statsResults = rocRefs.statsResults || null;
-    const warning = getRocAucDirectionWarning(stats, graphType);
-    if(!warning || !statsResults){ return null; }
-    const banner = document.createElement('div');
-    banner.className = 'roc-auc-direction-warning';
-    banner.setAttribute('role', 'alert');
-    banner.setAttribute('aria-live', 'polite');
-    const title = document.createElement('strong');
-    title.textContent = 'Check classification setup';
-    const message = document.createElement('span');
-    message.textContent = warning;
-    banner.appendChild(title);
-    banner.appendChild(message);
-    statsResults.insertBefore(banner, statsResults.firstChild || null);
-    return banner;
+    if(!statsResults){ return; }
+    const warnings = [
+      { title: 'Check classification setup', className: 'roc-auc-direction-warning', messages: [getRocAucDirectionWarning(stats, graphType)].filter(Boolean) },
+      { title: 'AUC confidence interval limitation', className: 'roc-auc-ci-warning', messages: getRocAucCiWarnings(stats, graphType) }
+    ];
+    const fragment = document.createDocumentFragment();
+    for(const warning of warnings){
+      if(!warning.messages.length){ continue; }
+      const banner = document.createElement('div');
+      banner.className = warning.className;
+      banner.setAttribute('role', 'alert');
+      banner.setAttribute('aria-live', 'polite');
+      const title = document.createElement('strong');
+      title.textContent = warning.title;
+      banner.appendChild(title);
+      for(const text of warning.messages){
+        const message = document.createElement('span');
+        message.textContent = text;
+        banner.appendChild(message);
+      }
+      fragment.appendChild(banner);
+    }
+    statsResults.insertBefore(fragment, statsResults.firstChild || null);
   }
 
   function isRocStatsPublicationCurrent(session, graphType, options = {}){
@@ -5541,7 +6343,7 @@
       return false;
     }
     const rocRefs = resolveRocStatsRefsForSession(session, options);
-    const ciPercent = Math.round((1 - getRocStatsAlpha({ session })) * 100);
+    const ciPercent = getRocConfidencePercent(stats, { session });
     const statsResults = rocRefs.statsResults || null;
     if(!statsResults){
       return false;
@@ -5596,26 +6398,20 @@
       series:stat.name,
       auc:formatRocDecimal(stat.auc,3),
       aucSe:graphType==='roc' ? formatRocDecimal(stat.aucSe,4) : undefined,
-      aucCi:graphType==='roc'
-        ? formatRocInterval(
-          Number.isFinite(stat.aucCiLow) && Number.isFinite(stat.aucCiHigh)
-            ? { low: stat.aucCiLow, high: stat.aucCiHigh }
-            : null,
-          value => formatRocDecimal(value, 3)
-        )
-        : undefined,
+      aucCi:graphType==='roc' ? formatRocAucInterval(stat) : undefined,
       p:graphType==='roc' && isValidPValue(stat.pVal) ? formatPValue(stat.pVal, { ...options, session, refs: rocRefs }) : undefined,
       pCell:graphType==='roc' ? (isValidPValue(stat.pVal) ? rocInferencePValue(stat.pVal, { ...options, session, refs: rocRefs }) : 'Not calculated') : undefined,
-      pMethod:graphType==='roc' ? (stat.pMethod ? (stat.pMethod.startsWith('exact') ? 'Exact' : 'Asymptotic, tie corrected') : 'Not calculated') : undefined,
+      pMethod:graphType==='roc' ? (stat.pMethod || 'Not calculated') : undefined,
       threshold:Number.isFinite(stat.thr)?stat.thr.toFixed(3):'—',
       cutoffRule:stat.cutoffRule || '—',
       sensitivity:graphType==='roc' ? formatRocPercent(stat.recall) : undefined,
       specificity:graphType==='roc' ? formatRocPercent(stat.specificity) : undefined,
       ppv:graphType==='roc' ? formatRocPercent(stat.precision) : undefined,
       npv:graphType==='roc' ? formatRocPercent(stat.npv) : undefined,
-      lrPositive:graphType==='roc' ? formatRocDecimal(stat.lrPositive,3) : undefined,
-      lrNegative:graphType==='roc' ? formatRocDecimal(stat.lrNegative,3) : undefined,
-      accuracy:formatRocPercent(stat.accuracy),
+      lrPositive:graphType==='roc' ? formatRocRatioWithInterval(stat.lrPositive, stat.lrPositiveCi) : undefined,
+      lrNegative:graphType==='roc' ? formatRocRatioWithInterval(stat.lrNegative, stat.lrNegativeCi) : undefined,
+      accuracy:`${formatRocPercent(stat.accuracy)} (${formatRocInterval(stat.accuracyCi, value => formatRocPercent(value))})`,
+      accuracyCiText:formatRocInterval(stat.accuracyCi, value => formatRocPercent(value)),
       precision:graphType==='pr' ? formatRocPercent(stat.precision) : undefined,
       recall:graphType==='pr' ? formatRocPercent(stat.recall) : undefined,
       f1:formatRocPercent(stat.f1)
@@ -5656,9 +6452,10 @@
             ],
             rows,
             footnotes:[
-              `AUC is tie-aware; standard errors use the nonparametric DeLong estimate and ${ciPercent}% confidence intervals use a logit transformation.`,
+              `AUC is tie-aware; ${describeRocAucIntervals(stats, ciPercent)}.`,
               ...(hasSingleCurveInference ? [`Single-curve p-values test AUC = 0.5${pMethods.length ? `; method(s): ${pMethods.join('; ')}` : ''}.`] : []),
-              ...fallbacks.map(reason => `Exact-test fallback: ${reason}`)
+              ...fallbacks.map(reason => `Exact-test fallback: ${reason}`),
+              ...getRocAucCiWarnings(stats, graphType)
             ],
             options:{ fileName:'roc-discrimination', contextLabel:'roc-discrimination' }
           },
@@ -5675,7 +6472,7 @@
             footnotes:[
               'Cutoffs maximize Youden’s J; ties are resolved by proximity to the top-left ROC corner, then by the original score threshold.',
               `Positive class: ${formatRocClassValue(setup.positiveClass)}; negative class: ${formatRocClassValue(setup.negativeClass)}. ${setup.scoreDirection === 'lower' ? 'Lower' : 'Higher'} scores indicate positive.`,
-              `Full cutoff tables include Wilson ${ciPercent}% confidence intervals for sensitivity, specificity, PPV, and NPV. The cutoff and its metrics are apparent estimates selected and evaluated on this same sample.`
+              `Full cutoff tables include ${describeRocRateIntervals(stats, ciPercent)}, and log-method intervals for LR+ and LR−. The cutoff and its metrics are apparent estimates selected and evaluated on this same sample; their intervals are therefore optimistic.`
             ],
             options:{ fileName:'roc-operating-point', contextLabel:'roc-operating-point' }
           },
@@ -5685,14 +6482,13 @@
             columns:[
               { key:'series', label:'Series', align:'left' },
               { key:'ppv', label:'PPV', align:'right' },
-              { key:'npv', label:'NPV', align:'right' },
-              { key:'lrPositive', label:'LR+', align:'right' },
-              { key:'lrNegative', label:'LR−', align:'right' },
-              { key:'accuracy', label:'Accuracy', align:'right' },
-              { key:'f1', label:'F1 score', align:'right' }
+              { key:'npv', label:'NPV', align:'right' },      { key:'lrPositive', label:`LR+ (${ciPercent}% CI)`, align:'right' },
+      { key:'lrNegative', label:`LR− (${ciPercent}% CI)`, align:'right' },
+      { key:'accuracy', label:`Accuracy (${ciPercent}% CI)`, align:'right' },
+      { key:'f1', label:'F1 score', align:'right' }
             ],
             rows,
-            footnotes:['Values use the selected Youden cutoff shown above.'],
+            footnotes:['Values use the selected Youden cutoff shown above.', `${describeRocRateIntervals(stats, ciPercent)}; likelihood-ratio intervals use the log method and are unavailable when a cell of the 2×2 table is empty.`],
             options:{ fileName:'roc-classification-metrics', contextLabel:'roc-classification-metrics' }
           }
         ]
@@ -5710,9 +6506,9 @@
       { key:'specificity', label:`Specificity (${ciPercent}% CI)`, align:'right' },
       { key:'ppv', label:`PPV (${ciPercent}% CI)`, align:'right' },
       { key:'npv', label:`NPV (${ciPercent}% CI)`, align:'right' },
-      { key:'lrPositive', label:'LR+', align:'right' },
-      { key:'lrNegative', label:'LR-', align:'right' },
-      { key:'accuracy', label:'Accuracy', align:'right' }
+      { key:'lrPositive', label:`LR+ (${ciPercent}% CI)`, align:'right' },
+      { key:'lrNegative', label:`LR− (${ciPercent}% CI)`, align:'right' },
+      { key:'accuracy', label:`Accuracy (${ciPercent}% CI)`, align:'right' }
     ];
     const buildThresholdRows = thresholdRows => thresholdRows.map(row => ({
       threshold: formatRocDecimal(row.threshold, 3),
@@ -5720,9 +6516,9 @@
       specificity: `${formatRocPercent(row.specificity)} (${formatRocInterval(row.specificityCi, value => formatRocPercent(value))})`,
       ppv: `${formatRocPercent(row.ppv)} (${formatRocInterval(row.ppvCi, value => formatRocPercent(value))})`,
       npv: `${formatRocPercent(row.npv)} (${formatRocInterval(row.npvCi, value => formatRocPercent(value))})`,
-      lrPositive: formatRocDecimal(row.lrPositive, 3),
-      lrNegative: formatRocDecimal(row.lrNegative, 3),
-      accuracy: formatRocPercent(row.accuracy)
+      lrPositive: formatRocRatioWithInterval(row.lrPositive, row.lrPositiveCi),
+      lrNegative: formatRocRatioWithInterval(row.lrNegative, row.lrNegativeCi),
+      accuracy: `${formatRocPercent(row.accuracy)} (${formatRocInterval(row.accuracyCi, value => formatRocPercent(value))})`
     }));
     const appendThresholdTables = useSharedTable => {
       if(graphType !== 'roc'){
@@ -5789,7 +6585,7 @@
         });
       });
       appendThresholdTables(true);
-      renderRocAucDirectionWarning(stats, graphType, { ...options, session, refs: rocRefs });
+      renderRocAucWarnings(stats, graphType, { ...options, session, refs: rocRefs });
       publishPanel();
       console.debug('Debug: roc stats rendered via Shared.statsTable',{ graphType, rowCount:rows.length });
       return true;
@@ -5839,30 +6635,53 @@
       statsResults.appendChild(card);
     });
     appendThresholdTables(false);
-    renderRocAucDirectionWarning(stats, graphType, { ...options, session, refs: rocRefs });
+    renderRocAucWarnings(stats, graphType, { ...options, session, refs: rocRefs });
     publishPanel();
     console.debug('Debug: roc stats fallback rendered',{ graphType, rowCount:rows.length });
     return true;
   }
 
-  function formatRocComparisonMethodLabel(diffResult, diffMethod){
+  function resolveRocComparisonMethodKind(diffResult, diffMethod){
     // The computed comparison result is canonical for the method that actually
     // produced its p-value/CI. Session/configuration state is only a fallback
     // for legacy results that predate explicit method provenance.
-    const resultMethod = String(diffResult?.method || '').trim();
-    const configuredMethod = String(diffMethod || '').trim();
-    const sourceMethod = resultMethod || configuredMethod;
-    const method = sourceMethod.toLowerCase();
+    const method = String(diffResult?.method || diffMethod || '').trim().toLowerCase();
     if(method === 'delong' || method === 'de long'){
-      return 'DeLong';
+      return 'delong';
     }
     if(method === 'bootstrap' || method === 'paired-bootstrap'){
-      return 'paired bootstrap';
+      return 'bootstrap';
     }
     if(method === 'permutation' || method === 'paired-permutation'){
+      return 'permutation';
+    }
+    return 'other';
+  }
+
+  function formatRocComparisonMethodLabel(diffResult, diffMethod){
+    const kind = resolveRocComparisonMethodKind(diffResult, diffMethod);
+    if(kind === 'delong'){
+      return 'DeLong';
+    }
+    if(kind === 'bootstrap'){
+      return 'paired bootstrap';
+    }
+    if(kind === 'permutation'){
       return 'paired permutation';
     }
-    return sourceMethod || '—';
+    return String(diffResult?.method || diffMethod || '').trim() || '—';
+  }
+
+  function resolveRocComparisonCiPercent(diffResult, options = {}){
+    // The interval level that produced a stored result stays canonical across
+    // reopen. Results saved without a level fall back to the owner's alpha,
+    // because both the DeLong and the resampling paths build their comparison
+    // interval at 1 - alpha (see delongCurveDiff/bootstrapCurveDiff).
+    const level = Number(diffResult?.ciLevel);
+    if(Number.isFinite(level) && level > 0 && level < 1){
+      return Number((level * 100).toPrecision(12));
+    }
+    return getRocConfidencePercent([], options);
   }
 
   function renderRocComparisonStatsPanel(stats, graphType, diffResult, options = {}){
@@ -5889,8 +6708,7 @@
       || firstIndex < 0
       || secondIndex <= firstIndex
       || secondIndex >= stats.length
-      || !Number.isFinite(Number(diffResult?.diff))
-      || !isValidPValue(diffResult?.p)){
+      || !Number.isFinite(diffResult?.diff)){
       return false;
     }
     const firstName = String(stats[firstIndex]?.name || `Curve ${firstIndex + 1}`);
@@ -5904,6 +6722,8 @@
       || session?.state?.diffMethod
       || state.diffMethod;
     const methodLabel = formatRocComparisonMethodLabel(diffResult, diffMethod);
+    const methodKind = resolveRocComparisonMethodKind(diffResult, diffMethod);
+    const ciPercent = resolveRocComparisonCiPercent(diffResult, { ...options, session, refs: rocRefs });
     const ci = Array.isArray(diffResult.ci)
       && diffResult.ci.length >= 2
       && Number.isFinite(Number(diffResult.ci[0]))
@@ -5912,10 +6732,10 @@
       : '—';
     const footnotes = [
       `The reported difference is ${firstName} minus ${secondName}; positive values favor ${firstName}.`,
-      methodLabel === 'Bootstrap' || methodLabel === 'Permutation'
+      methodKind === 'bootstrap' || methodKind === 'permutation'
         ? `${methodLabel} resampling used ${Number(diffResult.iterations) || Number(session?.state?.resamplingIterations) || ROC_RESAMPLING_DEFAULT_ITERATIONS} iterations with seed ${Number(diffResult.seed) || Number(session?.state?.resamplingSeed) || ROC_RESAMPLING_DEFAULT_SEED}.`
-        : 'The paired DeLong comparison uses the same labeled observations for both curves.'
-    ];
+        : `The paired ${methodLabel} comparison uses the same labeled observations for both curves.`
+    ].concat(Number.isFinite(diffResult.pairedCount)?["Paired N = "+diffResult.pairedCount+"."]:[],diffResult.warning?[diffResult.warning]:[]);
     const modelConfig = {
       target: statsResults,
       caption: comparisonTitle,
@@ -5997,6 +6817,39 @@
   }
 
 
+  // Report computed method metadata, never infer it from current controls.
+  function describeRocIntervalMethods(stats, key, labels){
+    const groups = new Map();
+    for(const [index, stat] of stats.entries()){
+      const method = labels[stat?.[key]] || 'method not recorded';
+      if(!groups.has(method)) groups.set(method, []);
+      groups.get(method).push(stat?.name || 'Curve ' + (index + 1));
+    }
+    if(groups.size === 1) return groups.keys().next().value;
+    return Array.from(groups, ([method, names]) => names.join(', ') + ': ' + method).join('; ');
+  }
+
+  function rocAucVarianceLabel(stat){
+    return stat?.aucVarianceMethod === 'hanley-mcneil-empirical' ? 'Hanley–McNeil (empirical Q)' : 'DeLong';
+  }
+
+  function describeRocAucIntervals(stats, ciPercent){
+    const methods = describeRocIntervalMethods(stats.map(stat => ({
+      ...stat,
+      aucIntervalDescription: stat?.aucCiMethod === 'normal' ? 'normal-approximation ' + rocAucVarianceLabel(stat)
+        : stat?.aucCiMethod === 'logit' ? 'logit-transformed ' + rocAucVarianceLabel(stat) : null
+    })), 'aucIntervalDescription', Object.fromEntries([
+      'normal-approximation DeLong', 'logit-transformed DeLong',
+      'normal-approximation Hanley–McNeil (empirical Q)', 'logit-transformed Hanley–McNeil (empirical Q)'
+    ].map(label => [label, label])));
+    return ciPercent + '% AUC confidence intervals (' + methods + ')';
+  }
+
+  function describeRocRateIntervals(stats, ciPercent){
+    const methods = describeRocIntervalMethods(stats, 'rateCiMethod', ROC_RATE_CI_LABELS);
+    return ciPercent + '% intervals for sensitivity, specificity, PPV and NPV: ' + methods + '; accuracy: Wilson score';
+  }
+
   function buildRocFigureSummary(stats, graphType, diffResult, options = {}){
     const list = Array.isArray(stats) ? stats.filter(Boolean) : [];
     if(!list.length){ return null; }
@@ -6005,13 +6858,15 @@
     const rocRefs = resolveRocStatsRefsForSession(session, options);
     const formatOptions = { ...options, session, refs: rocRefs };
     const alpha = getRocStatsAlpha(formatOptions);
-    const ciPercent = Math.round((1 - alpha) * 100);
+    const ciPercent = getRocConfidencePercent(list, formatOptions);
     const setup = list[0] || {};
     const singleCurvePMethods = Array.from(new Set(list
       .filter(stat => isValidPValue(stat?.pVal) && stat?.pMethod)
-      .map(stat => String(stat.pMethod).startsWith('exact')
-        ? 'exact Mann–Whitney'
-        : 'asymptotic Mann–Whitney, tie/continuity corrected')));
+      .map(stat => stat.pRequestedMethod === 'normal-null'
+        ? stat.pMethod
+        : String(stat.pMethod).startsWith('exact')
+          ? 'exact Mann–Whitney'
+          : 'asymptotic Mann–Whitney, tie/continuity corrected')));
     const singleCurveMethodText = singleCurvePMethods.length
       ? `; single-curve p-values use ${singleCurvePMethods.join('; ')}`
       : '';
@@ -6030,7 +6885,7 @@
     if(normalizedGraphType === 'roc'){
       analysisRows.push({
       label: 'Inference',
-        value: `${ciPercent}% logit-transformed DeLong AUC confidence intervals${singleCurveMethodText}; α = ${Shared.statsInference?.formatLevel?.(alpha) || alpha}${list.length > 1 ? '; per-curve AUC p-values are unadjusted across curves' : ''}`,
+        value: `${describeRocAucIntervals(list, ciPercent)}${singleCurveMethodText}; α = ${Shared.statsInference?.formatLevel?.(alpha) || alpha}${list.length > 1 ? '; per-curve AUC p-values are unadjusted across curves' : ''}`,
         figureRole:'inference',
         figurePriority:70
       });
@@ -6048,10 +6903,12 @@
         const parts = [
           `${sampleText}AUC = ${formatRocDecimal(stat?.auc, 3)}`
         ];
-        if(Number.isFinite(Number(stat?.aucCiLow)) && Number.isFinite(Number(stat?.aucCiHigh))){
+        if(Number.isFinite(stat?.aucCiLow) && Number.isFinite(stat?.aucCiHigh)){
           parts.push(`; ${ciPercent}% CI [${formatRocDecimal(stat.aucCiLow, 3)}, ${formatRocDecimal(stat.aucCiHigh, 3)}]`);
+        }else if(getRocAucCiWarning(stat)){
+          parts.push('; CI unavailable (complete separation; population uncertainty remains)');
         }
-        if(Number.isFinite(Number(stat?.mannWhitneyU))){
+        if(Number.isFinite(stat?.mannWhitneyU)){
           parts.push(`; U = ${formatRocDecimal(stat.mannWhitneyU, 2)}`);
         }
         if(isValidPValue(stat?.pVal)){
@@ -6092,7 +6949,7 @@
     const [firstIndex, secondIndex] = compareSelection.split(',').map(value => Number(value));
     const hasValidComparison = Number.isInteger(firstIndex) && Number.isInteger(secondIndex)
       && firstIndex >= 0 && secondIndex > firstIndex && secondIndex < list.length
-      && Number.isFinite(Number(diffResult?.diff));
+      && Number.isFinite(diffResult?.diff);
     const activeDiffMethod = session?.results?.diffMethod || session?.state?.diffMethod || state.diffMethod || 'delong';
     if(normalizedGraphType === 'roc' && activeDiffMethod === 'delong' && compareSelection){
       analysisRows.push({
@@ -6108,27 +6965,31 @@
       if(isValidPValue(diffResult?.p)){
         analysisRows.push({
           label:'Curve-comparison inference',
-          value:`One prespecified paired comparison (${firstName} vs ${secondName}); ${comparisonMethod || 'configured paired method'}; two-sided p-value; ${Math.round((Number.isFinite(Number(diffResult?.ciLevel)) ? Number(diffResult.ciLevel) : 0.95) * 100)}% confidence interval; α = ${Shared.statsInference?.formatLevel?.(alpha) || alpha}; no multiplicity adjustment required.`
+          value:`One prespecified paired comparison (${firstName} vs ${secondName}); ${comparisonMethod || 'configured paired method'}; two-sided p-value; ${resolveRocComparisonCiPercent(diffResult, formatOptions)}% confidence interval; α = ${Shared.statsInference?.formatLevel?.(alpha) || alpha}; no multiplicity adjustment required.`
         });
       }
       const parts = [`${firstName} − ${secondName}: ${metric} = ${formatRocDecimal(diffResult.diff, 3)}`];
       if(Array.isArray(diffResult?.ci) && Number.isFinite(Number(diffResult.ci[0])) && Number.isFinite(Number(diffResult.ci[1]))){
-        parts.push(`; ${Math.round((Number.isFinite(Number(diffResult?.ciLevel)) ? Number(diffResult.ciLevel) : 0.95) * 100)}% CI [${formatRocDecimal(diffResult.ci[0], 3)}, ${formatRocDecimal(diffResult.ci[1], 3)}]`);
+        parts.push(`; ${resolveRocComparisonCiPercent(diffResult, formatOptions)}% CI [${formatRocDecimal(diffResult.ci[0], 3)}, ${formatRocDecimal(diffResult.ci[1], 3)}]`);
       }
-      if(Number.isFinite(Number(diffResult?.z))){
+      if(Number.isFinite(diffResult?.z)){
         parts.push(`; z = ${formatRocDecimal(diffResult.z, 3)}`);
       }
       if(isValidPValue(diffResult?.p)){
         parts.push('; p = ', rocInferencePValue(diffResult.p, formatOptions));
       }
       if(comparisonMethod){ parts.push(` (${comparisonMethod}`); }
-      if(Number.isFinite(Number(diffResult?.pairedCount))){ parts.push(`${comparisonMethod ? '; ' : ' ('}paired n = ${Number(diffResult.pairedCount)}`); }
-      if(comparisonMethod || Number.isFinite(Number(diffResult?.pairedCount))){ parts.push(')'); }
+      if(Number.isFinite(diffResult?.pairedCount)){ parts.push(`${comparisonMethod ? '; ' : ' ('}paired n = ${Number(diffResult.pairedCount)}`); }
+      if(comparisonMethod || Number.isFinite(diffResult?.pairedCount)){ parts.push(')'); }
+      if(diffResult.warning) parts.push('; '+diffResult.warning);
       resultRows.push({ label: 'Curve comparison', valueParts: parts, figureRole:'comparison', figurePriority:75 });
     }
 
     const warning = getRocAucDirectionWarning(list, normalizedGraphType);
-    const diagnosticRows = warning ? [{ label:'Direction check', value:String(warning) }] : [];
+    const diagnosticRows = [
+      ...(warning ? [{ label:'Direction check', value:warning }] : []),
+      ...getRocAucCiWarnings(list, normalizedGraphType).map(value => ({ label:'AUC CI limitation', value }))
+    ];
     const hasCurveComparisonInference = isValidPValue(diffResult?.p);
     const hasInferentialTest = normalizedGraphType === 'roc' || hasCurveComparisonInference;
     return {
@@ -6165,30 +7026,31 @@
     const resamplingIterations = session?.state?.resamplingIterations ?? state.resamplingIterations;
     const compareSelection = session?.results?.compareSelection || session?.state?.compareSelection || state.compareSelection || (isRocSessionActive(session) ? state.compareSel?.value : null) || null;
     const formatOptions = { ...options, session, refs: rocRefs };
-    const ciPercent = Math.round((1 - getRocStatsAlpha(formatOptions)) * 100);
+    const ciPercent = getRocConfidencePercent(stats, formatOptions);
     const primaryCiText = graphType === 'roc' && Number.isFinite(primary?.aucCiLow) && Number.isFinite(primary?.aucCiHigh)
       ? `; ${ciPercent}% CI [${formatRocDecimal(primary.aucCiLow,3)}, ${formatRocDecimal(primary.aucCiHigh,3)}]`
       : '';
     const primaryTextPrefix = primary
-      ? `${primary.name} yielded ${graphType === 'roc' ? 'AUC' : 'average precision'} = ${formatRocDecimal(primary.auc,3)}${primaryCiText}${graphType === 'roc' && isValidPValue(primary.pVal) ? '; two-sided Mann–Whitney p = ' : '.'}`
+      ? `${primary.name} yielded ${graphType === 'roc' ? 'AUC' : 'average precision'} = ${formatRocDecimal(primary.auc,3)}${primaryCiText}${graphType === 'roc' && isValidPValue(primary.pVal) ? '; two-sided p (AUC = 0.5) = ' : '.'}`
       : '';
     const primaryCutoffCount = Array.isArray(primary?.thresholdRows) ? primary.thresholdRows.length : 0;
     const primaryCutoffText = `${primaryCutoffCount} cutoff ${primaryCutoffCount === 1 ? 'row was' : 'rows were'} tabulated for ${primary?.name || 'the primary series'}.`;
     const compareParts = compareText && diffResult && isValidPValue(diffResult.p)
       ? [
           `${graphType === 'roc' ? 'ΔAUC' : 'ΔAP'} = ${diffResult.diff.toFixed(3)} (${diffResult.method || diffMethod})`,
-          Array.isArray(diffResult.ci) ? `; ${Math.round((Number.isFinite(Number(diffResult.ciLevel)) ? Number(diffResult.ciLevel) : 0.95) * 100)}% CI [${diffResult.ci[0].toFixed(3)}, ${diffResult.ci[1].toFixed(3)}]` : '',
+          Array.isArray(diffResult.ci) ? `; ${resolveRocComparisonCiPercent(diffResult, formatOptions)}% CI [${diffResult.ci[0].toFixed(3)}, ${diffResult.ci[1].toFixed(3)}]` : '',
           '; p = ',
           { type:'pValue', value:diffResult.p, fallback:String(formatPValue(diffResult.p, formatOptions)), __statsInference:createRocInferenceSpec(formatOptions) }
         ]
       : (compareText || null);
     Shared.statsReporting.appendReportPanel(statsResults, {
-      methodsText: `${graphType === 'roc' ? 'ROC' : 'Precision–recall'} summary statistics were computed for ${stats.length} series after excluding rows with missing labels or non-numeric scores. Positive class: ${positiveClassText}. Negative class: ${negativeClassText}. Score direction: ${scoreDirectionText}. ${graphType === 'roc' ? `Tied scores were processed as one threshold. AUC standard errors use the nonparametric DeLong variance estimate; ${ciPercent}% AUC confidence intervals use a logit transformation. ${hasSingleCurveInference ? 'Single-curve significance was tested with a two-sided Mann–Whitney test of AUC = 0.5. Exact inference was used for eligible untied samples; otherwise, tie-corrected, continuity-corrected asymptotic inference was used.' : 'Single-curve hypothesis tests were not calculated.'} The default cutoff maximized the Youden index. Cutoff and diagnostic-rate estimates are apparent because they were selected and evaluated on the same data; validate thresholds on independent data. Diagnostic-rate confidence intervals used the Wilson method.` : 'Tied scores were processed as one threshold. Average precision used step-wise precision weighted by increases in recall. The displayed cutoff maximized F1 on the same sample and is an apparent estimate.'} ${graphType === 'roc' && compareSelection && diffMethod === 'delong' ? 'The DeLong significance test is not valid for nested models developed and evaluated on the same sample.' : ''} ${diffResult && diffMethod !== 'delong' ? `Monte Carlo curve-comparison p-values used ${resamplingIterations} iterations with seed ${resamplingSeed}.` : ''} ${hasSingleCurveInference || (diffResult && isValidPValue(diffResult.p)) ? `Inferential decisions used α = ${Shared.statsInference?.formatLevel?.(getRocStatsAlpha(formatOptions)) || getRocStatsAlpha(formatOptions)}.` : ''} Cutoff rule: ${cutoffRuleText}.`,
+      methodsText: `${graphType === 'roc' ? 'ROC' : 'Precision–recall'} summary statistics were computed for ${stats.length} series after excluding rows with missing labels or non-numeric scores. Positive class: ${positiveClassText}. Negative class: ${negativeClassText}. Score direction: ${scoreDirectionText}. ${graphType === 'roc' ? `Tied scores were processed as one threshold. ${describeRocAucIntervals(stats, ciPercent)}. ${hasSingleCurveInference ? 'Single-curve significance tests AUC = 0.5; methods: ' + [...new Set(stats.filter(stat => isValidPValue(stat.pVal) && stat.pMethod).map(stat => stat.pMethod))].join('; ') + '.' : 'Single-curve hypothesis tests were not calculated.'} The default cutoff maximized the Youden index. Cutoff and diagnostic-rate estimates are apparent because they were selected and evaluated on the same data; validate thresholds on independent data. ${describeRocRateIntervals(stats, ciPercent)}.` : 'Tied scores were processed as one threshold. Average precision used step-wise precision weighted by increases in recall. The displayed cutoff maximized F1 on the same sample and is an apparent estimate.'} ${graphType === 'roc' && compareSelection && diffMethod === 'delong' ? 'The DeLong significance test is not valid for nested models developed and evaluated on the same sample.' : ''} ${diffResult && diffMethod !== 'delong' ? `Monte Carlo curve-comparison p-values used ${resamplingIterations} iterations with seed ${resamplingSeed}.` : ''} ${hasSingleCurveInference || (diffResult && isValidPValue(diffResult.p)) ? `Inferential decisions used α = ${Shared.statsInference?.formatLevel?.(getRocStatsAlpha(formatOptions)) || getRocStatsAlpha(formatOptions)}.` : ''} Cutoff rule: ${cutoffRuleText}.`,
       resultsText: [
         `${stats.length} series were analyzed.`,
         primary ? (graphType === 'roc' && isValidPValue(primary.pVal) ? `${primaryTextPrefix}${formatPValue(primary.pVal, formatOptions)}.` : primaryTextPrefix) : null,
         graphType === 'roc' && primary && Array.isArray(primary.thresholdRows) ? primaryCutoffText : null,
         directionWarning || null,
+        ...getRocAucCiWarnings(stats, graphType),
         compareText || null
       ].filter(Boolean).join(' '),
       resultsParts: [
@@ -6196,6 +7058,7 @@
         primary ? (graphType === 'roc' && isValidPValue(primary.pVal) ? [' ', primaryTextPrefix, { type:'pValue', value:primary.pVal, fallback:String(formatPValue(primary.pVal, formatOptions)), __statsInference:createRocInferenceSpec(formatOptions) }, '.'] : [' ', primaryTextPrefix]) : null,
         graphType === 'roc' && primary && Array.isArray(primary.thresholdRows) ? ` ${primaryCutoffText}` : null,
         directionWarning ? ` ${directionWarning}` : null,
+        ...getRocAucCiWarnings(stats, graphType).map(warning => ` ${warning}`),
         compareParts ? [' ', compareParts] : null
       ].filter(Boolean),
       figureSummary: buildRocFigureSummary(stats, graphType, diffResult, { ...formatOptions, compareSelection }),
@@ -6222,11 +7085,7 @@
             })
           : { alpha:getRocStatsAlpha(formatOptions) })
           : null,
-        differenceSummary: diffResult ? {
-          diff: Number.isFinite(diffResult.diff) ? Number(diffResult.diff) : null,
-          p: isValidPValue(diffResult.p) ? toNumericPValue(diffResult.p) : null,
-          ci: Array.isArray(diffResult.ci) ? diffResult.ci : null
-        } : null
+        differenceSummary: normalizeRocComparisonResult(diffResult)
       }
     }, { title: 'Reporting and reproducibility' });
     pinRocStatsReportAfterMetrics(statsResults, formatOptions);
@@ -6373,11 +7232,17 @@
       deferRocScheduledDrawOwner(drawSession.tabId || meta?.tabId || null, meta, 'roc-draw-inactive-owner-deferred');
       return false;
     }
+    const nativeStatsRequest = Shared.prismAnalyses.currentNativeStatsImport(drawSession);
+    if(nativeStatsRequest){
+      meta = { ...meta, calculateStatistics: true, viewOnly: false, renderImpact: 'analysis' };
+    }
     bindRocSessionForTab(drawSession?.tabId || meta?.tab || meta?.tabId || getRocProjectionTabId() || null, {
       ...(meta || {}),
       reason: meta?.reason || 'roc-draw'
     }, { apply: false });
     const drawTabId = drawSession?.tabId || meta?.tabId || getRocProjectionTabId() || null;
+    const publicationApi = global.Main?.session;
+    const publicationOwner = publicationApi?.captureDerivedPublicationOwner?.(drawTabId);
     const execution = Shared.jobs?.createExecutionContext?.({
       component: 'roc',
       tabId: drawTabId || '',
@@ -6422,7 +7287,8 @@
     const drawableFrame = resolveRocDrawableFrame(drawRefs.plotDiv);
     const borderWidthRaw = Number(state.borderWidth) || DEFAULT_ROC_BORDER_WIDTH;
     const showGrid = !!controls.showGrid;
-    const showFrame = !!controls.showFrame;
+    const axisPresentation2d = Shared.cartesianAxisPresentation.fromControls(controls);
+    const showFrame = Shared.cartesianAxisPresentation.toLegacyShowFrame(axisPresentation2d);
     console.debug('Debug: roc showFrame state',{showFrame});
     const fontInfo=chartStyle.resolveScaledFontSize({
       rawSize: controls.fontSize,
@@ -6485,20 +7351,13 @@
       clearPlotArea('empty-rows', { session: drawSession, refs: drawRefs });
       return;
     }
-    const header = data[0] || [];
-    let labelIndex = header.findIndex(h => String(h).trim().toLowerCase() === 'label');
-    if(labelIndex < 0){
-      labelIndex = 0;
-    }
+    const { header, labelIndex, scoreColumns } = resolveRocAnalysisColumns(data);
     const rawLabels = bodyRows.map(row => row[labelIndex]);
     const classification = syncRocClassificationControls(rawLabels);
     if(!classification.valid){
       clearPlotArea('invalid-outcome-classes', { session: drawSession, refs: drawRefs, message: 'Exactly two valid Label classes are required.' });
       return;
     }
-    const scoreColumns = header
-      .map((_, idx) => idx)
-      .filter(idx => idx !== labelIndex && header[idx] != null && String(header[idx]).trim() !== '');
     const series = scoreColumns.map((colIdx, index) => ({
       name: header[colIdx] || `Model ${index + 1}`,
       scores: bodyRows.map(row => parseRocScore(row[colIdx]))
@@ -6524,7 +7383,9 @@
       populateRocCompareOptions(series.map(s => s.name), drawSession);
     }
 
-    const analysisAlpha = getRocStatsAlpha({ session:drawSession, tabId:drawTabId });
+    const decisionAlpha = getRocStatsAlpha({ session:drawSession, tabId:drawTabId });
+    const intervalPlan = resolveRocIntervalPlan(drawSession, series.map(serie => serie.name), decisionAlpha);
+    const analysisAlpha = intervalPlan.alpha;
     const analysisSignature = buildRocAnalysisSignature({
       data,
       graphType,
@@ -6536,7 +7397,8 @@
       compareSelection: state.compareSelection || state.compareSel?.value || null,
       resamplingSeed: state.resamplingSeed,
       resamplingIterations: state.resamplingIterations,
-      alpha: analysisAlpha
+      alpha: decisionAlpha,
+      intervalPlan
     });
     const singleCurveSignature = buildRocSingleCurveSignature({
       data,
@@ -6544,8 +7406,7 @@
       positiveClass: classification.positiveClass,
       negativeClass: classification.negativeClass,
       scoreDirection: classification.scoreDirection,
-      singleRocPMethod: state.singleRocPMethod,
-      alpha: analysisAlpha
+      singleRocPMethod: state.singleRocPMethod
     });
     // A settings-change redraw may cache the curve estimates before the user
     // requests hypothesis tests. Rebuild on the explicit action so the test is
@@ -6573,14 +7434,16 @@
         ...serie,
         pairs: buildCanonicalAnalysisPairs(rawLabels, serie.scores, classification)
       }));
-      seriesAnalyses = canonicalSeries.map(serie => buildRocSeriesAnalysis(
+      seriesAnalyses = canonicalSeries.map((serie, index) => buildRocSeriesAnalysis(
         serie,
         graphType,
         state.singleRocPMethod,
         meta.calculateStatistics === true,
-        analysisAlpha
+        analysisAlpha,
+        intervalPlan.profiles[index]
       ));
-      if(meta.calculateStatistics !== true && graphType === 'roc' && state.singleRocPMethod !== 'off'){
+      if(meta.calculateStatistics !== true && graphType === 'roc' && state.singleRocPMethod !== 'off'
+        && !Shared.componentLifecycle.statsCalculation.read('roc', drawSession)?.confirmationRequired){
         seriesAnalyses = applyRocSingleCurveInference(
           seriesAnalyses,
           drawSession?.results?.singleCurveInference,
@@ -6641,12 +7504,22 @@
     ensureRocLegendControlPlacement();
     const showLegend = controls.showLegend !== false;
     console.debug('Debug: roc showLegend state',{ showLegend });
-    const legendEntries = showLegend ? legendLabels.map((label, index) => ({
-      label: legendMetricLabels[index] || label,
-      fill: state.labelColors[label] || DEFAULT_SCATTER_COLORS[index % DEFAULT_SCATTER_COLORS.length],
-      key: label,
-      editable: true
-    })) : [];
+    const legendEntries = showLegend ? legendLabels.map((label, index) => {
+      const color = state.labelColors[label] || DEFAULT_SCATTER_COLORS[index % DEFAULT_SCATTER_COLORS.length];
+      return {
+        label: controls.legendShowMetrics === false ? label : (legendMetricLabels[index] || label),
+        fill: color, key: label, editable: true,
+        swatch: {
+          type: 'line-marker', marker: { visible: false },
+          line: {
+            stroke: color,
+            strokeWidth: Number.isFinite(Number(state.labelStrokeWidth[label])) ? Number(state.labelStrokeWidth[label]) : borderWidthPx,
+            opacity: state.labelOpacity[label] ?? 1,
+            dasharray: rocPatternToDasharray(sanitizeRocLinePattern(state.labelLinePattern[label] || 'solid'))
+          }
+        }
+      };
+    }) : [];
     const legendLayout = chartStyle.computeLegendLayout({
       entries: legendEntries,
       fontSize,
@@ -6705,6 +7578,9 @@
     };
     let tickCount = chartStyle.estimateTickCount(Math.min(baseWidth, height), { axis: graphType, fallback: 6, min: 3, max: 11 });
     const rocAxisFormatOptions = { notation: 'auto', maxDecimals: 2 };
+    const drawAxisSettings = ensureAxisSettings(drawSession);
+    const xTickMultiplier = Number(drawAxisSettings.x?.tickLabelMultiplier) || 1;
+    const yTickMultiplier = Number(drawAxisSettings.y?.tickLabelMultiplier) || 1;
     let formatTickX = chartStyle.createAxisTickFormatter([], rocAxisFormatOptions);
     let formatTickY = chartStyle.createAxisTickFormatter([], rocAxisFormatOptions);
     const rocFontStyles = exportFontStyles('roc', { tabId: drawTabId });
@@ -6734,8 +7610,10 @@
     let xTicks = manualXTicks || buildTicks(tickCount);
     let yTicks = manualYTicks || buildTicks(tickCount);
     const refreshRocAxisTickFormatters = () => {
-      formatTickX = chartStyle.createAxisTickFormatter(xTicks, rocAxisFormatOptions);
-      formatTickY = chartStyle.createAxisTickFormatter(yTicks, rocAxisFormatOptions);
+      const xFormatter = chartStyle.createAxisTickFormatter(xTicks.map(value => value * xTickMultiplier), rocAxisFormatOptions);
+      const yFormatter = chartStyle.createAxisTickFormatter(yTicks.map(value => value * yTickMultiplier), rocAxisFormatOptions);
+      formatTickX = value => xFormatter(value * xTickMultiplier);
+      formatTickY = value => yFormatter(value * yTickMultiplier);
     };
     refreshRocAxisTickFormatters();
     let yTickLabels = yTicks.map(formatTickY);
@@ -6842,6 +7720,22 @@
       minimumPlot: { width: 20, height: 20 },
       rounding: { mode: 'none', precision: 6 }
     }) || null;
+    if(rocCartesianPlan && drawAxisSettings.prismAxisTargetPx){
+      const outcome = Shared.cartesianLayout.applyAxisLengthTarget({
+        plan: rocCartesianPlan, target: drawAxisSettings.prismAxisTargetPx,
+        frame: { width, height }, svgBox: drawRefs.svgBox, reason: 'roc-prism-axis-length-import',
+        owner: { tabId: drawSession.tabId, component: 'roc' }
+      });
+      if(outcome !== 'pending'){
+        drawSession.state.axisSettings.prismAxisTargetPx = null;
+        state.axisSettings.prismAxisTargetPx = null;
+      }
+      if(outcome === 'applied'){
+        scheduleRocDrawForSession(drawSession, { force: true, reason: 'roc-prism-axis-length-followup',
+          renderImpact: 'layout', tabId: drawSession.tabId });
+        return false;
+      }
+    }
     if(rocCartesianPlan){
       margin = {
         left: rocCartesianPlan.plotRect.x,
@@ -6878,6 +7772,7 @@
     const xToPx = value => margin.left + plotWidth * value;
     const yToPx = value => margin.top + plotHeight * (1 - value);
 
+    let axisPresentationGroups = null;
     function add(tag, attrs, text, options){
       const element = document.createElementNS(NS, tag);
       Object.entries(attrs).forEach(([key, val]) => {
@@ -6886,7 +7781,9 @@
       if(text != null){
         element.textContent = text;
       }
-      svg.appendChild(element);
+      const role = options?.axisRole
+        || (typeof options?.role === 'string' && /^[xy](?:Tick|Title)$/.test(options.role) ? options.role[0] : null);
+      (role && axisPresentationGroups?.[role] ? axisPresentationGroups[role] : svg).appendChild(element);
       if(tag === 'text' && element){
         const role = options?.role || null;
         const key = options?.key || role || null;
@@ -6914,45 +7811,6 @@
       console.debug('Debug: roc grid stroke scaled',{xTickCount: xTicks.length, yTickCount: yTicks.length, gridStrokeStyle});
     }
 
-    const xTickPositions = xTicks.map(tick => xToPx(tick));
-    const yTickPositions = yTicks.map(tick => yToPx(tick));
-    let axisXStart = xTickPositions.length ? Math.min(...xTickPositions) : margin.left;
-    let axisXEnd = xTickPositions.length ? Math.max(...xTickPositions) : margin.left + plotWidth;
-    let axisYStart = yTickPositions.length ? Math.min(...yTickPositions) : margin.top;
-    let axisYEnd = yTickPositions.length ? Math.max(...yTickPositions) : margin.top + plotHeight;
-    if(axisXStart === axisXEnd){ axisXStart = margin.left; axisXEnd = margin.left + plotWidth; }
-    if(axisYStart === axisYEnd){ axisYStart = margin.top; axisYEnd = margin.top + plotHeight; }
-    console.debug('Debug: roc axis span', { axisXStart, axisXEnd, axisYStart, axisYEnd });
-    const axisControlConfig = axis => buildRocAxisControlConfig(axis, drawSession, {
-      effectiveTickInterval: (() => {
-        const ticks = axis === 'x' ? xTicks : yTicks;
-        return ticks.length > 1 ? Math.abs(Number(ticks[1]) - Number(ticks[0])) : null;
-      })()
-    });
-    const xAxisLine = add('line', {x1: axisXStart, y1: margin.top + plotHeight, x2: axisXEnd, y2: margin.top + plotHeight, stroke: axisStroke, 'stroke-linecap': 'square', 'stroke-width': axisStrokeWidth});
-    if(axisControls && typeof axisControls.registerAxisElement === 'function'){
-      axisControls.registerAxisElement(xAxisLine, axisControlConfig('x'));
-    }
-    const yAxisLine = add('line', {x1: margin.left, y1: axisYStart, x2: margin.left, y2: axisYEnd, stroke: axisStroke, 'stroke-linecap': 'square', 'stroke-width': axisStrokeWidth});
-    if(axisControls && typeof axisControls.registerAxisElement === 'function'){
-      axisControls.registerAxisElement(yAxisLine, axisControlConfig('y'));
-    }
-    console.debug('Debug: roc axes stroke scaled',{axisStrokeWidthBase, axisStrokeWidth, axisStroke});
-    if(showFrame){
-      console.debug('Debug: roc frame request',{stroke:axisStroke, showFrame, axisStrokeWidth}); // Debug: frame styling inputs
-      chartStyle.drawPlotFrame({ svg, margin, plotW: plotWidth, plotH: plotHeight, stroke: axisStroke, strokeWidth: axisStrokeWidth, sides: ['top','right'] });
-    }
-    // Frame closes ROC/PR plot area using axis styling continuity
-
-    if(graphType === 'roc'){
-      add('line', {x1: margin.left, y1: margin.top + plotHeight, x2: margin.left + plotWidth, y2: margin.top, stroke: '#888', 'stroke-dasharray': '4,4'});
-      console.debug('Debug: roc baseline uses default stroke scaling',{mode:'roc'});
-    }else{
-      const base = positives / Math.max(1, positives + negatives);
-      add('line', {x1: margin.left, y1: yToPx(base), x2: margin.left + plotWidth, y2: yToPx(base), stroke: '#888', 'stroke-dasharray': '4,4'});
-      console.debug('Debug: ROC PR baseline',{base});
-    }
-
     const xTickNodes = [];
     const tickLen = axisMetrics.tickLength;
     const xMajorTickLength = getAxisMajorTickLength('x') ?? tickLen;
@@ -6963,26 +7821,91 @@
     const xDomainMax = xTicks.length ? Math.max(...xTicks, 1) : 1;
     const yDomainMin = yTicks.length ? Math.min(...yTicks, 0) : 0;
     const yDomainMax = yTicks.length ? Math.max(...yTicks, 1) : 1;
-    const minorSubdivisionsX = getAxisMinorTickSubdivisions('x');
-    const minorSubdivisionsY = getAxisMinorTickSubdivisions('y');
-    const minorTicksX = getAxisMinorTicksEnabled('x')
+    const minorSubdivisionsX = clampMinorTickSubdivisions(getOwnedMinorTickSettings('x', drawSession)?.minorTickSubdivisions);
+    const minorSubdivisionsY = clampMinorTickSubdivisions(getOwnedMinorTickSettings('y', drawSession)?.minorTickSubdivisions);
+    const minorTicksX = (getOwnedMinorTickSettings('x', drawSession)?.minorTicks === true)
       ? chartStyle.computeMinorTickPositions({
           majorTicks: xTicks,
           min: xDomainMin,
           max: xDomainMax,
           scale: 'linear',
-          subdivisions: minorSubdivisionsX
+          subdivisions: minorSubdivisionsX,
+          spacing: getOwnedMinorTickSettings('x', drawSession)?.minorTickSpacing,
+          notation: getOwnedMinorTickSettings('x', drawSession)?.notation
         })
       : [];
-    const minorTicksY = getAxisMinorTicksEnabled('y')
+    const minorTicksY = (getOwnedMinorTickSettings('y', drawSession)?.minorTicks === true)
       ? chartStyle.computeMinorTickPositions({
           majorTicks: yTicks,
           min: yDomainMin,
           max: yDomainMax,
           scale: 'linear',
-          subdivisions: minorSubdivisionsY
+          subdivisions: minorSubdivisionsY,
+          spacing: getOwnedMinorTickSettings('y', drawSession)?.minorTickSpacing,
+          notation: getOwnedMinorTickSettings('y', drawSession)?.notation
         })
       : [];
+
+    const axisPresentationPlan = Shared.cartesianAxisPresentation.plan(axisPresentation2d, {
+      plotRect: { x: margin.left, y: margin.top, width: plotWidth, height: plotHeight },
+      xTicks: xTicks.map(xToPx), yTicks: yTicks.map(yToPx),
+      xMinorTicks: minorTicksX.map(xToPx), yMinorTicks: minorTicksY.map(yToPx),
+      xTickLength: xMajorTickLength, yTickLength: yMajorTickLength,
+      xMinorTickLength: minorTickStyle.length, yMinorTickLength: minorTickStyle.length
+    });
+    axisPresentationGroups = Shared.cartesianAxisPresentation.createRoleGroups(svg, axisPresentation2d, {
+      gap: axisPresentationPlan?.offsets.x || 0
+    });
+    Shared.cartesianAxisPresentation.paint(axisPresentationPlan, {
+      parent: axisPresentationGroups?.scope || svg, stroke: axisStroke, strokeWidth: axisStrokeWidth
+    });
+
+    // ROC axes are normalized units, so the spine is the plot rail itself: a
+    // major tick may stop short of 0/1 and must never shorten the axis.
+    let axisXStart = xToPx(0);
+    let axisXEnd = xToPx(1);
+    let axisYStart = yToPx(1);
+    let axisYEnd = yToPx(0);
+    if(axisXStart === axisXEnd){ axisXStart = margin.left; axisXEnd = margin.left + plotWidth; }
+    if(axisYStart === axisYEnd){ axisYStart = margin.top; axisYEnd = margin.top + plotHeight; }
+    console.debug('Debug: roc axis span', { axisXStart, axisXEnd, axisYStart, axisYEnd });
+    const axisControlConfig = axis => buildRocAxisControlConfig(axis, drawSession, {
+      effectiveTickInterval: (() => {
+        const ticks = axis === 'x' ? xTicks : yTicks;
+        return ticks.length > 1 ? Math.abs(Number(ticks[1]) - Number(ticks[0])) : null;
+      })()
+    });
+    const xAxisLine = add('line', {x1: axisXStart, y1: margin.top + plotHeight, x2: axisXEnd, y2: margin.top + plotHeight, stroke: axisStroke, 'stroke-linecap': 'square', 'stroke-width': axisStrokeWidth}, null, { axisRole: 'x' });
+    if(axisControls && typeof axisControls.registerAxisElement === 'function'){
+      if(axisPresentationPlan.visible.x) axisControls.registerAxisElement(xAxisLine, axisControlConfig('x'));
+    }
+    const yAxisLine = add('line', {x1: margin.left, y1: axisYStart, x2: margin.left, y2: axisYEnd, stroke: axisStroke, 'stroke-linecap': 'square', 'stroke-width': axisStrokeWidth}, null, { axisRole: 'y' });
+    if(axisControls && typeof axisControls.registerAxisElement === 'function'){
+      if(axisPresentationPlan.visible.y) axisControls.registerAxisElement(yAxisLine, axisControlConfig('y'));
+    }
+    console.debug('Debug: roc axes stroke scaled',{axisStrokeWidthBase, axisStrokeWidth, axisStroke});
+    // Additional frame edges and secondary ticks are painted by the common
+    // 2D presentation plan above. Data curves remain in their existing layer.
+
+    if(graphType === 'roc'){
+      const reference = drawAxisSettings.referenceLine;
+      if(reference?.visible !== false){
+        const values = rocReferenceControlValues(reference);
+        const style = Shared.axisExtras.getLineStyle({linePattern: values.pattern, lineWidth: values.width});
+        // Preserve the established ROC chance-diagonal dash cadence for both
+        // old archives and an explicitly selected dashed line.
+        const dasharray = style.linePattern === 'dashed' ? '4,4' : style.strokeDasharray;
+        add('line', {x1: margin.left, y1: margin.top + plotHeight, x2: margin.left + plotWidth, y2: margin.top,
+          stroke: values.color, 'stroke-width': values.width, 'stroke-opacity': values.opacity,
+          'stroke-dasharray': dasharray || 'none', 'stroke-linecap': style.strokeLinecap,
+          'data-roc-reference-line': '1'});
+      }
+    }else{
+      const base = positives / Math.max(1, positives + negatives);
+      add('line', {x1: margin.left, y1: yToPx(base), x2: margin.left + plotWidth, y2: yToPx(base), stroke: '#888', 'stroke-dasharray': '4,4'});
+      console.debug('Debug: ROC PR baseline',{base});
+    }
+
     if(minorTicksX.length){
       minorTicksX.forEach(value => {
         const x = xToPx(value);
@@ -6990,18 +7913,19 @@
           x1: x,
           y1: margin.top + plotHeight,
           x2: x,
-          y2: margin.top + plotHeight + minorTickStyle.length,
+          y2: margin.top + plotHeight + (axisPresentation2d.frameStyle === 'inward' ? -minorTickStyle.length : minorTickStyle.length),
           stroke: axisStroke,
           'stroke-width': minorTickStyle.strokeWidth,
-          'stroke-linecap': 'round',
+          'stroke-linecap': minorTickStyle.strokeLinecap,
           opacity: minorTickStyle.opacity,
+          'data-axis-minor-tick': 'x',
           'data-roc-axis-minor-target': '1'
-        });
+        }, null, { axisRole: 'x' });
       });
     }
     xTicks.forEach(tick => {
       const x = xToPx(tick);
-      add('line', {x1: x, y1: margin.top + plotHeight, x2: x, y2: margin.top + plotHeight + xMajorTickLength, stroke: axisStroke, 'stroke-width': axisStrokeWidth, 'data-roc-axis-style-target': '1'});
+      add('line', {x1: x, y1: margin.top + plotHeight, x2: x, y2: margin.top + plotHeight + (axisPresentation2d.frameStyle === 'inward' ? -xMajorTickLength : xMajorTickLength), stroke: axisStroke, 'stroke-width': axisStrokeWidth, 'data-roc-axis-style-target': '1'}, null, { axisRole: 'x' });
       const extra = Shared.computeAxisLabelYOffset ? Shared.computeAxisLabelYOffset(fontSize, xMajorTickLength, tickGap) : 0;
       const txt = add('text', {x, y: margin.top + plotHeight + xMajorTickLength + tickGap + extra, 'text-anchor': 'middle', 'font-size': fontSize, fill: chartStyle.TEXT_COLOR}, formatTickX(tick), { role: 'xTick' });
       Shared.applyTextBaseline && Shared.applyTextBaseline(txt, 'hanging', fontSize);
@@ -7012,21 +7936,22 @@
       minorTicksY.forEach(value => {
         const y = yToPx(value);
         add('line',{
-          x1: margin.left - minorTickStyle.length,
+          x1: margin.left + (axisPresentation2d.frameStyle === 'inward' ? minorTickStyle.length : -minorTickStyle.length),
           y1: y,
           x2: margin.left,
           y2: y,
           stroke: axisStroke,
           'stroke-width': minorTickStyle.strokeWidth,
-          'stroke-linecap': 'round',
+          'stroke-linecap': minorTickStyle.strokeLinecap,
           opacity: minorTickStyle.opacity,
+          'data-axis-minor-tick': 'y',
           'data-roc-axis-minor-target': '1'
-        });
+        }, null, { axisRole: 'y' });
       });
     }
     yTicks.forEach(tick => {
       const y = yToPx(tick);
-      add('line', {x1: margin.left - yMajorTickLength, y1: y, x2: margin.left, y2: y, stroke: axisStroke, 'stroke-width': axisStrokeWidth, 'data-roc-axis-style-target': '1'});
+      add('line', {x1: margin.left + (axisPresentation2d.frameStyle === 'inward' ? yMajorTickLength : -yMajorTickLength), y1: y, x2: margin.left, y2: y, stroke: axisStroke, 'stroke-width': axisStrokeWidth, 'data-roc-axis-style-target': '1'}, null, { axisRole: 'y' });
       add('text', {x: margin.left - (yMajorTickLength + tickGap), y, 'text-anchor': 'end', 'font-size': fontSize, 'dominant-baseline': 'middle', fill: chartStyle.TEXT_COLOR}, formatTickY(tick), { role: 'yTick' });
     });
     console.debug('Debug: roc ticks stroke scaled',{xTickCount: xTicks.length, yTickCount: yTicks.length, axisStrokeWidth});
@@ -7212,7 +8137,11 @@
         allPairs.push(rankedPairs);
         const auc = rankedCurve.metric;
         const avgPrecision = graphType === 'pr' ? rankedCurve.metric : undefined;
-        const analysisThresholdRows = buildRocThresholdMetricsTable(rankedPairs, analysisAlpha);
+        const analysisThresholdRows = buildRocThresholdMetricsTable(
+          rankedPairs,
+          analysisAlpha,
+          intervalPlan.profiles[seriesIndex].rateCiMethod
+        );
         const selectedCutoff = graphType === 'roc' ? selectYoudenThreshold(analysisThresholdRows) : selectMaximumF1Threshold(analysisThresholdRows);
         const thresholdRows = analysisThresholdRows.map(row => ({
           ...row,
@@ -7229,6 +8158,10 @@
           aucSe: aucUncertainty?.se,
           aucCiLow: aucUncertainty?.ciLow,
           aucCiHigh: aucUncertainty?.ciHigh,
+          ciLevel: 1 - analysisAlpha,
+          aucCiMethod: aucUncertainty?.ciMethod,
+          aucVarianceMethod: aucUncertainty?.varianceMethod,
+          rateCiMethod: analysisThresholdRows[0]?.rateCiMethod,
           aucZ: aucUncertainty?.mannWhitneyZ,
           positiveCount: Number(rankedCurve.positives) || 0,
           negativeCount: Number(rankedCurve.negatives) || 0,
@@ -7245,6 +8178,9 @@
           thresholdMethod: graphType === 'roc' ? 'Youden index' : 'maximum F1 score',
           youden: selectedCutoff?.youden,
           accuracy: selectedCutoff?.accuracy,
+          accuracyCi: selectedCutoff?.accuracyCi,
+          lrPositiveCi: selectedCutoff?.lrPositiveCi,
+          lrNegativeCi: selectedCutoff?.lrNegativeCi,
           precision: selectedCutoff?.ppv,
           recall: selectedCutoff?.sensitivity,
           specificity: selectedCutoff?.specificity,
@@ -7488,7 +8424,7 @@
         }
       }
       if(diffResult){
-        const compareDisplayText = formatRocCompareResultText(graphType, state.diffMethod, diffResult);
+        const compareDisplayText = formatRocCompareResultText(graphType, state.diffMethod, diffResult, { session: drawSession, tabId: drawTabId });
         state.compareResultModel = normalizeRocCompareResultModel({
           graphType,
           diffMethod: state.diffMethod,
@@ -7584,15 +8520,14 @@
       reason: 'roc-draw-complete',
       captureStatsPanel: false
     });
-    persistRocDerivedResultsToOwnerPayload(drawSession, 'roc-draw-results-published');
+    if(drawSession?.results){
+      drawSession.results.curveEstimates = captureRocCurveEstimates(stats, analysisSignature);
+    }
+    persistRocDerivedResultsToOwnerPayload(drawSession, publicationOwner);
     state.layout?.syncPanels?.({ skipSchedule: true });
     syncRocAutoDrawNoticeWidth('draw');
-    if(meta.calculateStatistics === true){
-      setRocStatsStatus(drawSession, 'Statistics calculated for the current data and settings.');
-    }else if(stats.some(stat => isValidPValue(stat?.pVal)) || isValidPValue(diffResult?.p)){
-      setRocStatsStatus(drawSession, 'Calculated results are current for this data and these settings.');
-    }
     syncRocStatsActionState(drawSession, graphType);
+    Shared.prismAnalyses.completeNativeStatsImport(nativeStatsRequest);
     return true;
     }finally{
       framePublication?.cleanup();
@@ -7612,115 +8547,120 @@
     const requestedTabId = captureContext?.requestedTabId
       || (typeof context?.tabId === 'string' && context.tabId.trim() ? context.tabId.trim() : null);
     const projectionTabId = captureContext?.projectionTabId || String(getRocProjectionTabId() || '').trim() || null;
-    if(requestedTabId && captureContext?.canCaptureLive !== true){
-      const requestedTab = captureContext?.requestedTab || context?.tab || null;
-      const canonicalPayload = cloneSimple(requestedTab?.payload);
-      if(canonicalPayload && typeof canonicalPayload === 'object'){
-        canonicalPayload.type = 'roc';
-        return canonicalPayload;
-      }
-      return null;
-    }
+    const requestedTab = captureContext?.requestedTab || context?.tab || null;
+    const canCaptureLive = captureContext?.canCaptureLive === true || !requestedTabId;
+    const ownerTabId = requestedTabId || getRocWorkspaceActiveTabId() || projectionTabId || null;
     // Payload capture is a read boundary. The active owner is already projected;
     // applying it here rebuilds controls and statistics cards during ordinary save
     // or recovery capture.
-    const payloadSession = bindRocSessionForTab(requestedTabId || getRocWorkspaceActiveTabId() || projectionTabId || null, {
-      reason: 'roc-get-payload-bind-active-owner'
-    }, { apply: false, syncUi: false }) || getActiveRocSessionForState();
-    refreshRocActiveDomRefsForSession(payloadSession, { reason: 'roc-get-payload' });
-    syncRocRuntimeControlsFromDom(payloadSession);
-    captureRocSessionStateFromActive(payloadSession, {
-      reason: 'roc-get-payload-canonicalize',
-      captureStatsPanel: true,
-      syncControls: false
-    });
-    const activeHot = ensureHotForActiveTab();
-    const activeManager = ensureRocDataViewsForHot(activeHot, {
-      wrapper: refs.hotWrapper || getRocNodeById('rocHotWrapper'),
-      container: activeHot?.__rocHostContainer || refs.hotContainer || getRocNodeById('rocHot')
-    });
-    syncRocActiveDataViewFromHot(activeHot, 'payload');
-    const dataViewsPayload = activeManager?.serialize?.({ includeData: true }) || null;
-    const includeDataViews = !!(dataViewsPayload && Array.isArray(dataViewsPayload.views) && dataViewsPayload.views.length > 1);
-    const liveTableData = activeHot?.getData?.() || [];
+    const payloadSession = canCaptureLive
+      ? bindRocSessionForTab(ownerTabId, {
+          reason: 'roc-get-payload-bind-active-owner'
+        }, { apply: false, syncUi: false })
+      : getRocSession(ownerTabId, { tabId: ownerTabId }, { create: false, fallbackActive: false });
+    if(!payloadSession){ return cloneSimple(requestedTab?.payload) || null; }
+    if(canCaptureLive){
+      refreshRocActiveDomRefsForSession(payloadSession, { reason: 'roc-get-payload' });
+      syncRocRuntimeControlsFromDom(payloadSession);
+      captureRocSessionStateFromActive(payloadSession, {
+        reason: 'roc-get-payload-canonicalize',
+        captureStatsPanel: true,
+        syncControls: false
+      });
+    }
+    // Hydrated owners remain canonical while inactive. Their stored payload may
+    // predate a completed import or style edit and must not replace live state.
+    const ownerState = payloadSession.state;
+    const previousPayload = requestedTab?.payload || {};
+    const ownerHot = payloadSession.managers?.hot;
+    const ownedHot = ownerHot && rocHotBelongsToSession(ownerHot, payloadSession) ? ownerHot : null;
+    const ownerManager = payloadSession.managers?.dataViews || ownedHot?.__rocDataViewsManager || null;
+    const dataViewsPayload = ownerManager?.serialize?.({ includeData: true }) || previousPayload.dataViews || null;
+    const includeDataViews = Shared.dataViewPersistence.shouldPersistDataViews(dataViewsPayload);
+    const liveTableData = ownedHot?.getData?.() || previousPayload.data || [];
     const payloadSourceData = Shared.dataViews?.resolveRawDataForPersistence?.(dataViewsPayload, liveTableData)
       || liveTableData;
-    const notesSnapshot = captureRocNotesMirror();
+    const notesSnapshot = payloadSession.notes || {};
     const notesText = notesSnapshot.text || '';
     const notesOpen = !!notesSnapshot.open;
-    const controls = normalizeRocRuntimeControls(state.controls || {});
+    const controls = normalizeRocRuntimeControls(ownerState.controls || {});
+    const axisSettings = ownerState.axisSettings || createDefaultAxisSettings();
     const payload = {
       type: 'roc',
       data: includeDataViews ? payloadSourceData : Shared.hot.trimTrailingEmptyCols(payloadSourceData),
-      exclusions: activeHot?.exportExclusions?.() || Shared.hot.exportExclusions(activeHot),
-      filters: activeHot?.exportFilters?.() || Shared.hot.exportFilters(activeHot),
+      exclusions: ownedHot ? Shared.hot.exportExclusions(ownedHot) : previousPayload.exclusions,
+      filters: ownedHot ? Shared.hot.exportFilters(ownedHot) : previousPayload.filters,
       dataViews: includeDataViews ? dataViewsPayload : undefined,
       activeDataViewId: includeDataViews ? (dataViewsPayload?.activeViewId || null) : undefined,
       config: {
-        colorScheme: Shared.colorSchemes?.getSelectedSchemeId?.('roc') || 'normal',
-        borderWidth: state.borderWidth,
+        colorScheme: (canCaptureLive ? Shared.colorSchemes?.getSelectedSchemeId?.('roc') : previousPayload.config?.colorScheme) || 'normal',
+        borderWidth: ownerState.borderWidth,
         showGrid: !!controls.showGrid,
-        gridStyle: getGridStyle(getAxisStrokeWidthBase()),
+        gridStyle: sanitizeGridStyle(ownerState.gridStyle, axisSettings.strokeWidth),
         showFrame: !!controls.showFrame,
+        axisPresentation2d: controls.axisPresentation2d,
         showLegend: controls.showLegend !== false,
+        legendShowMetrics: controls.legendShowMetrics !== false,
         showComparisonOnPlot: !!controls.showComparisonOnPlot,
         fontSize: controls.fontSize,
         fontStyles: exportFontStyles('roc', { tabId: payloadSession?.tabId || requestedTabId || projectionTabId || null }) || undefined,
-        labelColors: state.labelColors,
-        labelStrokeWidth: state.labelStrokeWidth,
-        labelOpacity: state.labelOpacity,
-        labelLinePattern: state.labelLinePattern,
-        title: state.titleText,
-        axisTitleOverrides: normalizeRocAxisTitleOverrides(state.axisTitleOverrides),
+        labelColors: cloneSimple(ownerState.labelColors),
+        labelStrokeWidth: cloneSimple(ownerState.labelStrokeWidth),
+        labelOpacity: cloneSimple(ownerState.labelOpacity),
+        labelLinePattern: cloneSimple(ownerState.labelLinePattern),
+        title: ownerState.titleText,
+        axisTitleOverrides: normalizeRocAxisTitleOverrides(ownerState.axisTitleOverrides),
         graphType: controls.graphType,
-        positiveClass: state.positiveClass,
-        negativeClass: state.negativeClass,
-        scoreDirection: normalizeRocScoreDirection(state.scoreDirection),
+        positiveClass: ownerState.positiveClass,
+        negativeClass: ownerState.negativeClass,
+        scoreDirection: normalizeRocScoreDirection(ownerState.scoreDirection),
         notes: {
           text: notesText,
           open: notesOpen
-        }
+        },
+        prismAnalysisBridges: normalizeRocPrismAnalysisBridges(ownerState.prismAnalysisBridges)
       }
     };
-    const axisSettings = ensureAxisSettings();
     payload.config.axis = {
       strokeWidth: axisSettings.strokeWidth,
       color: axisSettings.color,
+      prismAxisTargetPx: axisSettings.prismAxisTargetPx || null,
+      referenceLine: cloneSimple(axisSettings.referenceLine) || null,
       tickIntervalX: axisSettings.x?.tickInterval ?? null,
       tickIntervalY: axisSettings.y?.tickInterval ?? null,
-          majorTickLengthX: axisSettings.x?.majorTickLength ?? null,
-          majorTickLengthY: axisSettings.y?.majorTickLength ?? null,
-          xLabelAngle: axisSettings.x?.labelAngle ?? null,
+      tickLabelMultiplierX: axisSettings.x?.tickLabelMultiplier ?? 1,
+      tickLabelMultiplierY: axisSettings.y?.tickLabelMultiplier ?? 1,
+      majorTickLengthX: axisSettings.x?.majorTickLength ?? null,
+      majorTickLengthY: axisSettings.y?.majorTickLength ?? null,
+      xLabelAngle: axisSettings.x?.labelAngle ?? null,
       minorTicksX: axisSettings.x?.minorTicks ?? false,
       minorTicksY: axisSettings.y?.minorTicks ?? false,
       minorTickSubdivisionsX: clampMinorTickSubdivisions(axisSettings.x?.minorTickSubdivisions),
-      minorTickSubdivisionsY: clampMinorTickSubdivisions(axisSettings.y?.minorTickSubdivisions)
+      minorTickSubdivisionsY: clampMinorTickSubdivisions(axisSettings.y?.minorTickSubdivisions),
+      minorTickSpacingX: chartStyle.normalizeMinorTickSpacing(axisSettings.x?.minorTickSpacing),
+      minorTickSpacingY: chartStyle.normalizeMinorTickSpacing(axisSettings.y?.minorTickSpacing)
     };
     const statsPanelModel = selectRocStatsPanelModel(
       payloadSession?.results?.statsPanelModel,
-      payloadSession?.state?.statsPanelModel,
-      state.statsPanelModel
+      ownerState.statsPanelModel
     );
     payload.stats = {
-      diffMethod: state.diffMethod,
-      singleRocPMethod: state.singleRocPMethod,
-      resamplingSeed: state.resamplingSeed,
-      resamplingIterations: state.resamplingIterations,
-      compareSelection: state.compareSelection || state.compareSel?.value || null,
-      compareResult: normalizeRocCompareResultModel(state.compareResultModel || null),
-      analysisSignature: state.analysisSignature || '',
-      statsPanelSignature: state.statsPanelSignature || '',
-      advisor: createDefaultRocAdvisorState(getRocAdvisorState(getActiveRocSessionForState())),
+      diffMethod: ownerState.diffMethod,
+      singleRocPMethod: ownerState.singleRocPMethod,
+      intervalSettings: cloneSimple(ownerState.intervalSettings),
+      resamplingSeed: ownerState.resamplingSeed,
+      resamplingIterations: ownerState.resamplingIterations,
+      compareSelection: payloadSession.results?.compareSelection || ownerState.compareSelection || null,
+      compareResult: normalizeRocCompareResultModel(payloadSession.results?.compareResult || null),
+      analysisSignature: ownerState.analysisSignature || '',
+      statsPanelSignature: ownerState.statsPanelSignature || '',
+      advisor: createDefaultRocAdvisorState(getRocAdvisorState(payloadSession)),
       singleCurveInference: normalizeRocSingleCurveInference(payloadSession?.results?.singleCurveInference),
+      curveEstimates: currentRocCurveEstimates(payloadSession),
       resultsModel: statsPanelModel.resultsModel || null,
       reportModel: statsPanelModel.reportModel || null
     };
-    payload.config.labelPositions = state.labelPositions || null;
-    payload.config.axisTitleOverrides = normalizeRocAxisTitleOverrides(state.axisTitleOverrides);
-    captureRocSessionStateFromActive(getRocProjectionSession({ reason: 'roc-projection-mutation' }), {
-      reason: 'roc-get-payload',
-      captureStatsPanel: false
-    });
+    payload.config.labelPositions = cloneSimple(ownerState.labelPositions) || null;
     console.debug('Debug: roc.getPayload captured state', {
       rows: payload.data?.length || 0,
       cols: payload.data?.[0]?.length || 0,
@@ -7774,6 +8714,58 @@
     roc.captureUiState = tableUiHooks ? tableUiHooks.capture : () => null;
     roc.applyUiState = tableUiHooks ? tableUiHooks.apply : () => false;
   }
+  function rocReferenceControlValues(reference){
+    const color = reference?.color || '#888';
+    return {
+      visible: reference?.visible !== false,
+      color: /^#[0-9a-f]{3}$/i.test(color) ? '#'+color.slice(1).split('').map(c=>c+c).join('').toLowerCase() : color.toLowerCase(),
+      width: reference?.width ?? 1,
+      pattern: sanitizeRocLinePattern(reference?.pattern || 'dashed'),
+      opacity: reference?.opacity ?? 1
+    };
+  }
+
+  function projectRocReferenceLineControls(reference,graphType,tabId){
+    const host = getRocNodeById('rocReferenceLineControls',tabId);
+    if(!host) return;
+    host.hidden = graphType === 'pr';
+    const values = rocReferenceControlValues(reference);
+    for(const [suffix,field] of [['Visible','visible'],['Color','color'],['Width','width'],['Pattern','pattern'],['Opacity','opacity']]){
+      const input = getRocNodeById('rocReference'+suffix,tabId);
+      if(!input) continue;
+      if(field === 'visible') input.checked = values.visible;
+      else input.value = String(values[field]);
+    }
+  }
+
+  function editRocReferenceLine(owner,field,value){
+    if(!owner?.tabId || getRocSession(owner.tabId,{}, {create:false}) !== owner) return;
+    if(owner.state.controls.graphType !== 'roc') return;
+    const previous = cloneSimple(owner.state.axisSettings?.referenceLine) || null;
+    if(rocReferenceControlValues(previous)[field] === value) return;
+    const next = {...(previous || {}),[field]:value};
+    const reason = 'roc-reference-line';
+    const apply = reference => {
+      if(getRocSession(owner.tabId,{}, {create:false}) !== owner) return false;
+      const tab = global.Main?.session?.workspaceState?.tabs?.find(item=>item.id === owner.tabId && item.type === 'roc');
+      if(!tab) return false;
+      owner.state.axisSettings.referenceLine = cloneSimple(reference);
+      if(isRocSessionActive(owner)){
+        state.axisSettings = cloneSimple(owner.state.axisSettings);
+        projectRocReferenceLineControls(reference,state.controls.graphType,owner.tabId);
+      }
+      const axis = {...tab.payload?.config?.axis, referenceLine:cloneSimple(reference)};
+      if(!Shared.componentLifecycle.persistOwnedUserState('roc',owner,{
+        reason,payloadPatch:{config:{axis}},replaceConfigFields:['axis']
+      })) return false;
+      scheduleRocDrawForSession(owner,{reason,tabId:owner.tabId,renderImpact:'layout'});
+      return true;
+    };
+    if(apply(next)) rocUndoManager?.recordStateChange({
+      label:'Chance diagonal '+field,scope:'rocGraphPanel',tabId:owner.tabId,sessionCommit:false,from:previous,to:next,apply
+    });
+  }
+
   function syncRocRuntimeControlsFromState(controlSnapshot = {}){
     state.controls = normalizeRocRuntimeControls(controlSnapshot || state.controls || {});
     const controls = state.controls;
@@ -7787,6 +8779,9 @@
     if(refs.showFrame && hasControl('showFrame')){
       refs.showFrame.checked = !!controls.showFrame;
     }
+    Shared.cartesianAxisPresentationControls.project(getRocAxisPresentationHost(), controls.axisPresentation2d, {
+      showFrame: controls.showFrame
+    });
     if(refs.showLegend && hasControl('showLegend')){
       refs.showLegend.checked = controls.showLegend !== false;
       ensureRocLegendControlPlacement();
@@ -7799,6 +8794,7 @@
       updateFontSizeLabel();
     }
     projectRocClassificationControlsFromState();
+    projectRocReferenceLineControls(state.axisSettings?.referenceLine,controls.graphType);
     renderStatsControls();
     if(state.compareSel && state.compareSelection){
       const wanted = String(state.compareSelection);
@@ -7809,8 +8805,11 @@
   }
 
   roc.captureRuntimeState = function captureRocRuntimeState(meta = {}){
-    const requestedSession = getRocSession(meta?.tab || meta?.tabId || null, meta, { create: false, fallbackActive: true })
-      || getActiveRocSessionForState();
+    const captureOwner = Shared.componentLifecycle.resolveComponentRuntimeOwner('roc', meta);
+    if(!captureOwner){ return null; }
+    meta = captureOwner;
+    const requestedSession = getRocSession(meta.tabId, meta, { create: false, fallbackActive: false });
+    if(!requestedSession){ return null; }
     const activeSession = getActiveRocSessionForState();
     const session = requestedSession === activeSession
       ? captureRocSessionStateFromActive(requestedSession, {
@@ -7858,7 +8857,10 @@
         scoreDirection: normalizeRocScoreDirection(sessionState.scoreDirection),
         statsPanel: createDefaultRocStatsPanelModel(sessionResults.statsPanelModel || sessionState.statsPanelModel),
         statsPanelModel: createDefaultRocStatsPanelModel(sessionResults.statsPanelModel || sessionState.statsPanelModel),
+        prismAnalysisBridges: normalizeRocPrismAnalysisBridges(sessionState.prismAnalysisBridges),
+        intervalSettings: cloneSimple(sessionState.intervalSettings),
         singleCurveInference: normalizeRocSingleCurveInference(sessionResults.singleCurveInference),
+        curveEstimates: currentRocCurveEstimates(session),
         controls: cloneSimple(sessionState.controls) || createDefaultRocRuntimeControls()
       },
       advisor: createDefaultRocAdvisorState(getRocAdvisorState(session)),
@@ -7871,20 +8873,17 @@
       notesOpen: sessionNotes.open,
       reason: snapshot.reason
     });
-    rememberRocOwnedRuntimeRecord(meta?.tab || meta?.tabId || null, snapshot, {
+    return Shared.componentLifecycle.rememberComponentRuntimeSnapshot('roc', snapshot, {
       ...(meta || {}),
       reason: snapshot.reason || meta?.reason || 'roc-runtime-capture'
     });
-    return Shared.componentLifecycle?.rememberComponentRuntimeSnapshot?.(roc, snapshot, {
-      ...(meta || {}),
-      reason: snapshot.reason || meta?.reason || 'roc-runtime-capture'
-    }) || snapshot;
   };
 
   roc.applyRuntimeState = function applyRocRuntimeState(snapshot, meta = {}){
-    snapshot = resolveRocOwnedRuntimeSnapshot(snapshot, meta)
-      || Shared.componentLifecycle?.resolveComponentRuntimeSnapshot?.(roc, snapshot, meta)
-      || snapshot;
+    const restore = Shared.componentLifecycle.prepareComponentRuntimeRestore('roc', snapshot, meta);
+    if(!restore){ return false; }
+    ({ snapshot, meta } = restore);
+    snapshot = resolveRocOwnedRuntimeSnapshot(snapshot, meta);
     if(!snapshot || typeof snapshot !== 'object'){
       console.debug('Debug: roc runtime snapshot apply skipped', { tabId: meta?.tabId || null, reason: 'missing-snapshot' });
       return false;
@@ -7911,10 +8910,6 @@
       applyRocSessionStateToActive(runtimeSession, { syncUi: true });
       syncRocSessionManagersFromActive(runtimeSession);
     }
-    rememberRocOwnedRuntimeRecord(meta?.tab || meta?.tabId || runtimeSession.tabId || null, snapshot, {
-      ...(meta || {}),
-      reason: meta?.reason || 'roc-runtime-apply'
-    });
     Shared.componentLifecycle?.rememberComponentRuntimeSnapshot?.(roc, snapshot, {
       ...(meta || {}),
       reason: meta?.reason || 'roc-runtime-apply'
@@ -8003,7 +8998,7 @@
       ready: !!roc.ready,
       boundTabId: getRocProjectionTabId() || null
     });
-    const payload = { type: 'roc', config: {} };
+    const payload = { type: 'roc', config: { axis: createDefaultAxisSettings() } };
     payload.type = 'roc';
     const createEmpty = Shared.createEmptyData;
     const emptyData = typeof createEmpty === 'function'
@@ -8016,6 +9011,7 @@
     payload.stats = {
       diffMethod: 'delong',
       singleRocPMethod: 'off',
+      intervalSettings: normalizeRocIntervalSettings(),
       resamplingSeed: ROC_RESAMPLING_DEFAULT_SEED,
       resamplingIterations: ROC_RESAMPLING_DEFAULT_ITERATIONS,
       compareSelection: null,
@@ -8029,6 +9025,7 @@
     if(typeof payload.config.colorScheme !== 'string' || !payload.config.colorScheme.trim()){
       payload.config.colorScheme = Shared.colorSchemes?.getDefaultSchemeId?.('roc') || 'normal';
     }
+    payload.config.prismAnalysisBridges = [];
     payload.config.graphType = payload.config.graphType || 'roc';
     payload.config.showGrid = payload.config.showGrid !== undefined ? !!payload.config.showGrid : false;
     payload.config.showFrame = payload.config.showFrame !== undefined ? !!payload.config.showFrame : true;
@@ -8096,7 +9093,7 @@
     const exclusionsToApply = payload.exclusions || dataManager?.getActiveView?.()?.exclusions || null;
     const filtersToApply = payload.filters || dataManager?.getActiveView?.()?.filters || null;
     if(!skipDataLoad && state.hot && typeof state.hot.loadData === 'function'){
-      state.hot.loadData(dataToLoad);
+      state.hot.loadData(dataToLoad, { structureOperation: 'hydrate' });
       if(exclusionsToApply && typeof state.hot.applyExclusions === 'function'){
         state.hot.applyExclusions(exclusionsToApply);
       }
@@ -8144,6 +9141,7 @@
     if(refs.showGrid) refs.showGrid.checked = !!config.showGrid;
     setGridStyle(config.gridStyle, config.axis?.strokeWidth);
     if(refs.showFrame) refs.showFrame.checked = !!config.showFrame;
+    Shared.cartesianAxisPresentationControls.project(getRocAxisPresentationHost(), config.axisPresentation2d, { showFrame: !!config.showFrame });
     if(refs.showLegend){
       refs.showLegend.checked = config.showLegend !== false;
       ensureRocLegendControlPlacement();
@@ -8174,7 +9172,14 @@
     syncRocRuntimeControlsFromDom();
     const axisConfig = config.axis || config.axisSettings;
     if(axisConfig){
-      applyAxisSettings(axisConfig);
+      const sourceAxis = (meta?.unmergedConfig ?? config).axis || (meta?.unmergedConfig ?? config).axisSettings || {};
+      const nextAxis = { ...axisConfig };
+      for(const axis of ['x', 'y']){
+        const field = 'minorTickSpacing' + axis.toUpperCase();
+        nextAxis[field] = Object.prototype.hasOwnProperty.call(sourceAxis, field) ? sourceAxis[field]
+          : sourceAxis[axis]?.minorTickSpacing ?? (styleOnly ? state.axisSettings?.[axis]?.minorTickSpacing : null);
+      }
+      applyAxisSettings(nextAxis);
     }
     if(!styleOnly){
       const statsConfig = payload.stats || null;
@@ -8194,7 +9199,7 @@
           : null;
         state.compareResultModel = normalizeRocCompareResultModel(statsConfig.compareResult || null);
         state.analysisSignature = statsConfig.analysisSignature == null ? '' : String(statsConfig.analysisSignature);
-      state.statsPanelSignature = statsConfig.statsPanelSignature == null ? '' : String(statsConfig.statsPanelSignature);
+        state.statsPanelSignature = statsConfig.statsPanelSignature == null ? '' : String(statsConfig.statsPanelSignature);
         setRocAdvisorState(statsConfig.advisor || {}, payloadSession || scheduleTargetSession || getRocProjectionSession({ reason: 'roc-projection-mutation' }));
         state.statsPanelModel = normalizeRocStatsPanelModel(statsConfig);
       }else{
@@ -8214,6 +9219,9 @@
       state.labelPositions = normalizeRocLabelPositions(config.labelPositions);
       renderStatsControls();
       populateRocCompareOptions(getRocSeriesNamesFromHot(), payloadSession || scheduleTargetSession || getActiveRocSessionForState());
+      const statsOwnerSession = payloadSession || scheduleTargetSession || getActiveRocSessionForState();
+      const decisionAlpha = getRocStatsAlpha({ session: statsOwnerSession, tabId: scheduleTargetTab || null });
+      const intervalPlan = resolveRocIntervalPlan(statsOwnerSession, getRocSeriesNamesFromHot(), decisionAlpha);
       const expectedAnalysisSignature = buildRocAnalysisSignature({
         data: getRocAnalysisData(state.hot),
         graphType: refs.graphType?.value || 'roc',
@@ -8225,21 +9233,24 @@
         compareSelection: state.compareSelection,
         resamplingSeed: state.resamplingSeed,
         resamplingIterations: state.resamplingIterations,
-        alpha: getRocStatsAlpha({
-          session:payloadSession || scheduleTargetSession || getActiveRocSessionForState(),
-          tabId:scheduleTargetTab || null
-        })
+        alpha: decisionAlpha,
+        intervalPlan
       });
-      const statsSignatureMatches = !state.statsPanelSignature || state.statsPanelSignature === expectedAnalysisSignature;
-      const statsOwnerSession = payloadSession || scheduleTargetSession || getActiveRocSessionForState();
+      if(statsOwnerSession?.results?.curveEstimates?.signature !== expectedAnalysisSignature && statsOwnerSession?.results){
+        statsOwnerSession.results.curveEstimates = null;
+      }
+      const statsSignatureMatches = Shared.componentLifecycle.matchesComputedResultSignature(
+        state.statsPanelSignature, expectedAnalysisSignature
+      );
+      if(!statsSignatureMatches){
+        // Invalidate owner state even when no report DOM is mounted yet.
+        state.statsPanelModel = { resultsModel: null, reportModel: null };
+        state.statsPanelSignature = '';
+      }
       const statsOwnerRefs = resolveRocStatsRefsForSession(statsOwnerSession, { tabId: statsOwnerSession?.tabId || scheduleTargetTab || null });
       if(statsConfig && statsSignatureMatches && rocStatsPanelModelHasContent(state.statsPanelModel)){
         restoreRocStatsPanelModel(state.statsPanelModel, { session: statsOwnerSession, refs: statsOwnerRefs });
       }else if(statsOwnerRefs.statsResults){
-        if(!statsSignatureMatches){
-          state.statsPanelModel = { resultsModel: null, reportModel: null };
-          state.statsPanelSignature = '';
-        }
         renderRocStatsSummary([], refs.graphType?.value || 'roc', { session: statsOwnerSession, refs: statsOwnerRefs });
       }
     }
@@ -8281,6 +9292,15 @@
 
   function initControls(){
     ensureRocStatsPValueFormatListener();
+    for(const [suffix,field] of [['Visible','visible'],['Color','color'],['Width','width'],['Pattern','pattern'],['Opacity','opacity']]){
+      const input = getRocNodeById('rocReference'+suffix);
+      if(!input) continue;
+      bindRocControlHandler(input,'change','reference-line-'+field,(_event,owner)=>{
+        if(!input.validity.valid || (field !== 'visible' && !input.value)) return;
+        const value = field === 'visible' ? input.checked : ['color','pattern'].includes(field) ? input.value : Number(input.value);
+        editRocReferenceLine(owner,field,value);
+      });
+    }
     if(refs.fontSize){
       bindRocControlHandler(refs.fontSize, 'input', 'font-size', (event, session) => {
         syncRocRuntimeControlsFromEvent({ event, session, reason: 'font-size-control' });
@@ -8298,6 +9318,17 @@
       syncRocRuntimeControlsFromEvent({ event, session, reason: 'frame-control' });
       scheduleRocControlDraw('frame-control', { event, session });
     });
+    const axisPresentationHost = getRocAxisPresentationHost();
+    Shared.cartesianAxisPresentationControls.mount(axisPresentationHost);
+    Shared.cartesianAxisPresentationControls.getInputs(axisPresentationHost).forEach(input => {
+      bindRocControlHandler(input, 'change', 'axis-presentation-2d', (event, session) => {
+        const presentation = Shared.cartesianAxisPresentationControls.read(axisPresentationHost, state.controls?.axisPresentation2d,
+          { showFrame: state.controls?.showFrame });
+        if(refs.showFrame) refs.showFrame.checked = Shared.cartesianAxisPresentation.toLegacyShowFrame(presentation);
+        syncRocRuntimeControlsFromEvent({ event, session, reason: 'axis-presentation-2d' });
+        scheduleRocControlDraw('axis-presentation-2d', { event, session, renderImpact: 'layout' });
+      });
+    });
     if(refs.showLegend){
       bindRocControlHandler(refs.showLegend, 'change', 'show-legend', (event, session) => {
         console.debug('Debug: roc showLegend change',{checked:refs.showLegend.checked});
@@ -8314,6 +9345,7 @@
     bindRocControlHandler(refs.graphType, 'change', 'graph-type', (event, session) => {
       state.compareResultModel = null;
       const controls = syncRocRuntimeControlsFromEvent({ event, session, reason: 'graph-type-control', updateDefaultTitleOnGraphTypeChange: true });
+      projectRocReferenceLineControls(session.state.axisSettings?.referenceLine,controls.graphType,session.tabId);
       invalidateRocAnalysisResults(session);
       commitRocCompareStateToSession(session, { diffMethod: state.diffMethod, compareResult: null });
       persistRocTabState('roc-graph-type-change', session);
@@ -8707,7 +9739,7 @@
       const deferredDraw = consumeRocDeferredDraw(ownerSession);
       const expectedGraphType = state.controls?.graphType || 'roc';
       const frameMatchesOwner = hasRocPublishedGraphType(resolveRocRenderCacheRoot(ownerSession?.tabId || null), expectedGraphType);
-      if(deferredDraw || !frameMatchesOwner){
+      if(deferredDraw || !frameMatchesOwner || Shared.prismAnalyses.currentNativeStatsImport(ownerSession)){
         scheduleRocDrawForSession(ownerSession, {
           ...(deferredDraw || {}),
           tabId: ownerSession?.tabId || deferredDraw?.tabId || null,
@@ -8736,7 +9768,7 @@
     const deferredDraw = consumeRocDeferredDraw(ownerSession);
     const expectedGraphType = state.controls?.graphType || 'roc';
     const frameMatchesOwner = hasRocPublishedGraphType(resolveRocRenderCacheRoot(ownerSession?.tabId || null), expectedGraphType);
-    if(deferredDraw || !frameMatchesOwner){
+    if(deferredDraw || !frameMatchesOwner || Shared.prismAnalyses.currentNativeStatsImport(ownerSession)){
       scheduleRocDrawForSession(ownerSession, {
         ...(deferredDraw || {}),
         tabId: ownerSession?.tabId || deferredDraw?.tabId || null,
@@ -8902,6 +9934,7 @@
     const requestedTabId = normalizeRocSessionTabId(meta?.tab || meta?.tabId || meta?.workspaceTabId || null, meta);
     const ownerTabId = getRocProjectionTabId() || requestedTabId || null;
     const extra = {
+      rocReportVersion: ROC_REPORT_VERSION,
       width: sourceSvg?.getAttribute?.('width') || '',
       height: sourceSvg?.getAttribute?.('height') || '',
       viewBox: sourceSvg?.getAttribute?.('viewBox') || ''
@@ -9078,6 +10111,8 @@
       return false;
     }
     const cacheMeta = getRocRenderCacheMetadata(cache);
+    // Legacy graph caches can bypass the report redraw during archive activation.
+    if(cacheMeta?.rocReportVersion !== ROC_REPORT_VERSION){ return false; }
     if(cacheMeta?.tabId && meta?.tabId && String(cacheMeta.tabId) !== String(meta.tabId)){
       return false;
     }
@@ -9110,7 +10145,7 @@
     // it is not an in-flight publication. Snapshot readiness follows the same contract as
     // Box/Scatter and blocks only on accepted/running draw work. Render-cache provenance
     // separately prevents an older published frame from being certified for newer payload.
-    return isRocDrawRuntimeSnapshotIdle(runtime);
+    return !Shared.prismAnalyses.currentNativeStatsImport(owner) && isRocDrawRuntimeSnapshotIdle(runtime);
   };
 
   roc.isRenderCacheCurrent = function isRenderCacheCurrent(meta = {}){
@@ -9233,6 +10268,13 @@
     if(!roc.canRestoreRenderCache(cache, meta)){
       return false;
     }
+    // Older archives can contain a formatted report but no durable numerical
+    // summary. Run the existing owner redraw rather than certify a graph-only
+    // restoration as a complete statistical result.
+    if(owner.state?.analysisSignature && owner.state.statsPanelSignature === owner.state.analysisSignature
+      && rocStatsPanelModelHasContent(owner.results?.statsPanelModel) && !currentRocCurveEstimates(owner)){
+      return false;
+    }
     const targetTabId = owner.tabId || normalizeRocSessionTabId(meta?.tab || meta?.tabId || null, meta) || null;
     const ownerRoot = resolveRocRenderCacheRoot(targetTabId);
     const plot = ownerRoot?.querySelector?.('#rocPlot') || getRocNodeById('rocPlot', targetTabId) || refs.plotDiv || null;
@@ -9284,21 +10326,31 @@
     originalThreshold: (threshold, scoreDirection) => rocOriginalThreshold(threshold, scoreDirection),
     cutoffOperator: scoreDirection => rocCutoffOperator(scoreDirection),
     getAucDirectionWarning: (stats, graphType = 'roc') => getRocAucDirectionWarning(stats, graphType),
+    getAucCiWarnings: (stats, graphType = 'roc') => getRocAucCiWarnings(stats, graphType),
     createDurableState: source => createDefaultRocDurableState(source),
+    resolveImportedIntervalSettings: resolveRocImportedIntervalSettings,
+    resolveIntervalPlan: resolveRocIntervalPlan,
+    buildSeriesAnalysis: buildRocSeriesAnalysis,
+    getConfidencePercent: getRocConfidencePercent,
     buildCompareSignature: source => buildRocCompareResultSignature(source),
+    normalizeCompareResult:normalizeRocCompareResultModel,
+    formatCompareResult:formatRocCompareResultText,
     buildAnalysisSignature: source => buildRocAnalysisSignature(source),
     buildSingleCurveSignature: source => buildRocSingleCurveSignature(source),
     captureSingleCurveInference: (seriesAnalyses, signature) => captureRocSingleCurveInference(seriesAnalyses, signature),
+    captureCurveEstimates: captureRocCurveEstimates,
+    currentCurveEstimates: currentRocCurveEstimates,
+    hasCurrentHypothesisResults: hasCurrentRocHypothesisResults,
     applySingleCurveInference: (seriesAnalyses, savedModel, signature) => applyRocSingleCurveInference(seriesAnalyses, savedModel, signature),
     normalizeSingleCurveInference: source => normalizeRocSingleCurveInference(source),
     normalizeAnalysisSignatureData: data => normalizeRocAnalysisSignatureData(data),
     computeCurveMetric: (pairs, graphType = 'roc') => computeCurveMetric(Array.isArray(pairs) ? pairs : [], graphType),
-    computeSingleAucInference: (pairs, alpha = 0.05, method = 'auto') => computeSingleAucInference(Array.isArray(pairs) ? pairs : [], alpha, method),
+    computeSingleAucInference: (pairs, alpha = 0.05, method = 'auto', options = {}) => computeSingleAucInference(Array.isArray(pairs) ? pairs : [], alpha, method, options),
     computeMannWhitneyInference: (pairs, method = 'auto') => computeMannWhitneyInference(Array.isArray(pairs) ? pairs : [], method),
     buildRankedCurve: (pairs, graphType = 'roc') => buildRankedCurve(Array.isArray(pairs) ? pairs : [], graphType),
-    buildThresholdMetricsTable: (pairs, alpha = 0.05) => buildRocThresholdMetricsTable(Array.isArray(pairs) ? pairs : [], alpha),
+    buildThresholdMetricsTable: (pairs, alpha = 0.05, intervalMethod = 'wilson') => buildRocThresholdMetricsTable(Array.isArray(pairs) ? pairs : [], alpha, intervalMethod),
     selectYoudenThreshold: rows => selectYoudenThreshold(Array.isArray(rows) ? rows : []),
-    delongCurveDiff: (pairs1, pairs2) => delongCurveDiff(Array.isArray(pairs1) ? pairs1 : [], Array.isArray(pairs2) ? pairs2 : []),
+    delongCurveDiff: (pairs1,pairs2,alpha=0.05) => delongCurveDiff(pairs1,pairs2,alpha),
     bootstrapCurveDiff: (pairs1, pairs2, graphType = 'roc', iterations = ROC_RESAMPLING_DEFAULT_ITERATIONS, seed = ROC_RESAMPLING_DEFAULT_SEED) => bootstrapCurveDiff(
       Array.isArray(pairs1) ? pairs1 : [],
       Array.isArray(pairs2) ? pairs2 : [],
@@ -9313,6 +10365,8 @@
     ),
     buildLegendMetricLabel: (serie, graphType = 'roc', pMethod = 'auto') => buildRocLegendMetricLabel(serie, graphType, pMethod),
     buildOnPlotPresentation: options => buildRocOnPlotPresentation(options || {}),
+    describeAucIntervals: describeRocAucIntervals,
+    describeRateIntervals: describeRocRateIntervals,
     buildFigureSummary: (stats, graphType = 'roc', diffResult = null, options = {}) => buildRocFigureSummary(stats, graphType, diffResult, options),
     applyDefaultXAxisGutter: (margin, plotWidth, plotHeight, svgBox = null) => applyRocDefaultXAxisGutter(margin, plotWidth, plotHeight, svgBox),
     resolveDrawableFrame: plot => resolveRocDrawableFrame(plot),
@@ -9329,14 +10383,6 @@
   });
 
 
-  Shared.componentLifecycle?.installInternalStateBridge?.(roc, {
-    componentKey: 'roc',
-    targets: [
-      { key: 'state', get: () => state, excludeKeys: ['hot', 'root', 'svg', 'svgBox', 'drawPending', 'statsPanelModel'] },
-      { key: 'rocAdvisorState', get: () => rocAdvisorState },
-      { key: 'notesState', get: () => notesState, excludeKeys: ['control'] }
-    ]
-  });
 
   roc.executeDesktopCommand = function executeDesktopCommand(command){
     const action = roc.__desktopCommandActions?.[command];

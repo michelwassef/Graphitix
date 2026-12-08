@@ -103,7 +103,8 @@ describe('workspace tab document-operation lock', () => {
 
     expect(result).toEqual(expect.objectContaining({
       moved: false,
-      reason: 'document-operation'
+      fromIndex: -1,
+      toIndex: -1
     }));
     expect(workspaceState.tabs.map(tab => tab.id)).toEqual(['a', 'b']);
   });

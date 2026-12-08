@@ -23,10 +23,16 @@
     }
   }
 
+  // A shared transaction may be temporarily incompatible with a newly
+  // linked projection. Unlike a failed action, its history must not be skipped.
+  const BLOCKED = undoNamespace.BLOCKED = Symbol('undo-blocked');
   const STACK_LIMIT = 120;
   const GLOBAL_KEY = '__global__';
   const histories = new Map();
+  const sharedScopes = new Map();
+  let historySequence = 0;
   let applying = false;
+  let pendingReplay = null;
   const listeners = new Set();
   const handledKeyEvents = new WeakSet();
   const pendingTransactionSources = new Set();
@@ -191,25 +197,92 @@
   }
 
   function getPointerSnapshot(tabId){
-    const bucket = getHistoryBucket(tabId, false);
-    if(!bucket){
-      return { stackLength: 0, pointer: -1 };
-    }
+    const buckets = historyBucketsForTab(tabId);
     return {
-      stackLength: bucket.stack.length,
-      pointer: bucket.pointer
+      stackLength: buckets.reduce((count, bucket) => count + bucket.stack.length, 0),
+      pointer: buckets.reduce((count, bucket) => count + bucket.pointer + 1, 0) - 1
     };
   }
 
   function canUndoForTab(tabId){
-    const bucket = getHistoryBucket(tabId, false);
-    return !!(bucket && bucket.pointer >= 0);
+    return !pendingReplay && !!selectHistoryEntry(tabId, 'undo');
   }
 
   function canRedoForTab(tabId){
-    const bucket = getHistoryBucket(tabId, false);
-    return !!(bucket && bucket.pointer + 1 < bucket.stack.length);
+    return !pendingReplay && !!selectHistoryEntry(tabId, 'redo');
   }
+
+  function historyBucketsForTab(tabId){
+    const tabs = resolveSession()?.workspaceState?.tabs;
+    if(tabId && Array.isArray(tabs) && !tabs.some(tab => tab.id === tabId)
+      && Array.from(histories.values()).some(bucket => bucket.stack.some(entry => entry.ownerIds?.includes(tabId)))) return [];
+    const buckets = [getHistoryBucket(tabId, false)].filter(Boolean);
+    for(const [key, scope] of sharedScopes){
+      if(scope.owners().includes(tabId)){
+        const bucket = histories.get(key);
+        if(bucket) buckets.push(bucket);
+      }
+    }
+    return buckets;
+  }
+
+  function selectHistoryEntry(tabId, direction){
+    let selected = null;
+    for(const bucket of historyBucketsForTab(tabId)){
+      const index = direction === 'undo' ? bucket.pointer : bucket.pointer + 1;
+      const entry = bucket.stack[index];
+      if(!entry) continue;
+      if(!selected || (direction === 'undo'
+        ? entry.sequence > selected.entry.sequence : entry.sequence < selected.entry.sequence)){
+        selected = { bucket, entry };
+      }
+    }
+    return selected;
+  }
+
+  // A topology entry may own a retired graph. Remove entries from all
+  // buckets before releasing resources, since disposal can clear history.
+  function releaseEntries(entries){
+    for(const entry of entries){
+      try{ entry.onDiscard?.(); }
+      catch(error){ console.error('Shared.undoManager history resource disposal error', error); }
+    }
+  }
+
+  function discardMatchingEntries(predicate){
+    const removed = [];
+    for(const bucket of histories.values()){
+      const retained = [];
+      let pointer = -1;
+      bucket.stack.forEach((entry,index)=>{
+        if(predicate(entry)) removed.push(entry);
+        else {
+          retained.push(entry);
+          if(index <= bucket.pointer) pointer++;
+        }
+      });
+      bucket.stack = retained;
+      bucket.pointer = pointer;
+    }
+    releaseEntries(removed);
+    return removed.length;
+  }
+
+  undoNamespace.registerSharedScope = function registerSharedScope(id, owners){
+    if(!id || typeof owners !== 'function') throw new TypeError('Shared history requires an identity and owner resolver.');
+    const key = `shared:${id}`;
+    if(sharedScopes.has(key)) throw new Error('Shared history scope already exists.');
+    const scope = { owners };
+    sharedScopes.set(key, scope);
+    return () => {
+      if(sharedScopes.get(key) !== scope) return;
+      sharedScopes.delete(key);
+      const entries = histories.get(key)?.stack || [];
+      histories.delete(key);
+      releaseEntries(entries);
+      notifyChange('shared-scope-removed', { viewTabId: resolveActiveTabId() || '' });
+    };
+  };
 
   function readState(el){
     if(!el) return null;
@@ -547,9 +620,7 @@
   function getStateSnapshot(meta = {}){
     const requestedTabId = normalizeTabId(meta.tabId || meta.viewTabId || resolveActiveTabId() || '');
     const fallbackGlobal = requestedTabId ? false : true;
-    const bucket = getHistoryBucket(requestedTabId, false);
-    const stackLength = bucket ? bucket.stack.length : 0;
-    const pointer = bucket ? bucket.pointer : -1;
+    const { stackLength, pointer } = getPointerSnapshot(requestedTabId);
     const activeTabId = resolveActiveTabId();
     const canUndo = requestedTabId
       ? canUndoForTab(requestedTabId)
@@ -619,14 +690,22 @@
 
   function pushEntryToBucket(entry){
     const tabId = normalizeTabId(entry.tabId || '');
-    const bucket = getHistoryBucket(tabId, true);
-    bucket.stack = bucket.stack.slice(0, bucket.pointer + 1);
+    const key = entry.sharedScope ? `shared:${entry.sharedScope}` : tabId;
+    if(entry.sharedScope && !sharedScopes.has(key)) throw new Error('Shared history scope is not registered.');
+    const bucket = getHistoryBucket(key, true);
+    const owners = entry.sharedScope ? sharedScopes.get(key).owners() : [tabId];
+    const affected = new Set([bucket, ...owners.flatMap(historyBucketsForTab)]);
+    // A new data branch invalidates redo for every owner. Independent graph
+    // edits remain in each tab's own chronological history.
+    const discarded = [];
+    affected.forEach(item => { discarded.push(...item.stack.splice(item.pointer + 1)); });
+    entry.sequence = ++historySequence;
     bucket.stack.push(entry);
     bucket.pointer = bucket.stack.length - 1;
     bucket.updatedAt = Date.now();
     if(STACK_LIMIT > 0 && bucket.stack.length > STACK_LIMIT){
       const removeCount = bucket.stack.length - STACK_LIMIT;
-      bucket.stack.splice(0, removeCount);
+      discarded.push(...bucket.stack.splice(0, removeCount));
       bucket.pointer = Math.max(-1, bucket.pointer - removeCount);
     }
     undoDebug('Debug: undo stack record', {
@@ -636,6 +715,7 @@
       length: bucket.stack.length,
       pointer: bucket.pointer
     });
+    releaseEntries(discarded);
     notifyChange('record', { tabId });
     return true;
   }
@@ -705,6 +785,10 @@
     const tabId = normalizeTabId(resolveEntryTabId(input) || resolveActiveTabId());
     return {
       label: input.label || 'action',
+      sharedScope: input.sharedScope || null,
+      async: input.async === true,
+      onDiscard: typeof input.onDiscard === 'function' ? input.onDiscard : undefined,
+      ownerIds: Array.isArray(input.ownerIds) ? input.ownerIds.map(normalizeTabId) : [],
       scope: input.scope || null,
       tabId,
       sessionCommit: input.sessionCommit === true,
@@ -735,7 +819,10 @@
     if(!entry || typeof entry.undo !== 'function'){
       return false;
     }
-    const tx = getMatchingTransaction(entry);
+    const tx = entry.sharedScope ? null : getMatchingTransaction(entry);
+    // Asynchronous owner transactions must be standalone; the existing
+    // synchronous compound entry contract cannot await a child operation.
+    if((entry.async || entry.onDiscard) && tx) throw new Error('Async/resource history cannot join a synchronous transaction.');
     if(tx){
       tx.entries.push(entry);
       markSessionMutationForEntry(entry);
@@ -961,6 +1048,7 @@
     if(normalized !== 'undo' && normalized !== 'redo'){
       return false;
     }
+    if(pendingReplay) return true; // Consume repeated UI shortcuts while a replay is reserved.
     const target = options?.target || null;
     const tabId = normalizeTabId(options?.tabId || resolveElementTabId(target) || resolveActiveTabId() || '');
     if(options.preferBridge !== false){
@@ -1042,21 +1130,65 @@
     }, 'action'));
   };
 
+  // Unlike synchronous edits, an owner lifecycle operation may await a
+  // component load or activation. Reserve its exact history entry without
+  // publishing a pointer change. The callback owns its rollback and must use
+  // isCurrent() at every asynchronous publication boundary.
+  function replayAsyncEntry(selected, direction, tabId){
+    const { bucket, entry } = selected;
+    const pointer = bucket.pointer;
+    const index = direction === 'undo' ? pointer : pointer + 1;
+    const document = resolveSession()?.workspaceState;
+    const tabs = document?.tabs;
+    const generation = document?.documentGeneration;
+    const sequence = historySequence;
+    const token = {};
+    const isCurrent = () => pendingReplay === token
+      && resolveSession()?.workspaceState === document
+      && document?.tabs === tabs && document?.documentGeneration === generation
+      && histories.get(bucket.key) === bucket && bucket.pointer === pointer
+      && bucket.stack[index] === entry && historySequence === sequence;
+    pendingReplay = token;
+    notifyChange('history-pending', { tabId });
+    return (async () => {
+      let committed = false;
+      try{
+        if(!isCurrent()) return false;
+        const execute = direction === 'undo' ? entry.undo : (entry.redo || entry.undo);
+        const result = await execute({ isCurrent, direction, tabId });
+        if(result !== true || !isCurrent()) return false;
+        bucket.pointer += direction === 'undo' ? -1 : 1;
+        bucket.updatedAt = Date.now();
+        committed = true;
+        return true;
+      }catch(error){
+        console.error('Shared.undoManager asynchronous replay error', error);
+        return false;
+      }finally{
+        if(pendingReplay === token){
+          pendingReplay = null;
+          notifyChange(committed ? direction : 'history-blocked', { tabId });
+        }
+      }
+    })();
+  }
+
   undoNamespace.undo = function undo(options = {}){
+    if(pendingReplay) return false;
     const tabId = normalizeTabId(resolveRequestedTabId(options, { allowGlobal: false }));
     try{
       flushPendingTransactions('undo', { tabId });
     }catch(err){
       console.error('Shared.undoManager pending-undo-state flush error', err);
     }
-    const bucket = getHistoryBucket(tabId, false);
-    if(!bucket || bucket.pointer < 0){
+    let selected = selectHistoryEntry(tabId, 'undo');
+    if(!selected){
       undoDebug('Debug: undo stack empty on undo', { tabId: tabId || null });
       return false;
     }
-    while(bucket.pointer >= 0){
-      const currentIndex = bucket.pointer;
-      const entry = bucket.stack[currentIndex];
+    while(selected){
+      const { bucket, entry } = selected;
+      if(entry.async) return replayAsyncEntry(selected, 'undo', tabId);
       bucket.pointer -= 1;
       let result = true;
       try{
@@ -1066,8 +1198,13 @@
         console.error('Shared.undoManager undo error', err);
         result = false;
       }
+      if(result === BLOCKED){
+        bucket.pointer += 1;
+        return false;
+      }
       if(result === false){
         undoDebug('Debug: undo entry reported failure and was skipped', { label: entry.label, tabId: tabId || null, pointer: bucket.pointer });
+        selected = selectHistoryEntry(tabId, 'undo');
         continue;
       }
       bucket.updatedAt = Date.now();
@@ -1079,20 +1216,22 @@
   };
 
   undoNamespace.redo = function redo(options = {}){
+    if(pendingReplay) return false;
     const tabId = normalizeTabId(resolveRequestedTabId(options, { allowGlobal: false }));
     try{
       flushPendingTransactions('redo', { tabId });
     }catch(err){
       console.error('Shared.undoManager pending-redo-state flush error', err);
     }
-    const bucket = getHistoryBucket(tabId, false);
-    if(!bucket || bucket.pointer + 1 >= bucket.stack.length){
+    let selected = selectHistoryEntry(tabId, 'redo');
+    if(!selected){
       undoDebug('Debug: undo stack empty on redo', { tabId: tabId || null });
       return false;
     }
-    while(bucket.pointer + 1 < bucket.stack.length){
+    while(selected){
+      const { bucket, entry } = selected;
+      if(entry.async) return replayAsyncEntry(selected, 'redo', tabId);
       bucket.pointer += 1;
-      const entry = bucket.stack[bucket.pointer];
       let result = true;
       try{
         if(typeof entry.redo === 'function'){
@@ -1106,8 +1245,13 @@
         console.error('Shared.undoManager redo error', err);
         result = false;
       }
+      if(result === BLOCKED){
+        bucket.pointer -= 1;
+        return false;
+      }
       if(result === false){
         undoDebug('Debug: redo entry reported failure and was skipped', { label: entry.label, tabId: tabId || null, pointer: bucket.pointer });
+        selected = selectHistoryEntry(tabId, 'redo');
         continue;
       }
       bucket.updatedAt = Date.now();
@@ -1119,7 +1263,10 @@
   };
 
   function clearAllHistories(reason){
+    pendingReplay = null;
+    const entries = Array.from(histories.values()).flatMap(bucket => bucket.stack);
     histories.clear();
+    releaseEntries(entries);
     transactionStack.length = 0;
     undoDebug('Debug: undo stack cleared (all tabs)', { reason: reason || 'clear-all' });
     notifyChange('clear-all', { tabId: '', viewTabId: resolveActiveTabId() || '' });
@@ -1150,20 +1297,34 @@
     return clearAllHistories(options.reason || 'clear');
   };
 
+  // Explicit source detachment changes topology permanently, but does not
+  // discard unrelated owner-local graph edits.
+  undoNamespace.discardOwnerTopology = function discardOwnerTopology(tabId){
+    const id = normalizeTabId(tabId);
+    if(!id) return 0;
+    const discarded = discardMatchingEntries(entry => entry.ownerIds?.includes(id));
+    if(discarded) notifyChange('discard-owner-topology', { tabId: id });
+    return discarded;
+  };
+
   undoNamespace.clearTab = function clearTab(tabLike, options = {}){
     const tabId = normalizeTabId(resolveRequestedTabId(tabLike || options, { allowGlobal: true }));
     const key = getHistoryKey(tabId);
+    const entries = histories.get(key)?.stack || [];
     const existed = histories.delete(key);
+    // Deliberate disposal invalidates commands naming the closed owner.
+    const discarded = discardMatchingEntries(entry => entry.ownerIds?.includes(tabId));
+    releaseEntries(entries);
     for(let i = transactionStack.length - 1; i >= 0; i -= 1){
       if(normalizeTabId(transactionStack[i]?.tabId || '') === tabId){
         transactionStack.splice(i, 1);
       }
     }
-    if(existed){
+    if(existed || discarded){
       undoDebug('Debug: undo stack cleared for tab', { tabId: tabId || null, reason: options.reason || 'clear-tab' });
       notifyChange('clear-tab', { tabId, viewTabId: resolveActiveTabId() || tabId || '' });
     }
-    return existed;
+    return existed || discarded > 0;
   };
 
   undoNamespace.pruneMissingTabs = function pruneMissingTabs(){
@@ -1172,16 +1333,24 @@
       return 0;
     }
     const validIds = new Set(tabs.map(tab => normalizeTabId(tab?.id)).filter(Boolean));
+    for(const bucket of histories.values()){
+      for(const entry of bucket.stack) for(const ownerId of entry.ownerIds || []) validIds.add(ownerId);
+    }
+    const discarded = [];
     let removed = 0;
     Array.from(histories.keys()).forEach(key => {
       if(key === GLOBAL_KEY){
         return;
       }
+      const sharedScope = sharedScopes.get(key);
+      if(sharedScope && sharedScope.owners().some(id => validIds.has(id))) return;
       if(!validIds.has(key)){
+        discarded.push(...(histories.get(key)?.stack || []));
         histories.delete(key);
         removed += 1;
       }
     });
+    releaseEntries(discarded);
     if(removed > 0){
       undoDebug('Debug: undo histories pruned', { removed, validCount: validIds.size });
       notifyChange('prune-missing-tabs', { viewTabId: resolveActiveTabId() || '' });
@@ -1308,6 +1477,7 @@
     if(!event){
       return;
     }
+    if(global.Main?.tabs?.isGraphInteractionAvailable?.(event.target) === false) return;
     if(handledKeyEvents.has(event)){
       return;
     }
@@ -1404,14 +1574,15 @@
 
   undoNamespace.getTabHistoryInfo = function getTabHistoryInfo(tabLike){
     const tabId = normalizeTabId(resolveRequestedTabId(tabLike || {}, { allowGlobal: true }));
-    const bucket = getHistoryBucket(tabId, false);
+    const buckets = historyBucketsForTab(tabId);
+    const entries = buckets.flatMap(bucket => bucket.stack).sort((a, b) => a.sequence - b.sequence);
     return {
       tabId: tabId || null,
-      stackLength: bucket ? bucket.stack.length : 0,
-      pointer: bucket ? bucket.pointer : -1,
+      stackLength: entries.length,
+      pointer: buckets.reduce((count, bucket) => count + bucket.pointer + 1, 0) - 1,
       canUndo: canUndoForTab(tabId),
       canRedo: canRedoForTab(tabId),
-      labels: bucket ? bucket.stack.map(entry => entry?.label || 'action') : []
+      labels: entries.map(entry => entry.label || 'action')
     };
   };
 

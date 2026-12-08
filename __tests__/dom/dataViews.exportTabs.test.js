@@ -12,6 +12,56 @@ describe('data view tab export menu', () => {
     };
   });
 
+  test('table-bound view operations notify once, with complete replay proof and selection', () => {
+    const Shared = window.Shared;
+    const ownerTable = {};
+    const previousHot = Shared.hot;
+    const snapshots = [];
+    const publish = jest.fn((table, manager, reason) => {
+      snapshots.push({table, reason, snapshot: manager.serialize({includeData:true})});
+    });
+    Shared.hot = {...previousHot, markOwnedDataViewsMutation:publish};
+    try {
+      const manager = Shared.dataViews.createManager({componentKey:'box', ownerTable, initialData:[['Value'],[2],[4]]});
+      expect(publish).not.toHaveBeenCalled();
+      const options = {transformOptions:{headerRows:1,startCol:0}};
+      const first = manager.applyTransform({type:'add',value:3}, options);
+      expect(first.ok).toBe(true);
+      expect(snapshots).toHaveLength(1);
+      expect(snapshots[0].table).toBe(ownerTable);
+      expect(snapshots[0].reason).toBe('create-derived');
+      expect(snapshots[0].snapshot.activeViewId).toBe(first.view.id);
+      expect(snapshots[0].snapshot.views[1].replayProof).toEqual(manager.serialize({includeData:true}).views[1].replayProof);
+      expect(snapshots[0].snapshot.views[1].replayProof).toBeTruthy();
+      expect(manager.activateView(first.view.id)).toBeTruthy();
+      expect(snapshots).toHaveLength(1);
+      expect(manager.activateView('raw')).toBeTruthy();
+      expect(snapshots[1].reason).toBe('activate');
+      expect(snapshots[1].snapshot.activeViewId).toBe('raw');
+      const pipeline=manager.applyPipeline([{type:'add',value:1},{type:'add',value:2}], {...options,activate:false});
+      expect(pipeline.ok).toBe(true);
+      expect(snapshots).toHaveLength(3);
+      expect(snapshots[2].snapshot.views.find(v=>v.id===pipeline.view.id).replayProof).toBeTruthy();
+      expect(snapshots[2].snapshot.activeViewId).toBe('raw');
+      const silent=manager.applyTransform({type:'identity'}, {...options,userMutation:false});
+      expect(silent.ok).toBe(true);
+      expect(snapshots).toHaveLength(3);
+      expect(manager.removeView(silent.view.id)).toBe(true);
+      expect(snapshots).toHaveLength(4);
+      expect(snapshots[3].snapshot.activeViewId).toBe('raw');
+      expect(snapshots[3].snapshot.views.some(v=>v.id===silent.view.id)).toBe(false);
+      const saved=manager.serialize({includeData:true});
+      expect(manager.deserialize(saved,{silent:true,activate:false})).toBe(true);
+      manager.updateActiveData([['Value'],[5],[8]]);
+      expect(snapshots).toHaveLength(4);
+      manager.updateActiveData([['Value'],[6],[9]],{userMutation:true});
+      expect(snapshots).toHaveLength(5);
+      expect(snapshots[4].reason).toBe('source-recomputed');
+    } finally {
+      Shared.hot = previousHot;
+    }
+  });
+
   function createMountedManager() {
     const manager = window.Shared.dataViews.createManager({ componentKey: 'unit' });
     manager.initialize([
@@ -37,6 +87,108 @@ describe('data view tab export menu', () => {
     manager.mount({ wrapper, tableContainer });
     return { manager, wrapper };
   }
+
+  test('read-only DataView borrows cannot bypass owner revisions or alter another tab', () => {
+    'use strict'; // Frozen arrays reject assignment by throwing in strict mode.
+    const data = [['Value'], [1]];
+    const a = window.Shared.dataViews.createManager({ componentKey: 'box', initialData: data });
+    const b = window.Shared.dataViews.createManager({ componentKey: 'box', initialData: data });
+    const child = a.createDerivedView({ data: [['Value'], [2]], sourceViewId: 'raw', activate: false });
+    const raw = a.getView('raw');
+    const revision = raw.revision;
+    const borrowed = a.getViews()[0].data;
+
+    expect(() => { raw.data[1][0] = 9; }).toThrow(TypeError);
+    expect(() => { borrowed.push(['unowned']); }).toThrow(TypeError);
+    expect(() => { Object.getOwnPropertyDescriptor(borrowed, '1').value[0] = 9; }).toThrow(TypeError);
+    expect(a.getView('raw').revision).toBe(revision);
+    expect(a.getView(child.id).sourceDataStale).toBe(false);
+
+    const exported = a.serialize({ includeData: true });
+    exported.views[0].data[1][0] = 9;
+    expect(a.getView('raw').data[1][0]).toBe(1);
+    expect(a.updateViewData('raw', [['Value'], [5]])).toBe(true);
+    expect(a.getView('raw').revision).toBe(revision + 1);
+    expect(a.getView(child.id).sourceDataStale).toBe(true);
+    expect(b.getView('raw').data[1][0]).toBe(1);
+    a.destroy(); b.destroy();
+  });
+
+  test('mount and unmount own only the tab strip inside a shared input header', () => {
+    const { manager, wrapper } = createMountedManager();
+    const tableContainer = wrapper.querySelector('.data-view-host__table');
+    manager.unmount();
+    const header = document.createElement('div');
+    header.className = 'workspace-input-header';
+    const actions = document.createElement('div');
+    actions.className = 'workspace-panel-actions';
+    header.appendChild(actions);
+    wrapper.prepend(header);
+
+    manager.mount({ wrapper, tableContainer });
+    expect(header.firstElementChild.classList.contains('data-view-tabs')).toBe(true);
+    expect(header.lastElementChild).toBe(actions);
+    expect(header.querySelectorAll('.data-view-tabs__tab')).toHaveLength(2);
+    manager.refresh();
+    expect(header.lastElementChild).toBe(actions);
+    manager.unmount();
+    expect(Array.from(header.children)).toEqual([actions]);
+    manager.mount({ wrapper, tableContainer });
+    expect(header.querySelectorAll('.data-view-tabs')).toHaveLength(1);
+    expect(header.lastElementChild).toBe(actions);
+    manager.destroy();
+    wrapper.remove();
+  });
+
+  test('updates existing controls in place across selection, publication and removal', () => {
+    const { manager, wrapper } = createMountedManager();
+    const tab = id => wrapper.querySelector(`.data-view-tabs__tab[data-view-id="${id}"]`);
+    const raw = tab('raw');
+    const derived = tab('view-2');
+    const extra = manager.createDerivedView({ data: [['Gene', 'Value'], ['A', 3]], sourceViewId: 'raw', activate: false });
+    const extraTab = tab(extra.id);
+    derived.focus();
+    manager.refresh();
+    manager.activateView('view-2');
+    expect(tab('view-2')).toBe(derived);
+    expect(document.activeElement).toBe(derived);
+    expect(derived.getAttribute('aria-pressed')).toBe('true');
+    manager.activateView('raw');
+    expect(tab('raw')).toBe(raw);
+    expect(derived.getAttribute('aria-pressed')).toBe('false');
+
+    manager.removeView('view-2');
+    expect(tab(extra.id)).toBe(extraTab);
+    expect(derived.isConnected).toBe(false);
+    expect(document.activeElement).toBe(raw);
+    manager.updateViewData('raw', [['Gene', 'Value'], ['A', 4]]);
+    expect(tab(extra.id)).toBe(extraTab);
+    expect(extraTab.disabled).toBe(true);
+    expect(manager.activateView(extra.id)).toBeNull();
+    manager.destroy();
+    wrapper.remove();
+  });
+
+  test('keeps export trigger ownership on refresh and closes an invalidated result menu', () => {
+    const { manager, wrapper } = createMountedManager();
+    const save = wrapper.querySelector('.data-view-tabs__save[data-view-id="view-2"]');
+    const menu = wrapper.querySelector('.data-view-tabs__export-menu');
+    save.click();
+    expect(menu.hidden).toBe(false);
+    manager.refresh();
+    expect(wrapper.querySelector('.data-view-tabs__save[data-view-id="view-2"]')).toBe(save);
+    expect(save.getAttribute('aria-expanded')).toBe('true');
+    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(document.activeElement).toBe(save);
+    save.click();
+    manager.updateViewData('raw', [['Gene', 'Value'], ['A', 10]]);
+    expect(menu.hidden).toBe(true);
+    expect(save.disabled).toBe(true);
+    expect(save.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(wrapper.querySelector('.data-view-tabs__tab--active'));
+    manager.destroy();
+    wrapper.remove();
+  });
 
   test('renders save icon for raw and derived views', () => {
     const { wrapper } = createMountedManager();
@@ -236,6 +388,7 @@ describe('data view tab export menu', () => {
       ['A', 1],
       ['B', 2]
     ]);
+    manager.updateSharedExclusions({ rows: [2], cols: [], cells: [] });
     const cpm = manager.createDerivedView({
       title: 'CPM',
       data: [
@@ -257,7 +410,6 @@ describe('data view tab export menu', () => {
       activate: false
     });
 
-    manager.updateSharedExclusions({ rows: [2], cols: [], cells: [] });
     expect(cpm.shareExclusions).toBe(true);
     expect(cpm.exclusions).toEqual({ rows: [2], cols: [], cells: [] });
     expect(frequency.shareExclusions).toBe(false);
@@ -265,17 +417,18 @@ describe('data view tab export menu', () => {
 
     manager.activateView(frequency.id, { silent: true });
     manager.updateActiveExclusions({ rows: [1], cols: [], cells: [] });
-    expect(frequency.exclusions).toEqual({ rows: [1], cols: [], cells: [] });
+    expect(manager.getView(frequency.id).exclusions).toEqual({ rows: [1], cols: [], cells: [] });
     expect(manager.getSharedExclusions()).toEqual({ rows: [2], cols: [], cells: [] });
 
     manager.activateView(cpm.id, { silent: true });
     manager.updateActiveExclusions({ rows: [1], cols: [0], cells: [] });
     expect(manager.getSharedExclusions()).toEqual({ rows: [1], cols: [0], cells: [] });
     expect(manager.getView('raw').exclusions).toEqual({ rows: [1], cols: [0], cells: [] });
-    expect(frequency.exclusions).toEqual({ rows: [1], cols: [], cells: [] });
+    expect(manager.getView(frequency.id).exclusions).toEqual({ rows: [1], cols: [], cells: [] });
+    expect(manager.getView(frequency.id).sourceDataStale).toBe(true);
 
     const serialized = manager.serialize();
-    expect(serialized.version).toBe(3);
+    expect(serialized.version).toBe(4);
     const restored = window.Shared.dataViews.createManager({ componentKey: 'unit' });
     restored.deserialize(serialized, { silent: true, activate: false });
     expect(restored.getView('raw').exclusions).toEqual({ rows: [1], cols: [0], cells: [] });
@@ -414,6 +567,7 @@ describe('data view tab export menu', () => {
     });
     expect(table.loadData).toHaveBeenLastCalledWith(view.data, {
       source: 'ordinary-view',
+      structureOperation: 'view-projection',
       suppressSchedule: true
     });
 
@@ -423,6 +577,7 @@ describe('data view tab export menu', () => {
     });
     expect(table.loadData).toHaveBeenLastCalledWith(view.data, {
       source: 'specialized-view',
+      structureOperation: 'view-projection',
       suppressSchedule: false
     });
   });
@@ -470,6 +625,7 @@ describe('data view tab export menu', () => {
 
     expect(table.loadData).toHaveBeenCalledWith([['A'], [2]], {
       source: 'unit-view-switch',
+      structureOperation: 'view-projection',
       suppressSchedule: true
     });
     expect(table.applyExclusions).toHaveBeenCalledWith(null, {
@@ -482,7 +638,7 @@ describe('data view tab export menu', () => {
     });
   });
 
-  test('marks deterministic transforms replayable and user-edited derived views materialized', () => {
+  test('keeps deterministic derived views read-only and replayable', () => {
     const manager = window.Shared.dataViews.createManager({ componentKey: 'unit' });
     manager.initialize([
       ['Gene', 'Value'],
@@ -496,20 +652,21 @@ describe('data view tab export menu', () => {
     expect(transformed.ok).toBe(true);
     expect(manager.getActiveView()?.replayable).toBe(true);
 
-    manager.updateActiveData([
+    const edited = manager.updateActiveData([
       ['Gene', 'Value'],
       ['A', 42],
       ['B', 43]
     ], { userMutation: true });
 
-    expect(manager.getActiveView()?.replayable).toBe(false);
+    expect(edited).toBe(false);
+    expect(manager.getActiveView()?.replayable).toBe(true);
     const serialized = manager.serialize({ includeData: true });
-    expect(serialized.views[1].replayable).toBe(false);
+    expect(serialized.views[1].replayable).toBe(true);
     expect(serialized.views[1].transformOptions).toEqual({ headerRows: 1, startCol: 1 });
-    expect(serialized.views[1].data[1][1]).toBe(42);
+    expect(serialized.views[1].data[1][1]).toBe(2);
   });
 
-  test('invalidates replayability recursively when a source DataView is edited', () => {
+  test('recomputes replayable descendants when Raw is edited', () => {
     const manager = window.Shared.dataViews.createManager({ componentKey: 'unit' });
     manager.initialize([
       ['Gene', 'Value'],
@@ -534,19 +691,99 @@ describe('data view tab export menu', () => {
     });
     expect(sibling.ok).toBe(true);
 
-    manager.activateView(parent.view.id);
+    manager.activateView('raw');
     manager.updateActiveData([
       ['Gene', 'Value'],
       ['A', 100],
       ['B', 200]
     ], { userMutation: true });
 
-    expect(manager.getView(parent.view.id)?.replayable).toBe(false);
-    expect(manager.getView(child.view.id)?.replayable).toBe(false);
+    expect(manager.getView(parent.view.id)?.replayable).toBe(true);
+    expect(manager.getView(child.view.id)?.replayable).toBe(true);
     expect(manager.getView(sibling.view.id)?.replayable).toBe(true);
   });
 
-  test('invalidates every derived descendant when Raw is edited', () => {
+  test('parameter invalidation preserves computed view identity and isolates owners', () => {
+    const Shared = window.Shared;
+    const data = [['X', 'Y'], [1, 2], [2, 5], [3, 7]];
+    const createOwner = () => Shared.dataViews.createManager({componentKey:'unit', initialData:data});
+    const owner = createOwner();
+    const otherOwner = createOwner();
+    const publish = (manager, value) => manager.publishComputedView({
+      computationKey:'unit:residuals', title:'Residuals', sourceViewId:'raw',
+      expectedSourceRevision:manager.getView('raw').revision,
+      transformSpec:{type:'residuals',runtimeOnly:true,
+        numericalVersion:Shared.dataViewPersistence.REGRESSION_RESIDUAL_VERSION},
+      data:[['X','Residual'],[1,value]], activate:false
+    });
+    const result = publish(owner, 0.1);
+    expect(result).toBeTruthy();
+    expect(publish(otherOwner, 0.2)).toBeTruthy();
+    const otherBaseline = otherOwner.serialize();
+    const rawRevision = owner.getView('raw').revision;
+    expect(owner.invalidateComputedViews(['unit:residuals'])).toBe(1);
+    expect(owner.getView(result.id).sourceDataStale).toBe(true);
+    expect(owner.getView('raw').revision).toBe(rawRevision);
+    expect(otherOwner.serialize()).toEqual(otherBaseline);
+    expect(owner.invalidateComputedViews(['unit:residuals'])).toBe(0);
+    expect(publish(owner, 0.3).id).toBe(result.id);
+    expect(owner.getView(result.id).sourceDataStale).toBe(false);
+    expect(owner.getView(result.id).data).toEqual([['X','Residual'],[1,0.3]]);
+  });
+
+  test('committed source projection notifies the computation owner after the new view graph is installed', () => {
+    const Shared = window.Shared;
+    const initialData = [['X', 'Y'], [1, 2], [2, 5], [3, 7]];
+    const events = [];
+    const otherOwner = Shared.dataViews.createManager({componentKey:'unit',initialData});
+    const invalidated = jest.fn(event => {
+      events.push({event, source: manager.getView('raw'), views: manager.getViews()});
+    });
+    const manager = Shared.dataViews.createManager({
+      componentKey:'unit', initialData, onComputedInvalidated:invalidated
+    });
+    const source = manager.getView('raw');
+    const view = manager.publishComputedView({
+      computationKey:'unit:residuals',title:'Residuals',
+      sourceViewId:'raw',expectedSourceRevision:source.revision,
+      transformSpec:{type:'residuals',runtimeOnly:true,
+        numericalVersion:Shared.dataViewPersistence.REGRESSION_RESIDUAL_VERSION},
+      data:[['X','Residual'],[1,-0.1],[2,0.2],[3,-0.1]],
+      activate:false
+    });
+    expect(view).toBeTruthy();
+    const baseline = manager.serialize();
+    const otherBaseline = otherOwner.serialize();
+    expect(manager.deserialize(baseline,{sourceProjection:true})).toBe(true);
+    expect(invalidated).not.toHaveBeenCalled();
+
+    const raw = baseline.views.find(v=>v.id==='raw');
+    const changed = baseline.views.map(v=>v.id==='raw' ? {
+      ...v,revision:raw.revision+1,data:[['X','Y'],[1,8],[2,5],[3,7]]
+    } : v);
+    const projected = {...baseline,views:Shared.dataViewPersistence.recomputeDependents(changed,'raw').views};
+    // Loading an archived stale output must not itself assert a new user
+    // transaction or silently calculate an unsupported materialized table.
+    expect(manager.deserialize(projected,{silent:true,activate:false})).toBe(true);
+    expect(manager.getView(view.id).sourceDataStale).toBe(true);
+    expect(invalidated).not.toHaveBeenCalled();
+
+    expect(manager.deserialize(baseline,{silent:true,activate:false})).toBe(true);
+    expect(manager.deserialize(projected,{sourceProjection:true})).toBe(true);
+    expect(invalidated).toHaveBeenCalledTimes(1);
+    expect(events[0].event).toMatchObject({
+      sourceViewId:'raw',componentKey:'unit',
+      affected:[{id:view.id,computationKey:'unit:residuals',type:'residuals',sourceViewId:'raw'}]
+    });
+    expect(events[0].source.revision).toBe(raw.revision+1);
+    expect(events[0].source.data).toEqual(changed.find(v=>v.id==='raw').data);
+    expect(events[0].views.find(v=>v.id===view.id).sourceDataStale).toBe(true);
+    expect(otherOwner.serialize()).toEqual(otherBaseline);
+    manager.updateActiveData(initialData);
+    expect(invalidated).toHaveBeenCalledTimes(2);
+  });
+
+  test('recomputes every derived descendant when Raw is edited', () => {
     const manager = window.Shared.dataViews.createManager({ componentKey: 'unit' });
     manager.initialize([
       ['Gene', 'Value'],
@@ -570,11 +807,11 @@ describe('data view tab export menu', () => {
       ['B', 20]
     ], { userMutation: true });
 
-    expect(manager.getView(parent.view.id)?.replayable).toBe(false);
-    expect(manager.getView(child.view.id)?.replayable).toBe(false);
+    expect(manager.getView(parent.view.id)?.replayable).toBe(true);
+    expect(manager.getView(child.view.id)?.replayable).toBe(true);
   });
 
-  test('programmatic source-matrix replacement invalidates replayable descendants', () => {
+  test('programmatic source-matrix replacement recomputes replayable descendants', () => {
     const manager = window.Shared.dataViews.createManager({ componentKey: 'unit' });
     manager.initialize([
       ['Gene', 'Value'],
@@ -589,7 +826,7 @@ describe('data view tab export menu', () => {
         ['B', 6]
       ],
       sourceViewId: 'raw',
-      transformSpec: { type: 'heatmapMaterialized' },
+      transformSpec: { type: 'heatmapMaterialized', numericalVersion: window.Shared.dataViewPersistence.HEATMAP_NUMERICAL_VERSION },
       activate: true
     });
     const child = manager.applyTransform({ type: 'add', value: 1 }, {
@@ -603,9 +840,9 @@ describe('data view tab export menu', () => {
       ['Gene', 'Value'],
       ['A', 50],
       ['B', 60]
-    ], { invalidateDescendants: true });
+    ], { sourceRecomputed: true, invalidateDescendants: true });
 
-    expect(manager.getView(child.view.id)?.replayable).toBe(false);
+    expect(manager.getView(child.view.id)?.replayable).toBe(true);
   });
 
   test('serializes transform pipelines as replayable only when every step is deterministic', () => {

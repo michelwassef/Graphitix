@@ -9,6 +9,26 @@ describe('Cox delayed-entry reference checks', () => {
     survivalHooks = loadStatsHooks().survivalHooks;
   });
 
+  test('finite delayed-entry optimum continues past likelihood stabilization', () => {
+    const records = values => values.map(([time, event, entry]) => ({ time, event: !!event, entry }));
+    const series = [
+      { name: 'Control', records: records([[2,1,0],[4,1,1],[6,0,0],[7,1,2],[9,1,4],[12,0,3],[13,1,5],[15,0,2]]) },
+      { name: 'Treatment', records: records([[3,0,0],[6,1,1],[8,0,2],[10,1,0],[12,1,3],[13,0,6],[15,1,4],[16,0,3]]) }
+    ];
+    const actual = survivalHooks.fitCoxModel({ series }, { enabled: true });
+    expect(actual.diagnostics).toMatchObject({ converged: true, likelihoodConverged: true, inferenceAvailable: true });
+    expect(actual.diagnostics.iterations).toBeGreaterThan(3);
+    // Independent statsmodels PHReg (Efron; strict entry < event risk sets).
+    const reference = { beta: -0.4814832037394759, hazardRatio: 0.6178662902578385,
+      se: 0.675275740073257, p: 0.4758351264018009 };
+    for (const [field, expected] of Object.entries(reference)) {
+      expectClose(actual.coefficients[0][field], expected, `Cox ${field}`, { abs: 1e-10, rel: 1e-9 });
+    }
+    const unfinished = survivalHooks.fitCoxModel({ series }, { enabled: true, maxIterations: 3 });
+    expect(unfinished.diagnostics).toMatchObject({ converged: false, likelihoodConverged: true, inferenceAvailable: false });
+    expect(unfinished.coefficients[0].p).toBeNaN();
+  });
+
   testWithOracle('1200 tied-time observations match statsmodels with left truncation', () => {
     const series = [
       { name: 'Control', records: [] },

@@ -2,6 +2,8 @@ describe('documentState canonical journal tab coalescing', () => {
   let stores;
   let pendingTransactions;
   let originalIndexedDb;
+  const keys = () => window.Main.documentState.getRecoveryStorageKeys();
+  const journalKey = key => keys().prefix + key;
 
   function createControlledIndexedDb() {
     stores = new Map();
@@ -22,6 +24,14 @@ describe('documentState canonical journal tab coalescing', () => {
           error: null,
           objectStore() {
             return {
+              getAllKeys() {
+                const request = {};
+                queueMicrotask(() => {
+                  request.result = Array.from(stores.get(storeName).keys());
+                  request.onsuccess?.();
+                });
+                return request;
+              },
               put(value, key) {
                 operations.push({ value, key });
               },
@@ -37,9 +47,9 @@ describe('documentState canonical journal tab coalescing', () => {
             completeHandler = handler;
             pendingTransactions.push({
               storeName,
-              operationKinds:operations.map(operation => operation.clear ? 'clear'
+              get operationKinds() { return operations.map(operation => operation.clear ? 'clear'
                 : Object.prototype.hasOwnProperty.call(operation, 'deleteKey') ? 'delete'
-                : 'put'),
+                : 'put'); },
               complete() {
                 const store = stores.get(storeName);
                 operations.forEach(operation => {
@@ -91,6 +101,27 @@ describe('documentState canonical journal tab coalescing', () => {
     expect(pendingTransactions.length).toBeGreaterThanOrEqual(count);
   }
 
+  test('journal writes lease captured source assets through transaction completion', async () => {
+    const release = jest.fn();
+    window.Main.prismDocuments = { retainSourceAssets: jest.fn(() => release) };
+    const source = { sourceId: 'source-a', baselineAssetId: 'baseline-a' };
+    const workspaceState = {
+      tabs: [{ id: 'tab-a', type: 'box', payload: { type: 'box' }, prismBinding: { sourceId: 'source-a' } }],
+      sourceDocuments: [source, { sourceId: 'closed-source', baselineAssetId: 'unused' }],
+      activeTabId: 'tab-a', sessionUserDirty: true, sessionRevision: 1
+    };
+    window.Main.documentState.init({ session: {}, sessionActions: {}, workspaceState,
+      getSessionActionsContext: () => ({ workspaceState }), dom: {} });
+    window.Main.documentState.scheduleCanonicalJournal({ tabId: 'tab-a' }, { skipSessionFlush: true });
+    await waitForTransactionCount(1);
+    expect(window.Main.prismDocuments.retainSourceAssets).toHaveBeenCalledWith([source]);
+    expect(release).not.toHaveBeenCalled();
+    pendingTransactions.shift().complete();
+    await flushMicrotasks();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(stores.get('canonical-journal').get(journalKey('meta')).sourceDocuments).toEqual([source]);
+  });
+
   beforeEach(() => {
     jest.resetModules();
     originalIndexedDb = Object.getOwnPropertyDescriptor(window, 'indexedDB');
@@ -113,6 +144,90 @@ describe('documentState canonical journal tab coalescing', () => {
       Object.defineProperty(window, 'indexedDB', originalIndexedDb);
     } else {
       delete window.indexedDB;
+    }
+  });
+
+  test('preview publication updates only its owner journal record without a user revision', async () => {
+    const tabs = ['a', 'b'].map(id => ({
+      id, type: 'box', payload: { type: 'box', marker: id },
+      payloadSignature: id, layoutSignature: 'layout-' + id
+    }));
+    const workspaceState = { tabs, activeTabId: 'b', documentGeneration: 1,
+      sessionUserDirty: true, sessionRevision: 7 };
+    const session = window.Main.session = {
+      workspaceState, flushCanonicalUserMutationState: jest.fn().mockResolvedValue(true)
+    };
+    require('../../js/main/previews.js');
+    const previews = window.Main.previews;
+    const documentState = window.Main.documentState;
+    documentState.init({ session, sessionActions: {}, workspaceState,
+      getSessionActionsContext: () => ({ session, workspaceState }), dom: {} });
+    documentState.scheduleCanonicalJournal({ tabId: 'b' });
+    await waitForTransactionCount(1);
+    pendingTransactions.shift().complete();
+    await flushMicrotasks();
+    const baselineB = stores.get('canonical-journal').get(journalKey('tab:b'));
+
+    const owner = tabs[0];
+    owner.previewMarkup = '<svg xmlns="http://www.w3.org/2000/svg"><text>A</text></svg>';
+    owner.previewSignature = owner.payloadSignature;
+    owner.previewMeta = { format: 'svg', layoutSignature: owner.layoutSignature };
+    previews.syncTabPreviewIndicator(owner, { changed: true });
+    await waitForTransactionCount(1);
+    pendingTransactions.shift().complete();
+    await flushMicrotasks();
+    const journal = stores.get('canonical-journal');
+    expect(journal.get(journalKey('tab:a'))).toMatchObject({
+      previewMarkup: owner.previewMarkup, previewSignature: 'a', payload: owner.payload
+    });
+    expect(journal.get(journalKey('tab:b'))).toBe(baselineB);
+    expect(journal.get(journalKey('meta')).revision).toBe(7);
+    expect(workspaceState.sessionRevision).toBe(7);
+
+    previews.syncTabPreviewIndicator(owner);
+    previews.syncTabPreviewIndicator({ ...owner }, { changed: true });
+    await flushMicrotasks();
+    expect(pendingTransactions).toHaveLength(0);
+
+    previews.clearTabPreview(owner);
+    await waitForTransactionCount(1);
+    pendingTransactions.shift().complete();
+    await flushMicrotasks();
+    expect(journal.get(journalKey('tab:a')).previewMarkup).toBeUndefined();
+    expect(workspaceState.sessionRevision).toBe(7);
+  });
+
+  test('keeps canonical local journal data when optional thumbnails exhaust quota', () => {
+    const tab = {
+      id: 'a', type: 'box', payload: { type: 'box', data: [['A'], [1]] },
+      payloadSignature: 'payload', layoutSignature: 'layout',
+      previewMarkup: '<svg xmlns="http://www.w3.org/2000/svg"><text>A</text></svg>',
+      previewSignature: 'payload', previewMeta: { format: 'svg', layoutSignature: 'layout' }
+    };
+    const workspaceState = { tabs: [tab], activeTabId: 'a', sessionUserDirty: true, sessionRevision: 4 };
+    const session = window.Main.session = { workspaceState };
+    require('../../js/main/previews.js');
+    window.Main.documentState.init({ session, sessionActions: {}, workspaceState,
+      getSessionActionsContext: () => ({ session, workspaceState }), dom: {} });
+    const original = Storage.prototype.setItem;
+    const setter = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function(key, value) {
+      if (key === keys().local && JSON.parse(value).tabs.some(record => record.previewMarkup)) {
+        throw new DOMException('Quota exhausted', 'QuotaExceededError');
+      }
+      return original.call(this, key, value);
+    });
+    try {
+      expect(window.Main.documentState.persistCanonicalJournalNow()).toBe(true);
+      expect(setter.mock.calls.filter(([key]) => key === keys().local)).toHaveLength(2);
+      const journal = JSON.parse(localStorage.getItem(keys().local));
+      expect(journal.meta.revision).toBe(4);
+      expect(journal.tabs[0].payload).toEqual(tab.payload);
+      expect(journal.tabs[0].previewMarkup).toBeUndefined();
+      expect(journal.tabs[0].previewSignature).toBeUndefined();
+      expect(journal.tabs[0].previewMeta).toBeUndefined();
+      expect(window.Main.previews.captureCurrentPreview(tab)?.previewMarkup).toBe(tab.previewMarkup);
+    } finally {
+      setter.mockRestore();
     }
   });
 
@@ -171,19 +286,63 @@ describe('documentState canonical journal tab coalescing', () => {
     await flushMicrotasks();
 
     const journal = stores.get('canonical-journal');
-    expect(journal.get('meta')).toEqual(expect.objectContaining({
+    expect(journal.get(journalKey('meta'))).toEqual(expect.objectContaining({
       fileScope: 'tab',
       fileTargetTabId: 'tab-a'
     }));
     const recoveredMarkers = Object.fromEntries(tabIds.map(id => [
       id,
-      journal.get(`tab:${id}`)?.payload?.marker || null
+      journal.get(journalKey('tab:' + id))?.payload?.marker || null
     ]));
     expect(recoveredMarkers).toEqual({
       'tab-a': 'new-tab-a',
       'tab-b': 'new-tab-b',
       'tab-c': 'new-tab-c'
     });
+  });
+
+  test('superseding a captured partial journal retains the earlier owner coverage', async () => {
+    const workspaceState = {
+      tabs: ['a','b','c'].map(id => ({
+        id, type:'box', payload:{type:'box', marker:'old-'+id}
+      })),
+      activeTabId:'a', sessionUserDirty:true, sessionDirty:true,
+      sessionRevision:1, documentGeneration:1
+    };
+    const session = { flushCanonicalUserMutationState:jest.fn().mockResolvedValue(true) };
+    const documentState = window.Main.documentState;
+    documentState.init({
+      session, sessionActions:{}, workspaceState,
+      getSessionActionsContext:()=>({session,workspaceState}), dom:{}
+    });
+    documentState.scheduleCanonicalJournal({tabId:'a'});
+    await waitForTransactionCount(1);
+    pendingTransactions.shift().complete();
+    await flushMicrotasks();
+
+    let releaseCapture;
+    session.flushCanonicalUserMutationState.mockImplementationOnce(() => new Promise(resolve => {
+      releaseCapture = resolve;
+    }));
+    workspaceState.tabs[0].payload.marker = 'new-a';
+    workspaceState.tabs[1].payload.marker = 'new-b';
+    workspaceState.sessionRevision = 2;
+    documentState.scheduleCanonicalJournal({tabId:'a', affectedTabIds:['a','b']});
+    await flushMicrotasks();
+    expect(typeof releaseCapture).toBe('function');
+    expect(pendingTransactions).toHaveLength(0);
+
+    workspaceState.tabs[2].payload.marker = 'new-c';
+    workspaceState.sessionRevision = 3;
+    documentState.scheduleCanonicalJournal({tabId:'c'});
+    releaseCapture(true);
+    await waitForTransactionCount(1);
+    pendingTransactions.shift().complete();
+    await flushMicrotasks();
+    const journal = stores.get('canonical-journal');
+    expect(journal.get(journalKey('meta')).revision).toBe(3);
+    expect(['a','b','c'].map(id=>journal.get(journalKey('tab:'+id)).payload.marker))
+      .toEqual(['new-a','new-b','new-c']);
   });
 
   test('an older recovery clear cannot erase a newer canonical journal revision', async () => {
@@ -235,8 +394,8 @@ describe('documentState canonical journal tab coalescing', () => {
     await clearPromise;
     await flushMicrotasks();
 
-    expect(stores.get('canonical-journal').get('meta')?.revision).toBe(2);
-    expect(stores.get('canonical-journal').get('tab:tab-a')?.payload?.marker).toBe('revision-2');
+    expect(stores.get('canonical-journal').get(journalKey('meta'))?.revision).toBe(2);
+    expect(stores.get('canonical-journal').get(journalKey('tab:tab-a'))?.payload?.marker).toBe('revision-2');
   });
 
   test('a failed desktop snapshot clear still clears the independent IndexedDB journal and reports failure', async () => {
@@ -298,7 +457,7 @@ describe('documentState canonical journal tab coalescing', () => {
     await waitForTransactionCount(1);
     pendingTransactions.shift().complete();
     await flushMicrotasks();
-    stores.get('snapshots').set('active-recovery', { meta:{ revision:1 }, blob:{ size:1 } });
+    stores.get('snapshots').set(keys().snapshot, { meta:{ revision:1 }, blob:{ size:1 } });
 
     const clearPromise = window.Main.documentState.clearRecoverySnapshot('web-clear-failure', 1, { allowDirty:true });
     await waitForTransactionCount(1);
@@ -309,7 +468,7 @@ describe('documentState canonical journal tab coalescing', () => {
     pendingTransactions.shift().complete();
 
     await expect(clearPromise).resolves.toBe(false);
-    expect(stores.get('snapshots').has('active-recovery')).toBe(true);
+    expect(stores.get('snapshots').has(keys().snapshot)).toBe(true);
     expect(stores.get('canonical-journal').size).toBe(0);
 
     const retryPromise = window.Main.documentState.clearRecoverySnapshot('web-clear-retry', 1, { allowDirty:true });
@@ -321,8 +480,59 @@ describe('documentState canonical journal tab coalescing', () => {
     pendingTransactions.shift().complete();
 
     await expect(retryPromise).resolves.toBe(true);
-    expect(stores.get('snapshots').has('active-recovery')).toBe(false);
+    expect(stores.get('snapshots').has(keys().snapshot)).toBe(false);
     expect(stores.get('canonical-journal').size).toBe(0);
+  });
+
+  test('partial journal pruning and recovery clear preserve sibling workspace records', async () => {
+    const workspaceState = {
+      tabs: [{ id: 'tab-a', type: 'box', isWelcome: false, title: 'A',
+        payload: { type: 'box' }, layoutState: {}, uiState: {} }],
+      activeTabId: 'tab-a', sessionUserDirty: true, sessionDirty: true, sessionRevision: 1,
+      sessionFileName: 'isolated.graph', sessionFileScope: 'workspace'
+    };
+    const session = { flushCanonicalUserMutationState: jest.fn().mockResolvedValue(true) };
+    const documentState = window.Main.documentState;
+    documentState.init({ session, sessionActions: {}, workspaceState,
+      getSessionActionsContext: () => ({ session, workspaceState }), dom: {} });
+    documentState.scheduleCanonicalJournal({ tabId: 'tab-a' }, { skipSessionFlush: true });
+    await waitForTransactionCount(1);
+    pendingTransactions.shift().complete();
+    await flushMicrotasks();
+
+    const foreign = 'recovery:' + 'f'.repeat(32) + ':';
+    const journal = stores.get('canonical-journal');
+    const peerEntries = new Map([
+      [foreign + 'meta', { kind: 'canonical-journal' }],
+      [foreign + 'tab:tab-a', { kind: 'canonical-tab', id: 'tab-a' }],
+      [foreign + 'dataset:source-a', { kind: 'canonical-dataset', id: 'source-a' }],
+      ['meta', { kind: 'canonical-journal' }],
+      ['dataset:source-a', { kind: 'canonical-dataset', id: 'source-a' }]
+    ]);
+    for (const [key, record] of peerEntries) journal.set(key, record);
+    journal.set(journalKey('dataset:source-a'), { kind: 'canonical-dataset', id: 'source-a' });
+    const snapshots = stores.get('snapshots');
+    const peerSnapshot = { meta: { revision: 1 }, blob: { size: 2 } };
+    snapshots.set(foreign + 'active-recovery', peerSnapshot);
+    snapshots.set(keys().snapshot, { meta: { revision: 1 }, blob: { size: 1 } });
+
+    workspaceState.sessionRevision = 2;
+    documentState.scheduleCanonicalJournal({ tabId: 'tab-a' }, { skipSessionFlush: true });
+    await waitForTransactionCount(1);
+    pendingTransactions.shift().complete();
+    await flushMicrotasks();
+    expect(journal.has(journalKey('dataset:source-a'))).toBe(false);
+    for (const [key, record] of peerEntries) expect(journal.get(key)).toBe(record);
+
+    const clearing = documentState.clearRecoverySnapshot('scoped-clear', 2, { allowDirty: true });
+    await waitForTransactionCount(1);
+    pendingTransactions.shift().complete();
+    await waitForTransactionCount(1);
+    pendingTransactions.shift().complete();
+    await expect(clearing).resolves.toBe(true);
+    expect(journal).toEqual(peerEntries);
+    expect(snapshots.get(foreign + 'active-recovery')).toBe(peerSnapshot);
+    expect(snapshots.has(keys().snapshot)).toBe(false);
   });
 
   test('a failed IndexedDB journal clear reports failure after deleting the web snapshot', async () => {
@@ -346,7 +556,7 @@ describe('documentState canonical journal tab coalescing', () => {
     await waitForTransactionCount(1);
     pendingTransactions.shift().complete();
     await flushMicrotasks();
-    stores.get('snapshots').set('active-recovery', { meta:{ revision:1 }, blob:{ size:1 } });
+    stores.get('snapshots').set(keys().snapshot, { meta:{ revision:1 }, blob:{ size:1 } });
     expect(stores.get('canonical-journal').size).toBeGreaterThan(0);
 
     const clearPromise = window.Main.documentState.clearRecoverySnapshot('journal-clear-failure', 1, { allowDirty:true });
@@ -358,7 +568,7 @@ describe('documentState canonical journal tab coalescing', () => {
     pendingTransactions.shift().fail(new Error('injected journal transaction failure'));
 
     await expect(clearPromise).resolves.toBe(false);
-    expect(stores.get('snapshots').has('active-recovery')).toBe(false);
+    expect(stores.get('snapshots').has(keys().snapshot)).toBe(false);
     expect(stores.get('canonical-journal').size).toBeGreaterThan(0);
   });
 });

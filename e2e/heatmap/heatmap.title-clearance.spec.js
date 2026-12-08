@@ -22,7 +22,143 @@ async function waitForHeatmapDrawAdvance(page, previousTimestamp, timeout = 60_0
   return getHeatmapDrawPerf(page);
 }
 
+async function replaceHeatmapTitle(page, value){
+  const title = page.locator('#heatmapPage:not([hidden]) #heatmapSvg text[data-font-role="graphTitle"]').first();
+  await title.dblclick();
+  const editor = page.locator('.inline-edit-input').last();
+  await expect(editor).toBeVisible();
+  await editor.fill(value);
+  await page.mouse.click(3, 3);
+  await expect(editor).toBeHidden();
+  await expect.poll(() => title.evaluate(node => node.dataset.titleBlockText || node.textContent || '')).toBe(value);
+  await waitForComponentOwnerReady(page, 'heatmap', { requireMountedRoot: true, requireIdle: true, timeout: 30_000 });
+}
+
+async function captureHeatmapTitleEnvelope(page){
+  return page.locator('#heatmapPage:not([hidden]) #heatmapSvg').evaluate(svg => {
+    const title = svg.querySelector('text[data-font-role="graphTitle"]');
+    const matrix = svg.querySelector('[data-export-layer="heatmap-cells"]');
+    const frame = svg.closest('.svgbox');
+    const frameRect = frame?.getBoundingClientRect?.();
+    const frameStyle = frame ? getComputedStyle(frame) : null;
+    const svgRect = svg.getBoundingClientRect();
+    const titleRect = title?.getBoundingClientRect?.();
+    const rootMatrix = svg.getScreenCTM?.();
+    const zoom = Number(frame?.dataset?.resizerZoomLevel || 1);
+    const matrixBounds = matrix?.getBBox?.();
+    const titleBox = title?.getBBox?.();
+    const titleTransform = title && rootMatrix ? rootMatrix.inverse().multiply(title.getScreenCTM()) : null;
+    const titlePoints = titleBox && titleTransform ? [
+      [titleBox.x, titleBox.y], [titleBox.x + titleBox.width, titleBox.y],
+      [titleBox.x, titleBox.y + titleBox.height], [titleBox.x + titleBox.width, titleBox.y + titleBox.height]
+    ].map(([x, y]) => titleTransform.a * x + titleTransform.c * y + titleTransform.e) : [];
+    return {
+      titleBounds: titlePoints.length ? { minX: Math.min(...titlePoints), maxX: Math.max(...titlePoints) } : null,
+      titleAnchorX: Number(title?.getAttribute('x')),
+      titleFontPx: title ? Number.parseFloat(getComputedStyle(title).fontSize) : 0,
+      titleRect: titleRect ? { left: titleRect.left, right: titleRect.right, top: titleRect.top, bottom: titleRect.bottom, height: titleRect.height } : null,
+      svgRect: { left: svgRect.left, right: svgRect.right, top: svgRect.top, bottom: svgRect.bottom },
+      frameRect: frameRect ? { left: frameRect.left, right: frameRect.right, top: frameRect.top, bottom: frameRect.bottom } : null,
+      renderedScaleX: Number(rootMatrix?.a) || 0,
+      renderedScaleY: Number(rootMatrix?.d) || 0,
+      baseWidth: Number(svg.dataset.graphContentBaseWidth),
+      reserves: {
+        left: Number(svg.dataset.graphContentReserveLeft || 0),
+        right: Number(svg.dataset.graphContentReserveRight || 0)
+      },
+      viewBox: String(svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number),
+      matrix: matrixBounds ? {
+        x: Number(matrixBounds.x),
+        y: Number(matrixBounds.y),
+        width: Number(matrixBounds.width),
+        height: Number(matrixBounds.height)
+      } : null,
+      frameFlowWidth: frameRect
+        ? (frameRect.width + (Number.parseFloat(frameStyle?.marginLeft || '0') || 0)
+          + (Number.parseFloat(frameStyle?.marginRight || '0') || 0)) / zoom
+        : 0,
+      frameExtraLeft: Number.parseFloat(frame?.style?.getPropertyValue('--graph-content-extra-left') || '0') || 0,
+      frameExtraRight: Number.parseFloat(frame?.style?.getPropertyValue('--graph-content-extra-right') || '0') || 0,
+      frameExtraTop: Number.parseFloat(frame?.style?.getPropertyValue('--graph-content-extra-top') || '0') || 0,
+      frameExtraBottom: Number.parseFloat(frame?.style?.getPropertyValue('--graph-content-extra-bottom') || '0') || 0
+    };
+  });
+}
+
+function expectLongHeatmapTitleEnvelope(before, after){
+  expect(after.reserves.left).toBeGreaterThan(before.reserves.left);
+  expect(after.reserves.right).toBeGreaterThan(before.reserves.right);
+  expect(after.viewBox[0]).toBeCloseTo(-after.reserves.left, 2);
+  expect(after.viewBox[2]).toBeCloseTo(
+    after.baseWidth + after.reserves.left + after.reserves.right,
+    2
+  );
+  expect(after.titleAnchorX).toBeCloseTo(before.titleAnchorX, 2);
+  expect(after.titleFontPx).toBeCloseTo(before.titleFontPx, 2);
+  expect(after.titleRect.height).toBeCloseTo(before.titleRect.height, 0);
+  expect(after.renderedScaleX).toBeCloseTo(before.renderedScaleX, 2);
+  expect(after.renderedScaleY).toBeCloseTo(before.renderedScaleY, 2);
+  const visibleFrame = {
+    left: after.frameRect.left - after.frameExtraLeft,
+    right: after.frameRect.right + after.frameExtraRight,
+    top: after.frameRect.top - after.frameExtraTop,
+    bottom: after.frameRect.bottom + after.frameExtraBottom
+  };
+  for(const outer of [after.svgRect, visibleFrame]){
+    expect(after.titleRect.left).toBeGreaterThanOrEqual(outer.left - 1);
+    expect(after.titleRect.right).toBeLessThanOrEqual(outer.right + 1);
+    expect(after.titleRect.top).toBeGreaterThanOrEqual(outer.top - 1);
+    expect(after.titleRect.bottom).toBeLessThanOrEqual(outer.bottom + 1);
+  }
+  expect(after.matrix).toEqual(before.matrix);
+  expect(after.frameExtraLeft).toBeGreaterThan(0);
+  expect(after.frameExtraRight).toBeGreaterThan(0);
+  expect(after.frameFlowWidth).toBeGreaterThan(before.frameFlowWidth);
+}
+
 test.describe('Heatmap title clearance', () => {
+  test('keeps correlation graph and color-scale title glyphs in separate bands', async ({ page }) => {
+    test.setTimeout(120_000);
+    await installLocalCdnOverrides(page);
+    await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+    await openComponentFromWelcome(page, {
+      type: 'heatmap', pageId: 'heatmapPage', exampleButtonId: 'heatmapLoadExample'
+    }, { first: true });
+    await clickExpectedExampleButton(page, 'heatmapLoadExample');
+    await waitForComponentOwnerReady(page, 'heatmap', { requireMountedRoot: true, requireIdle: true, timeout: 45_000 });
+    const titleText = ['Long correlation graph title '.repeat(8).trim(), 'Wide second title line '.repeat(8).trim(), 'Wide third title line '.repeat(8).trim()].join('\n');
+    await replaceHeatmapTitle(page, titleText);
+    const svg = page.locator('#heatmapPage:not([hidden]) #heatmapSvg');
+    const read = () => svg.evaluate(root => {
+      const rect = node => {
+        const { left, right, top, bottom } = node.getBoundingClientRect();
+        return { left, right, top, bottom };
+      };
+      const graph = Array.from(root.querySelectorAll('text[data-font-role="graphTitle"] tspan[data-title-line="1"]'), rect);
+      const legend = Array.from(root.querySelectorAll('[data-heatmap-correlation-legend-title-line]'), rect);
+      const bar = root.querySelector('[data-heatmap-color-scale-bar="1"]');
+      const matrix = root.querySelector('[data-export-layer="heatmap-cells"]');
+      return { graph, legend, bar: rect(bar), matrix: rect(matrix), viewport: rect(root) };
+    });
+    for (const zoom of [1, 1.5]) {
+      await page.evaluate(level => {
+        const box = document.querySelector('#heatmapPage:not([hidden]) .svgbox');
+        window.Shared.applyResizableBoxZoom(box, { level, reason: 'e2e-heatmap-title-band-zoom' });
+      }, zoom);
+      await waitForComponentOwnerReady(page, 'heatmap', { requireMountedRoot: true, requireIdle: true, timeout: 30_000 });
+      const geometry = await read();
+      expect(geometry.graph).toHaveLength(3);
+      expect(geometry.legend).toHaveLength(2);
+      const overlappingRails = geometry.graph.flatMap(graph => geometry.legend
+        .filter(legend => graph.left < legend.right && graph.right > legend.left)
+        .map(legend => legend.top - graph.bottom));
+      expect(overlappingRails.length, 'fixture must exercise overlapping horizontal text extents').toBeGreaterThan(0);
+      expect(Math.min(...overlappingRails), JSON.stringify(geometry)).toBeGreaterThanOrEqual(1);
+      expect(geometry.bar.top - Math.max(...geometry.legend.map(line => line.bottom))).toBeGreaterThan(0);
+      expect(Math.abs(geometry.bar.top - geometry.matrix.top)).toBeLessThanOrEqual(1);
+    }
+  });
+
   test('keeps multiline title spacing stable across redraws', async ({ page }) => {
     test.setTimeout(120_000);
     await installLocalCdnOverrides(page);
@@ -63,7 +199,7 @@ test.describe('Heatmap title clearance', () => {
       return {
         text: title?.dataset?.titleBlockText ?? title?.textContent ?? '',
         titleY: Number(title?.getAttribute('y')),
-        baselines: Array.from(title?.querySelectorAll('tspan[data-title-line="1"]') || [])
+        baselines: Array.from(title?.querySelectorAll('tspan') || [])
           .map(row => Number(row.getAttribute('y'))),
         lineHeight: Number(title?.dataset?.titleLineHeight) || Number.parseFloat(getComputedStyle(title).fontSize),
         matrixY: Number(matrixBounds?.y),
@@ -118,6 +254,39 @@ test.describe('Heatmap title clearance', () => {
     expect(redrawn.matrixHeight).toBeCloseTo(after.matrixHeight, 2);
     expect(redrawn.sceneHeight).toBeCloseTo(after.sceneHeight, 2);
     expect(redrawn.titleColumnGapPx, JSON.stringify({ after, redrawn })).toBeGreaterThan(1);
+
+    const captureExport = () => page.evaluate(() => {
+      const svg = Components.heatmap.getExportSvg();
+      const xml = Shared.exporter.svgElementToXml(svg, 'multiline-title-parity', { componentName: 'heatmap' });
+      const exported = new DOMParser().parseFromString(xml, 'image/svg+xml').documentElement;
+      const title = [...exported.querySelectorAll('text')].find(node => node.textContent.includes('Reserve line one') && node.textContent.includes('Reserve line two'));
+      return { title: title?.textContent, lines: [...(title?.querySelectorAll('tspan') || [])].map(line => ({ text: line.textContent, y: line.getAttribute('y') })),
+        width: exported.getAttribute('width'), height: exported.getAttribute('height'), viewBox: exported.getAttribute('viewBox') };
+    });
+    const exported = await captureExport();
+    expect(exported.lines.map(line => line.text)).toEqual(editedTitle.split('\n'));
+    expect(exported.width).toBeTruthy();
+    expect(exported.height).toBeTruthy();
+    const { buildWorkspaceArchive, openWorkspaceArchiveBuffer } = require('../helpers/archiveDriver');
+    const archive = await buildWorkspaceArchive(page);
+    await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'heatmap' });
+    await waitForComponentOwnerReady(page, 'heatmap', { requireMountedRoot: true, requireIdle: true, timeout: 30_000 });
+    const reopened = await capture();
+    expect(reopened.text).toBe(editedTitle);
+    expect(reopened.baselines).toEqual(redrawn.baselines);
+    for (const key of ['matrixY', 'matrixWidth', 'matrixHeight', 'sceneHeight']) {
+      expect(reopened[key]).toBeCloseTo(redrawn[key], 2);
+    }
+    expect(reopened.titleColumnGapPx).toBeGreaterThan(1);
+    const reopenedExport = await captureExport();
+    expect(reopenedExport.title).toBe(exported.title);
+    expect(reopenedExport.lines).toEqual(exported.lines);
+    // Physical SVG dimensions are serialized floating-point projections.
+    for (const key of ['width', 'height']) expect(Number(reopenedExport[key])).toBeCloseTo(Number(exported[key]), 3);
+    const expectedViewBox = exported.viewBox.split(/\s+/).map(Number);
+    const actualViewBox = reopenedExport.viewBox.split(/\s+/).map(Number);
+    expect(actualViewBox).toHaveLength(4);
+    actualViewBox.forEach((value, i) => expect(value).toBeCloseTo(expectedViewBox[i], 3));
   });
 
   test('preserves title-hidden geometry and label clearance across tab return', async ({ page }) => {
@@ -363,10 +532,23 @@ test.describe('Heatmap title clearance', () => {
     );
     await clickExpectedExampleButton(page, 'heatmapLoadExample');
     await waitForComponentOwnerReady(page, 'heatmap', { requireMountedRoot: true, requireIdle: true, timeout: 30_000 });
+
+    const initialCorrelationTitle = await page.locator('#heatmapSvg text[data-font-role="graphTitle"]')
+      .evaluate(node => node.dataset.titleBlockText || node.textContent || '');
+    const beforeCorrelationTitle = await captureHeatmapTitleEnvelope(page);
+    await replaceHeatmapTitle(page, `Centered ${'wide correlation title '.repeat(24)}`);
+    expectLongHeatmapTitleEnvelope(beforeCorrelationTitle, await captureHeatmapTitleEnvelope(page));
+    await replaceHeatmapTitle(page, initialCorrelationTitle || 'Correlation heatmap');
+
     await page.selectOption('#heatmapView', 'values');
     await waitForComponentOwnerReady(page, 'heatmap', { requireMountedRoot: true, requireIdle: true, timeout: 30_000 });
 
     const title = page.locator('#heatmapPage:not([hidden]) #heatmapSvg text[data-font-role="graphTitle"]').first();
+    const initialValueTitle = await title.evaluate(node => node.dataset.titleBlockText || node.textContent || '');
+    const beforeValueTitle = await captureHeatmapTitleEnvelope(page);
+    await replaceHeatmapTitle(page, `Centered ${'wide value title '.repeat(24)}`);
+    expectLongHeatmapTitleEnvelope(beforeValueTitle, await captureHeatmapTitleEnvelope(page));
+    await replaceHeatmapTitle(page, initialValueTitle);
     await title.dblclick();
     const editor = page.locator('.inline-edit-input').last();
     await expect(editor).toBeVisible();
@@ -378,7 +560,8 @@ test.describe('Heatmap title clearance', () => {
     await editor.type('test');
     await page.mouse.click(3, 3);
     await expect(editor).toBeHidden();
-    await expect.poll(() => title.getAttribute('data-title-block-text')).toBe('Heatmap\ntest\ntest');
+    await expect.poll(() => title.evaluate(node => node.dataset.titleBlockText || node.textContent || ''))
+      .toBe('Heatmap\ntest\ntest');
     await waitForComponentOwnerReady(page, 'heatmap', { requireMountedRoot: true, requireIdle: true, timeout: 30_000 });
 
     const capture = () => page.evaluate(() => {
@@ -500,3 +683,74 @@ test.describe('Heatmap title clearance', () => {
     expect(returned.matrixHeight).toBeCloseTo(shorter.matrixHeight, 1);
   });
 });
+
+for(const zoomPercent of [95, 100]){
+  test(`Heatmap title envelope fits the final rendered glyphs without excess width at ${zoomPercent}%`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await installLocalCdnOverrides(page);
+    await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+    await openComponentFromWelcome(page,
+      { type: 'heatmap', pageId: 'heatmapPage', exampleButtonId: 'heatmapLoadExample' },
+      { first: true });
+    await clickExpectedExampleButton(page, 'heatmapLoadExample');
+    const ready = () => waitForComponentOwnerReady(page, 'heatmap', {
+      requireMountedRoot: true, requireIdle: true, timeout: 30_000
+    });
+    const expectExactWidth = (geometry, baseline) => {
+      const expected = {
+        left: Math.max(baseline.reserves.left, -geometry.titleBounds.minX, 0),
+        right: Math.max(baseline.reserves.right, geometry.titleBounds.maxX - geometry.baseWidth, 0)
+      };
+      for(const side of ['left', 'right']){
+        // Logical heatmap scenes can be thousands of units wide. Compare the
+        // actual rendered discrepancy, keeping it below half a CSS pixel.
+        expect(Math.abs(geometry.reserves[side] - expected[side]) * geometry.renderedScaleX,
+          `${side} title reserve matches final glyph bounds`).toBeLessThan(0.5);
+      }
+    };
+    await ready();
+    const zoom = page.locator('#heatmapPage:not([hidden]) input[aria-label="Zoom level percent"]');
+    await zoom.fill(String(zoomPercent));
+    await zoom.press('Enter');
+    await expect(page.locator('#heatmapGraphPanel .svgbox')).toHaveAttribute('data-resizer-zoom-level', String(zoomPercent / 100));
+    await ready();
+    for(const view of ['corr-columns', 'corr-rows', 'values']){
+      await page.selectOption('#heatmapView', view);
+      await ready();
+      const title = page.locator('#heatmapSvg text[data-font-role="graphTitle"]');
+      const initialText = await title.evaluate(node => node.dataset.titleBlockText || node.textContent || '');
+      const before = await captureHeatmapTitleEnvelope(page);
+      const longTitle = 'Heatma' + 'd'.repeat(44) + 'p';
+      await replaceHeatmapTitle(page, longTitle);
+      const after = await captureHeatmapTitleEnvelope(page);
+      expect(after.matrix).toEqual(before.matrix);
+      expect(after.titleAnchorX).toBeCloseTo(before.titleAnchorX, 2);
+      expect(after.titleFontPx).toBeCloseTo(before.titleFontPx, 2);
+      expect(after.titleRect.height).toBeCloseTo(before.titleRect.height, 0);
+      expect(after.renderedScaleX).toBeCloseTo(before.renderedScaleX, 2);
+      expect(after.renderedScaleY).toBeCloseTo(before.renderedScaleY, 2);
+      expect(after.frameFlowWidth).toBeGreaterThan(before.frameFlowWidth);
+      expectExactWidth(after, before);
+
+      const draw = await getHeatmapDrawPerf(page);
+      await page.evaluate(() => window.Components.heatmap.draw());
+      await waitForHeatmapDrawAdvance(page, draw.timestamp);
+      await ready();
+      const redrawn = await captureHeatmapTitleEnvelope(page);
+      expectExactWidth(redrawn, before);
+      expect(redrawn.frameFlowWidth).toBeCloseTo(after.frameFlowWidth, 0);
+      if(view === 'corr-columns'){
+        await page.screenshot({ path: 'artifacts/heatmap-title-overshoot-after.png' });
+      }
+
+      await replaceHeatmapTitle(page, `${longTitle}\nSecond line`);
+      expectExactWidth(await captureHeatmapTitleEnvelope(page), before);
+      await replaceHeatmapTitle(page, initialText);
+      const restored = await captureHeatmapTitleEnvelope(page);
+      expect(restored.frameFlowWidth).toBeCloseTo(before.frameFlowWidth, 0);
+      expect(restored.reserves.left).toBeCloseTo(before.reserves.left, 2);
+      expect(restored.reserves.right).toBeCloseTo(before.reserves.right, 2);
+    }
+  });
+}

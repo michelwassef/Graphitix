@@ -26,6 +26,8 @@
   let minorTicksToggleInput = null;
   let minorTicksSubdivInput = null;
   let minorTicksSubdivWrapper = null;
+  let minorTickSpacingContainer = null;
+  let minorTickSpacingConfig = null;
   let styleChipEl = null;
   let styleChipPreviewEl = null;
   let styleChipValueEl = null;
@@ -52,6 +54,7 @@
   let additionalTicksButton = null;
   let additionalTicksDropdown = null;
   let additionalTicksContainer = null;
+  let additionalTicksProjection = null;
   let additionalTicksAddButton = null;
   let additionalTicksConfigExpanded = false;
   let activeConfig = null;
@@ -279,7 +282,7 @@
         spec.stateKey,
         previousValue,
         nextValue,
-        value => spec.apply(config, value),
+        value => typeof spec.applySnapshot==='function' ? spec.applySnapshot(config,value) : spec.apply(config, value),
         spec.equals
       );
     };
@@ -427,6 +430,36 @@
     const numeric = Number(value);
     if(!Number.isFinite(numeric) || numeric <= 0){ return null; }
     return numeric;
+  }
+
+  function resolveThicknessEditorConstraint(config){
+    const configuredMinimum = Number(config?.thicknessMin);
+    const minimum = Number.isFinite(configuredMinimum) ? configuredMinimum : 0.25;
+    const tabId = String(config?.tabId || '').trim();
+    const tabs = global.Main?.session?.workspaceState?.tabs;
+    const tab = tabId && Array.isArray(tabs)
+      ? tabs.find(item => String(item?.id || '') === tabId) : null;
+    const binding = tab?.prismBinding;
+    const proof = binding?.savebackProof;
+    const profile = Shared.prismCodec?.capabilities?.axisThickness;
+    const points = Number(profile?.pointRange?.min);
+    const slope = Number(profile?.importCalibration?.slope);
+    const intercept = Number(profile?.importCalibration?.intercept);
+    const baselinePoints = Number(proof?.prismAxisThicknessPoints);
+    if(binding?.sourceFormat !== 'prism' || proof?.axisThicknessSupported !== true
+      || proof?.prismAxisThicknessPoints == null || !Number.isFinite(baselinePoints)
+      || !Number.isFinite(points) || !Number.isFinite(slope) || !Number.isFinite(intercept)){
+      return { minimum, message: String(config?.thicknessMinimumMessage || ''), prismBound: false };
+    }
+    const nativeMinimum = Number((points * slope + intercept).toFixed(4));
+    const useNativeMinimum = nativeMinimum >= minimum;
+    return {
+      minimum: Math.max(minimum, nativeMinimum),
+      message: useNativeMinimum
+        ? `Prism's minimum is ${nativeMinimum.toFixed(4)} px (${points} pt).`
+        : String(config?.thicknessMinimumMessage || `Thickness must be at least ${minimum} px.`),
+      prismBound: true
+    };
   }
 
   function sanitizeDatasetSpacingValue(value){
@@ -646,28 +679,6 @@
     return delta <= epsilon;
   }
 
-  function normalizeBrokenAxisSegmentsForBounds(rawSegments, bounds){
-    if(!Array.isArray(rawSegments)){
-      return [];
-    }
-    const segments = rawSegments.map(segment => {
-      const safe = segment && typeof segment === 'object' ? segment : {};
-      const start = Number(safe.start);
-      const end = Number(safe.end);
-      return {
-        ...safe,
-        start: Number.isFinite(start) ? start : null,
-        end: Number.isFinite(end) ? end : null
-      };
-    });
-    if(!bounds || !segments.length){
-      return segments;
-    }
-    segments[0].start = bounds.min;
-    segments[segments.length - 1].end = bounds.max;
-    return segments;
-  }
-
   function buildInitialBrokenAxisSegments(bounds){
     if(!bounds || !Number.isFinite(bounds.min) || !Number.isFinite(bounds.max) || bounds.max <= bounds.min){
       return null;
@@ -694,41 +705,6 @@
       { start: bounds.min, end: firstEnd },
       { start: secondStart, end: bounds.max }
     ];
-  }
-
-  function normalizeEdgeBrokenSegment(segment, index, total, bounds){
-    const safe = segment && typeof segment === 'object' ? segment : {};
-    let start = Number(safe.start);
-    let end = Number(safe.end);
-    if(!bounds || !Number.isFinite(bounds.min) || !Number.isFinite(bounds.max) || bounds.max <= bounds.min){
-      return {
-        start: Number.isFinite(start) ? start : null,
-        end: Number.isFinite(end) ? end : null
-      };
-    }
-    const span = bounds.max - bounds.min;
-    if(total <= 1){
-      return { start: bounds.min, end: bounds.max };
-    }
-    const pad = Math.max(span * 0.02, span * 0.001);
-    if(index === 0){
-      start = bounds.min;
-      if(!Number.isFinite(end) || end <= (start + pad) || end >= (bounds.max - pad)){
-        end = bounds.min + span * 0.45;
-      }
-      end = Math.max(start + pad, Math.min(end, bounds.max - pad));
-    }
-    if(index === (total - 1)){
-      end = bounds.max;
-      if(!Number.isFinite(start) || start >= (end - pad) || start <= (bounds.min + pad)){
-        start = bounds.min + span * 0.55;
-      }
-      start = Math.min(end - pad, Math.max(start, bounds.min + pad));
-    }
-    return {
-      start: Number.isFinite(start) ? start : null,
-      end: Number.isFinite(end) ? end : null
-    };
   }
 
   const MIN_MINOR_SUBDIVISIONS = 1;
@@ -769,7 +745,10 @@
       lineColor: null,
       lineWidth: 1,
       linePattern: 'dotted',
-      lineTransparency: 0
+      lineTransparency: 0,
+      shadeToNext: false,
+      shadeColor: '#82c8b6',
+      shadeOpacity: 25
     });
 
     function sanitizeAxisExtraLineColor(value){
@@ -813,6 +792,17 @@
       return numeric;
     }
 
+    function sanitizeShadeColor(value){
+      return typeof value === 'string' && /^#[\da-f]{6}$/i.test(value.trim())
+        ? value.trim().toLowerCase() : AXIS_EXTRA_DEFAULTS.shadeColor;
+    }
+
+    function sanitizeShadeOpacity(value){
+      const numeric = Number(value);
+      return value == null || value === '' || !Number.isFinite(numeric)
+        ? AXIS_EXTRA_DEFAULTS.shadeOpacity : Math.min(100, Math.max(0, numeric));
+    }
+
     function getAxisExtraDefaults(options){
       const defaults = options && options.defaults ? options.defaults : AXIS_EXTRA_DEFAULTS;
       return {
@@ -822,7 +812,10 @@
         lineColor: sanitizeAxisExtraLineColor(defaults.lineColor ?? defaults.color),
         lineWidth: sanitizeAxisExtraLineWidth(defaults.lineWidth ?? defaults.thickness ?? defaults.strokeWidth),
         linePattern: sanitizeAxisExtraLinePattern(defaults.linePattern ?? defaults.pattern ?? defaults.lineStyle),
-        lineTransparency: sanitizeAxisExtraLineTransparency(defaults.lineTransparency ?? defaults.transparency)
+        lineTransparency: sanitizeAxisExtraLineTransparency(defaults.lineTransparency ?? defaults.transparency),
+        shadeToNext: !!defaults.shadeToNext,
+        shadeColor: sanitizeShadeColor(defaults.shadeColor),
+        shadeOpacity: sanitizeShadeOpacity(defaults.shadeOpacity)
       };
     }
 
@@ -867,6 +860,7 @@
       const source = typeof entry.source === 'string' && entry.source.trim()
         ? entry.source.trim()
         : null;
+      const shadeEnd = entry.shadeEnd == null || entry.shadeEnd === '' ? NaN : Number(entry.shadeEnd);
       return {
         value,
         showTick,
@@ -876,6 +870,10 @@
         lineWidth,
         linePattern,
         lineTransparency,
+        shadeToNext: entry.shadeToNext === true,
+        shadeColor: sanitizeShadeColor(entry.shadeColor),
+        shadeOpacity: sanitizeShadeOpacity(entry.shadeOpacity),
+        ...(Number.isFinite(shadeEnd) ? { shadeEnd } : {}),
         ...(source ? { source } : {})
       };
     }
@@ -928,6 +926,9 @@
       const axisMin = Number(options && options.axisMin);
       const axisMax = Number(options && options.axisMax);
       const toPixel = options && typeof options.toPixel === 'function' ? options.toPixel : null;
+      const convert = options && typeof options.toScaleValue === 'function'
+        ? options.toScaleValue
+        : value => toScaleValue(value, { logScale: !!(options && options.logScale) });
       const majorTicks = Array.isArray(options && options.majorTicks) ? options.majorTicks : [];
       const isValueVisible = options && typeof options.isValueVisible === 'function'
         ? options.isValueVisible
@@ -948,8 +949,8 @@
       }
 
       entries.forEach((entry, index) => {
-        const scaleValue = toScaleValue(entry.value, { logScale: !!(options && options.logScale) });
-        if(scaleValue == null){
+        const scaleValue = convert(entry.value);
+        if(!Number.isFinite(scaleValue)){
           stats.skipped += 1;
           if(onSkip){ onSkip({ reason: 'invalid-value', index, entry, scaleValue }); }
           return;
@@ -987,6 +988,81 @@
         stats.rendered += 1;
       });
       return stats;
+    }
+
+    // An explicit endpoint allows shading independently of boundary strokes.
+    // Otherwise follow the next visible reference line as it moves.
+    function renderAxisShading(options = {}){
+      const entries = sanitizeAxisExtraEntries(options.entries, options);
+      const axisMin = Number(options.axisMin);
+      const axisMax = Number(options.axisMax);
+      const toPixel = options.toPixel;
+      const addRect = options.addRect;
+      if(!Number.isFinite(axisMin) || !Number.isFinite(axisMax) || axisMax <= axisMin
+        || typeof toPixel !== 'function' || typeof addRect !== 'function'){
+        return 0;
+      }
+      const convert = typeof options.toScaleValue === 'function'
+        ? options.toScaleValue
+        : value => toScaleValue(value, { logScale: !!options.logScale });
+      const boundaries = entries.filter(entry => entry.showLine || entry.shadeEnd != null)
+        .map(entry => ({ entry, position: convert(entry.value) }))
+        .filter(item => Number.isFinite(item.position))
+        .sort((a, b) => a.position - b.position);
+      const segments = Array.isArray(options.visibleSegments) && options.visibleSegments.length
+        ? options.visibleSegments
+        : [{ start: axisMin, end: axisMax }];
+      let count = 0;
+      boundaries.forEach((current, index) => {
+        if(!current.entry.shadeToNext){ return; }
+        const endPosition = current.entry.shadeEnd != null ? convert(current.entry.shadeEnd)
+          : boundaries.find((candidate, candidateIndex) => candidate.entry.showLine
+            && candidateIndex > index && candidate.position > current.position)?.position;
+        if(!Number.isFinite(endPosition) || endPosition <= current.position){ return; }
+        segments.forEach(segment => {
+          const start = Math.max(axisMin, current.position, Number(segment.start));
+          const end = Math.min(axisMax, endPosition, Number(segment.end));
+          if(!Number.isFinite(start) || !Number.isFinite(end) || end <= start){ return; }
+          const a = toPixel(start);
+          const b = toPixel(end);
+          if(!Number.isFinite(a) || !Number.isFinite(b) || Math.abs(a - b) < 0.01){ return; }
+          const first = Math.min(a, b);
+          const length = Math.abs(a - b);
+          const horizontal = options.axis === 'x';
+          const crossStart = Number(options.plotStart);
+          const crossEnd = Number(options.plotEnd);
+          if(!Number.isFinite(crossStart) || !Number.isFinite(crossEnd)){ return; }
+          addRect({
+            x: horizontal ? first : Math.min(crossStart, crossEnd),
+            y: horizontal ? Math.min(crossStart, crossEnd) : first,
+            width: horizontal ? length : Math.abs(crossEnd - crossStart),
+            height: horizontal ? Math.abs(crossEnd - crossStart) : length,
+            fill: current.entry.shadeColor,
+            'fill-opacity': current.entry.shadeOpacity / 100,
+            'pointer-events': 'none',
+            'data-axis-shade': options.axis,
+            'data-graph-viewport-exclude': '1'
+          });
+          count += 1;
+        });
+      });
+      return count;
+    }
+
+    // SVG paint order is document order. Keep user reference regions and lines
+    // together beneath all plot content, even if renderers append axes, data,
+    // regression overlays or annotations in a different order.
+    function createReferenceBackgroundLayers(svg){
+      const doc = svg.ownerDocument;
+      const namespace = svg.namespaceURI;
+      const shadingLayer = doc.createElementNS(namespace, 'g');
+      shadingLayer.setAttribute('data-layer', 'axis-reference-shading');
+      shadingLayer.style.pointerEvents = 'none';
+      const lineLayer = doc.createElementNS(namespace, 'g');
+      lineLayer.setAttribute('data-layer', 'axis-reference-lines');
+      svg.insertBefore(shadingLayer, svg.firstChild);
+      svg.insertBefore(lineLayer, shadingLayer.nextSibling);
+      return { shadingLayer, lineLayer };
     }
 
     function getAxisExtraLineStyle(entry, options){
@@ -1090,7 +1166,10 @@
         lineColor: defaults.lineColor,
         lineWidth: defaults.lineWidth,
         linePattern: defaults.linePattern,
-        lineTransparency: defaults.lineTransparency
+        lineTransparency: defaults.lineTransparency,
+        shadeToNext: defaults.shadeToNext,
+        shadeColor: defaults.shadeColor,
+        shadeOpacity: defaults.shadeOpacity
       };
       entries.push(next);
       node.additionalTicks = entries;
@@ -1111,6 +1190,118 @@
       return removed;
     }
 
+    // Equation references are graph decorations, not extra ticks or data.
+    function normalizeEquationLines(entries){
+      if(!Array.isArray(entries)) return [];
+      return entries.flatMap(entry => {
+        if(!entry || entry.slope == null || entry.intercept == null
+          || entry.slope === '' || entry.intercept === '') return [];
+        const slope = Number(entry.slope), intercept = Number(entry.intercept);
+        if(!Number.isFinite(slope) || !Number.isFinite(intercept)) return [];
+        const paint = sanitizeAxisExtraEntry({ ...entry, value: 0 });
+        return [{ slope, intercept, lineColor: paint.lineColor, lineWidth: paint.lineWidth,
+          linePattern: paint.linePattern, lineTransparency: paint.lineTransparency }];
+      });
+    }
+
+    // Clip in data coordinates before converting to pixels. Do not extend
+    // ranges, mutate observations or use a regression model.
+    function clipEquationLine(entry, xScale, yScale){
+      const { slope, intercept } = entry;
+      let lo = xScale.min, hi = xScale.max;
+      if(![lo, hi, yScale.min, yScale.max, slope, intercept].every(Number.isFinite)
+        || lo >= hi || yScale.min >= yScale.max) return null;
+      if(slope === 0){
+        if(intercept < yScale.min || intercept > yScale.max) return null;
+      }else{
+        const a = (yScale.min - intercept) / slope, b = (yScale.max - intercept) / slope;
+        lo = Math.max(lo, Math.min(a,b)); hi = Math.min(hi, Math.max(a,b));
+      }
+      if(!(hi > lo)) return null;
+      return [{x:lo,y:slope*lo+intercept},{x:hi,y:slope*hi+intercept}];
+    }
+
+    function renderEquationLines({entries, layer, xScale, yScale, xToPixel, yToPixel, supported}){
+      if(!supported || !layer) return;
+      normalizeEquationLines(entries).forEach(entry => {
+        const points = clipEquationLine(entry,xScale,yScale);
+        if(!points) return;
+        const style = getAxisExtraLineStyle(entry);
+        const line = layer.ownerDocument.createElementNS('http://www.w3.org/2000/svg','line');
+        const attrs = { x1:xToPixel(points[0].x), y1:yToPixel(points[0].y),
+          x2:xToPixel(points[1].x), y2:yToPixel(points[1].y), stroke:style.stroke,
+          'stroke-width':style.strokeWidth, opacity:style.opacity,
+          'data-equation-reference-line':'1' };
+        if(style.strokeDasharray) attrs['stroke-dasharray'] = style.strokeDasharray;
+        if(style.strokeLinecap) attrs['stroke-linecap'] = style.strokeLinecap;
+        for(const [key,value] of Object.entries(attrs)) line.setAttribute(key,String(value));
+        layer.appendChild(line);
+      });
+    }
+
+    function normalizeCategoryAnchor(columns){
+      if(!Array.isArray(columns) || !columns.length || columns.some(c => !Number.isSafeInteger(c) || c < 0)) return null;
+      return [...new Set(columns)].sort((a,b) => a-b);
+    }
+
+    function categoryPairKey(pair){
+      const a = normalizeCategoryAnchor(pair?.before);
+      const b = normalizeCategoryAnchor(pair?.after);
+      if(!a || !b || a.some(c => b.includes(c))) return null;
+      return JSON.stringify([JSON.stringify(a),JSON.stringify(b)].sort());
+    }
+
+    function normalizeCategoricalSeparators(entries){
+      const seen = new Set();
+      return (Array.isArray(entries) ? entries : []).flatMap(entry => {
+        const key = categoryPairKey(entry);
+        if(!key || seen.has(key)) return [];
+        seen.add(key);
+        return [{
+          before: normalizeCategoryAnchor(entry.before), after: normalizeCategoryAnchor(entry.after),
+          lineColor: sanitizeAxisExtraLineColor(entry.lineColor),
+          lineWidth: sanitizeAxisExtraLineWidth(entry.lineWidth) || 1,
+          linePattern: sanitizeAxisExtraLinePattern(entry.linePattern || 'dashed'),
+          lineTransparency: sanitizeAxisExtraLineTransparency(entry.lineTransparency)
+        }];
+      });
+    }
+
+    function remapCategoricalSeparators(entries, mapColumn){
+      return normalizeCategoricalSeparators(normalizeCategoricalSeparators(entries).flatMap(entry => {
+        const before = entry.before.map(mapColumn), after = entry.after.map(mapColumn);
+        return [...before,...after].every(c => Number.isSafeInteger(c) && c >= 0)
+          ? [{...entry,before,after}] : [];
+      }));
+    }
+
+    function categoricalSeparatorGaps(categories){
+      const gaps = [];
+      for(let index=0; index+1<categories.length; index++){
+        const pair = {before:categories[index]?.columns,after:categories[index+1]?.columns};
+        const key = categoryPairKey(pair);
+        if(key) gaps.push({...pair,key,index,
+          label:`${categories[index].label} / ${categories[index+1].label}`});
+      }
+      const counts = new Map();
+      for(const gap of gaps) counts.set(gap.label,(counts.get(gap.label) || 0)+1);
+      return gaps.map(gap => counts.get(gap.label) > 1
+        ? {...gap,label:`${gap.label} (positions ${gap.index+1}–${gap.index+2})`} : gap);
+    }
+
+    axisExtras.categoricalSeparators = Object.freeze({
+      normalize: normalizeCategoricalSeparators,
+      // Explicit defaults for new lines; never reinterpret historical separator styles.
+      create: gap => ({before:gap.before.slice(),after:gap.after.slice(),lineColor:'#000000',
+        lineWidth:1.9168,linePattern:'dashed',lineTransparency:0}),
+      key: categoryPairKey,
+      remap: remapCategoricalSeparators,
+      gaps: categoricalSeparatorGaps
+    });
+
+    axisExtras.normalizeEquationLines = normalizeEquationLines;
+    axisExtras.clipEquationLine = clipEquationLine;
+    axisExtras.renderEquationLines = renderEquationLines;
     axisExtras.DEFAULTS = AXIS_EXTRA_DEFAULTS;
     axisExtras.sanitizeEntry = sanitizeAxisExtraEntry;
     axisExtras.sanitizeEntries = sanitizeAxisExtraEntries;
@@ -1122,6 +1313,8 @@
     axisExtras.getLabel = getAxisExtraLabel;
     axisExtras.getLineStyle = getAxisExtraLineStyle;
     axisExtras.renderLinearExtras = renderLinearAxisExtras;
+    axisExtras.renderShading = renderAxisShading;
+    axisExtras.createReferenceBackgroundLayers = createReferenceBackgroundLayers;
     axisExtras.getEntries = getAxisEntries;
     axisExtras.setEntries = setAxisEntries;
     axisExtras.updateEntry = updateAxisEntry;
@@ -1141,11 +1334,13 @@
   }
 
   const AXIS_NOTATION_DEFAULT = Shared.chartStyle?.AXIS_NOTATION_DEFAULT || 'auto';
-  const AXIS_NOTATION_VALUES = new Set(['auto','decimal','scientific']);
+  const AXIS_NOTATION_VALUES = new Set(['auto','decimal','scientific','logarithm','power10']);
   const AXIS_NOTATION_OPTIONS = [
     { value: 'auto', label: 'Automatic' },
     { value: 'decimal', label: 'Decimal' },
-    { value: 'scientific', label: 'Scientific' }
+    { value: 'scientific', label: 'Scientific' },
+    { value: 'logarithm', label: 'Logarithms' },
+    { value: 'power10', label: 'Powers of 10 (10ˣ)' }
   ];
   const AXIS_NOTATION_LABELS = AXIS_NOTATION_OPTIONS.reduce((map, opt) => {
     map[opt.value] = opt.label;
@@ -1328,46 +1523,42 @@
     return null;
   }
 
+  function commitBrokenAxis(config,section,next){
+    return commitOwnerAxisValue(config,section,next,{
+      normalize:Shared.chartStyle.normalizeBrokenAxis,
+      read:config.getBrokenAxisState,
+      change:config.onBrokenAxisStateChange,
+      applySnapshot:config.applyBrokenAxisSnapshot,
+      label:'broken-axis'
+    });
+  }
+
   function renderBrokenAxisSegments(config){
     if(!brokenAxisSegmentsContainer || !config){ return; }
     const doc = brokenAxisSegmentsContainer.ownerDocument || global.document;
     if(!doc){ return; }
 
-    // Clear existing segments
+    const ownerKey=String(config.tabId??'')+':'+config.axis;
+    const sameOwner=brokenAxisSegmentsContainer.dataset.segmentOwner===ownerKey;
+    brokenAxisSegmentsContainer.dataset.segmentOwner=ownerKey;
+    const focused=doc.activeElement;
+    const focusedField=sameOwner&&brokenAxisSegmentsContainer.contains(focused)
+      ? {index:focused.dataset.segmentIndex,field:focused.dataset.segmentField} : null;
+    // Disclosure state and focus are local to the same owner and axis.
+    const openSegments=sameOwner?Array.from(brokenAxisSegmentsContainer.querySelectorAll('.axis-controls-panel__segment-options'))
+      .map(details=>details.open):[];
     brokenAxisSegmentsContainer.innerHTML = '';
 
-    const rawSegments = config.getBrokenAxisSegments ? config.getBrokenAxisSegments(config.axis) : [];
-    const rawSegmentList = Array.isArray(rawSegments) ? rawSegments : [];
+    const snapshot=Shared.chartStyle.normalizeBrokenAxis(config.getBrokenAxisState?.());
+    const rawSegmentList=snapshot.segments;
     const bounds = resolveAxisBounds(config);
-    const segments = normalizeBrokenAxisSegmentsForBounds(rawSegmentList, bounds);
-    const normalizedSegments = segments.map((segment, index) =>
-      normalizeEdgeBrokenSegment(segment, index, segments.length, bounds)
-    );
-    if(bounds && typeof config.onBrokenAxisSegmentChange === 'function' && rawSegmentList.length === segments.length){
-      const span = Math.abs(bounds.max - bounds.min) || 1;
-      const tolerance = Math.max(1e-9, span / 1000000000);
-      normalizedSegments.forEach((segment, index) => {
-        const previous = rawSegmentList[index] && typeof rawSegmentList[index] === 'object'
-          ? rawSegmentList[index]
-          : {};
-        const prevStart = Number(previous.start);
-        const prevEnd = Number(previous.end);
-        const nextStart = Number(segment.start);
-        const nextEnd = Number(segment.end);
-        if(!Number.isFinite(nextStart) || !Number.isFinite(nextEnd)){
-          return;
-        }
-        if(!(nextStart < nextEnd)){
-          // Do not auto-write invalid intervals (can happen before user edits defaults).
-          return;
-        }
-        const startChanged = !areNumbersClose(prevStart, nextStart, tolerance);
-        const endChanged = !areNumbersClose(prevEnd, nextEnd, tolerance);
-        if(startChanged || endChanged){
-          config.onBrokenAxisSegmentChange(config.axis, index, { start: nextStart, end: nextEnd });
-        }
-      });
-    }
+    // The editor is a projection. Never persist an adjustment just because
+    // a toolbar is opened, a graph is redrawn or a tab becomes active.
+    const normalizedSegments=rawSegmentList.map((segment,index)=>({
+      ...segment,
+      start:bounds&&index===0?bounds.min:segment.start,
+      end:bounds&&index===rawSegmentList.length-1?bounds.max:segment.end
+    }));
 
     if(!normalizedSegments.length){
       const emptyState = doc.createElement('div');
@@ -1385,7 +1576,7 @@
 
       const title = doc.createElement('span');
       title.className = 'axis-controls-panel__segment-title';
-      title.textContent = `Break ${index + 1}`;
+      title.textContent = `Segment ${index + 1}`;
       segmentRow.appendChild(title);
 
       const inputsGroup = doc.createElement('div');
@@ -1444,11 +1635,58 @@
       removeButton.setAttribute('data-segment-index', index);
       segmentRow.appendChild(removeButton);
 
+      const advanced=doc.createElement('details');
+      advanced.className='axis-controls-panel__segment-options';
+      advanced.open=openSegments[index]??['lengthWeight','tickInterval','tickStart','gapAfterPx','showRegularTicks'].some(key=>segment[key]!=null);
+      const disclosure=doc.createElement('summary');
+      disclosure.textContent='Segment options';
+      advanced.appendChild(disclosure);
+      const fields=doc.createElement('div');
+      fields.className='axis-controls-panel__segment-options-fields';
+      const optionalInputs=new Map();
+      const definitions=[
+        ['lengthWeight','Length weight','Auto','Relative displayed length; Auto uses the numerical span.',true],
+        ['tickInterval','Tick interval','Auto','Major tick spacing in axis units; Auto uses the axis interval.',true],
+        ['tickStart','Tick origin','Auto','Origin of the major tick lattice in axis units.',false],
+        ...(index<normalizedSegments.length-1?[['gapAfterPx','Gap after (px)','20','Physical gap after this segment in figure pixels.',false]]:[])
+      ];
+      for(const [key,labelText,placeholder,description,positive] of definitions){
+        const label=doc.createElement('label');
+        label.textContent=labelText;
+        const input=doc.createElement('input');
+        input.type='number';
+        input.step='any';
+        input.className='axis-controls-panel__input axis-controls-panel__segment-input';
+        input.placeholder=placeholder;
+        input.title=description;
+        input.value=segment[key]??'';
+        input.dataset.undoIgnore='1';
+        input.dataset.segmentIndex=String(index);
+        input.dataset.segmentField=key;
+        if(positive||key==='gapAfterPx') input.min=positive?'0.000000000001':'0';
+        label.appendChild(input);
+        fields.appendChild(label);
+        optionalInputs.set(key,input);
+      }
+      const tickLabel=doc.createElement('label');
+      tickLabel.className='axis-controls-panel__checkbox-label';
+      const regularTicks=doc.createElement('input');
+      regularTicks.type='checkbox';
+      regularTicks.className='axis-controls-panel__checkbox';
+      regularTicks.checked=segment.showRegularTicks!==false;
+      regularTicks.dataset.undoIgnore='1';
+      regularTicks.dataset.segmentIndex=String(index);
+      regularTicks.dataset.segmentField='showRegularTicks';
+      tickLabel.title='When disabled, use Additional ticks/lines for custom labels.';
+      tickLabel.append(regularTicks,doc.createTextNode('Regular ticks'));
+      advanced.appendChild(fields);
+      advanced.appendChild(tickLabel);
+      segmentRow.appendChild(advanced);
       brokenAxisSegmentsContainer.appendChild(segmentRow);
 
       const updateSegment = () => {
-        if(applyingFromUndo){ return; }
-        if(!config || typeof config.onBrokenAxisSegmentChange !== 'function'){ return; }
+        if(applyingFromUndo || !segmentRow.isConnected || activeConfig!==config){ return; }
+        if(JSON.stringify(Shared.chartStyle.normalizeBrokenAxis(config.getBrokenAxisState()))!==JSON.stringify(snapshot)) return;
         let start = Number(startInput.value);
         let end = Number(endInput.value);
         if(lockStartToAxisMin && bounds){
@@ -1460,37 +1698,44 @@
           endInput.value = String(end);
         }
         if(Number.isFinite(start) && Number.isFinite(end) && start < end){
-          config.onBrokenAxisSegmentChange(config.axis, index, { start, end });
-          logDebug('broken axis segment changed',{ index, start, end });
+          const next={...rawSegmentList[index],start:lockStartToAxisMin?rawSegmentList[index].start:start,
+            end:lockEndToAxisMax?rawSegmentList[index].end:end};
+          for(const [key,input] of optionalInputs){
+            if(input.value===''){delete next[key];continue;}
+            if(!input.checkValidity()||!Number.isFinite(input.valueAsNumber)) return;
+            next[key]=input.valueAsNumber;
+          }
+          if(regularTicks.checked) delete next.showRegularTicks;
+          else next.showRegularTicks=false;
+          const segments=rawSegmentList.map((item,i)=>i===index?next:item);
+          if(commitBrokenAxis(config,segmentRow,{...snapshot,segments})){
+            logDebug('broken axis segment changed',{index,start,end});
+          }
         }
       };
 
-      startInput.addEventListener('input', () => {
-        if(getNumericWheelPhase(startInput) === 'live'){
-          updateSegment();
-        }
-      });
-      endInput.addEventListener('input', () => {
-        if(getNumericWheelPhase(endInput) === 'live'){
-          updateSegment();
-        }
-      });
       startInput.addEventListener('change', updateSegment);
       endInput.addEventListener('change', updateSegment);
+      for(const input of optionalInputs.values()) input.addEventListener('change',updateSegment);
+      regularTicks.addEventListener('change',updateSegment);
 
       removeButton.addEventListener('click', evt => {
         // Keep the dropdown open while removing a break.
         evt.preventDefault();
         evt.stopPropagation();
-        if(applyingFromUndo){ return; }
-        if(!config || typeof config.onBrokenAxisRemoveSegment !== 'function'){ return; }
-        config.onBrokenAxisRemoveSegment(config.axis, index);
-        logDebug('broken axis segment removed',{ index });
-        syncPanelInputsFromConfig(config);
+        if(applyingFromUndo || !segmentRow.isConnected || activeConfig!==config){ return; }
+        if(JSON.stringify(Shared.chartStyle.normalizeBrokenAxis(config.getBrokenAxisState()))!==JSON.stringify(snapshot)) return;
+        const segments=rawSegmentList.filter((_item,i)=>i!==index);
+        commitBrokenAxis(config,segmentRow,{...snapshot,segments,enabled:segments.length>1});
         // Re‑assert expanded state in case a global click handler tried to close it.
         setBrokenAxisConfigExpanded(true);
       });
     });
+    if(focusedField?.field!=null && focusedField?.index!=null){
+      const target=Array.from(brokenAxisSegmentsContainer.querySelectorAll('[data-segment-field]'))
+        .find(node=>node.dataset.segmentIndex===focusedField.index&&node.dataset.segmentField===focusedField.field);
+      target?.focus({preventScroll:true});
+    }
   }
 
   function normalizeAdditionalTickValue(entry){
@@ -1515,14 +1760,325 @@
     return !!fallback;
   }
 
+  function commitOwnerAxisValue(config, section, requested, adapter){
+    if(applyingFromUndo || !section.isConnected || !configsMatch(config, activeConfig)
+      || resolveAxisControlsTabId(config) !== resolveAxisControlsActiveTabId()) return false;
+    const previous = adapter.normalize(adapter.read());
+    const next = adapter.normalize(requested);
+    const equals = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+    if(equals(previous,next) || adapter.change(next) === false) return false;
+    const actual = adapter.normalize(adapter.read());
+    if(equals(previous,actual)) return false;
+    const applySnapshot = adapter.applySnapshot;
+    const snapshotKey = Array.isArray(previous) ? 'entries' : 'value';
+    getUndoManager()?.recordStateChange({
+      tabId: resolveAxisControlsTabId(config),
+      scope: getUndoScope(config),
+      label: ['axis', config.scopeId, config.axis, adapter.label].filter(Boolean).join(':'),
+      from: {[snapshotKey]:previous},
+      to: {[snapshotKey]:actual},
+      equals,
+      apply(snapshot){
+        applyingFromUndo = true;
+        try{
+          if(applySnapshot(snapshot[snapshotKey]) === false) return false;
+          syncPanelInputsFromConfig(config);
+          return true;
+        }finally{ applyingFromUndo = false; }
+      }
+    });
+    syncPanelInputsFromConfig(config);
+    return true;
+  }
+
+  function disposeMinorTickSpacing(){
+    minorTickSpacingContainer?.replaceChildren();
+    minorTickSpacingConfig=null;
+  }
+
+  // This is a disposable view of the captured owner's preference.
+  // Never reuse its change handler for another tab or axis.
+  function renderMinorTickSpacing(config){
+    if(!minorTickSpacingContainer) return;
+    const normalize=Shared.chartStyle?.normalizeMinorTickSpacing;
+    const supported=isMinorTicksSupported(config)&&typeof normalize==='function'
+      &&typeof config.getMinorTickSpacing==='function'
+      &&typeof config.onMinorTickSpacingChange==='function'
+      &&typeof config.applyMinorTickSpacingSnapshot==='function';
+    minorTickSpacingContainer.hidden=!supported;
+    if(!supported){
+      disposeMinorTickSpacing();
+      return;
+    }
+    const value=normalize(config.getMinorTickSpacing(config.axis));
+    const enabled=!!config.getMinorTicksEnabled(config.axis);
+    let select=minorTickSpacingContainer.firstElementChild;
+    if(minorTickSpacingConfig!==config||!select){
+      const restoreFocus=minorTickSpacingContainer.contains(global.document.activeElement)
+        &&configsMatch(minorTickSpacingConfig,config);
+      select=global.document.createElement('select');
+      select.className='axis-controls-panel__input';
+      select.setAttribute('aria-label','Minor tick spacing');
+      select.dataset.undoIgnore='1';
+      select.title='Automatic follows axis scale and notation. Logarithmic on a linear axis assumes log10-transformed values. Original preserves the previous graph behavior.';
+      select.addEventListener('change',()=>{
+        if(config!==activeConfig||!select.isConnected||select.disabled) return;
+        commitOwnerAxisValue(config,select,select.value,{
+          normalize,
+          read:()=>config.getMinorTickSpacing(config.axis),
+          change:next=>config.onMinorTickSpacingChange(next,config.axis),
+          applySnapshot:next=>config.applyMinorTickSpacingSnapshot(next,config.axis),
+          label:'minor-tick-spacing'
+        });
+      });
+      minorTickSpacingContainer.replaceChildren(select);
+      minorTickSpacingConfig=config;
+      if(restoreFocus) select.focus({preventScroll:true});
+    }
+    // Only an older owner (or undo to that owner state) exposes Original.
+    // It is not a second automatic setting offered to new graphs.
+    const options=[
+      ...(value===null?[['','Original']]:[]),
+      ['auto','Automatic'],['equal','Equal'],['logarithmic','Logarithmic']
+    ];
+    if(select.options.length!==options.length||options.some(([key],i)=>select.options[i]?.value!==key)){
+      select.replaceChildren(...options.map(([key,label])=>{
+        const option=global.document.createElement('option');
+        option.value=key;
+        option.textContent=label;
+        return option;
+      }));
+    }
+    select.value=value??'';
+    select.disabled=!enabled;
+    select.setAttribute('aria-disabled',String(!enabled));
+  }
+
+  function renderCategoricalSeparatorRows(doc, container, config){
+    const model = axisExtras.categoricalSeparators;
+    const entries = model.normalize(config.getCategoricalSeparators());
+    const gaps = model.gaps(config.getCategoricalCategories() || []);
+    const section = doc.createElement('div');
+    section.className = 'axis-controls-panel__categorical-separators';
+    const caption = doc.createElement('div');
+    caption.className = 'axis-controls-panel__extra-head-cell';
+    caption.textContent = 'Between datasets';
+    section.appendChild(caption);
+    const commit = next => {
+      if(JSON.stringify(model.normalize(config.getCategoricalSeparators())) !== JSON.stringify(entries)
+        || JSON.stringify(model.gaps(config.getCategoricalCategories() || [])) !== JSON.stringify(gaps)){
+        syncPanelInputsFromConfig(config);
+        return false;
+      }
+      return commitOwnerAxisValue(config,section,next,{
+        normalize:model.normalize,read:config.getCategoricalSeparators,
+        change:config.onCategoricalSeparatorsChange,applySnapshot:config.applyCategoricalSeparatorsSnapshot,
+        label:'categorical-separators'
+      });
+    };
+    const used = new Set(entries.map(model.key));
+    entries.forEach((entry,index) => {
+      const row = doc.createElement('div');
+      row.className = 'axis-controls-panel__separator-row';
+      const current = model.key(entry);
+      const select = doc.createElement('select');
+      select.className = 'axis-controls-panel__input';
+      select.setAttribute('aria-label',`Separator ${index+1}: between datasets`);
+      select.setAttribute('data-undo-ignore','1');
+      if(!gaps.some(gap => gap.key === current)){
+        const unavailable = new Option('Datasets not adjacent or visible',current);
+        unavailable.disabled = true;
+        select.appendChild(unavailable);
+      }
+      for(const gap of gaps){
+        if(gap.key === current || !used.has(gap.key)){
+          select.appendChild(new Option(gap.label,gap.key));
+        }
+      }
+      select.value = current;
+      select.addEventListener('change',event => {
+        event.stopPropagation();
+        const gap = gaps.find(item => item.key === select.value);
+        if(gap) commit(entries.map((item,i) => i === index ? {...item,before:gap.before,after:gap.after} : item));
+      });
+      const preview = doc.createElementNS('http://www.w3.org/2000/svg','svg');
+      preview.setAttribute('viewBox','0 0 42 18');
+      preview.setAttribute('aria-hidden','true');
+      const style = axisExtras.getLineStyle(entry,{defaultStroke:config.getColor?.() || 'currentColor'});
+      const line = doc.createElementNS(preview.namespaceURI,'line');
+      for(const [key,value] of Object.entries({x1:2,y1:9,x2:40,y2:9,stroke:style.stroke,
+        'stroke-width':style.strokeWidth,opacity:style.opacity,'stroke-linecap':style.strokeLinecap,
+        ...(style.strokeDasharray ? {'stroke-dasharray':style.strokeDasharray} : {})})) line.setAttribute(key,String(value));
+      preview.appendChild(line);
+      const remove = doc.createElement('button');
+      remove.type = 'button';
+      remove.className = 'axis-controls-panel__button axis-controls-panel__button--remove-extra';
+      remove.textContent = '×';
+      remove.setAttribute('aria-label',`Remove separator ${index+1}`);
+      remove.setAttribute('data-undo-ignore','1');
+      remove.addEventListener('click',event => {
+        event.preventDefault(); event.stopPropagation();
+        commit(entries.filter((_,i) => i !== index));
+      });
+      row.append(select,preview,remove);
+      section.appendChild(row);
+    });
+    const add = doc.createElement('button');
+    add.type = 'button';
+    add.className = 'axis-controls-panel__button axis-controls-panel__button--add-extra';
+    add.textContent = '+ Add line';
+    add.setAttribute('data-undo-ignore','1');
+    const nextGap = gaps.find(gap => !used.has(gap.key));
+    add.disabled = !nextGap;
+    add.addEventListener('click',event => {
+      event.preventDefault(); event.stopPropagation();
+      if(nextGap) commit([...entries,model.create(nextGap)]);
+    });
+    section.appendChild(add);
+    if(!gaps.length){
+      const note = doc.createElement('small');
+      note.textContent = 'At least two adjacent visible datasets are required.';
+      section.appendChild(note);
+    }
+    container.appendChild(section);
+  }
+
+  function renderEquationLineEditor(doc, container, config, initialEntries, supported){
+    const section = doc.createElement('div');
+    section.className = 'axis-controls-panel__equations';
+    const title = doc.createElement('strong');
+    title.textContent = 'Reference lines';
+    section.appendChild(title);
+    let entries = initialEntries;
+    const projectFields = [];
+    const commit = next => commitOwnerAxisValue(config,section,next,{
+      normalize:axisExtras.normalizeEquationLines,read:config.getEquationLines,
+      change:config.onEquationLinesChange,applySnapshot:config.applyEquationLinesSnapshot,label:'equation-lines'
+    });
+    if(!supported){
+      const note = doc.createElement('small');
+      note.textContent = 'Shown on continuous linear numeric axes only.';
+      section.appendChild(note);
+    }
+    entries.forEach((_,index) => {
+      const row = doc.createElement('div');
+      row.className = 'axis-controls-panel__equation-row';
+      const replace = patch => commit(entries.map((item,i) => i === index ? {...item,...patch} : item));
+      const field = (label, type, key, attrs = {}) => {
+        const wrapper = doc.createElement('label');
+        wrapper.textContent = label;
+        const control = doc.createElement(type === 'select' ? 'select' : 'input');
+        control.className = 'axis-controls-panel__input';
+        control.setAttribute('aria-label', label);
+        if(type === 'select'){
+          ['solid','dashed','dotted'].forEach(pattern => control.appendChild(new Option(pattern,pattern)));
+        }else control.type = type;
+        for(const [key,val] of Object.entries(attrs)) control.setAttribute(key,val);
+        const project = () => {
+          const value = String(entries[index][key] ?? (type === 'color' ? '#000000' : ''));
+          if(control.value !== value) control.value = value;
+        };
+        projectFields.push(project);
+        project();
+        control.setAttribute('data-undo-ignore','1');
+        control.addEventListener('change', () => {
+          if(type === 'number' && (control.value === '' || !control.validity.valid)){
+            project(); return;
+          }
+          replace({[key]:type === 'number' ? Number(control.value) : control.value});
+        });
+        wrapper.appendChild(control);
+        row.appendChild(wrapper);
+      };
+      field('Slope','number','slope',{step:'any'});
+      field('Intercept','number','intercept',{step:'any'});
+      field('Color','color','lineColor');
+      field('Width','number','lineWidth',{min:'0',step:'any'});
+      field('Pattern','select','linePattern');
+      field('Transparency %','number','lineTransparency',{min:'0',max:'100',step:'1'});
+      const remove = doc.createElement('button');
+      remove.type = 'button'; remove.textContent = '×';
+      remove.className = 'axis-controls-panel__button';
+      remove.setAttribute('aria-label','Remove reference line');
+      remove.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        commit(entries.filter((_,i) => i !== index));
+      });
+      row.appendChild(remove);
+      section.appendChild(row);
+    });
+    const add = doc.createElement('button');
+    add.type = 'button';
+    add.className = 'axis-controls-panel__button axis-controls-panel__button--add-equation';
+    add.disabled = !supported;
+    add.textContent = '+ Add Y = X';
+    add.addEventListener('click', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      commit([...entries,{slope:1,intercept:0,lineColor:'#000000',
+        lineWidth:1,linePattern:'dashed',lineTransparency:0}]);
+    });
+    section.appendChild(add);
+    container.appendChild(section);
+    return nextEntries => {
+      entries = nextEntries;
+      projectFields.forEach(project => project());
+    };
+  }
+
+  function closeAdditionalTickPicker(reason){
+    if(Shared.isColorPickerOpenFor?.(additionalTicksContainer)){
+      Shared.closeColorPickerForTab?.(
+        resolveAxisControlsTabId(additionalTicksProjection?.config || activeConfig), reason
+      );
+    }
+  }
+
+  function clearAdditionalTickRows(){
+    closeAdditionalTickPicker('axis-reference-editor-rebuilt');
+    additionalTicksProjection = null;
+    additionalTicksContainer?.replaceChildren();
+  }
+
   function renderAdditionalTickRows(config){
     if(!additionalTicksContainer || !config){ return; }
     const doc = additionalTicksContainer.ownerDocument || global.document;
     if(!doc){ return; }
-    additionalTicksContainer.innerHTML = '';
+    if(config.isCategoricalSeparatorsSupported?.() === true){
+      clearAdditionalTickRows();
+      renderCategoricalSeparatorRows(doc,additionalTicksContainer,config);
+      return;
+    }
     const rawEntries = config.getAdditionalTicks ? config.getAdditionalTicks(config.axis) : [];
     const entries = Array.isArray(rawEntries) ? rawEntries : [];
+    const equations = typeof config.getEquationLines === 'function'
+      ? axisExtras.normalizeEquationLines(config.getEquationLines()) : null;
+    const equationsSupported = config.areEquationLinesSupported?.() !== false;
+    // Mark order and coordinates define the row binding. Paint and other
+    // nonstructural edits project into existing controls, preserving the
+    // anchor of a multi-selection color picker across redraws.
+    const structure = JSON.stringify([
+      entries.map(normalizeAdditionalTickValue),
+      equations?.map(({slope,intercept}) => [slope,intercept]),
+      equationsSupported
+    ]);
+    if(additionalTicksProjection?.config === config && additionalTicksProjection.structure === structure){
+      additionalTicksProjection.project(entries,equations);
+      return;
+    }
 
+    clearAdditionalTickRows();
+    const projectRows = [];
+    const projectEquations = equations
+      ? renderEquationLineEditor(doc,additionalTicksContainer,config,equations,equationsSupported) : null;
+    additionalTicksProjection = {
+      config, structure,
+      project(nextEntries,nextEquations){
+        projectRows.forEach((project,index) => project(nextEntries[index]));
+        projectEquations?.(nextEquations);
+      }
+    };
     if(!entries.length){
       return;
     }
@@ -1554,8 +2110,6 @@
       valueInput.title = 'Axis value';
       valueInput.className = 'axis-controls-panel__input axis-controls-panel__input--xs axis-controls-panel__extra-input axis-controls-panel__extra-input--value';
       valueInput.setAttribute('data-undo-ignore', '1');
-      const value = normalizeAdditionalTickValue(entry);
-      valueInput.value = value === null ? '' : String(value);
       row.appendChild(valueInput);
 
       const tickToggle = doc.createElement('label');
@@ -1563,7 +2117,6 @@
       const tickToggleInput = doc.createElement('input');
       tickToggleInput.type = 'checkbox';
       tickToggleInput.className = 'axis-controls-panel__checkbox';
-      tickToggleInput.checked = normalizeAdditionalTickToggle(entry, 'showTick', defaultShowTick);
       tickToggleInput.setAttribute('data-undo-ignore', '1');
       const tickToggleText = doc.createElement('span');
       tickToggleText.textContent = 'Tick';
@@ -1576,7 +2129,6 @@
       const lineToggleInput = doc.createElement('input');
       lineToggleInput.type = 'checkbox';
       lineToggleInput.className = 'axis-controls-panel__checkbox';
-      lineToggleInput.checked = normalizeAdditionalTickToggle(entry, 'showLine', defaultShowLine);
       lineToggleInput.setAttribute('data-undo-ignore', '1');
       const lineToggleText = doc.createElement('span');
       lineToggleText.textContent = 'Line';
@@ -1590,7 +2142,6 @@
       labelInput.title = 'Custom tick label';
       labelInput.className = 'axis-controls-panel__input axis-controls-panel__extra-input axis-controls-panel__extra-input--label';
       labelInput.setAttribute('data-undo-ignore', '1');
-      labelInput.value = normalizeAdditionalTickLabel(entry);
       row.appendChild(labelInput);
 
       const removeButton = doc.createElement('button');
@@ -1603,53 +2154,118 @@
 
       additionalTicksContainer.appendChild(row);
 
-      const commitRow = (options = {}) => {
-        if(applyingFromUndo){ return; }
+      const shadeRow = doc.createElement('div');
+      shadeRow.className = 'axis-controls-panel__shade-row';
+      const shadeToggleLabel = doc.createElement('label');
+      shadeToggleLabel.className = 'axis-controls-panel__shade-toggle';
+      const shadeToggle = doc.createElement('input');
+      shadeToggle.type = 'checkbox';
+      shadeToggle.setAttribute('data-undo-ignore', '1');
+      shadeToggleLabel.append(shadeToggle, doc.createTextNode(' Shade'));
+      shadeRow.appendChild(shadeToggleLabel);
+      // The persisted endpoint is an ordinary axis setting, irrespective
+      // of whether the mark originated in an import or the Add mark button.
+      const shadeEndLabel = doc.createElement('label');
+      shadeEndLabel.className = 'axis-controls-panel__shade-field';
+      shadeEndLabel.appendChild(doc.createTextNode('To'));
+      const shadeEnd = doc.createElement('input');
+      shadeEnd.type = 'number';
+      shadeEnd.step = 'any';
+      shadeEnd.placeholder = 'Next line';
+      shadeEnd.title = 'End position; leave blank to follow the next reference line';
+      shadeEnd.className = 'axis-controls-panel__input axis-controls-panel__shade-end';
+      shadeEnd.setAttribute('aria-label', 'Shade end');
+      shadeEnd.setAttribute('data-undo-ignore', '1');
+      shadeEndLabel.appendChild(shadeEnd);
+      shadeRow.appendChild(shadeEndLabel);
+      const shadeColorLabel = doc.createElement('label');
+      shadeColorLabel.className = 'axis-controls-panel__shade-field';
+      shadeColorLabel.appendChild(doc.createTextNode('Fill'));
+      const shadeColor = doc.createElement('input');
+      shadeColor.type = 'color';
+      shadeColor.className = 'axis-controls-panel__shade-color';
+      shadeColor.setAttribute('data-undo-ignore', '1');
+      shadeColorLabel.appendChild(shadeColor);
+      shadeRow.appendChild(shadeColorLabel);
+      const shadeOpacityLabel = doc.createElement('label');
+      shadeOpacityLabel.className = 'axis-controls-panel__shade-field';
+      shadeOpacityLabel.appendChild(doc.createTextNode('Opacity'));
+      const shadeOpacity = doc.createElement('input');
+      shadeOpacity.type = 'number';
+      shadeOpacity.min = '0';
+      shadeOpacity.max = '100';
+      shadeOpacity.step = '5';
+      shadeOpacity.className = 'axis-controls-panel__input axis-controls-panel__shade-number';
+      shadeOpacity.setAttribute('data-undo-ignore', '1');
+      shadeOpacityLabel.appendChild(shadeOpacity);
+      shadeOpacityLabel.appendChild(doc.createTextNode('%'));
+      shadeRow.appendChild(shadeOpacityLabel);
+      const updateShadeEnabled = () => {
+        shadeColor.disabled = !shadeToggle.checked;
+        shadeOpacity.disabled = !shadeToggle.checked;
+        shadeEnd.disabled = !shadeToggle.checked;
+      };
+      const projectRow = next => {
+        const value = normalizeAdditionalTickValue(next);
+        const shade = axisExtras.sanitizeEntry(next);
+        valueInput.value = value === null ? '' : String(value);
+        tickToggleInput.checked = normalizeAdditionalTickToggle(next,'showTick',defaultShowTick);
+        lineToggleInput.checked = normalizeAdditionalTickToggle(next,'showLine',defaultShowLine);
+        labelInput.value = normalizeAdditionalTickLabel(next);
+        shadeToggle.checked = next?.shadeToNext === true;
+        shadeEnd.value = next?.shadeEnd == null ? '' : String(next.shadeEnd);
+        shadeColor.value = shade?.shadeColor || '#82c8b6';
+        shadeOpacity.value = String(shade?.shadeOpacity ?? 25);
+        updateShadeEnabled();
+      };
+      projectRows.push(projectRow);
+      projectRow(entry);
+      additionalTicksContainer.appendChild(shadeRow);
+
+      const commitRow = (patch, options = {}) => {
+        if(applyingFromUndo || !row.isConnected || !configsMatch(config,activeConfig)
+          || resolveAxisControlsTabId(config) !== resolveAxisControlsActiveTabId()) return;
         if(!config || typeof config.onAdditionalTickChange !== 'function'){ return; }
-        const numericValue = Number(valueInput.value);
-        if(!Number.isFinite(numericValue)){
-          return;
-        }
-        config.onAdditionalTickChange(config.axis, index, {
-          ...(entry && typeof entry === 'object' ? entry : {}),
-          value: numericValue,
-          showTick: !!tickToggleInput.checked,
-          showLine: !!lineToggleInput.checked,
-          label: labelInput.value != null ? String(labelInput.value) : ''
-        });
-        logDebug('additional tick changed',{
-          axis: config.axis,
-          index,
-          value: numericValue,
-          showTick: !!tickToggleInput.checked,
-          showLine: !!lineToggleInput.checked
-        });
+        const current = config.getAdditionalTicks(config.axis)?.[index];
+        if(!current){ return; }
+        config.onAdditionalTickChange(config.axis,index,{...current,...patch});
+        logDebug('additional tick changed',{axis:config.axis,index,patch});
         if(options.sync !== false){
           syncPanelInputsFromConfig(config);
           setAdditionalTicksConfigExpanded(true);
         }
       };
 
+      const commitValue = options => {
+        const value = Number(valueInput.value);
+        if(Number.isFinite(value)) commitRow({value},options);
+      };
+      const commitLabel = () => commitRow({label:labelInput.value});
       valueInput.addEventListener('input', () => {
         if(getNumericWheelPhase(valueInput) === 'live'){
-          commitRow({ sync: false });
+          commitValue({sync:false});
         }
       });
-      valueInput.addEventListener('change', commitRow);
-      tickToggleInput.addEventListener('change', commitRow);
-      lineToggleInput.addEventListener('change', commitRow);
-      labelInput.addEventListener('change', commitRow);
+      valueInput.addEventListener('change', () => commitValue());
+      tickToggleInput.addEventListener('change', () => commitRow({showTick:tickToggleInput.checked}));
+      lineToggleInput.addEventListener('change', () => commitRow({showLine:lineToggleInput.checked}));
+      labelInput.addEventListener('change', commitLabel);
+      shadeToggle.addEventListener('change', () => commitRow({shadeToNext:shadeToggle.checked}));
+      shadeColor.addEventListener('change', () => commitRow({shadeColor:shadeColor.value}));
+      shadeOpacity.addEventListener('change', () => commitRow({shadeOpacity:shadeOpacity.value}));
+      shadeEnd.addEventListener('change', () => commitRow({shadeEnd:shadeEnd.value === '' ? null : Number(shadeEnd.value)}));
       labelInput.addEventListener('keydown', evt => {
         if(evt.key === 'Enter'){
           evt.preventDefault();
-          commitRow();
+          commitLabel();
         }
       });
 
       removeButton.addEventListener('click', evt => {
         evt.preventDefault();
         evt.stopPropagation();
-        if(applyingFromUndo){ return; }
+        if(applyingFromUndo || !row.isConnected || !configsMatch(config,activeConfig)
+          || resolveAxisControlsTabId(config) !== resolveAxisControlsActiveTabId()) return;
         if(!config || typeof config.onAdditionalTickRemove !== 'function'){ return; }
         config.onAdditionalTickRemove(config.axis, index);
         logDebug('additional tick removed',{ axis: config.axis, index });
@@ -1660,6 +2276,7 @@
   }
 
   function setAdditionalTicksConfigExpanded(expanded){
+    if(!expanded) closeAdditionalTickPicker('axis-reference-editor-closed');
     additionalTicksConfigExpanded = !!expanded;
     if(additionalTicksButton){
       additionalTicksButton.setAttribute('aria-expanded', additionalTicksConfigExpanded ? 'true' : 'false');
@@ -1675,7 +2292,7 @@
       }
     }
     if(additionalTicksAddButton){
-      additionalTicksAddButton.hidden = !shouldShow;
+      additionalTicksAddButton.hidden = !shouldShow || activeConfig?.isCategoricalSeparatorsSupported?.() === true;
     }
   }
 
@@ -1956,8 +2573,17 @@
         }
       }
     }
+    renderMinorTickSpacing(config);
     const thicknessValueRaw = config.getThickness ? config.getThickness() : null;
     const thicknessValue = sanitizeThicknessValue(thicknessValueRaw);
+    const thicknessConstraint = resolveThicknessEditorConstraint(config);
+    thicknessInput.min = String(thicknessConstraint.minimum);
+    const defaultThicknessStep = thicknessInput.dataset.graphitixDefaultStep || thicknessInput.step || '0.25';
+    thicknessInput.step = thicknessConstraint.prismBound ? 'any' : defaultThicknessStep;
+    thicknessInput.dataset.wheelStep = defaultThicknessStep;
+    thicknessInput.title = thicknessConstraint.message;
+    thicknessInput.setCustomValidity('');
+    thicknessInput.removeAttribute('aria-invalid');
     thicknessInput.value = thicknessValue === null ? '' : String(thicknessValue);
     const colorValueRaw = config.getColor ? config.getColor() : null;
     colorInput.value = toColorInputValue(colorValueRaw);
@@ -1984,7 +2610,8 @@
       }
     }
 
-    const additionalTicksSupported = (
+    const categoricalSeparatorsSupported = config.isCategoricalSeparatorsSupported?.() === true;
+    const additionalTicksSupported = categoricalSeparatorsSupported || (
       typeof config.getAdditionalTicks === 'function' &&
       typeof config.onAdditionalTickChange === 'function' &&
       typeof config.onAdditionalTickAdd === 'function' &&
@@ -1999,12 +2626,13 @@
       if(additionalTicksSupported){
         additionalTicksFieldEl.hidden = false;
         if(additionalTicksButton){
+          additionalTicksButton.textContent = categoricalSeparatorsSupported ? 'Additional lines' : 'Additional ticks/lines';
           additionalTicksButton.disabled = false;
           additionalTicksButton.setAttribute('aria-disabled', 'false');
         }
         if(additionalTicksAddButton){
-          additionalTicksAddButton.disabled = false;
-          additionalTicksAddButton.setAttribute('aria-disabled', 'false');
+          additionalTicksAddButton.disabled = categoricalSeparatorsSupported;
+          additionalTicksAddButton.setAttribute('aria-disabled', categoricalSeparatorsSupported ? 'true' : 'false');
         }
         renderAdditionalTickRows(config);
         setAdditionalTicksConfigExpanded(additionalTicksConfigExpanded);
@@ -2018,9 +2646,7 @@
           additionalTicksAddButton.disabled = true;
           additionalTicksAddButton.setAttribute('aria-disabled', 'true');
         }
-        if(additionalTicksContainer){
-          additionalTicksContainer.innerHTML = '';
-        }
+        clearAdditionalTickRows();
         additionalTicksConfigExpanded = false;
         setAdditionalTicksConfigExpanded(false);
       }
@@ -2032,12 +2658,12 @@
         ? config.isBrokenAxisSupported(config.axis) !== false
         : true
     ) &&
-      typeof config.getBrokenAxisEnabled === 'function' &&
-      typeof config.onBrokenAxisEnabledChange === 'function';
+      typeof config.getBrokenAxisState === 'function' &&
+      typeof config.onBrokenAxisStateChange === 'function';
     if(brokenAxisFieldEl){
       if(brokenAxisSupported){
         brokenAxisFieldEl.hidden = false;
-        const enabled = config.getBrokenAxisEnabled ? config.getBrokenAxisEnabled(config.axis) : false;
+        const enabled = config.getBrokenAxisState()?.enabled===true;
 
         if(brokenAxisCheckbox){
           brokenAxisCheckbox.checked = enabled;
@@ -2072,6 +2698,8 @@
   function syncPanelInputsFromConfig(config){
     if(!panelEl || panelEl.dataset.open !== '1'){ return; }
     if(!configsMatch(activeConfig, config)){ return; }
+    const ownerTabId = resolveAxisControlsTabId(config);
+    if(ownerTabId && ownerTabId !== resolveAxisControlsActiveTabId()){ return; }
     updatePanelInputs(activeConfig);
   }
 
@@ -2090,6 +2718,7 @@
       manager,
       label,
       scope: getUndoScope(config),
+      tabId: resolveAxisControlsTabId(config),
       from: previousValue,
       to: nextValue,
       equals: compare,
@@ -2339,7 +2968,7 @@
     minorTicksSubdivWrapper.dataset.disabled = '1';
     const minorSubdivLabel = doc.createElement('span');
     minorSubdivLabel.className = 'axis-controls-panel__mini-field-label';
-    minorSubdivLabel.textContent = 'Div';
+    minorSubdivLabel.textContent = 'Count';
     minorTicksSubdivInput = doc.createElement('input');
     minorTicksSubdivInput.type = 'number';
     minorTicksSubdivInput.min = String(MIN_MINOR_SUBDIVISIONS);
@@ -2347,13 +2976,17 @@
     minorTicksSubdivInput.step = '1';
     minorTicksSubdivInput.value = String(DEFAULT_MINOR_SUBDIVISIONS);
     minorTicksSubdivInput.className = 'axis-controls-panel__input axis-controls-panel__input--xs axis-controls-panel__input--subdivision';
-    minorTicksSubdivInput.setAttribute('aria-label', 'Minor tick subdivisions');
+    minorTicksSubdivInput.setAttribute('aria-label', 'Minor ticks per interval');
+    minorTicksSubdivInput.title = 'Number of interior minor ticks between consecutive major ticks.';
     minorTicksSubdivInput.setAttribute('data-undo-ignore','1');
     minorTicksSubdivInput.disabled = true;
     minorTicksSubdivInput.setAttribute('aria-disabled','true');
     minorTicksSubdivWrapper.appendChild(minorSubdivLabel);
     minorTicksSubdivWrapper.appendChild(minorTicksSubdivInput);
     minorToggleRow.appendChild(minorTicksSubdivWrapper);
+    minorTickSpacingContainer=doc.createElement('span');
+    minorTickSpacingContainer.hidden=true;
+    minorToggleRow.appendChild(minorTickSpacingContainer);
 
     minorTicksField.appendChild(minorToggleRow);
     fieldsRowEl.appendChild(minorTicksField);
@@ -2383,6 +3016,7 @@
     styleChipPreviewEl = styleControlParts.preview;
     styleChipValueEl = styleControlParts.value;
     thicknessInput = styleControlParts.thicknessInput;
+    thicknessInput.dataset.graphitixDefaultStep = thicknessInput.step || '0.25';
     colorInput = styleControlParts.colorInput;
     styleField.appendChild(styleLabel);
     // Keep thickness input in DOM for shared event wiring while using the style chip UI.
@@ -2683,9 +3317,8 @@
           previousValue,
           resolvedNext,
           value => {
-            if(config.onMinorTicksChange){
-              config.onMinorTicksChange(!!value, config.axis);
-            }
+            const apply=config.applyMinorTicksSnapshot||config.onMinorTicksChange;
+            if(apply) apply(!!value,config.axis);
           },
           (a, b) => !!a === !!b
         );
@@ -2705,6 +3338,10 @@
         parse: value => sanitizeMinorSubdivisionValue(value),
         apply: (config, value) => {
           config.onMinorTickSubdivisionsChange(sanitizeMinorSubdivisionValue(value), config.axis);
+        },
+        applySnapshot:(config,value)=>{
+          const apply=config.applyMinorSubdivisionsSnapshot||config.onMinorTickSubdivisionsChange;
+          return apply(sanitizeMinorSubdivisionValue(value),config.axis);
         },
         log: ({ config, requestedValue, commit }) => {
           logDebug('minor tick subdivisions change', {
@@ -2980,6 +3617,11 @@
     const readCurrentThickness = config => sanitizeThicknessValue(
       config?.getThickness ? config.getThickness() : null
     );
+    const thicknessValidationMessage = (config, value) => {
+      const constraint = resolveThicknessEditorConstraint(config);
+      if (constraint.minimum <= 0.25 || (value !== null && value >= constraint.minimum)) return '';
+      return constraint.message || `Thickness must be at least ${constraint.minimum} px.`;
+    };
     const thicknessValuesEqual = (a, b) => {
       const left = sanitizeThicknessValue(a);
       const right = sanitizeThicknessValue(b);
@@ -2990,6 +3632,14 @@
         return readCurrentThickness(config);
       }
       const currentValue = readCurrentThickness(config);
+      const validationMessage = thicknessValidationMessage(config, value);
+      if (validationMessage) {
+        thicknessInput.setCustomValidity(validationMessage);
+        thicknessInput.setAttribute('aria-invalid', 'true');
+        return currentValue;
+      }
+      thicknessInput.setCustomValidity('');
+      thicknessInput.removeAttribute('aria-invalid');
       if(thicknessValuesEqual(currentValue, value)){
         return currentValue;
       }
@@ -3009,6 +3659,10 @@
       const config = activeConfig;
       ensureThicknessInteraction(config);
       const requestedValue = sanitizeThicknessValue(thicknessInput.value);
+      if (thicknessValidationMessage(config, requestedValue)) {
+        applyThicknessValue(config, requestedValue, 'input');
+        return;
+      }
       applyThicknessValue(config, requestedValue, 'input');
       syncPanelInputsFromConfig(config);
     };
@@ -3018,6 +3672,19 @@
       ensureThicknessInteraction(config);
       const previousValue = thicknessInteractionStartValue;
       const requestedValue = sanitizeThicknessValue(thicknessInput.value);
+      const validationMessage = thicknessValidationMessage(config, requestedValue);
+      if (validationMessage) {
+        thicknessInput.setCustomValidity(validationMessage);
+        thicknessInput.setAttribute('aria-invalid', 'true');
+        thicknessInput.reportValidity?.();
+        const current = readCurrentThickness(config);
+        thicknessInput.value = current === null ? '' : String(current);
+        thicknessInput.setCustomValidity('');
+        thicknessInput.removeAttribute('aria-invalid');
+        thicknessInteractionActive = false;
+        thicknessInteractionStartValue = null;
+        return;
+      }
       const nextValue = applyThicknessValue(config, requestedValue, 'commit');
       syncPanelInputsFromConfig(config);
       thicknessInteractionActive = false;
@@ -3100,6 +3767,7 @@
             min: '0.25',
             max: '10',
             step: thicknessInput?.step || '0.25',
+            wheelStep: thicknessInput?.dataset?.wheelStep || '0.25',
             value: '1'
           });
         });
@@ -3146,28 +3814,12 @@
         if(applyingFromUndo){ return; }
         if(!activeConfig){ return; }
         const config = activeConfig;
-        if(typeof config.onBrokenAxisEnabledChange !== 'function'){ return; }
-        const enabled = brokenAxisCheckbox.checked;
-        logDebug('broken axis enabled change',{ enabled });
-        config.onBrokenAxisEnabledChange(enabled, config.axis);
-        if(enabled && typeof config.getBrokenAxisSegments === 'function' && typeof config.onBrokenAxisAddSegment === 'function'){
-          const currentSegments = config.getBrokenAxisSegments(config.axis) || [];
-          if(!currentSegments.length){
-            const bounds = resolveAxisBounds(config);
-            const seeded = buildInitialBrokenAxisSegments(bounds);
-            logDebug('broken axis auto segments',{ count: 2, seeded: !!seeded, bounds });
-            config.onBrokenAxisAddSegment(config.axis);
-            config.onBrokenAxisAddSegment(config.axis);
-            if(
-              seeded &&
-              typeof config.onBrokenAxisSegmentChange === 'function'
-            ){
-              config.onBrokenAxisSegmentChange(config.axis, 0, seeded[0]);
-              config.onBrokenAxisSegmentChange(config.axis, 1, seeded[1]);
-            }
-          }
-        }
-        syncPanelInputsFromConfig(config);
+        const previous=Shared.chartStyle.normalizeBrokenAxis(config.getBrokenAxisState?.());
+        const enabled=brokenAxisCheckbox.checked;
+        const segments=enabled&&previous.segments.length<2
+          ? buildInitialBrokenAxisSegments(resolveAxisBounds(config)) : previous.segments;
+        if(!segments){syncPanelInputsFromConfig(config);return;}
+        commitBrokenAxis(config,brokenAxisCheckbox,{enabled,segments});
       });
     }
 
@@ -3176,10 +3828,26 @@
         if(applyingFromUndo){ return; }
         if(!activeConfig){ return; }
         const config = activeConfig;
-        if(typeof config.onBrokenAxisAddSegment !== 'function'){ return; }
-        logDebug('broken axis add segment');
-        config.onBrokenAxisAddSegment(config.axis);
-        syncPanelInputsFromConfig(config);
+        const previous=Shared.chartStyle.normalizeBrokenAxis(config.getBrokenAxisState?.());
+        // Split the largest visible interval, preserving other segment settings
+        // and order. Never append a guessed zero-to-one segment.
+        const effective=Shared.chartStyle.resolveBrokenAxisSegmentsForBounds(previous.segments,resolveAxisBounds(config));
+        if(effective.length!==previous.segments.length) return;
+        const index=effective.reduce((best,seg,i)=>best<0||seg.end-seg.start>effective[best].end-effective[best].start?i:best,-1);
+        if(index<0) return;
+        const split=buildInitialBrokenAxisSegments(effective[index]&&{min:effective[index].start,max:effective[index].end});
+        if(!split) return;
+        const original=previous.segments[index];
+        const first={...original,end:split[0].end};
+        const second={...original,start:split[1].start};
+        if(original.lengthWeight!=null){
+          const ratio=(first.end-effective[index].start)/(effective[index].end-effective[index].start);
+          first.lengthWeight=original.lengthWeight*ratio;
+          second.lengthWeight=original.lengthWeight*(1-ratio);
+        }
+        delete first.gapAfterPx;
+        const segments=previous.segments.flatMap((seg,i)=>i===index?[first,second]:[seg]);
+        commitBrokenAxis(config,brokenAxisAddButton,{...previous,segments});
       });
     }
 
@@ -3220,7 +3888,7 @@
         if(applyingFromUndo){ return; }
         if(!activeConfig){ return; }
         const config = activeConfig;
-        if(typeof config.onAdditionalTickAdd !== 'function'){ return; }
+        if(config.isCategoricalSeparatorsSupported?.() === true || typeof config.onAdditionalTickAdd !== 'function'){ return; }
         logDebug('additional tick add',{ axis: config.axis });
         config.onAdditionalTickAdd(config.axis);
         syncPanelInputsFromConfig(config);
@@ -3413,6 +4081,8 @@
     }
     logDebug('panel closed',{ reason });
     resetAxisLengthWheelInteraction();
+    disposeMinorTickSpacing();
+    clearAdditionalTickRows();
     activeConfig = null;
     activeHost = null;
   }
@@ -4113,6 +4783,13 @@
         isMinorTicksSupported: config.isMinorTicksSupported,
         getMinorTickSubdivisions: config.getMinorTickSubdivisions,
         onMinorTickSubdivisionsChange: config.onMinorTickSubdivisionsChange,
+        getMinorTickSpacing: config.getMinorTickSpacing,
+        onMinorTickSpacingChange: config.onMinorTickSpacingChange,
+        applyMinorTickSpacingSnapshot: config.onMinorTickSpacingChange,
+        applyMinorTicksSnapshot: typeof config.getMinorTickSpacing==='function'?config.onMinorTicksChange:null,
+        applyMinorSubdivisionsSnapshot: typeof config.getMinorTickSpacing==='function'?config.onMinorTickSubdivisionsChange:null,
+        thicknessMin: config.thicknessMin,
+        thicknessMinimumMessage: config.thicknessMinimumMessage,
         onThicknessChange: config.onThicknessChange,
         onColorChange: config.onColorChange,
         getNotationMode: config.getNotationMode,
@@ -4134,7 +4811,17 @@
         getGraphSize: config.getGraphSize || fallbackGetGraphSize,
         onGraphSizeChange: config.onGraphSizeChange || fallbackOnGraphSizeChange,
         isAdditionalTicksSupported: config.isAdditionalTicksSupported,
+        isCategoricalSeparatorsSupported: config.isCategoricalSeparatorsSupported,
+        getCategoricalCategories: config.getCategoricalCategories,
+        getCategoricalSeparators: config.getCategoricalSeparators,
+        onCategoricalSeparatorsChange: config.onCategoricalSeparatorsChange,
+        applyCategoricalSeparatorsSnapshot: config.onCategoricalSeparatorsChange,
         getAdditionalTicks: config.getAdditionalTicks,
+        getEquationLines: config.getEquationLines,
+        areEquationLinesSupported: config.areEquationLinesSupported,
+        onEquationLinesChange: config.onEquationLinesChange,
+        // Unlike a mounted control event, history targets its captured owner even when inactive.
+        applyEquationLinesSnapshot: config.onEquationLinesChange,
         onAdditionalTickChange: config.onAdditionalTickChange,
         onAdditionalTickAdd: config.onAdditionalTickAdd,
         onAdditionalTickRemove: config.onAdditionalTickRemove
@@ -4149,21 +4836,10 @@
           openConfig.axisMax = config.axisMax;
         }
       }
-      if(typeof config.getBrokenAxisEnabled === 'function' && typeof config.onBrokenAxisEnabledChange === 'function'){
-        openConfig.getBrokenAxisEnabled = config.getBrokenAxisEnabled;
-        openConfig.onBrokenAxisEnabledChange = config.onBrokenAxisEnabledChange;
-        if(typeof config.getBrokenAxisSegments === 'function'){
-          openConfig.getBrokenAxisSegments = config.getBrokenAxisSegments;
-        }
-        if(typeof config.onBrokenAxisSegmentChange === 'function'){
-          openConfig.onBrokenAxisSegmentChange = config.onBrokenAxisSegmentChange;
-        }
-        if(typeof config.onBrokenAxisAddSegment === 'function'){
-          openConfig.onBrokenAxisAddSegment = config.onBrokenAxisAddSegment;
-        }
-        if(typeof config.onBrokenAxisRemoveSegment === 'function'){
-          openConfig.onBrokenAxisRemoveSegment = config.onBrokenAxisRemoveSegment;
-        }
+      if(typeof config.getBrokenAxisState==='function'&&typeof config.onBrokenAxisStateChange==='function'){
+        openConfig.getBrokenAxisState=config.getBrokenAxisState;
+        openConfig.onBrokenAxisStateChange=config.onBrokenAxisStateChange;
+        openConfig.applyBrokenAxisSnapshot=config.onBrokenAxisStateChange;
       }
       const ownerTabId = normalizeAxisControlsTabId(openConfig.tabId);
       Object.keys(openConfig).forEach(key => {

@@ -85,7 +85,7 @@ async function runScenario(page, type) {
   const snapMeta = await page.evaluate(() => {
     return new Promise(resolve => {
       const req = window.indexedDB.open('graphitix-document-state', 2);
-      req.onsuccess = () => { try { const tx = req.result.transaction('snapshots', 'readonly'); const g = tx.objectStore('snapshots').get('active-recovery'); g.onsuccess = () => resolve(g.result ? g.result.meta : null); g.onerror = () => resolve(null); } catch (e) { resolve(null); } };
+      req.onsuccess = () => { try { const tx = req.result.transaction('snapshots', 'readonly'); const g = tx.objectStore('snapshots').get(window.Main.documentState.getRecoveryStorageKeys().snapshot); g.onsuccess = () => resolve(g.result ? g.result.meta : null); g.onerror = () => resolve(null); } catch (e) { resolve(null); } };
       req.onerror = () => resolve(null);
     });
   });

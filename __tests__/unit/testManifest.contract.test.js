@@ -211,7 +211,8 @@ describe('generated test manifest', () => {
         'STATS.box-grouped-owner-reopen',
         'STATS.box-legacy-signature-boundaries',
         'STATS.box-paired-rank-effect',
-        'STATS.box-friedman-mode'
+        'STATS.box-friedman-mode',
+        'STATS.box-crossed-sphericity'
       ]]
     ];
 

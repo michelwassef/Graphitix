@@ -4,11 +4,17 @@ const { setupHotAggridBindingFixture } = require('../../test-support/hotAggridBi
 describe('Shared.hot AG Grid binding', () => {
   setupHotAggridBindingFixture();
 
+  function createOwnedContainer(id = 'grid-analysis-test') {
+    const container = document.createElement('div');
+    container.id = id;
+    container.dataset.workspaceTabId = id;
+    document.body.appendChild(container);
+    return container;
+  }
+
   test('applyFilters keeps header rows visible and narrows analysis data', () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
-    container.id = 'testAgHotFilters';
-    document.body.appendChild(container);
+    const container = createOwnedContainer('testAgHotFilters');
 
     const hot = Shared.hot.createStandardTable(
       container,
@@ -43,6 +49,14 @@ describe('Shared.hot AG Grid binding', () => {
     expect(hot.getDataAtCell(2, 0)).toBe('C');
 
     const analysis = hot.getAnalysisData();
+    const source = hot.getSourceData();
+    const projected = Shared.hot.projectSavedAnalysisData(source, {
+      visualToPhysicalRow: [0, 2, 3],
+      visualToPhysicalCol: Array.from({ length: hot.countCols() }, (_, col) => col),
+      pinnedRowCount: 1
+    });
+    expect(projected.data).toEqual(analysis.data);
+    expect(projected.toPhysicalRow(1)).toBe(analysis.toPhysicalRow(1));
     expect(analysis.rowCount).toBe(3);
     expect(analysis.data.map(row => row.slice(0, 2))).toEqual([
       ['Label', 'Value'],
@@ -56,11 +70,26 @@ describe('Shared.hot AG Grid binding', () => {
     ]);
   });
 
+  test('saved analysis uses physical exclusions before scanning included values', () => {
+    const { projectSavedAnalysisData } = global.window.Shared.hot;
+    const source = [['Label', 'Value', 'Other'], ['A', 1, 4], ['B', 2, 5]];
+    const projection = {
+      visualToPhysicalRow: [0, 2, 1],
+      visualToPhysicalCol: [0, 2, 1],
+      pinnedRowCount: 1,
+      exclusions: { rows: [1], cells: [[2, 2]] }
+    };
+    const analysis = projectSavedAnalysisData(source, projection);
+    expect(analysis.inactiveAnalysisColumns).toEqual([1]);
+    expect(analysis.data).toEqual([['Label', null, 'Value'], ['B', null, 2], [null, null, null]]);
+    expect(analysis.toPhysicalRow(1)).toBe(2);
+    expect(analysis.toPhysicalColumn(1)).toBe(2);
+    expect(projectSavedAnalysisData([['Label'], [' =1+1']], projection)).toBeNull();
+  });
+
   test('exportFilters can be cleared and reapplied', () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
-    container.id = 'testAgHotFilterRoundTrip';
-    document.body.appendChild(container);
+    const container = createOwnedContainer('testAgHotFilterRoundTrip');
 
     const hot = Shared.hot.createStandardTable(
       container,
@@ -114,8 +143,7 @@ describe('Shared.hot AG Grid binding', () => {
 
   test('analysis ignores titled columns that contain no data below the pinned row', () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
-    document.body.appendChild(container);
+    const container = createOwnedContainer();
 
     const hot = Shared.hot.createStandardTable(
       container,
@@ -171,8 +199,7 @@ describe('Shared.hot AG Grid binding', () => {
 
   test('manual trailing blank columns persist without redraw while schema-shifting inserts redraw once', () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
-    document.body.appendChild(container);
+    const container = createOwnedContainer();
     const scheduleDraw = jest.fn();
     const afterCreateCol = jest.fn();
 
@@ -216,8 +243,7 @@ describe('Shared.hot AG Grid binding', () => {
 
   test('automatic empty-column growth is structural only and does not notify graph owners', () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
-    document.body.appendChild(container);
+    const container = createOwnedContainer();
     const scheduleDraw = jest.fn();
     const afterCreateCol = jest.fn();
 
@@ -260,9 +286,7 @@ describe('Shared.hot AG Grid binding', () => {
 
   test('user cell edits schedule a userInitiated draw while programmatic loads stay non-user', () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
-    container.id = 'testAgHotUserInitiated';
-    document.body.appendChild(container);
+    const container = createOwnedContainer('testAgHotUserInitiated');
 
     const scheduleCalls = [];
     const hot = Shared.hot.createStandardTable(

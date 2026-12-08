@@ -51,7 +51,7 @@ test('Unsaved close prompt preserves Cancel and honors Discard', async ({ page }
   await expect(page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${tabId}"]`)).toHaveCount(0);
 
   await expect.poll(() => page.evaluate(async () => {
-    const localEmpty = !localStorage.getItem('graphitix.canonical-journal.v1');
+    const localEmpty = !localStorage.getItem(window.Main.documentState.getRecoveryStorageKeys().local);
     const request = indexedDB.open('graphitix-document-state', 2);
     const db = await new Promise((resolve, reject) => {
       request.onsuccess = () => resolve(request.result);
@@ -59,7 +59,7 @@ test('Unsaved close prompt preserves Cancel and honors Discard', async ({ page }
     });
     try {
       const transaction = db.transaction(['snapshots', 'canonical-journal'], 'readonly');
-      const snapshotRequest = transaction.objectStore('snapshots').get('active-recovery');
+      const snapshotRequest = transaction.objectStore('snapshots').get(window.Main.documentState.getRecoveryStorageKeys().snapshot);
       const journalRequest = transaction.objectStore('canonical-journal').getAll();
       return await new Promise((resolve, reject) => {
         transaction.oncomplete = () => resolve({
@@ -125,9 +125,15 @@ test('an in-flight save keeps its close-prompt owner isolated', async ({ page })
   await page.evaluate(() => {
     window.__deferredCloseSave = { started: false, resolve: null };
     window.__originalCloseSave = window.Main.sessionActions.saveWorkspaceArchiveWithScope;
-    window.Main.sessionActions.saveWorkspaceArchiveWithScope = () => new Promise(resolve => {
+    window.Main.sessionActions.saveWorkspaceArchiveWithScope = (_context, options) => new Promise(resolve => {
+      const owner = window.Main.session.workspaceState.tabs.find(tab => tab.id === options.targetTabId);
+      const savedTabRevisions = [{
+        tabId: owner.id, userRevision: owner.userRevision || 0,
+        datasetId: owner.datasetId || null, datasetRevision: owner.datasetId
+          ? window.Main.session.linkedDatasetStore.get(owner.datasetId).revision : null
+      }];
       window.__deferredCloseSave.started = true;
-      window.__deferredCloseSave.resolve = resolve;
+      window.__deferredCloseSave.resolve = result => resolve({ ...result, safeToClose: true, savedTabRevisions });
     });
   });
   await page.locator('#unsavedPromptSave').click();

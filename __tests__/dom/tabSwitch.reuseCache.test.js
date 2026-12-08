@@ -23,6 +23,7 @@ describe('tab switch reuse-cache contract (post-reopen)', () => {
         <div id="linePage" data-workspace-component="line"></div>
       </section>
     `;
+    require('../../js/shared/theme/themeCatalog.js');
     require('../../js/shared/colorSchemes.js');
     require('../../js/main/session.js');
     require('../../js/main/domControls.js');
@@ -56,11 +57,9 @@ describe('tab switch reuse-cache contract (post-reopen)', () => {
     });
     tab.archiveRenderCache = archiveRenderCache || {
       kind: `${type}-archive-cache`,
-      __graphitixRenderCache: {
-        tabId: tab.id,
-        type,
-        complete: true
-      }
+      __graphitixRenderCache: window.Shared.renderCacheSchema.createMetadata({
+        component: type, tabId: tab.id, complete: true
+      })
     };
     tab.archiveRenderCacheSignature = payloadSignature;
     tab.archiveRenderCacheLayoutSignature = layoutSignature;

@@ -26,11 +26,11 @@ describe('graphArchive payload lite load', () => {
     delete window.Shared;
   });
 
-  test('rehydrates payload data and sparse dataViews for lite payload mode', async () => {
+  test.each([3, 4])('rehydrates v%i payload data and sparse dataViews for lite payload mode', async version => {
     const files = {
       'manifest.json': JSON.stringify({
         format: 'venn-graph-archive',
-        version: 2,
+        version,
         scope: 'tab',
         createdAt: new Date().toISOString(),
         activeIndex: 0,
@@ -100,11 +100,11 @@ describe('graphArchive payload lite load', () => {
     expect(transformsApi.applyTransform).toHaveBeenCalled();
   });
 
-  test('full payload mode reconciles stale top-level data to the serialized Raw DataView', async () => {
+  test.each([3, 4])('v%i full payload mode reconciles stale top-level data to the serialized Raw DataView', async version => {
     const files = {
       'manifest.json': JSON.stringify({
         format: 'venn-graph-archive',
-        version: 3,
+        version,
         scope: 'tab',
         activeIndex: 0,
         tabCount: 1,
@@ -158,7 +158,7 @@ describe('graphArchive payload lite load', () => {
     const files = {
       'manifest.json': JSON.stringify({
         format: 'venn-graph-archive',
-        version: 2,
+        version: 4,
         scope: 'tab',
         activeIndex: 0,
         tabCount: 1,
@@ -224,7 +224,7 @@ describe('graphArchive payload lite load', () => {
     const files = {
       'manifest.json': JSON.stringify({
         format: 'venn-graph-archive',
-        version: 3,
+        version: 4,
         scope: 'tab',
         activeIndex: 0,
         tabCount: 1,
@@ -281,7 +281,7 @@ describe('graphArchive payload lite load', () => {
     expect(transformsApi.applyPipeline).toHaveBeenCalledWith(
       payload.dataViews.views[0].data,
       [{ type: 'add', value: 1 }, { type: 'log2', pseudoCount: 1 }],
-      { headerRows: 1, startCol: 1, componentKey: 'graph-archive' }
+      { headerRows: 1, startCol: 1, sourceExclusions: null }
     );
     expect(transformsApi.applyTransform).not.toHaveBeenCalled();
     expect(payload.dataViews.views[1].data).toEqual([['A', 'B'], [1.5, 2]]);
@@ -291,7 +291,7 @@ describe('graphArchive payload lite load', () => {
     const files = {
       'manifest.json': JSON.stringify({
         format: 'venn-graph-archive',
-        version: 3,
+        version: 4,
         scope: 'tab',
         activeIndex: 0,
         tabCount: 1,

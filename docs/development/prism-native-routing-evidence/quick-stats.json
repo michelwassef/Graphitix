@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "lane": "quick",
+  "sourceRoot": "/mnt/data/graphitix_next_release/atlas-canonical",
+  "method": "sequential-source-bound-existing-engine-native-oracle-certification",
+  "sourceHashes": {
+    "xySpearmanSource": "84a7d5c11967ce52aa0f21b23cf07ae99e64d9f95318befafeb87653d586e102",
+    "xyRegressionSource": "9e6f1aa1d9a31c0f2b19df22a7e07fbea69147f7628ddb39e98f33ae68a88e9e"
+  },
+  "elapsedMs": 1436,
+  "total": 6,
+  "passed": 6,
+  "failed": 0,
+  "browserReopen": "NOT_TESTED",
+  "nativeWriteback": "NOT_TESTED",
+  "tests": [
+    {
+      "id": "normal-cdf",
+      "status": "PASS",
+      "evidence": "bounded-independent-regression",
+      "output": "PASS shared normal/lognormal CDF SciPy tail+center oracles, symmetry and extreme cases (6.5ms/10000 evaluations)"
+    },
+    {
+      "id": "normal-quantile",
+      "status": "PASS",
+      "evidence": "bounded-independent-regression",
+      "output": "PASS independent normal-quantile oracles, monotonicity and Prism Fisher-z confidence bounds"
+    },
+    {
+      "id": "xy-source-multi-uuid",
+      "status": "PASS",
+      "evidence": "bounded-independent-regression",
+      "output": "PASS controlled independent multi-Y Line OLS, all source UUIDs, missingness and atomic conflicts\nPASS authentic single-XY 27-observation source; controlled multi-Y row/UUID projection\nPASS coherent correlation+OLS batch; independent confidence, duplicate analyses, forged results and incomplete source rejection"
+    },
+    {
+      "id": "xy-spearman-native-numerics",
+      "status": "PASS",
+      "evidence": "bounded-independent-regression",
+      "output": "PASS native XY correlation source+pair UUID binding, unsupported options, forged-result rejection\nPASS native Spearman n/r/p/95% CI, shared/worker no-fit inference and unchanged linear regression\nSOURCE_SHA256=84a7d5c11967ce52aa0f21b23cf07ae99e64d9f95318befafeb87653d586e102"
+    },
+    {
+      "id": "xy-ols-native-numerics",
+      "status": "PASS",
+      "evidence": "bounded-independent-regression",
+      "output": "PASS XY linear-replicates-individual-1715.prism C4FCC11F-8CC4-4056-8638-348C779BBB7E n=6 slope=15.24999999999999 R2=0.911265306122449\nPASS XY baseline.prism 9B5C2E3E-6C2F-4F8D-B835-FE7B1476BE2E n=247 slope=0.3758824216847624 R2=0.2871878391960091\nPASS XY baseline.prism 4E1E37E4-C4FD-490D-AB77-7E9E92403058 n=247 slope=0.3524179844525314 R2=0.3223012554762631\nPASS XY baseline.prism F120711B-3F46-4B76-AEDD-7AED61D1C837 n=247 slope=0.4197998272065083 R2=0.22499266948044805\nPASS XY baseline.prism F523D231-4F0F-43BB-94A1-58F8585EB818 n=247 slope=0.15235567915549852 R2=0.21031359242907066\nPASS native XY OLS core source/UUID mapping, real Prism numerical oracles, line/scatter engine parity, strict fail-closed options"
+    },
+    {
+      "id": "parameter-audit-all-variants",
+      "status": "PASS",
+      "evidence": "parameter-candidate-inventory-no-execution",
+      "output": "  \"fixtures\": 2,\n      \"candidates\": 2,\n      \"reviewFields\": 0,\n      \"blocked\": 2\n    },\n    {\n      \"family\": \"ONE_WAY_ANOVA / BROWN_FORSYTHE_ANOVA\",\n      \"fixtures\": 4,\n      \"candidates\": 4,\n      \"reviewFields\": 12,\n      \"blocked\": 4\n    },\n    {\n      \"family\": \"ONE_WAY_ANOVA / FRIEDMAN_TEST\",\n      \"fixtures\": 1,\n      \"candidates\": 1,\n      \"reviewFields\": 3,\n      \"blocked\": 1\n    },\n    {\n      \"family\": \"ONE_WAY_ANOVA / REPEATED_MEASURES_ANOVA\",\n      \"fixtures\": 3,\n      \"candidates\": 3,\n      \"reviewFields\": 16,\n      \"blocked\": 3\n    },\n    {\n      \"family\": \"ONE_WAY_ANOVA / KRUSKAL_WALLIS_TEST\",\n      \"fixtures\": 1,\n      \"candidates\": 1,\n      \"reviewFields\": 3,\n      \"blocked\": 1\n    },\n    {\n      \"family\": \"ROC_CURVE / (none)\",\n      \"fixtures\": 9,\n      \"candidates\": 0,\n      \"reviewFields\": 81,\n      \"blocked\": 0\n    },\n    {\n      \"family\": \"T_TESTS_AND_NONPARAMETRIC / KOLMOGOROV_SMIRNOV_TEST\",\n      \"fixtures\": 1,\n      \"candidates\": 1,\n      \"reviewFields\": 0,\n      \"blocked\": 1\n    },\n    {\n      \"family\": \"T_TESTS_AND_NONPARAMETRIC / RATIO_PAIRED_T_TEST\",\n      \"fixtures\": 1,\n      \"candidates\": 1,\n      \"reviewFields\": 0,\n      \"blocked\": 1\n    }\n  ]\n}"
+    }
+  ]
+}

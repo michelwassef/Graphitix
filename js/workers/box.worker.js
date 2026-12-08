@@ -52,6 +52,8 @@
       ctx.importScripts('../shared/pValueFormatter.js');
       ctx.importScripts('../shared/debug.js');
       ctx.importScripts('../shared/stats.js');
+      ctx.importScripts('../shared/mixedEffectsModel.js');
+      ctx.importScripts('../shared/mixedEffectsAnalysis.js');
       ctx.importScripts('../shared/boxStatsModel.js');
     }
     if(hasUsableBoxStatsModel(Shared.boxStatsModel)){

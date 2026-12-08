@@ -2,6 +2,10 @@
   'use strict';
 
   const Shared = global.Shared = global.Shared || {};
+  if(!Shared.numericMoments){
+    if(typeof require === 'function') Shared.numericMoments = require('./numericMoments.js');
+    else if(typeof global.importScripts === 'function') global.importScripts('../shared/numericMoments.js');
+  }
   const namespace = Shared.scatterLowessModel = Shared.scatterLowessModel || {};
 
   function computeMedian(values){
@@ -15,7 +19,30 @@
       : ((data[mid - 1] + data[mid]) / 2);
   }
 
-  function fitScatterLowessRegression(inputPoints, options = {}, dependencies = {}){
+  function predictFromSamples(curveSamples,xValue){
+      const x = Number(xValue);
+      if(!Number.isFinite(x) || !curveSamples.length){
+        return NaN;
+      }
+      if(x <= curveSamples[0].x){
+        return curveSamples[0].y;
+      }
+      if(x >= curveSamples[curveSamples.length - 1].x){
+        return curveSamples[curveSamples.length - 1].y;
+      }
+      for(let index = 1; index < curveSamples.length; index += 1){
+        const previous = curveSamples[index - 1];
+        const next = curveSamples[index];
+        if(x <= next.x){
+          const xSpan = next.x - previous.x || 1;
+          const fraction = (x - previous.x) / xSpan;
+          return previous.y + (fraction * (next.y - previous.y));
+        }
+      }
+      return NaN;
+  }
+
+  function fitScatterLowessRegression(inputPoints, options = {}){
     const safeOptions = options && typeof options === 'object' ? options : {};
     const fitSpec = safeOptions.fitSpec && typeof safeOptions.fitSpec === 'object' ? safeOptions.fitSpec : {};
     const requestedSpan = Number(
@@ -45,37 +72,32 @@
       const distances = points
         .map((point, index) => ({ index, distance: Math.abs(point.x - x0) }))
         .sort((a, b) => a.distance - b.distance);
-      const bandwidth = Math.max(1e-9, distances[Math.min(distances.length - 1, neighborCount - 1)].distance || 1e-9);
-      let sumWeights = 0;
-      let sumX = 0;
-      let sumY = 0;
-      let sumXX = 0;
-      let sumXY = 0;
+      const bandwidth = distances[Math.min(distances.length - 1, neighborCount - 1)].distance;
+      if(!Number.isFinite(bandwidth)) return NaN;
+      const moments = Shared.numericMoments.createPair();
       points.forEach((point, index) => {
-        const distanceWeight = tricube((point.x - x0) / bandwidth);
+        const offset = point.x - x0;
+        // A zero-radius neighborhood consists only of tied X values.
+        const localX = bandwidth > 0 ? offset / bandwidth : 0;
+        const distanceWeight = bandwidth > 0 ? tricube(localX) : (offset === 0 ? 1 : 0);
         const weight = distanceWeight * (robustWeights ? robustWeights[index] : 1);
-        sumWeights += weight;
-        sumX += weight * point.x;
-        sumY += weight * point.y;
-        sumXX += weight * point.x * point.x;
-        sumXY += weight * point.x * point.y;
+        Shared.numericMoments.addPair(moments, localX, point.y, weight);
       });
-      const determinant = (sumWeights * sumXX) - (sumX * sumX);
-      if(!(Math.abs(determinant) > 1e-18)){
-        return points[targetIndex].y;
-      }
-      const intercept = ((sumY * sumXX) - (sumX * sumXY)) / determinant;
-      const slope = ((sumWeights * sumXY) - (sumX * sumY)) / determinant;
-      return intercept + (slope * x0);
+      if(!moments.count) return points[targetIndex].y;
+      // A rank-one local design estimates the weighted mean, not a
+      // particular observation (which would depend on tie ordering).
+      if(moments.M2X === 0) return moments.originY + moments.centerY;
+      return Shared.numericMoments.predictLinear(moments, 0);
     };
 
     let robustWeights = new Array(n).fill(1);
     let smoothed = points.map((_, index) => smoothAt(index, robustWeights));
     for(let iteration = 0; iteration < 2; iteration += 1){
       const residuals = points.map((point, index) => point.y - smoothed[index]);
-      const medianAbsoluteResidual = computeMedian(residuals.map(value => Math.abs(value))) || 1e-9;
+      const medianAbsoluteResidual = computeMedian(residuals.map(value => Math.abs(value)));
       robustWeights = residuals.map(value => {
-        const ratio = Math.abs(value) / (6 * medianAbsoluteResidual);
+        if(medianAbsoluteResidual === 0) return value === 0 ? 1 : 0;
+        const ratio = Math.abs(value) / medianAbsoluteResidual / 6;
         if(ratio >= 1){
           return 0;
         }
@@ -85,43 +107,17 @@
       smoothed = points.map((_, index) => smoothAt(index, robustWeights));
     }
 
+    if(smoothed.some(value => !Number.isFinite(value))) return null;
     const curveSamples = points.map((point, index) => ({ x: point.x, y: smoothed[index] }));
-    const predict = xValue => {
-      const x = Number(xValue);
-      if(!Number.isFinite(x) || !curveSamples.length){
-        return NaN;
-      }
-      if(x <= curveSamples[0].x){
-        return curveSamples[0].y;
-      }
-      if(x >= curveSamples[curveSamples.length - 1].x){
-        return curveSamples[curveSamples.length - 1].y;
-      }
-      for(let index = 1; index < curveSamples.length; index += 1){
-        const previous = curveSamples[index - 1];
-        const next = curveSamples[index];
-        if(x <= next.x){
-          const xSpan = next.x - previous.x || 1;
-          const fraction = (x - previous.x) / xSpan;
-          return previous.y + (fraction * (next.y - previous.y));
-        }
-      }
-      return NaN;
-    };
+    const predictionBasis={kind:"lowess",samples:curveSamples};
+    const predict=x=>predictFromSamples(curveSamples,x);
 
     const residuals = points.map((point, index) => point.y - smoothed[index]);
     const sse = residuals.reduce((sum, value) => sum + (value * value), 0);
-    const yMean = points.reduce((sum, point) => sum + point.y, 0) / n;
-    const tss = points.reduce((sum, point) => sum + Math.pow(point.y - yMean, 2), 0);
-    const parameterCount = Math.max(2, Math.round(span * n));
+    const tss = Shared.numericMoments.collect(points, point => point.y).M2;
     const spanLabel = typeof safeOptions.formatSpanLabel === 'function'
       ? safeOptions.formatSpanLabel(span)
       : span.toFixed(3);
-    const computeInformationCriteria = dependencies && dependencies.computeInformationCriteria;
-    const informationCriteria = typeof computeInformationCriteria === 'function'
-      ? computeInformationCriteria(sse, n, parameterCount)
-      : { aic: NaN, aicc: NaN, bic: NaN };
-
     return {
       mode: 'lowess',
       fitMethod: 'ols',
@@ -130,34 +126,36 @@
         minX: points[0].x,
         maxX: points[points.length - 1].x
       },
-      predict,
+      predict,predictionBasis,
       summary: {
         parameters: { Span: span },
         equation: `LOWESS smoother (span = ${spanLabel})`
       },
       metrics: {
         sampleSize: n,
-        parameterCount,
-        residualDf: Math.max(1, n - parameterCount),
+        inferenceAvailable: false,
+        parameterCount: NaN,
+        residualDf: NaN,
         sse,
         r2: tss > 0 ? (1 - (sse / tss)) : NaN,
         adjR2: NaN,
         rmse: Math.sqrt(sse / n),
         mae: residuals.reduce((sum, value) => sum + Math.abs(value), 0) / n,
-        ...informationCriteria
+        aic: NaN, aicc: NaN, bic: NaN
       },
       residuals: {
         mean: residuals.reduce((sum, value) => sum + value, 0) / n,
-        sd: Math.sqrt(sse / Math.max(1, n - parameterCount)),
+        sd: NaN,
         min: Math.min(...residuals),
         max: Math.max(...residuals)
       },
-      warnings: ['LOWESS is intended for descriptive smoothing. Use mechanistic regression for parameter inference.'],
+      warnings: ['LOWESS is descriptive smoothing. Effective degrees of freedom, model-based residual standard error, information criteria and parametric inference are not estimated.'],
       curveSamples,
       intervals: { samples: [], summary: {} }
     };
   }
 
+  namespace.predictFromSamples=predictFromSamples;
   namespace.fitScatterLowessRegression = fitScatterLowessRegression;
   if(typeof module !== 'undefined' && module.exports){
     module.exports = namespace;

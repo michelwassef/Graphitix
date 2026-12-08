@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -33,7 +35,7 @@ jobs:
         run: npm ci
 
       - name: Check private Prism files
-        run: node scripts/check-no-private-prism-files.cjs
+        run: npm run privacy:check
 
       - name: Run static lane
         run: npm run test:lane -- --lane static --report-file artifacts/test-reports/static.json

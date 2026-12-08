@@ -11,6 +11,8 @@
     function capture(instance){
       if(!instance){ return null; }
       const captured = {};
+      const capacity = instance.getSummaryCapacity?.();
+      if(capacity) captured.summaryCapacity = capacity;
       const gridApi = instance.gridApi || null;
       if(gridApi && typeof gridApi.getFirstDisplayedRowIndex === 'function'){
         try{
@@ -48,11 +50,27 @@
       if(typeof instance.getColumnWidths === 'function'){
         try{
           const columnWidths = instance.getColumnWidths();
-          if(columnWidths && typeof columnWidths === 'object' && Object.keys(columnWidths).length){
+          if(columnWidths && typeof columnWidths === 'object'){
             captured.columnWidths = columnWidths;
           }
         }catch(err){
           logError('Shared.hot.captureHotUiState getColumnWidths error', err);
+        }
+      }
+      const sortApi = [gridApi, instance.columnApi].find(api => typeof api?.getColumnState === 'function');
+      if(sortApi){
+        try{
+          const columns = sortApi.getColumnState();
+          if(Array.isArray(columns)){
+            // Persist priority, not vendor display order. An empty array is an
+            // explicit unsorted table, distinct from an unavailable grid API.
+            captured.sort = columns.filter(column => /^c\d+$/.test(column.colId)
+              && (column.sort === 'asc' || column.sort === 'desc'))
+              .sort((a, b) => (a.sortIndex ?? 0) - (b.sortIndex ?? 0))
+              .map(({ colId, sort }) => ({ colId, sort }));
+          }
+        }catch(err){
+          logError('Shared.hot.captureHotUiState sort error', err);
         }
       }
       return captured;
@@ -68,8 +86,34 @@
         });
         return false;
       }
-      let appliedAny = false;
+      let appliedAny = instance.restoreSummaryCapacity?.(state.summaryCapacity) === true;
       const gridApi = instance.gridApi || null;
+      // Apply sort before restoring visual row coordinates. Archives predating
+      // the sort contract represent unsorted tables; do not inherit a previous
+      // owner's sort when projecting such a state into a reused grid.
+      const sortApi = [gridApi, instance.columnApi].find(api =>
+        typeof api?.getColumnState === 'function' && typeof api?.applyColumnState === 'function');
+      if(sortApi){
+        const sort = Object.hasOwn(state, 'sort') ? state.sort : [];
+        try{
+          const columns = sortApi.getColumnState();
+          const ids = new Set(columns.filter(column => /^c\d+$/.test(column.colId)).map(column => column.colId));
+          if(!Array.isArray(sort) || !sort.every(entry => entry && ids.has(entry.colId)
+            && (entry.sort === 'asc' || entry.sort === 'desc'))
+            || new Set(sort.map(entry => entry.colId)).size !== sort.length){
+            logError('Shared.hot.applyHotUiState invalid sort state', null, { reason });
+            return false;
+          }
+          appliedAny = sortApi.applyColumnState({
+            state: sort.map((entry, sortIndex) => ({ colId: entry.colId, sort: entry.sort, sortIndex })),
+            defaultState: { sort: null, sortIndex: null }, applyOrder: false
+          }) !== false;
+          if(!appliedAny) return false;
+        }catch(err){
+          logError('Shared.hot.applyHotUiState sort error', err, { reason });
+          return false;
+        }
+      }
       if(state.columnWidths && typeof instance.applyColumnWidths === 'function'){
         try{
           if(instance.applyColumnWidths(state.columnWidths)){

@@ -1,10 +1,16 @@
+'use strict';
+
 const fs = require('node:fs');
 const path = require('node:path');
 const { ensureGeneratedAssets } = require('./generate-welcome-example-thumbnails.cjs');
+const {
+  RUNTIME_ENTRIES,
+  assertStaticReferences,
+  inspectPublicationTree
+} = require('./pages-publication-contract.cjs');
 
 const root = path.resolve(__dirname, '..');
 const output = path.join(root, '_site');
-const runtimeEntries = ['index.html', 'css', 'js', 'libs', 'assets', 'LICENSE', 'README.md', '.nojekyll'];
 
 function copyEntry(relativePath) {
   const source = path.join(root, relativePath);
@@ -16,57 +22,20 @@ function copyEntry(relativePath) {
   fs.cpSync(source, target, { recursive: true });
 }
 
-function assertStaticReferencesExist() {
-  const missing = collectMissingStaticReferences();
-  if (missing.length) {
-    throw new Error(`Missing static reference(s) in Pages build: ${missing.join(', ')}`);
-  }
-}
-
-function collectStaticReferences() {
-  const htmlPath = path.join(output, 'index.html');
-  const html = fs.readFileSync(htmlPath, 'utf8');
-  const refs = [];
-  const attrPattern = /\b(?:src|href)="([^"]+)"/g;
-  let match;
-  while ((match = attrPattern.exec(html))) {
-    const ref = match[1];
-    if (/^(?:https?:|data:|#|mailto:)/i.test(ref)) {
-      continue;
-    }
-    refs.push(ref.split(/[?#]/)[0]);
-  }
-  return refs;
-}
-
-function collectMissingStaticReferences() {
-  return collectStaticReferences().filter(ref => !fs.existsSync(path.join(output, ref)));
-}
-
-function copyStaticReferences() {
-  const missing = collectMissingStaticReferences();
-  missing.forEach(ref => {
-    const source = path.join(root, ref);
-    if (!fs.existsSync(source)) {
-      return;
-    }
-    const target = path.join(output, ref);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.cpSync(source, target, { recursive: true });
-  });
-  const stillMissing = collectMissingStaticReferences();
-  if (stillMissing.length) {
-    throw new Error(`Missing static reference(s) in Pages build: ${stillMissing.join(', ')}`);
-  }
-}
-
 async function main() {
+  // Check the full source tree BEFORE publishing any bytes. The build never
+  // follows source symlinks, or copies arbitrary relative HTML references.
+  inspectPublicationTree(root);
+  const references = assertStaticReferences(root);
   await ensureGeneratedAssets();
+  inspectPublicationTree(root);
+  assertStaticReferences(root);
   fs.rmSync(output, { recursive: true, force: true });
   fs.mkdirSync(output, { recursive: true });
-  runtimeEntries.forEach(copyEntry);
-  copyStaticReferences();
-  assertStaticReferencesExist();
+  RUNTIME_ENTRIES.forEach(copyEntry);
+  references.filter(ref => !fs.existsSync(path.join(output, ref))).forEach(copyEntry);
+  inspectPublicationTree(output);
+  assertStaticReferences(output);
   console.log(`Built GitHub Pages site in ${path.relative(root, output)}`);
 }
 

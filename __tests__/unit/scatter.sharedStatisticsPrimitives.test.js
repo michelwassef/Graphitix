@@ -17,11 +17,15 @@ describe('Scatter shared statistical primitives', () => {
     expect(stats.correlationConfidenceInterval(0.5, 3, 0.05)).toBeNull();
   });
 
-  test('information criteria preserve the former Scatter formulas', () => {
+  test('Gaussian likelihood includes the fitted residual variance parameter', () => {
     const criteria = window.Shared.regressionTools.computeInformationCriteria(12.5, 30, 3);
-    const expectedAic = (30 * Math.log(12.5 / 30)) + 6;
-    const expectedAicc = expectedAic + ((2 * 3 * 4) / (30 - 3 - 1));
-    const expectedBic = (30 * Math.log(12.5 / 30)) + (3 * Math.log(30));
+    const k=4;
+    const deviance=30*(Math.log(2*Math.PI)+1+Math.log(12.5/30));
+    const expectedAic=deviance+2*k;
+    const expectedAicc=expectedAic+2*k*(k+1)/(30-k-1);
+    const expectedBic=deviance+k*Math.log(30);
+    expect(criteria.likelihood.parameterCount).toBe(k);
+    expect(criteria.likelihood.nuisanceParameterCount).toBe(1);
     expect(criteria.aic).toBeCloseTo(expectedAic, 12);
     expect(criteria.aicc).toBeCloseTo(expectedAicc, 12);
     expect(criteria.bic).toBeCloseTo(expectedBic, 12);

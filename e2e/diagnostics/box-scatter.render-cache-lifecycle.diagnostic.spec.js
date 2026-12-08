@@ -74,7 +74,7 @@ async function clearRecoverySnapshot(page) {
     if (!db || !db.objectStoreNames.contains('snapshots')) return;
     await new Promise(resolve => {
       const tx = db.transaction('snapshots', 'readwrite');
-      tx.objectStore('snapshots').delete('active-recovery');
+      tx.objectStore('snapshots').delete(window.Main?.documentState?.getRecoveryStorageKeys().snapshot || 'active-recovery');
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => resolve(false);
     });
@@ -539,7 +539,7 @@ async function seedRecoverySnapshot(page, archive, scenarioLabel) {
           fileScope: workspaceState.sessionFileScope || 'workspace'
         },
         blob
-      }, 'active-recovery');
+      }, window.Main?.documentState?.getRecoveryStorageKeys().snapshot || 'active-recovery');
       if (storeNames.includes('canonical-journal')) {
         tx.objectStore('canonical-journal').clear();
       }
@@ -547,7 +547,7 @@ async function seedRecoverySnapshot(page, archive, scenarioLabel) {
       tx.onerror = () => reject(tx.error || new Error('IndexedDB recovery snapshot write failed'));
     });
     db.close?.();
-    try { window.localStorage?.removeItem?.('graphitix.canonical-journal.v1'); } catch (_err) {}
+    try { window.localStorage?.removeItem?.(window.Main.documentState.getRecoveryStorageKeys().local); } catch (_err) {}
   }, { b64: archive.base64, label: scenarioLabel });
 }
 

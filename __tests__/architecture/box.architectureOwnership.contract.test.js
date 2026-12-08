@@ -114,7 +114,7 @@ describe('Box architecture ownership contract', () => {
     [
       'separatedCategoryUnits',
       'usesGroupedSpacing',
-      'groupedGroups',
+      'traces',
       'gridStrokeStyle',
       'showFrame'
     ].forEach(marker => expect(renderer).toContain(marker));
@@ -127,7 +127,7 @@ describe('Box architecture ownership contract', () => {
     expect(extractModuleFunction(source, 'buildBoxStatsControlsModel')).toBeTruthy();
     expect(extractModuleFunction(source, 'renderBoxStatsConditionSelector')).toBeTruthy();
     expect(extractModuleFunction(source, 'renderBoxStatsOptionsPanel')).toBeTruthy();
-    expect(controls).toContain('const model = buildBoxStatsControlsModel(traces);');
+    expect(controls).toMatch(/\bconst\s+model\s*=\s*buildBoxStatsControlsModel\(traces\);/);
     expect(controls).toContain('renderBoxStatsConditionSelector(traces, controls);');
     expect(controls).toContain('renderBoxStatsOptionsPanel({');
     expect(controls.split('\n').length).toBeLessThanOrEqual(100);

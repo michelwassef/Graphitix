@@ -269,10 +269,11 @@ describe('graphArchive adaptive compression', () => {
     const payloadJson = JSON.parse(payloadEntry.content);
     expect(Object.prototype.hasOwnProperty.call(payloadJson, 'data')).toBe(false);
     expect(payloadJson.dataViews.activeViewId).toBe('view-2');
-    expect(payloadJson.dataViews.views.every(view => !Object.prototype.hasOwnProperty.call(view, 'data'))).toBe(true);
+    expect(payloadJson.dataViews.views[0]).not.toHaveProperty('data');
+    expect(payloadJson.dataViews.views[1].data).toEqual([[derivedCell]]);
   });
 
-  test('removes Raw and replayable derived matrices from serialized dataViews when payload mode is lite', async () => {
+  test('removes Raw but retains unproven derived matrices from serialized dataViews in lite archives', async () => {
     const { graphArchive, JSZipMock } = installGraphArchiveWithZipMock();
     const largeCell = 'x'.repeat((1024 * 1024) + 128);
     const payload = {
@@ -313,11 +314,12 @@ describe('graphArchive adaptive compression', () => {
     expect(configEntry).toBeTruthy();
     const payloadJson = JSON.parse(payloadEntry.content);
     const configJson = JSON.parse(configEntry.content);
-    expect(payloadJson.dataViews.views.every(view => !Object.prototype.hasOwnProperty.call(view, 'data'))).toBe(true);
+    expect(payloadJson.dataViews.views[0]).not.toHaveProperty('data');
+    expect(payloadJson.dataViews.views[1].data).toEqual([[largeCell]]);
     expect(configJson.dataViews.views.every(view => !Object.prototype.hasOwnProperty.call(view, 'data'))).toBe(true);
   });
 
-  test('lite archives retain non-replayable materialized and user-edited derived matrices only in payload.json', async () => {
+  test('lite archives retain unproven, materialized and user-edited derived matrices only in payload.json', async () => {
     const { graphArchive, JSZipMock } = installGraphArchiveWithZipMock();
     const largeRaw = `RAW-${'x'.repeat((1024 * 1024) + 128)}`;
     const payload = {
@@ -381,7 +383,7 @@ describe('graphArchive adaptive compression', () => {
     const configJson = JSON.parse(configEntry.content);
 
     expect(Object.prototype.hasOwnProperty.call(payloadJson.dataViews.views[0], 'data')).toBe(false);
-    expect(Object.prototype.hasOwnProperty.call(payloadJson.dataViews.views[1], 'data')).toBe(false);
+    expect(payloadJson.dataViews.views[1].data).toEqual([['REPLAYABLE']]);
     expect(payloadJson.dataViews.views[2].data).toEqual([['MATERIALIZED']]);
     expect(payloadJson.dataViews.views[3].data).toEqual([['USER-EDITED']]);
     expect(configJson.dataViews.views.every(view => !Object.prototype.hasOwnProperty.call(view, 'data'))).toBe(true);

@@ -22,6 +22,76 @@ describe('chartStyle.axisTicks.applyLogTicks', () => {
     expect(scale.step).toBe(1);
   });
 
+  test('aligns imported exponent ranges to the declared interval and start', () => {
+    const { chartStyle } = window.Shared;
+    const scale = { min: -5.4, max: 3.1, ticks: [], step: 0.5 };
+    expect(chartStyle.axisTicks.applyLogTicks(scale, {
+      fallbackMin: -5.4,
+      fallbackMax: 3.1,
+      tickInterval: 2,
+      tickStart: 1
+    })).toBe(true);
+    expect(scale).toMatchObject({ min: -7, max: 5, step: 2 });
+    expect(scale.ticks).toEqual([-7, -5, -3, -1, 1, 3, 5]);
+  });
+
+  test('uses one shared base-aware transform for values and tick labels', () => {
+    const { chartStyle } = window.Shared;
+    expect(chartStyle.transformLogValue(1 / 32, 2)).toBeCloseTo(-5);
+    expect(chartStyle.invertLogValue(-5, 2)).toBeCloseTo(1 / 32);
+    expect(chartStyle.createAxisTickFormatter([1 / 32], { notation: 'decimal', logScale: true })(1 / 32)).toBe('0.03125');
+    expect(chartStyle.transformLogValue(1000, 10)).toBeCloseTo(3);
+  });
+
+  test.each([2, 10])('logarithm numbering labels coordinates independently of raw values, base %s', base => {
+    const style = window.Shared.chartStyle;
+    const values = [-4, -1, 0, 0.5, 5].map(exponent => Math.pow(base, exponent));
+    const format = style.createAxisTickFormatter(values, { notation: 'logarithm', logScale: true, logBase: base });
+    expect(values.map(format)).toEqual(['-4', '-1', '0', '0.5', '5']);
+    expect(style.formatAxisValue(0, { notation: 'logarithm', logScale: true, logBase: base, logOffset: 1 })).toBe('0');
+    expect(style.formatAxisValue(8, { notation: 'logarithm', logScale: false, logBase: base })).toBe('8');
+  });
+
+  test('projects explicit hide and offset policies without changing raw values', () => {
+    const { chartStyle } = window.Shared;
+    const raw = [-2, -1, 0, 1, 10];
+    expect(raw.map(value => chartStyle.projectLogCoordinate(value, 10, 'hide')))
+      .toEqual([null, null, null, 0, 1]);
+    expect(raw.map(value => chartStyle.projectLogCoordinate(value, 10, 'offset')))
+      .toEqual([null, null, 0, Math.log(2) / Math.log(10), Math.log(11) / Math.log(10)]);
+    expect(chartStyle.summarizeNonpositiveValues(raw))
+      .toEqual({ count: 3, zeros: 1, negatives: 2, offsetInvalid: 2 });
+    expect(raw).toEqual([-2, -1, 0, 1, 10]);
+  });
+
+  test('treats blank cells as missing and supports nullable policy state', () => {
+    const { chartStyle } = window.Shared;
+    expect(chartStyle.projectLogCoordinate(null)).toBeNull();
+    expect(chartStyle.projectLogCoordinate('')).toBeNull();
+    expect(chartStyle.projectLogCoordinate('   ')).toBeNull();
+    expect(chartStyle.summarizeNonpositiveValues([null, '', '  ', 0, -1]))
+      .toEqual({ count: 2, zeros: 1, negatives: 1, offsetInvalid: 1 });
+    expect(chartStyle.normalizeLogDisplayPolicy(null, false, null)).toBeNull();
+    expect(chartStyle.normalizeLogDisplayPolicy(null)).toBe('hide');
+  });
+
+  test('updates a supplied warning element without creating another host', () => {
+    const { chartStyle } = window.Shared;
+    const warning = { hidden: true, textContent: '' };
+    const updated = chartStyle.updateLogDisplayWarning({
+      element: warning,
+      axis: 'x',
+      policy: 'hide',
+      values: [null, '', 0, -2],
+      otherMessage: '3 observations exceed the plotted range.'
+    });
+    expect(updated.message).toBe('3 observations exceed the plotted range. 2 nonpositive observations are hidden on the log X axis.');
+    expect(warning.textContent).toBe(updated.message);
+    expect(warning.hidden).toBe(false);
+    chartStyle.updateLogDisplayWarning({ element: warning, axis: 'x', policy: 'offset', values: [0, -2] });
+    expect(warning.hidden).toBe(true);
+  });
+
   test('respects manual bounds when overriding log ticks', () => {
     const { chartStyle } = window.Shared;
     const axisTicks = chartStyle.axisTicks;

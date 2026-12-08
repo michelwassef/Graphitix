@@ -38,7 +38,15 @@ describe('Box theme-aware fill color resolution', () => {
         fillColor: '',
         preferUnifiedDefault: true
       });
-      expect(fillColor.toLowerCase()).toBe('#7a7a7a');
+      expect(fillColor.toLowerCase()).toBe('#d1d1d1');
+      const config = window.Components.box.createEmptyPayload().config;
+      expect(config).toMatchObject({
+        graphType: 'bar', pointMode: 'overlay', fill: '#D1D1D1', border: '#000000',
+        borderWidth: '1', errorBarWidth: '1', errorMode: 'upper', barSummary: 'mean-sd',
+        pointGlobalStyle: { size: 3, sizeMode: 'manual', fill: '#000000', borderColor: '#000000', borderWidth: 0 }
+      });
+      config.pointGlobalStyle.size = 9;
+      expect(window.Components.box.createEmptyPayload().config.pointGlobalStyle.size).toBe(3);
     });
 
     test('honors explicit black instead of remapping it as a theme default', () => {

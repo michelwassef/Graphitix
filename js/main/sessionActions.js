@@ -155,7 +155,7 @@
     }
   }
 
-  function beginDocumentOpenTransaction(context, meta = {}) {
+  function beginWorkspaceOperation(context, meta = {}) {
     const workspaceState = context?.workspaceState;
     if (!workspaceState) {
       return null;
@@ -163,9 +163,11 @@
     if (workspaceState.documentOperation?.active) {
       throw new Error('Another document operation is already in progress.');
     }
+    const topology = meta.kind === 'topology';
+    if (!topology) workspaceState.documentGeneration = (Number(workspaceState.documentGeneration) || 0) + 1;
     window.Main?.workspacePreparation?.cancel();
     const reason = String(meta.reason || 'graph-load');
-    const kind = reason.includes('recovery')
+    const kind = topology ? 'topology' : reason.includes('recovery')
       ? 'recovery'
       : (meta.loadMode === 'append' ? 'append' : 'open');
     const operation = {
@@ -174,15 +176,15 @@
       kind,
       status: 'loading',
       fileName: String(meta.fileName || '').trim(),
-      title: formatDocumentOperationTitle(kind, meta.fileName),
-      detail: 'Reading file…',
+      title: topology ? (meta.title || 'Updating linked graphs') : formatDocumentOperationTitle(kind, meta.fileName),
+      detail: topology ? 'Updating workspace' : 'Reading file…',
       current: 0,
       total: 0,
       overlay: ensureDocumentOpenOverlay(),
       context,
       previousFocus: typeof document !== 'undefined' ? document.activeElement : null
     };
-    lastDocumentOpenError = null;
+    if (!topology) lastDocumentOpenError = null;
     workspaceState.documentOperation = {
       active: true,
       token: operation.token,
@@ -279,6 +281,21 @@
     }
   }
 
+  // Reuse the document interaction lock without replacing its generation.
+  namespace.runTopologyOperation = async function(context, title, apply) {
+    const state = context?.workspaceState;
+    if (!state || state.documentOperation?.active || state.prismImportOperation?.active) return false;
+    const operation = beginWorkspaceOperation(context, { kind: 'topology', title });
+    const tabs = state.tabs, generation = state.documentGeneration;
+    const isCurrent = () => state.tabs === tabs && state.documentGeneration === generation
+      && state.documentOperation?.token === operation.token;
+    try {
+      return await apply(isCurrent);
+    } finally {
+      finishDocumentOpenTransaction(context, operation);
+    }
+  };
+
   function failDocumentOpenTransaction(context, operation, error) {
     if (!operation?.active) {
       return;
@@ -305,7 +322,7 @@
     }
   }
 
-  namespace.beginDocumentOpenTransaction = beginDocumentOpenTransaction;
+  namespace.beginDocumentOpenTransaction = beginWorkspaceOperation;
   namespace.updateDocumentOpenTransaction = updateDocumentOpenTransaction;
   namespace.finishDocumentOpenTransaction = finishDocumentOpenTransaction;
   namespace.getDocumentOpenDiagnostics = () => lastDocumentOpenError ? { ...lastDocumentOpenError } : null;
@@ -517,24 +534,35 @@
       return null;
     }
 
+    const source = tab.datasetId ? (options.linkedDatasets?.get(tab.datasetId)
+      || session.linkedDatasetStore?.get(tab.datasetId)) : null;
+    const sourceChanged = !!source && (tab.linkedDatasetProjectionPending === true
+      || tab.linkedDatasetRevision !== source.revision);
+    const projection = source && tab.dataBindings?.[0]
+      ? window.Shared.linkedDatasets.projectBinding(tab.payload, tab.dataBindings[0], source)
+      : { payload: tab.payload, binding: tab.dataBindings?.[0] };
+    const dataBindings = (tab.dataBindings || []).map((binding, index) => index === 0 ? projection.binding : binding);
+    if (!source) session?.projectLinkedDatasetTab?.(tab);
     const deferArchiveNormalization = options.deferArchiveNormalization === true
       && options.includeRenderCache !== true;
     // The tab session is the sole canonical authority after hydration. Active-tab
     // persistence has already captured and normalized live payload/layout state.
     // Re-enriching layout here creates a second, archive-only geometry commit after
     // the render cache was captured and invalidates otherwise exact provenance.
+    const capturedPayload = source ? window.Shared.linkedDatasets.projectPayload(projection.payload, source.cells,
+      { stale: sourceChanged, binding: dataBindings[0] }) : tab.payload;
     const payload = deferArchiveNormalization
-      ? (tab.payload || null)
-      : cloneWithSession(session, tab.payload || null);
+      ? (capturedPayload || null)
+      : cloneWithSession(session, capturedPayload || null);
     const layout = deferArchiveNormalization
       ? (tab.layoutState || null)
       : cloneWithSession(session, tab.layoutState || null);
 
     const config = workspaces?.[tab.type] || null;
-    const includeRenderCache = options.includeRenderCache === true;
+    const includeRenderCache = options.includeRenderCache === true && !sourceChanged;
 
     const archivePayloadForSignature = deferArchiveNormalization ? payload : rehomeArchiveValue(session, payload, tab.id);
-    const matrixSignatures = typeof session?.capturePayloadMatrixSignatures === 'function'
+    const matrixSignatures = !sourceChanged && typeof session?.capturePayloadMatrixSignatures === 'function'
       ? session.capturePayloadMatrixSignatures(tab.payload || null)
       : [];
     const archiveMatrixSignatures = deferArchiveNormalization
@@ -542,7 +570,7 @@
       : rehomeArchiveValue(session, matrixSignatures, tab.id);
     session?.restorePayloadMatrixSignatures?.(archivePayloadForSignature, archiveMatrixSignatures);
     const archiveLayoutForSignature = deferArchiveNormalization ? layout : rehomeArchiveValue(session, layout, tab.id);
-    const archivePayloadSignature = deferArchiveNormalization
+    const archivePayloadSignature = deferArchiveNormalization && !source
       ? (tab.payloadSignature || null)
       : (typeof session?.serializePayloadSignature === 'function'
       ? session.serializePayloadSignature(archivePayloadForSignature || null)
@@ -630,14 +658,21 @@
       title: tab.title || 'Workspace',
       type: tab.type || tab?.payload?.type || null,
       runtimeTabId: tab.id || null,
+      datasetId: tab.datasetId || null,
+      linkGroupId: tab.linkGroupId || null,
+      dataBindings: cloneWithSession(session, dataBindings),
+      linkedSourceData: source?.cells || null,
+      linkedSourceRows: source ? { ids: source.rowIds, nextId: source.nextRowId } : null,
+      linkedSourceColumns: source ? { ids: source.columnIds, nextId: source.nextColumnId } : null,
+      linkedSourceSchema: source?.schema || null,
       matrixSignatures: archiveMatrixSignatures,
       payload: archivePayloadForSignature,
       layout: archiveLayoutForSignature,
-      previewMarkup: typeof tab.previewMarkup === 'string'
+      previewMarkup: !sourceChanged && typeof tab.previewMarkup === 'string'
         ? (deferArchiveNormalization ? tab.previewMarkup : rehomeArchiveString(session, tab.previewMarkup, tab.id))
         : null,
-      previewSignature: tab.previewSignature || null,
-      previewMeta: deferArchiveNormalization
+      previewSignature: sourceChanged ? null : tab.previewSignature || null,
+      previewMeta: sourceChanged ? null : deferArchiveNormalization
         ? (tab.previewMeta || null)
         : rehomeArchiveValue(session, tab.previewMeta || null, tab.id),
       archiveRenderCache: archiveRenderCache && typeof archiveRenderCache === 'object'
@@ -647,6 +682,10 @@
       archiveRenderCacheLayoutSignature: archiveRenderCache ? cacheSnapshot.layoutSignature : null,
       uiState: tab.uiState && typeof tab.uiState === 'object'
         ? (deferArchiveNormalization ? tab.uiState : rehomeArchiveValue(session, tab.uiState, tab.id))
+        : null,
+      prismImportName: tab.prismImportName || '',
+      prismBinding: tab.prismBinding && typeof tab.prismBinding === 'object'
+        ? cloneWithSession(session, tab.prismBinding)
         : null
     };
   }
@@ -658,11 +697,14 @@
     }
     const activeProjectionTab = session.getActiveTab?.() || null;
     const activeTab = findTabById(workspaceState, activeProjectionTab?.id) || activeProjectionTab;
+    const sourceScope = scope === 'source';
+    const activeInSourceScope = !sourceScope
+      || String(activeTab?.prismBinding?.sourceId || '') === String(options.sourceId || '');
     const canonicalActiveState = !!(activeTab?.payload && activeTab.payloadDirty !== true);
     assertRecoveryInteractionAvailable(context, {
       snapshotKind: options.snapshotKind
     }, 'before-active-owner-capture');
-    if (!(options.skipActiveProjectionCapture === true && canonicalActiveState)) {
+    if (activeInSourceScope && !(options.skipActiveProjectionCapture === true && canonicalActiveState)) {
       options.assertSaveTarget?.();
       persistActiveTabIfNeeded(context, {
         reason: options.reason || 'archive-save',
@@ -676,14 +718,21 @@
     if (typeof context?.previews?.awaitPendingCaptures === 'function') {
       const pendingTabIds = scope === 'workspace'
         ? getGraphTabsFromWorkspaceState(workspaceState).map(tab => tab.id)
-        : [options.targetTabId || activeTab?.id].filter(Boolean);
+        : (sourceScope
+          ? getGraphTabsFromWorkspaceState(workspaceState)
+            .filter(tab => String(tab?.prismBinding?.sourceId || '') === String(options.sourceId || ''))
+            .map(tab => tab.id)
+          : [options.targetTabId || activeTab?.id].filter(Boolean));
       await context.previews.awaitPendingCaptures(pendingTabIds);
     }
     options.assertSaveTarget?.();
 
-    if (scope === 'workspace') {
-      const graphTabs = getGraphTabsFromWorkspaceState(workspaceState);
-      const activeId = session.getActiveTab?.()?.id || null;
+    if (scope === 'workspace' || sourceScope) {
+      const graphTabs = getGraphTabsFromWorkspaceState(workspaceState)
+        .filter(tab => !sourceScope || String(tab?.prismBinding?.sourceId || '') === String(options.sourceId || ''));
+      const activeId = options.snapshotActiveTabId
+        || session.getActiveTab?.()?.id
+        || null;
       const activeIndex = graphTabs.findIndex(tab => tab.id === activeId);
       return {
         activeIndex: activeIndex >= 0 ? activeIndex : (graphTabs.length ? 0 : -1),
@@ -833,71 +882,112 @@
     // Tie the checkpoint to the revision present before readiness or capture
     // awaits. An edit during snapshot construction must remain dirty on save.
     const sessionRevision = Number(workspaceState.sessionRevision) || 0;
-    const scope = options.scope === 'tab' ? 'tab' : 'workspace';
-    const requestedSnapshotKind = options.snapshotKind || 'document-snapshot';
-    const policy = resolveArchiveBuildPolicy({
-      mode: options.policyMode || options.mode || 'manual-save',
-      snapshotKind: requestedSnapshotKind,
-      snapshotIntent: options.snapshotIntent,
-      reason: options.reason || 'document-snapshot',
-      scope,
-      captureRenderCacheBeforeSnapshot: options.captureRenderCacheBeforeSnapshot,
-      includeRenderCacheInSnapshot: options.includeRenderCacheInSnapshot
-    });
-    const captureRenderCache = policy.captureRenderCache === true;
-    const includeRenderCache = policy.includeRenderCache === true;
-    // Worker-backed normalization is a post-capture optimization only. It must
-    // never change which live owner state is captured or whether readiness is
-    // awaited.
-    const deferArchiveNormalization = options.useWorker !== false
-      && policy.snapshotKind === 'recovery'
-      && !includeRenderCache;
-
-    const activeTab = typeof session.getActiveTab === 'function' ? session.getActiveTab() : null;
-    if (activeTab && !activeTab.isWelcome && activeTab.type) {
-      const readiness = await awaitWorkspaceReadyForSnapshot(context, activeTab, {
-        reason: options.readyReason || `${options.reason || 'document-checkpoint'}-active-ready`,
-        timeoutMs: options.readyTimeoutMs
+    let sourceDescriptors = cloneWithSession(session, workspaceState.sourceDocuments || []);
+    let projectDetails = cloneWithSession(session, workspaceState.projectDetails || []);
+    const releaseAssets = window.Main?.prismDocuments?.retainSourceAssets?.(sourceDescriptors);
+    try {
+      const sourceId = String(options.sourceId || '').trim();
+      const scope = sourceId ? 'source' : (options.scope === 'tab' ? 'tab' : 'workspace');
+      const requestedSnapshotKind = options.snapshotKind || 'document-snapshot';
+      const policy = resolveArchiveBuildPolicy({
+        mode: options.policyMode || options.mode || 'manual-save',
+        snapshotKind: requestedSnapshotKind,
+        snapshotIntent: options.snapshotIntent,
+        reason: options.reason || 'document-snapshot',
+        scope,
+        captureRenderCacheBeforeSnapshot: options.captureRenderCacheBeforeSnapshot,
+        includeRenderCacheInSnapshot: options.includeRenderCacheInSnapshot
       });
-      if (readiness?.ok === false) {
-        throw createSnapshotReadinessError(
-          activeTab,
-          readiness,
-          options.readyReason || `${options.reason || 'document-checkpoint'}-active-ready`
-        );
-      }
-    }
-    assertRecoveryInteractionAvailable(context, policy, 'after-readiness');
-    options.assertSaveTarget?.();
+      const captureRenderCache = policy.captureRenderCache === true;
+      const includeRenderCache = policy.includeRenderCache === true;
+      // Worker-backed normalization is a post-capture optimization only. It must
+      // never change which live owner state is captured or whether readiness is
+      // awaited.
+      const deferArchiveNormalization = options.useWorker !== false
+        && policy.snapshotKind === 'recovery'
+        && !includeRenderCache;
 
-    const graphTabs = getGraphTabsFromWorkspaceState(workspaceState);
-    const preserveRenderCacheTabIds = policy.preserveRenderCacheTabScope === 'all'
-      ? graphTabs.map(tab => tab?.id).filter(Boolean)
-      : [activeTab?.id || null].filter(Boolean);
-    const snapshot = await buildScopeSnapshot(context, scope, {
-      ...options,
-      reason: options.reason || 'document-snapshot',
-      snapshotKind: policy.snapshotKind || requestedSnapshotKind,
-      snapshotIntent: policy.snapshotIntent,
-      captureRenderCache,
-      includeRenderCache,
-      deferArchiveNormalization,
-      // Recovery and manual save share the same active-owner payload, layout,
-      // preview, and completed render-cache checkpoint contract.
-      skipActiveProjectionCapture: false,
-      preserveRenderCacheTabIds
-    });
-    if (!snapshot || !Array.isArray(snapshot.tabs) || !snapshot.tabs.length) {
-      return null;
-    }
-    return {
-      scope,
-      snapshot,
-      policy,
-      fileName: resolveArchiveNameForScope(context, scope, options),
-      sessionRevision,
-      createdAt: Date.now()
-    };
+      const activeTab = typeof session.getActiveTab === 'function' ? session.getActiveTab() : null;
+      const activeInSourceScope = !sourceId
+        || String(activeTab?.prismBinding?.sourceId || '') === sourceId;
+      if (activeTab && activeInSourceScope && !activeTab.isWelcome && activeTab.type) {
+        const readiness = await awaitWorkspaceReadyForSnapshot(context, activeTab, {
+          reason: options.readyReason || `${options.reason || 'document-checkpoint'}-active-ready`,
+          timeoutMs: options.readyTimeoutMs
+        });
+        if (readiness?.ok === false) {
+          throw createSnapshotReadinessError(
+            activeTab,
+            readiness,
+            options.readyReason || `${options.reason || 'document-checkpoint'}-active-ready`
+          );
+        }
+      }
+      assertRecoveryInteractionAvailable(context, policy, 'after-readiness');
+      options.assertSaveTarget?.();
+
+      // Capture mutable document/source information at the same boundary as
+      // save coverage. An edit during readiness must not be cleared by an
+      // older metadata snapshot paired with a newer tab revision.
+      sourceDescriptors = cloneWithSession(session, workspaceState.sourceDocuments || []);
+      projectDetails = cloneWithSession(session, workspaceState.projectDetails || []);
+      const graphTabs = getGraphTabsFromWorkspaceState(workspaceState)
+        .filter(tab => !sourceId || String(tab?.prismBinding?.sourceId || '') === sourceId);
+      // Bind coverage to the revisions being captured, before snapshot work can
+      // yield to later edits. Archive snapshots identify owners by runtimeTabId.
+      const capturedCoverage = graphTabs.map(tab => typeof session.captureTabSaveCoverage === 'function'
+        ? session.captureTabSaveCoverage(tab) : { tab, userRevision: Number(tab.userRevision) || 0 });
+      const linkedDatasets = session.captureLinkedDatasetReadView?.(graphTabs);
+      const preserveRenderCacheTabIds = policy.preserveRenderCacheTabScope === 'all'
+        ? graphTabs.map(tab => tab?.id).filter(Boolean)
+        : (activeInSourceScope ? [activeTab?.id || null].filter(Boolean) : []);
+      const snapshot = await buildScopeSnapshot(context, scope, {
+        ...options,
+        linkedDatasets,
+        reason: options.reason || 'document-snapshot',
+        snapshotKind: policy.snapshotKind || requestedSnapshotKind,
+        snapshotIntent: policy.snapshotIntent,
+        captureRenderCache,
+        includeRenderCache,
+        deferArchiveNormalization,
+        // Recovery and manual save share the same active-owner payload, layout,
+        // preview, and completed render-cache checkpoint contract.
+        skipActiveProjectionCapture: sourceId && !activeInSourceScope,
+        sourceId,
+        preserveRenderCacheTabIds
+      });
+      if (!snapshot || !Array.isArray(snapshot.tabs) || !snapshot.tabs.length) {
+        return null;
+      }
+      const referencedSources = new Set(snapshot.tabs.map(tab => tab.prismBinding?.sourceId).filter(Boolean));
+      for (const descriptor of sourceDescriptors.filter(source => referencedSources.has(source.sourceId))) {
+        const current = workspaceState.sourceDocuments?.find(source => source.sourceId === descriptor.sourceId);
+        if (current && (current.baselineHash !== descriptor.baselineHash
+          || current.sourceGeneration !== descriptor.sourceGeneration)) {
+          throw Object.assign(new Error('A Prism source changed while its workspace snapshot was being captured.'), {
+            code: 'PRISM_SOURCE_CHANGED_DURING_CHECKPOINT'
+          });
+        }
+      }
+      const sourceArchive = await window.Main?.prismDocuments?.captureArchiveState?.(
+        snapshot.tabs,
+        sourceDescriptors
+      ) || { documents: [], assets: [] };
+      const snapshotTabIds = new Set(snapshot.tabs.map(tab => String(tab?.runtimeTabId || '')).filter(Boolean));
+      const coverage = capturedCoverage
+        .filter(entry => snapshotTabIds.has(String(entry.tab?.id || '')));
+      return {
+        scope,
+        snapshot,
+        sourceArchive,
+        projectDetails,
+        policy,
+        fileName: resolveArchiveNameForScope(context, scope, options),
+        sessionRevision,
+        coverage,
+        createdAt: Date.now()
+      };
+    } finally { releaseAssets?.(); }
   }
 
   namespace.createDocumentCheckpoint = createDocumentCheckpoint;
@@ -916,6 +1006,9 @@
       activeIndex: checkpoint.snapshot.activeIndex,
       fileName: checkpoint.fileName,
       scope: checkpoint.scope,
+      sourceDocuments: checkpoint.sourceArchive?.documents || [],
+      sourceAssets: checkpoint.sourceArchive?.assets || [],
+      projectDetails: checkpoint.projectDetails || [],
       compression: options.compression || 'STORE',
       payloadMode: options.payloadMode || 'full',
       useWorker: options.useWorker !== false,
@@ -946,6 +1039,13 @@
     let fileName = meta.fileName || '';
     let existingTabCount = 0;
     let addedTabCount = sessionPayload.tabs.length;
+    const prismDocuments = window.Main?.prismDocuments || null;
+    let archiveSourceDocuments = Array.isArray(sessionPayload.sourceDocuments)
+      ? sessionPayload.sourceDocuments
+      : [];
+    let archiveSourceAssets = Array.isArray(parsed?.sourceAssets) ? parsed.sourceAssets : [];
+    let incomingSourceIdMap = new Map();
+    let restoredSourceDocuments = [];
 
     if (loadMode === 'append') {
       const existingCheckpoint = await createDocumentCheckpoint(context, {
@@ -959,6 +1059,15 @@
       const existingTabs = Array.isArray(existingSnapshot?.tabs) ? existingSnapshot.tabs : [];
       existingTabCount = existingTabs.length;
       const incomingTabs = Array.isArray(sessionPayload.tabs) ? sessionPayload.tabs : [];
+      if (archiveSourceDocuments.length && typeof prismDocuments?.namespaceArchiveForAppend === 'function') {
+        const namespaced = prismDocuments.namespaceArchiveForAppend({
+          documents: archiveSourceDocuments,
+          assets: archiveSourceAssets
+        });
+        archiveSourceDocuments = namespaced.documents;
+        archiveSourceAssets = namespaced.assets;
+        incomingSourceIdMap = namespaced.idMap;
+      }
       const incomingActiveIndex = Number.isFinite(sessionPayload?.activeIndex)
         && sessionPayload.activeIndex >= 0
         && sessionPayload.activeIndex < incomingTabs.length
@@ -971,6 +1080,13 @@
           title: tab?.title || 'Workspace',
           type: tab?.type || tab?.payload?.type || null,
           archiveRuntimeTabId: tab?.archiveRuntimeTabId || tab?.runtimeTabId || null,
+          datasetId: tab?.datasetId || null,
+          linkGroupId: tab?.linkGroupId || null,
+          dataBindings: tab?.dataBindings || [],
+          linkedSourceData: tab?.linkedSourceData || null,
+          linkedSourceRows: tab?.linkedSourceRows || null,
+          linkedSourceColumns: tab?.linkedSourceColumns || null,
+          linkedSourceSchema: tab?.linkedSourceSchema || null,
           payload: cloneWithSession(session, tab?.payload || null),
           layout: cloneWithSession(session, tab?.layout || null),
           previewMarkup: typeof tab?.previewMarkup === 'string' ? tab.previewMarkup : null,
@@ -979,14 +1095,47 @@
           archiveRenderCache: cloneWithSession(session, tab?.archiveRenderCache || null),
           archiveRenderCacheSignature: tab?.archiveRenderCacheSignature || null,
           archiveRenderCacheLayoutSignature: tab?.archiveRenderCacheLayoutSignature || null,
-          uiState: cloneWithSession(session, tab?.uiState || null)
+          uiState: cloneWithSession(session, tab?.uiState || null),
+          prismImportName: tab?.prismImportName || '',
+          prismBinding: tab?.prismBinding && typeof tab.prismBinding === 'object'
+            ? cloneWithSession(session, tab.prismBinding)
+            : null
         });
       });
+      // An archive can be appended more than once. Rehome its workspace-owned
+      // dataset and visual-group identities so unrelated documents never link.
+      const existingDatasetIds = new Set(existingTabs.map(tab => tab.datasetId).filter(Boolean));
+      const existingGroupIds = new Set(existingTabs.map(tab => tab.linkGroupId).filter(Boolean));
+      const incomingDatasetMap = new Map();
+      const incomingGroupMap = new Map();
+      const uniqueAppendId = () => {
+        if (window.crypto?.randomUUID) return window.crypto.randomUUID();
+        throw new Error('Secure identifier generation is required to append linked datasets.');
+      };
+      const namespaceIncomingId = (value, seen, replacementMap) => {
+        if (!value) return null;
+        if (replacementMap.has(value)) return replacementMap.get(value);
+        const next = seen.has(value) ? uniqueAppendId() : value;
+        seen.add(next);
+        replacementMap.set(value, next);
+        return next;
+      };
       incomingTabs.forEach(tab => {
+        const remappedDatasetId = namespaceIncomingId(tab.datasetId, existingDatasetIds, incomingDatasetMap);
+        const remappedGroupId = namespaceIncomingId(tab.linkGroupId, existingGroupIds, incomingGroupMap);
         mergedTabs.push({
           title: tab?.title || 'Workspace',
           type: tab?.type || tab?.payload?.type || null,
           archiveRuntimeTabId: tab?.archiveRuntimeTabId || tab?.runtimeTabId || null,
+          datasetId: remappedDatasetId,
+          linkGroupId: remappedGroupId,
+          dataBindings: remappedDatasetId ? (tab.dataBindings || []).map(binding => ({
+            ...cloneWithSession(session, binding), datasetId: remappedDatasetId
+          })) : [],
+          linkedSourceData: tab?.linkedSourceData || null,
+          linkedSourceRows: tab?.linkedSourceRows || null,
+          linkedSourceColumns: tab?.linkedSourceColumns || null,
+          linkedSourceSchema: tab?.linkedSourceSchema || null,
           payload: cloneWithSession(session, tab?.payload || null),
           layout: cloneWithSession(session, tab?.layout || null),
           previewMarkup: typeof tab?.previewMarkup === 'string' ? tab.previewMarkup : null,
@@ -995,12 +1144,28 @@
           archiveRenderCache: cloneWithSession(session, tab?.archiveRenderCache || null),
           archiveRenderCacheSignature: tab?.archiveRenderCacheSignature || null,
           archiveRenderCacheLayoutSignature: tab?.archiveRenderCacheLayoutSignature || null,
-          uiState: cloneWithSession(session, tab?.uiState || null)
+          uiState: cloneWithSession(session, tab?.uiState || null),
+          prismImportName: tab?.prismImportName || '',
+          prismBinding: tab?.prismBinding && typeof tab.prismBinding === 'object'
+            ? {
+              ...cloneWithSession(session, tab.prismBinding),
+              sourceId: incomingSourceIdMap.get(String(tab.prismBinding.sourceId || ''))
+                || String(tab.prismBinding.sourceId || '')
+            }
+            : null
         });
       });
       payloadToApply = {
         ...sessionPayload,
         activeIndex: existingTabs.length + incomingActiveIndex,
+        projectDetails: [
+          ...(workspaceState.projectDetails || []),
+          ...(sessionPayload.projectDetails || []).map(section => ({ ...section, id: `append-${window.crypto.randomUUID()}` }))
+        ],
+        sourceDocuments: [
+          ...(Array.isArray(workspaceState?.sourceDocuments) ? cloneWithSession(session, workspaceState.sourceDocuments) : []),
+          ...archiveSourceDocuments
+        ],
         tabs: mergedTabs,
         scope: 'workspace'
       };
@@ -1009,61 +1174,87 @@
       fileName = '';
     }
 
-    const loadOptions = withSessionContext({
-      reason: meta.reason || 'graph-load',
-      fileHandle,
-      fileName,
-      fileScope,
-      fileTargetKind: loadMode === 'append' ? 'new' : 'existing',
-      hideDuplicatePrompt,
-      renderTabs,
-      activateTab,
-      showGraphSelection
-    });
-    updateDocumentOpenTransaction(meta.documentOperation, {
-      detail: payloadToApply.tabs.length === 1
-        ? 'Restoring workspace…'
-        : `Restoring ${payloadToApply.tabs.length} workspaces…`,
-      current: 0,
-      total: Math.max(1, payloadToApply.tabs.length)
-    });
-    const restoreResult = await session.applySessionData(payloadToApply, loadOptions);
-    updateDocumentOpenTransaction(meta.documentOperation, {
-      detail: 'Finishing…',
-      current: Math.max(1, payloadToApply.tabs.length),
-      total: Math.max(1, payloadToApply.tabs.length)
-    });
-    if (loadMode === 'append') {
-      if (workspaceState) {
-        workspaceState.sessionFileHandle = null;
-        workspaceState.sessionFileName = ensureGraphFileName(context, '', 'workspace.graph');
-        workspaceState.sessionFileScope = 'workspace';
-        workspaceState.sessionFileTabId = null;
-        workspaceState.sessionFileTargetKind = 'new';
+    try {
+      if (typeof prismDocuments?.restoreArchiveState === 'function') {
+        restoredSourceDocuments = await prismDocuments.restoreArchiveState(
+          archiveSourceDocuments,
+          archiveSourceAssets
+        );
+        if (loadMode === 'append') {
+          const existingDocuments = Array.isArray(workspaceState?.sourceDocuments)
+            ? cloneWithSession(session, workspaceState.sourceDocuments)
+            : [];
+          payloadToApply = {
+            ...payloadToApply,
+            sourceDocuments: [...existingDocuments, ...restoredSourceDocuments]
+          };
+        } else {
+          payloadToApply = {
+            ...payloadToApply,
+            sourceDocuments: restoredSourceDocuments
+          };
+        }
       }
-      if (existingTabCount > 0 && typeof session.markSessionDirty === 'function') {
-        session.markSessionDirty('graph-load-append', { existingTabCount, addedTabCount, origin: 'user' });
+
+      const loadOptions = withSessionContext({
+        reason: meta.reason || 'graph-load',
+        fileHandle,
+        fileName,
+        fileScope,
+        fileTargetKind: loadMode === 'append' ? 'new' : 'existing',
+        hideDuplicatePrompt,
+        renderTabs,
+        activateTab,
+        showGraphSelection
+      });
+      updateDocumentOpenTransaction(meta.documentOperation, {
+        detail: payloadToApply.tabs.length === 1
+          ? 'Restoring workspace…'
+          : `Restoring ${payloadToApply.tabs.length} workspaces…`,
+        current: 0,
+        total: Math.max(1, payloadToApply.tabs.length)
+      });
+      const restoreResult = await session.applySessionData(payloadToApply, loadOptions);
+      prismDocuments?.commitRestoredSources?.(restoredSourceDocuments);
+      updateDocumentOpenTransaction(meta.documentOperation, {
+        detail: 'Finishing…',
+        current: Math.max(1, payloadToApply.tabs.length),
+        total: Math.max(1, payloadToApply.tabs.length)
+      });
+      if (loadMode === 'append') {
+        if (workspaceState) {
+          workspaceState.sessionFileHandle = null;
+          workspaceState.sessionFileName = ensureGraphFileName(context, '', 'workspace.graph');
+          workspaceState.sessionFileScope = 'workspace';
+          workspaceState.sessionFileTabId = null;
+          workspaceState.sessionFileTargetKind = 'new';
+        }
+        if (existingTabCount > 0 && typeof session.markSessionDirty === 'function') {
+          session.markSessionDirty('graph-load-append', { existingTabCount, addedTabCount, origin: 'user' });
+        }
       }
+      debug(context, 'applyParsedSession.complete', {
+        loadMode,
+        scope: fileScope,
+        existingTabCount,
+        addedTabCount,
+        tabCount: payloadToApply.tabs.length
+      });
+      return {
+        status: 'loaded',
+        scope: fileScope,
+        tabCount: payloadToApply.tabs.length,
+        source: parsed?.source || 'unknown',
+        loadMode,
+        addedTabCount,
+        restoreResult: restoreResult || null
+      };
+    } finally {
+      prismDocuments?.releaseStagedSources?.(restoredSourceDocuments);
     }
-    debug(context, 'applyParsedSession.complete', {
-      loadMode,
-      scope: fileScope,
-      existingTabCount,
-      addedTabCount,
-      tabCount: payloadToApply.tabs.length
-    });
-    return {
-      status: 'loaded',
-      scope: fileScope,
-      tabCount: payloadToApply.tabs.length,
-      source: parsed?.source || 'unknown',
-      loadMode,
-      addedTabCount,
-      restoreResult: restoreResult || null
-    };
   }
 
-  async function restoreDocumentArchive(context, source, meta = {}) {
+  async function restoreDocumentArchive(context, source, meta = {}, validatedArchive = null) {
     const Shared = context?.Shared || window.Shared;
     const graphArchive = ensureGraphArchiveApi(Shared);
     if (!graphArchive || typeof graphArchive.parseFile !== 'function') {
@@ -1073,9 +1264,9 @@
       ...meta,
       fileName: meta.fileName || source?.name || 'workspace.graph'
     };
-    const documentOperation = beginDocumentOpenTransaction(context, transactionMeta);
+    const documentOperation = beginWorkspaceOperation(context, transactionMeta);
     try {
-      const parsed = await graphArchive.parseFile(source, {
+      const parsed = validatedArchive || await graphArchive.parseFile(source, {
         fileName: transactionMeta.fileName
       });
       debug(context, 'restoreDocumentArchive.parsed', {
@@ -1280,7 +1471,11 @@
 
     if (result && (result.status === 'saved' || result.status === 'downloaded')) {
       if (rememberFile && typeof session.clearSessionDirty === 'function') {
-        session.clearSessionDirty('graph-save-success', checkpoint.sessionRevision);
+        if (scope === 'tab' && typeof session.markTabCoverageSaved === 'function') {
+          session.markTabCoverageSaved(checkpoint.coverage, checkpoint.sessionRevision, 'graph-tab-save-success');
+        } else {
+          session.clearSessionDirty('graph-save-success', checkpoint.sessionRevision);
+        }
       }
       const fileNameAfterSave = ensureGraphFileName(context, result.fileName || workspaceState.sessionFileName || fileName, fileName);
       if (rememberFile) {
@@ -1331,12 +1526,15 @@
     });
     return Object.assign({ scope }, result || {},
       result && (result.status === 'saved' || result.status === 'downloaded')
-        ? { savedRevision: checkpoint.sessionRevision }
+        ? { savedRevision: checkpoint.sessionRevision,
+          savedTabRevisions: checkpoint.coverage.map(entry => ({ tabId: entry.tab.id,
+            userRevision: entry.userRevision, datasetId: entry.datasetId || null,
+            datasetRevision: entry.datasetRevision ?? null })) }
         : {});
   };
 
   namespace.handleSessionSaveClick = async function handleSessionSaveClick(context, options = {}) {
-    const { workspaceState } = context || {};
+    const { workspaceState, session } = context || {};
     const hasRequestedScope = options.scope === 'tab' || options.scope === 'workspace';
     const scope = hasRequestedScope
       ? options.scope
@@ -1345,10 +1543,125 @@
         : 'workspace');
     debug(context, 'handleSessionSaveClick.scope', { scope, explicit: options.scope || null });
 
-    return namespace.saveWorkspaceArchiveWithScope(context, {
+    const targetTabId = scope === 'tab'
+      ? String(options.targetTabId
+        || (resolveSessionFileTargetKind(workspaceState) === 'existing' ? resolveSessionFileTabId(workspaceState) : '')
+        || session?.getActiveTab?.()?.id
+        || '').trim() || null
+      : null;
+    const snapshotActiveTabId = String(session?.getActiveTab?.()?.id || '').trim() || null;
+    const nativeSaveOptions = {
       ...options,
-      scope
-    });
+      scope,
+      ...(targetTabId ? { targetTabId } : {}),
+      snapshotActiveTabId
+    };
+    const isManualSave = (options.forcePicker !== true || options.promptFormat === true)
+      && options.nativeOnly !== true
+      && options.skipFormatPrompt !== true
+      && options.snapshotKind !== 'autosave'
+      && options.reason !== 'autosave';
+    const initiatingTabId = String(options.initiatingTabId
+      || (options.promptFormat === true && options.targetTabId ? options.targetTabId : '')
+      || snapshotActiveTabId
+      || '').trim();
+    const initiatingTab = (Array.isArray(workspaceState?.tabs) ? workspaceState.tabs : [])
+      .find(tab => tab?.id === initiatingTabId) || null;
+    const sourceId = String(initiatingTab?.prismBinding?.sourceId || '');
+    if (isManualSave && sourceId) {
+      const linkedTabs = (Array.isArray(workspaceState?.tabs) ? workspaceState.tabs : [])
+        .filter(tab => String(tab?.prismBinding?.sourceId || '') === sourceId);
+      const descriptor = (Array.isArray(workspaceState?.sourceDocuments) ? workspaceState.sourceDocuments : [])
+        .find(item => String(item?.sourceId || '') === sourceId);
+      const prismDocuments = window.Main?.prismDocuments || null;
+      const availability = prismDocuments?.getSaveAvailability?.(initiatingTabId) || {};
+      let prismSaveAvailable = availability.available === true
+        && typeof prismDocuments?.saveToPrism === 'function';
+      let blockedReason = prismSaveAvailable
+        ? (availability.reason || 'The current Prism save capability passed its checks.')
+        : (availability.reason === 'not-prism-linked'
+          ? 'Prism writing is not enabled for this source yet. Save as .graph to preserve your Graphitix changes.'
+          : (!availability.available
+            ? (availability.reason || 'Prism writing has not passed its format validation gates. Save as .graph to preserve your Graphitix changes.')
+            : 'The Prism save handler is not installed for this source. Save as .graph to preserve your Graphitix changes.'));
+      const prompt = window.Main?.saveFormatPrompt?.request;
+      if (typeof prompt !== 'function') {
+        return { status: 'error', reason: 'save-format-prompt-unavailable' };
+      }
+      const existingTabTargetMismatch = resolveSessionFileTargetKind(workspaceState) === 'existing'
+        && resolveSessionFileScope(workspaceState) === 'tab'
+        && resolveSessionFileTabId(workspaceState) !== initiatingTabId;
+      const graphSaveOptions = existingTabTargetMismatch
+        ? { ...nativeSaveOptions, scope: 'workspace', targetTabId: null, forcePicker: true }
+        : nativeSaveOptions;
+      const nativeGraphTabs = (Array.isArray(workspaceState?.tabs) ? workspaceState.tabs : [])
+        .filter(tab => tab && !tab.isWelcome && tab.type)
+        .filter(tab => graphSaveOptions.scope !== 'tab'
+          || tab.id === graphSaveOptions.targetTabId);
+      const choiceTabs = workspaceState.tabs;
+      const choiceSources = workspaceState.sourceDocuments;
+      const choiceBinding = initiatingTab.prismBinding;
+      const choiceLinkedBindings = linkedTabs.map(tab => tab.prismBinding);
+      const choiceGeneration = descriptor?.sourceGeneration;
+      const targetKeys = ['sessionFileHandle', 'sessionFileName', 'sessionFilePath',
+        'sessionFileScope', 'sessionFileTabId', 'sessionFileTargetKind'];
+      const choiceFileTarget = targetKeys.map(key => workspaceState[key]);
+      const choiceOwnerCurrent = () => {
+        const currentNativeTabs = getGraphTabsFromWorkspaceState(workspaceState)
+          .filter(tab => graphSaveOptions.scope !== 'tab' || tab.id === graphSaveOptions.targetTabId);
+        const currentLinkedTabs = (workspaceState.tabs || [])
+          .filter(tab => String(tab?.prismBinding?.sourceId || '') === sourceId);
+        return workspaceState.tabs === choiceTabs
+          && workspaceState.sourceDocuments === choiceSources
+          && choiceTabs.includes(initiatingTab)
+          && initiatingTab.prismBinding === choiceBinding
+          && descriptor?.sourceGeneration === choiceGeneration
+          && !hasActiveDocumentOperation(context)
+          && targetKeys.every((key, index) => workspaceState[key] === choiceFileTarget[index])
+          && currentLinkedTabs.length === linkedTabs.length
+          && currentLinkedTabs.every((tab, index) => tab === linkedTabs[index]
+            && tab.prismBinding === choiceLinkedBindings[index])
+          && currentNativeTabs.length === nativeGraphTabs.length
+          && currentNativeTabs.every((tab, index) => tab === nativeGraphTabs[index]);
+      };
+      let preparedPrismSave = null;
+      let blockedSaveResult = prismSaveAvailable ? null : { status: 'blocked', reason: blockedReason };
+      if (prismSaveAvailable && typeof prismDocuments?.preflightSaveToPrism === 'function') {
+        const checked = await prismDocuments.preflightSaveToPrism(context, {
+          initiatingTabId, sourceId, sourceGeneration: choiceGeneration
+        });
+        if (checked?.status === 'ready') preparedPrismSave = checked.prepared || null;
+        else {
+          blockedSaveResult = checked?.result || { status: 'blocked', reason: 'Prism save preflight failed.' };
+          blockedReason = String(blockedSaveResult.reason || 'Prism save preflight failed.');
+          prismSaveAvailable = false;
+        }
+      }
+      if (!choiceOwnerCurrent()) return { status: 'cancelled', reason: 'save-choice-owner-changed' };
+      const runChoice = action => choiceOwnerCurrent()
+        ? action() : { status: 'cancelled', reason: 'save-choice-owner-changed' };
+      return prompt.call(window.Main.saveFormatPrompt, {
+        sourceName: descriptor?.originalName || availability.sourceName || 'Prism project',
+        linkedTabs: linkedTabs.map(tab => ({
+          title: tab.title || 'Workspace',
+          modified: tab.userModified === true || tab.payloadDirty === true || tab.layoutDirty === true
+        })),
+        nativeScopeLabel: graphSaveOptions.scope === 'tab'
+          ? 'Current tab'
+          : 'Workspace',
+        prismAvailable: prismSaveAvailable,
+        blockedReason,
+        blockedResult: blockedSaveResult,
+        onPrism: prismSaveAvailable
+          ? () => runChoice(() => prismDocuments.saveToPrism(context, {
+            initiatingTabId, sourceId, sourceGeneration: choiceGeneration, preparedSave: preparedPrismSave
+          }))
+          : null,
+        onNative: () => runChoice(() => namespace.saveWorkspaceArchiveWithScope(context, graphSaveOptions))
+      });
+    }
+
+    return namespace.saveWorkspaceArchiveWithScope(context, nativeSaveOptions);
   };
 
   namespace.handleSessionLoadClick = async function handleSessionLoadClick(context, options = {}) {
@@ -1500,13 +1813,11 @@
     try {
       const active = session.getActiveTab?.();
       if (active && !active.isWelcome) {
-        // Force a live payload capture (not the lifecycle "skip if clean" default): a clean
-        // tab.payload is not proof it matches the live component. Bulk hot.loadData() (CSV/
-        // import) is a programmatic non-user load that populates the hot WITHOUT syncing
-        // tab.payload, so the stored payload can be the empty-default template while the
-        // component holds real data. Skipping the capture here would make graphTabsHaveData()
-        // report no data and suppress the unsaved-changes warning (and the same stale payload
-        // would feed an empty recovery snapshot). Reading live state mirrors what a save does.
+        // GTX-024: ordinary file import now publishes through an owner transaction.
+        // Other user commands (including table-format conversions) still use projection
+        // loads and later component capture. Until all such commands have a certified
+        // owner commit boundary, a clean payload is not proof of live-state equivalence.
+        // Retain the live capture for both unsaved-data detection and recovery.
         persistedActive = !!session.persistActiveTabState(active, withSessionContext({
           reason: 'beforeunload',
           origin: 'lifecycle',
@@ -1566,14 +1877,14 @@
     return blob;
   };
 
-  namespace.applyArchiveBlob = async function applyArchiveBlob(context, blob, meta = {}) {
+  namespace.applyArchiveBlob = async function applyArchiveBlob(context, blob, meta = {}, validatedArchive = null) {
     return restoreDocumentArchive(context, blob, {
       ...meta,
       reason: meta.reason || 'recovery-restore',
       fileHandle: meta.fileHandle || null,
       fileName: meta.fileName || blob?.name || '',
       loadMode: meta.loadMode || 'replace'
-    });
+    }, validatedArchive);
   };
 
   namespace.autosaveWorkspace = async function autosaveWorkspace(context, options = {}) {

@@ -87,64 +87,7 @@
   }
 
   function buildLineRegressionTrendPath(samples, options = {}){
-    const source = Array.isArray(samples)
-      ? samples.slice().sort((a, b) => (a?.x ?? 0) - (b?.x ?? 0))
-      : [];
-    const projectX = typeof options.projectX === 'function' ? options.projectX : null;
-    const projectY = typeof options.projectY === 'function' ? options.projectY : null;
-    if(!source.length || !projectX || !projectY){
-      return null;
-    }
-    const logX = !!options.logX;
-    const logY = !!options.logY;
-    const xMin = Number.isFinite(options.xMin) ? options.xMin : -Infinity;
-    const xMax = Number.isFinite(options.xMax) ? options.xMax : Infinity;
-    const yMin = Number.isFinite(options.yMin) ? options.yMin : -Infinity;
-    const yMax = Number.isFinite(options.yMax) ? options.yMax : Infinity;
-    const isXVisible = typeof options.isXVisible === 'function' ? options.isXVisible : (() => true);
-    const isYVisible = typeof options.isYVisible === 'function' ? options.isYVisible : (() => true);
-    const segments = [];
-    let current = [];
-    const flush = () => {
-      if(current.length >= 2){
-        segments.push(current);
-      }
-      current = [];
-    };
-    source.forEach(sample => {
-      const xRaw = Number(sample?.x);
-      const yRaw = Number(sample?.y);
-      if(!Number.isFinite(xRaw) || !Number.isFinite(yRaw) || (logX && xRaw <= 0) || (logY && yRaw <= 0)){
-        flush();
-        return;
-      }
-      const xValue = logX ? Math.log10(xRaw) : xRaw;
-      const yValue = logY ? Math.log10(yRaw) : yRaw;
-      if(!Number.isFinite(xValue) || !Number.isFinite(yValue)
-        || xValue < xMin || xValue > xMax || yValue < yMin || yValue > yMax
-        || !isXVisible(xValue) || !isYVisible(yValue)){
-        flush();
-        return;
-      }
-      const x = Number(projectX(xValue));
-      const y = Number(projectY(yValue));
-      if(!Number.isFinite(x) || !Number.isFinite(y)){
-        flush();
-        return;
-      }
-      current.push({ x, y });
-    });
-    flush();
-    if(!segments.length){
-      return null;
-    }
-    const commands = [];
-    segments.forEach(segment => {
-      segment.forEach((point, index) => {
-        commands.push(`${index ? 'L' : 'M'}${point.x},${point.y}`);
-      });
-    });
-    return { d: commands.join(' '), commandCount: commands.length, segmentCount: segments.length };
+    return Shared.chartStyle.buildXYRegressionTrendPath(samples, options);
   }
 
   function sanitizeLineOverlayStylesMap(value){

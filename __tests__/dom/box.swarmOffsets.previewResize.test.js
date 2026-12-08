@@ -3,26 +3,7 @@ const { createBoxSwarmTestContext } = require('../../test-support/boxSwarmSuite'
 describe('Box swarm offsets — preview and resize', () => {
   const suite = createBoxSwarmTestContext();
 
-  function createInactiveBoxTab(id, fragment){
-    const svg = fragment.querySelector('svg');
-    svg?.setAttribute('id', 'boxSvg');
-    svg?.setAttribute('data-box-tab-id', id);
-    const metadata = window.Shared.renderCacheSchema.createMetadata({
-      component: 'box',
-      tabId: id,
-      complete: true,
-      extra: { symbolGeometryVersion: window.Shared.symbolGeometry.RENDER_GEOMETRY_VERSION, renderGeometryVersion: 2 }
-    });
-    return {
-      id,
-      renderCache: {
-        cache: {
-          plot: { fragment },
-          __graphitixRenderCache: metadata
-        }
-      }
-    };
-  }
+  const { createInactiveBoxTab } = suite;
 
   test('box preview svg returns the active owner plot source', () => {
     expect(window.Components?.box?.getPreviewSvg).toBeDefined();

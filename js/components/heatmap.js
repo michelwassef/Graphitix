@@ -2,6 +2,13 @@
   'use strict';
 
   const Shared = global.Shared = global.Shared || {};
+  if(!Shared.numericMoments){
+    if(typeof require === 'function') Shared.numericMoments = require('../shared/numericMoments.js');
+    else if(typeof global.importScripts === 'function') global.importScripts('../shared/numericMoments.js');
+  }
+  if(!Shared.heatmapClustering&&typeof require==='function'){
+    Shared.heatmapClustering=require('../shared/heatmapClustering.js');
+  }
   const heatmapScaleModel = Shared.heatmapScaleModel = Shared.heatmapScaleModel || {};
   if(typeof heatmapScaleModel.normalizeHeatmapPalette !== 'function' && typeof require === 'function'){
     try{
@@ -68,29 +75,14 @@
     return Shared.componentLifecycle?.createRuntimeOwner?.(heatmap, { componentKey: 'heatmap' }) || null;
   }
 
-  function rememberHeatmapOwnedRuntimeRecord(tabLike = null, snapshot = null, meta = {}){
-    if(!snapshot || typeof snapshot !== 'object'){
-      return null;
-    }
-    setHeatmapSessionStateFromRuntimeRecord(snapshot, {
-      ...(meta || {}),
-      tab: tabLike || meta?.tab || null,
-      reason: meta?.reason || 'heatmap-owned-runtime-remember'
-    });
-    return getHeatmapRuntimeOwner()?.capture(snapshot, {
-      ...(meta || {}),
-      tab: tabLike || meta?.tab || null,
-      componentKey: 'heatmap',
-      reason: meta?.reason || 'heatmap-owned-runtime-remember'
-    }) || snapshot;
-  }
-
   function resolveHeatmapOwnedRuntimeSnapshot(snapshot = null, meta = {}){
     return getHeatmapRuntimeOwner()?.bind(snapshot || null, {
       ...(meta || {}),
       componentKey: 'heatmap',
       reason: meta?.reason || 'heatmap-owned-runtime-resolve'
-    }) || snapshot || getHeatmapSession(meta?.tab || meta?.tabId || null, meta, { create: false })?.state || null;
+    }) || (snapshot == null
+      ? getHeatmapSession(meta?.tab || meta?.tabId || null, meta, { create: false })?.state || null
+      : null);
   }
 
   function applyExistingHeatmapOwnedRuntimeRecord(tabLike = null, meta = {}){
@@ -509,7 +501,7 @@
     if(hasBodyData){
       return false;
     }
-    const colCount = Math.max(0, typeof hot.countCols === 'function' ? hot.countCols() : headerRow.length);
+    const colCount = Math.min(DEFAULT_COLS, Math.max(0, typeof hot.countCols === 'function' ? hot.countCols() : headerRow.length));
     if(colCount <= 0){
       return false;
     }
@@ -571,6 +563,9 @@
       maskLower: !!source.maskLower,
       showValues: !!source.showValues,
       showSignificance: !!source.showSignificance,
+      computeInference: !!source.computeInference,
+      correlationConfidenceLevel: source.correlationConfidenceLevel ?? null,
+      excludeIncompleteRows: !!source.excludeIncompleteRows,
       significanceDisplay: source.significanceDisplay || null,
       cellSize: source.cellSize ?? null,
       fontSize: source.fontSize ?? null,
@@ -592,7 +587,7 @@
     });
   }
 
-  const HEATMAP_RENDER_MODEL_CACHE_VERSION = 3;
+  const HEATMAP_RENDER_MODEL_CACHE_VERSION = 7;
 
   function captureHeatmapRenderModelCache(session = null){
     const runtime = getHeatmapRenderRuntime(session || getActiveHeatmapSessionForState(), {
@@ -647,6 +642,10 @@
   const HEATMAP_AUTO_DRAW_ROW_THRESHOLD = 5000;
   const HEATMAP_AUTO_DRAW_COL_THRESHOLD = 5000;
   const HEATMAP_AUTO_DRAW_CELL_THRESHOLD = 50000;
+  // Full pairwise correlations and hierarchical clustering are quadratic in
+  // the number of items, irrespective of the number of observations/features.
+  // The cap is applied *before* constructing dense distance/result matrices.
+  const HEATMAP_MAX_PAIRWISE_ITEMS = 512;
   const HEATMAP_DATA_VIEW_MAX = 12;
   const DEFAULT_HEATMAP_FONT_SIZE_PT = 12;
   const DEFAULT_HEATMAP_PALETTE = heatmapScaleModel.DEFAULT_HEATMAP_PALETTE || Object.freeze({
@@ -761,7 +760,6 @@
     legendHeightMode: DEFAULT_HEATMAP_LEGEND_HEIGHT_MODE,
     clusterControlsTouched: false,
     clusterDefaultsAutoApplied: false,
-    suppressClusterTouchTracking: false,
     suspendAutoClusterDefaults: false
   };
 
@@ -831,6 +829,7 @@
     return {
       fileName: 'correlation-heatmap.graph',
       titleText: 'Heatmap',
+      prismDerivedResult: null,
       logPlusOne: false,
       activeMaterializedViewId: null,
       controls,
@@ -846,7 +845,6 @@
       legendHeightMode: DEFAULT_HEATMAP_LEGEND_HEIGHT_MODE,
       clusterControlsTouched: false,
       clusterDefaultsAutoApplied: false,
-      suppressClusterTouchTracking: false,
       suspendAutoClusterDefaults: false,
       lastDataShape: { rows: 0, cols: 0 },
       lastAutoDrawEvaluation: null,
@@ -871,6 +869,7 @@
       fileName: typeof ownerState?.fileName === 'string' && ownerState.fileName.trim()
         ? ownerState.fileName.trim()
         : defaults.fileName,
+      prismDerivedResult: sourceOnlyPrismCorrelationIdentity(ownerState?.prismDerivedResult),
       titleText: ownerState?.titleText != null ? String(ownerState.titleText) : (state.titleText != null ? String(state.titleText) : defaults.titleText),
       logPlusOne: !!state.logPlusOne,
       activeMaterializedViewId: ownerState?.activeMaterializedViewId == null
@@ -885,7 +884,6 @@
       legendHeightMode: normalizeHeatmapLegendHeightMode(state.legendHeightMode),
       clusterControlsTouched: !!clusterState.clusterControlsTouched,
       clusterDefaultsAutoApplied: !!clusterState.clusterDefaultsAutoApplied,
-      suppressClusterTouchTracking: !!clusterState.suppressClusterTouchTracking,
       suspendAutoClusterDefaults: !!clusterState.suspendAutoClusterDefaults,
       lastDataShape: cloneSimple(state.lastDataShape) || { ...defaults.lastDataShape },
       lastAutoDrawEvaluation: cloneSimple(state.lastAutoDrawEvaluation),
@@ -932,7 +930,6 @@
     updateHeatmapClusterState({
       clusterControlsTouched: !!source.clusterControlsTouched,
       clusterDefaultsAutoApplied: !!source.clusterDefaultsAutoApplied,
-      suppressClusterTouchTracking: !!source.suppressClusterTouchTracking,
       suspendAutoClusterDefaults: !!source.suspendAutoClusterDefaults
     }, ownerSession);
     state.lastDataShape = cloneSimple(source.lastDataShape) || { ...defaults.lastDataShape };
@@ -1110,6 +1107,7 @@
     const durableState = initialState && typeof initialState === 'object'
       ? { ...createDefaultHeatmapTabContext(), ...(cloneSimple(initialState) || initialState) }
       : createDefaultHeatmapTabContext();
+    durableState.prismDerivedResult = sourceOnlyPrismCorrelationIdentity(durableState.prismDerivedResult);
     durableState.controls = normalizeHeatmapControlState(durableState.controls || durableState.config || {});
     durableState.logPlusOne = !!durableState.controls.adjust.logPlusOne;
     durableState.lastStats = cloneSimple(durableState.lastStats || null) || null;
@@ -1167,7 +1165,6 @@
     session.state.dendrogramSettings = normalizeHeatmapDendrogramSettings(session.state.dendrogramSettings);
     session.state.clusterControlsTouched = !!session.state.clusterControlsTouched;
     session.state.clusterDefaultsAutoApplied = !!session.state.clusterDefaultsAutoApplied;
-    session.state.suppressClusterTouchTracking = !!session.state.suppressClusterTouchTracking;
     session.state.suspendAutoClusterDefaults = !!session.state.suspendAutoClusterDefaults;
     session.refs = session.refs && typeof session.refs === 'object' ? session.refs : createDefaultHeatmapRefs(session.root || null);
     session.refs.root = session.refs.root || session.root || null;
@@ -1212,10 +1209,14 @@
     }
     let session = heatmapSessionsByTabId.get(tabId) || null;
     if(!session && options.create === true){
+      const payloadConfig = Shared.workspaceTabs?.resolveTab?.(tabId)?.payload?.config;
+      const initialState = options.initialState || (payloadConfig
+        ? { controls: normalizeHeatmapControlState(payloadConfig) }
+        : null);
       session = createHeatmapSession({
         tabId,
         root: resolveHeatmapRoot(tabLike || tabId || null) || (String(getHeatmapProjectionTabId() || '') === tabId ? state.root : null),
-        initialState: options.initialState || null
+        initialState
       });
       heatmapSessionsByTabId.set(tabId, session);
     }
@@ -1340,6 +1341,8 @@
     return {
       lineCount: titleText.replace(/\r\n?/g, '\n').split('\n').length,
       lineHeight,
+      additionalExtent: runtime.titleLayout?.additionalExtent,
+      clearanceExtraExtent: runtime.titleLayout?.clearanceExtraExtent,
       titleX: Number(title?.getAttribute?.('x')) || 0,
       titleY: Number(title?.getAttribute?.('y')) || 0,
       sceneWidth: Number(svg.dataset?.heatmapSceneWidth) || 0,
@@ -1880,7 +1883,7 @@
     const preservedPayloadResults = meta?.preservePayloadState === true
       ? cloneSimple(session.results)
       : null;
-    const restoredRecord = cloneSimple(record) || record;
+    const { __runtimeOwner, tabId: runtimeTabId, componentKey, ...restoredRecord } = cloneSimple(record) || record;
     session.state = {
       ...createDefaultHeatmapTabContext(),
       ...(preservedPayloadState || {}),
@@ -1893,6 +1896,7 @@
       // fields that the payload does not own.
       [
         'titleText',
+        'prismDerivedResult',
         'labelPositions',
         'colorScheme',
         'palette',
@@ -1907,6 +1911,7 @@
         }
       });
     }
+    session.state.prismDerivedResult = sourceOnlyPrismCorrelationIdentity(session.state.prismDerivedResult);
     session.state.controls = normalizeHeatmapControlState(
       (meta?.preservePayloadState === true ? preservedPayloadState?.controls : null)
       || restoredRecord.controls
@@ -2031,7 +2036,11 @@
       showValues: src.showValues !== false,
       showValuesUserOverride: src.showValuesUserOverride === true,
       showSignificance: isCorrelation ? !!src.showSignificance : false,
-      significanceDisplay: src.significanceDisplay === 'pvalue' ? 'pvalue' : 'star',
+      computeInference: isCorrelation ? !!src.computeInference : false,
+      correlationConfidenceLevel: [90, 95, 99].includes(Number(src.correlationConfidenceLevel))
+        ? Number(src.correlationConfidenceLevel) : 95,
+      excludeIncompleteRows: isCorrelation ? !!src.excludeIncompleteRows : false,
+      significanceDisplay: ['pvalue', 'stars'].includes(src.significanceDisplay) ? src.significanceDisplay : 'star',
       significanceCorrection: ['bh','by','holm','none'].includes(String(src.significanceCorrection || '').toLowerCase())
         ? String(src.significanceCorrection).toLowerCase()
         : 'bh',
@@ -2085,6 +2094,9 @@
       showValues: refs.showValues ? !!refs.showValues.checked : activeControls.showValues,
       showValuesUserOverride: activeControls?.showValuesUserOverride === true,
       showSignificance: refs.showSignificance ? !!refs.showSignificance.checked : activeControls.showSignificance,
+      computeInference: activeControls.computeInference,
+      correlationConfidenceLevel: refs.correlationConfidenceLevel?.value ?? activeControls.correlationConfidenceLevel,
+      excludeIncompleteRows: activeControls.excludeIncompleteRows,
       significanceDisplay: refs.significanceDisplay?.value || activeControls.significanceDisplay,
       significanceCorrection: refs.significanceCorrection?.value || activeControls?.significanceCorrection || 'bh',
       decimals: refs.decimals?.value ?? activeControls.decimals,
@@ -2243,7 +2255,6 @@
     const next = {
       clusterControlsTouched: !!source.clusterControlsTouched,
       clusterDefaultsAutoApplied: !!source.clusterDefaultsAutoApplied,
-      suppressClusterTouchTracking: !!source.suppressClusterTouchTracking,
       suspendAutoClusterDefaults: !!source.suspendAutoClusterDefaults
     };
     if(!shaped || isHeatmapSessionActiveForModuleState(shaped)){
@@ -2261,7 +2272,6 @@
     const next = { ...getHeatmapClusterState(shaped), ...(patch || {}) };
     next.clusterControlsTouched = !!next.clusterControlsTouched;
     next.clusterDefaultsAutoApplied = !!next.clusterDefaultsAutoApplied;
-    next.suppressClusterTouchTracking = !!next.suppressClusterTouchTracking;
     next.suspendAutoClusterDefaults = !!next.suspendAutoClusterDefaults;
     if(!shaped || isHeatmapSessionActiveForModuleState(shaped)){
       Object.assign(state, next);
@@ -2286,6 +2296,24 @@
     return normalized;
   }
 
+  function projectHeatmapClusteringControls(controls){
+    const axes = [
+      { settings: controls.clustering.rows, toggle: refs.clusterGenes, metric: refs.genesMetric,
+        dendrogram: refs.showRowDendrogram, hidden: controls.view === 'corr-columns' },
+      { settings: controls.clustering.columns, toggle: refs.clusterArrays, metric: refs.arraysMetric,
+        dendrogram: refs.showColumnDendrogram, hidden: controls.view === 'corr-rows' }
+    ];
+    for(const { settings, toggle, metric, dendrogram, hidden } of axes){
+      const group = toggle?.closest?.('.heatmap-subgroup');
+      const label = dendrogram?.closest?.('label');
+      if(group) group.hidden = hidden;
+      if(label) label.hidden = hidden;
+      if(toggle) toggle.disabled = hidden;
+      if(metric) metric.disabled = hidden || !settings.enabled;
+      if(dendrogram) dendrogram.disabled = hidden || !settings.enabled;
+    }
+  }
+
   function applyHeatmapControlStateToDom(controls, options = {}){
     const normalized = normalizeHeatmapControlState(controls);
     const owner = ensureHeatmapSessionOwnershipShape(options.session || getActiveHeatmapSessionForState());
@@ -2299,6 +2327,7 @@
     if(refs.maskLower){ refs.maskLower.checked = !!normalized.maskLower; }
     if(refs.showValues){ refs.showValues.checked = !!normalized.showValues; }
     if(refs.showSignificance){ refs.showSignificance.checked = !!normalized.showSignificance; }
+    if(refs.correlationConfidenceLevel){ refs.correlationConfidenceLevel.value = String(normalized.correlationConfidenceLevel); }
     if(refs.significanceCorrection){ refs.significanceCorrection.value = normalized.significanceCorrection || 'bh'; }
     if(refs.significanceDisplay){ refs.significanceDisplay.value = normalized.significanceDisplay; }
     if(refs.decimals){ refs.decimals.value = String(normalized.decimals); }
@@ -2339,6 +2368,7 @@
     if(refs.arraysMetric){ refs.arraysMetric.value = normalized.clustering.columns.metric; }
     if(refs.showColumnDendrogram){ refs.showColumnDendrogram.checked = !!normalized.clustering.columns.showDendrogram; }
     if(refs.linkage){ refs.linkage.value = normalized.clustering.linkage; }
+    projectHeatmapClusteringControls(normalized);
     syncHeatmapControlStateToSession(owner || getHeatmapProjectionSession({ reason: 'heatmap-projection-mutation' }), normalized);
     if(options.dispatch === true){
       [
@@ -2413,7 +2443,7 @@
         if(typeof sessionApi?.updateTabPayload === 'function'){
           sessionApi.updateTabPayload(tab, updatePayload, {
             reason: 'heatmap-data-aware-values-default',
-            origin: 'system'
+            origin: 'lifecycle'
           });
         }else{
           tab.payload = updatePayload(cloneSimple(tab.payload));
@@ -3144,6 +3174,18 @@
         componentKey: 'heatmap',
         maxViews: HEATMAP_DATA_VIEW_MAX,
         initialData: hotInstance?.getData?.() || [],
+        onComputedInvalidated({ affected }){
+          if(!affected.some(item => item.type === 'heatmapCorrelationMatrix')) return;
+          const owner = getHeatmapSessionForHot(hotInstance,
+            { reason: 'heatmap-computed-source-change' }, { create: false });
+          if(!owner) return;
+          // Existing Heatmap draw recomputes the correlation and publishes it
+          // through the same owner DataViews manager. Its draw token rejects
+          // results from superseded source revisions.
+          scheduleHeatmapDrawForSession(owner, {
+            reason: 'computed-source-change', renderImpact: 'structural'
+          });
+        },
         onActiveViewChanged(view, context){
           if(!view || !hotInstance || typeof hotInstance.loadData !== 'function'){
             return;
@@ -3173,7 +3215,7 @@
             loadOptions: {
               source: hotInstance.__heatmapPendingProgrammaticLoadSource
             },
-            suppressLoadSchedule: !isCorrelationView,
+            suppressLoadSchedule: !isCorrelationView || context?.reason === 'computed-source-published',
             applyExclusions(_table, exclusions){
               syncHeatmapHotExclusions(hotInstance, exclusions, 'active-view-change');
             },
@@ -3282,7 +3324,6 @@
     updateHeatmapClusterState({
       clusterControlsTouched: false,
       clusterDefaultsAutoApplied: false,
-      suppressClusterTouchTracking: false
     });
     applyHeatmapShowValuesDefaultForData(nextData, getHeatmapSessionForHot(hot, {
       reason: options.reason || 'dataset-replace'
@@ -3323,13 +3364,16 @@
     const viewContext = resolveHeatmapViewContext(hot);
     const keepCorrelationActive = isHeatmapCorrelationMatrixDataView(viewContext.activeView);
     syncHeatmapActiveDataViewFromHot(hot, 'transform-before');
-    const result = manager.applyTransform(transformSpec, {
+    const transformRequest = {
       title: options.title,
       sourceViewId: viewContext.sourceViewId || 'raw',
       activate: !keepCorrelationActive,
       reason: options.reason || 'toolbar-transform',
       transformOptions: Object.assign({}, HEATMAP_TRANSFORM_SCOPE_DEFAULT, options.transformOptions || {})
-    });
+    };
+    const linked = Shared.workspaceToolbar.submitLinkedTransform('heatmap', hot, manager, transformSpec, transformRequest);
+    if(linked) return linked;
+    const result = manager.applyTransform(transformSpec, transformRequest);
     if(!result?.ok){
       const message = result?.error || 'Transformation failed.';
       if(typeof global.alert === 'function'){
@@ -3342,13 +3386,7 @@
       return false;
     }
     if(keepCorrelationActive && result?.view?.id){
-      updateHeatmapCorrelationMatrixViewSource(manager, result.view.id);
-      markHeatmapOverlayPending('toolbar-transform-correlation-source');
-      scheduleHeatmapDrawForSession(getHeatmapSessionForHot(hot, { reason: 'toolbar-transform-correlation-source' }, { create: false }), {
-        force: true,
-        renderImpact: 'structural',
-        reason: 'toolbar-transform-correlation-source'
-      });
+      manager.selectComputedSource(manager.getActiveViewId(), result.view.id);
     }
     activateHeatmapDataToolbar('transform-applied');
     debugLog('Debug: heatmap toolbar transform created view', {
@@ -3357,17 +3395,6 @@
     });
     return true;
   }
-
-  const HEATMAP_TOOLBAR_TRANSFORM_OPTION_MAP = Object.freeze({
-    cpm: { spec: { type: 'cpm', orientation: 'column' }, title: 'CPM' },
-    log2p1: { spec: { type: 'log', base: 2, pseudoCount: 1 }, title: 'log2(x+1)' },
-    centerRowsMean: { spec: { type: 'centerRows', method: 'mean' }, title: 'Center rows (mean)' },
-    centerRowsMedian: { spec: { type: 'centerRows', method: 'median' }, title: 'Center rows (median)' },
-    centerColsMean: { spec: { type: 'centerColumns', method: 'mean' }, title: 'Center cols (mean)' },
-    centerColsMedian: { spec: { type: 'centerColumns', method: 'median' }, title: 'Center cols (median)' },
-    normalizeRows: { spec: { type: 'normalizeRows' }, title: 'Normalize rows (z)' },
-    normalizeCols: { spec: { type: 'normalizeColumns' }, title: 'Normalize cols (z)' }
-  });
 
   function promptHeatmapCustomExpression(){
     const toolbarApi = Shared.workspaceToolbar || null;
@@ -3380,31 +3407,6 @@
       global.alert('Enter a custom transformation formula using x, then click "Apply custom".');
     }
     return null;
-  }
-
-  function resolveHeatmapToolbarTransformOption(optionKey, customExpression){
-    const key = String(optionKey || '').trim();
-    if(!key){
-      return null;
-    }
-    if(key === 'custom'){
-      const normalized = String(customExpression || '').trim();
-      if(!normalized){
-        return null;
-      }
-      return {
-        spec: { type: 'custom', expression: normalized },
-        title: `Custom: ${normalized.slice(0, 24)}${normalized.length > 24 ? '...' : ''}`
-      };
-    }
-    const preset = HEATMAP_TOOLBAR_TRANSFORM_OPTION_MAP[key];
-    if(!preset){
-      return null;
-    }
-    return {
-      spec: Object.assign({}, preset.spec),
-      title: preset.title
-    };
   }
 
   function applyHeatmapToolbarTransformPipelineToNewView(transformSpecs, options = {}){
@@ -3427,13 +3429,16 @@
     const viewContext = resolveHeatmapViewContext(hot);
     const keepCorrelationActive = isHeatmapCorrelationMatrixDataView(viewContext.activeView);
     syncHeatmapActiveDataViewFromHot(hot, 'transform-before');
-    const result = manager.applyPipeline(specs, {
+    const transformRequest = {
       title: options.title,
       sourceViewId: viewContext.sourceViewId || 'raw',
       activate: !keepCorrelationActive,
       reason: options.reason || 'toolbar-transform-pipeline',
       transformOptions: Object.assign({}, HEATMAP_TRANSFORM_SCOPE_DEFAULT, options.transformOptions || {})
-    });
+    };
+    const linked = Shared.workspaceToolbar.submitLinkedTransform('heatmap', hot, manager, specs, transformRequest);
+    if(linked) return linked;
+    const result = manager.applyPipeline(specs, transformRequest);
     if(!result?.ok){
       const message = result?.error || 'Transformation failed.';
       if(typeof global.alert === 'function'){
@@ -3446,13 +3451,7 @@
       return false;
     }
     if(keepCorrelationActive && result?.view?.id){
-      updateHeatmapCorrelationMatrixViewSource(manager, result.view.id);
-      markHeatmapOverlayPending('toolbar-transform-pipeline-correlation-source');
-      scheduleHeatmapDrawForSession(getHeatmapSessionForHot(hot, { reason: 'toolbar-transform-pipeline-correlation-source' }, { create: false }), {
-        force: true,
-        renderImpact: 'structural',
-        reason: 'toolbar-transform-pipeline-correlation-source'
-      });
+      manager.selectComputedSource(manager.getActiveViewId(), result.view.id);
     }
     activateHeatmapDataToolbar('transform-pipeline-applied');
     debugLog('Debug: heatmap toolbar transform pipeline created view', {
@@ -3476,13 +3475,13 @@
         if(!customExpression){
           return false;
         }
-        const customTransform = resolveHeatmapToolbarTransformOption('custom', customExpression);
+        const customTransform = Shared.workspaceToolbar.resolveTransformOption('custom', customExpression);
         if(customTransform){
           resolved.push(customTransform);
         }
         continue;
       }
-      const next = resolveHeatmapToolbarTransformOption(optionKey);
+      const next = Shared.workspaceToolbar.resolveTransformOption(optionKey);
       if(next){
         resolved.push(next);
       }
@@ -3499,10 +3498,7 @@
         resolved.map(item => item.spec),
         { reason: 'toolbar-transform-multi' }
       );
-    if(ok){
-      toolbarApi?.clearSelectedTransforms?.('heatmap');
-    }
-    return ok;
+    return Shared.workspaceToolbar.finishTransformSelection('heatmap', ok);
   }
 
   function bindHeatmapDataToolbar(){
@@ -3515,9 +3511,7 @@
         activateHeatmapDataToolbar('data-tab-close');
         return;
       }
-      const button = event.target?.closest?.(
-        '#heatmapTransformApplySelected, #heatmapTransformCustomApply, #heatmapTransformCpm, #heatmapTransformLog2p1, #heatmapTransformCenterRowsMean, #heatmapTransformCenterRowsMedian, #heatmapTransformCenterColsMean, #heatmapTransformCenterColsMedian, #heatmapTransformNormalizeRows, #heatmapTransformNormalizeCols, #heatmapTransformCustom'
-      );
+      const button = Shared.workspaceToolbar.getTransformActionButton(event, 'heatmap');
       if(!button){
         return;
       }
@@ -3531,7 +3525,7 @@
         if(!customExpression){
           return;
         }
-        const customTransform = resolveHeatmapToolbarTransformOption('custom', customExpression);
+        const customTransform = Shared.workspaceToolbar.resolveTransformOption('custom', customExpression);
         if(!customTransform){
           return;
         }
@@ -3562,13 +3556,13 @@
         if(!customExpression){
           return;
         }
-        const customTransform = resolveHeatmapToolbarTransformOption(optionKey, customExpression);
+        const customTransform = Shared.workspaceToolbar.resolveTransformOption(optionKey, customExpression);
         if(customTransform){
           applyHeatmapToolbarTransformToNewView(customTransform.spec, { title: customTransform.title });
         }
         return;
       }
-      const resolved = resolveHeatmapToolbarTransformOption(optionKey);
+      const resolved = Shared.workspaceToolbar.resolveTransformOption(optionKey);
       if(resolved){
         applyHeatmapToolbarTransformToNewView(resolved.spec, { title: resolved.title });
       }
@@ -3666,6 +3660,7 @@
     maskLower: 'heatmapMaskLower',
     showValues: 'heatmapShowValues',
     showSignificance: 'heatmapShowSignificance',
+    correlationConfidenceLevel: 'heatmapCorrelationConfidenceLevel',
     significanceDisplay: 'heatmapSignificanceDisplay',
     significanceCorrection: 'heatmapSignificanceCorrection',
     decimals: 'heatmapDecimals',
@@ -4318,6 +4313,32 @@
     return false;
   }
 
+  // Graph-type and input-format neutral: defaults must never request a
+  // quadratic row-clustering job on a large source table. Explicit user choices
+  // remain in the owner's state and are checked again before allocation.
+  function resolveHeatmapAutomaticClustering(rows, columns){
+    return {
+      rows: Number.isInteger(rows) && rows >= 2 && rows <= HEATMAP_MAX_PAIRWISE_ITEMS,
+      columns: Number.isInteger(columns) && columns >= 2 && columns <= HEATMAP_MAX_PAIRWISE_ITEMS
+    };
+  }
+
+  function resolveHeatmapPairwiseWorkload(itemCount, action){
+    if(!Number.isSafeInteger(itemCount) || itemCount < 0){
+      return { ok: false, message: 'Invalid heatmap dimension.' };
+    }
+    if(itemCount > HEATMAP_MAX_PAIRWISE_ITEMS){
+      const pairs = itemCount * (itemCount - 1) / 2;
+      return {
+        ok: false,
+        message: `${action} requires ${pairs.toLocaleString('en-US')} pairs for ${itemCount.toLocaleString('en-US')} items. `
+          + `The supported limit is ${HEATMAP_MAX_PAIRWISE_ITEMS} items. `
+          + 'Select correlation between columns, or reduce the number of items before running this analysis.'
+      };
+    }
+    return { ok: true, message: null };
+  }
+
   function maybeApplyClusterDefaultsOnDataEntry(reason){
     const clusterState = getHeatmapClusterState();
     if(clusterState.suspendAutoClusterDefaults || clusterState.clusterControlsTouched || clusterState.clusterDefaultsAutoApplied){
@@ -4330,26 +4351,30 @@
     if(!refs.clusterGenes || !refs.clusterArrays || !refs.showRowDendrogram || !refs.showColumnDendrogram){
       return false;
     }
-    const needsUpdate = !refs.clusterGenes.checked
-      || !refs.clusterArrays.checked
-      || !refs.showRowDendrogram.checked
-      || !refs.showColumnDendrogram.checked;
+    const source = hot?.getSourceData?.();
+    const defaults = resolveHeatmapAutomaticClustering(
+      Array.isArray(source) ? Math.max(0, source.length - 1) : 0,
+      Array.isArray(source?.[0]) ? source[0].length : 0
+    );
+    const owner = getActiveHeatmapSessionForState();
+    const controls = getHeatmapControlState(owner);
+    const changed = controls.clustering.rows.enabled !== defaults.rows
+      || controls.clustering.columns.enabled !== defaults.columns
+      || controls.clustering.rows.showDendrogram !== defaults.rows
+      || controls.clustering.columns.showDendrogram !== defaults.columns;
     updateHeatmapClusterState({ clusterDefaultsAutoApplied: true });
-    if(!needsUpdate){
+    if(!changed){
       return false;
     }
-    refs.clusterGenes.checked = true;
-    refs.clusterArrays.checked = true;
-    refs.showRowDendrogram.checked = true;
-    refs.showColumnDendrogram.checked = true;
-    updateHeatmapClusterState({ suppressClusterTouchTracking: true });
-    try{
-      refs.clusterGenes.dispatchEvent(new Event('change'));
-      refs.clusterArrays.dispatchEvent(new Event('change'));
-    }finally{
-      updateHeatmapClusterState({ suppressClusterTouchTracking: false });
-    }
-    debugLog('Debug: heatmap clustering defaults auto-enabled on data entry', { reason: reason || 'data-entry' });
+    const next = { ...controls, clustering: { ...controls.clustering,
+      rows: { ...controls.clustering.rows, enabled: defaults.rows, showDendrogram: defaults.rows },
+      columns: { ...controls.clustering.columns, enabled: defaults.columns, showDendrogram: defaults.columns }
+    } };
+    // Automatic data defaults belong to the data mutation. Project the owner
+    // settings directly; synthetic user events create unrelated history steps.
+    syncHeatmapControlStateToSession(owner, next);
+    applyHeatmapControlStateToDom(next, { session: owner });
+    debugLog('Debug: heatmap size-aware automatic clustering defaults', { reason, defaults });
     return true;
   }
 
@@ -4815,7 +4840,10 @@
     const session = getHeatmapSession(tabId, {
       tabId,
       reason: options.reason || 'heatmap-aspect-policy'
-    }, { create: false }) || getActiveHeatmapSessionForState();
+    }, { create: false });
+    if(!session || !isHeatmapSessionActiveForModuleState(session)){
+      return false;
+    }
     const controls = getHeatmapControlState(session, { syncFromDom: false, updateMirror: false });
     const view = String(options.view || controls?.view || 'corr-columns');
     const isCorrelation = view.startsWith('corr');
@@ -4869,6 +4897,7 @@
     refs.maskLower = $('heatmapMaskLower');
     refs.showValues = $('heatmapShowValues');
     refs.showSignificance = $('heatmapShowSignificance');
+    refs.correlationConfidenceLevel = $('heatmapCorrelationConfidenceLevel');
     refs.significanceDisplay = $('heatmapSignificanceDisplay');
     refs.significanceCorrection = $('heatmapSignificanceCorrection');
     refs.decimals = $('heatmapDecimals');
@@ -4983,7 +5012,9 @@
         tabId: () => getHeatmapStatsInferenceTabId(),
         method: () => getHeatmapSignificanceMethod(),
         includeOverall: false,
-        includeComparisons: () => String(refs.view?.value || '').startsWith('corr') && !!refs.showSignificance?.checked,
+        includeComparisons: () => String(refs.view?.value || '').startsWith('corr')
+        && !!refs.showSignificance?.checked
+        && !getHeatmapControlState(getHeatmapProjectionSession())?.computeInference,
         compact: true,
         source: 'heatmap-stats-inference',
         onChange: ({ key }) => scheduleViewOnly(`stats-inference-${key}-change`, 'paint')
@@ -4993,7 +5024,11 @@
     const syncCorrelationClusteringControls = (view) => {
       if(view === 'corr-columns'){
         if(refs.clusterArrays && refs.clusterGenes){
-          refs.clusterGenes.checked = !!refs.clusterArrays.checked;
+          // A hidden axis control must never inherit an unaffordable
+          // quadratic analysis when the user later returns to Data values.
+          const rows = Math.max(0, (state.hot?.getSourceData?.()?.length || 1) - 1);
+          refs.clusterGenes.checked = !!refs.clusterArrays.checked
+            && rows <= HEATMAP_MAX_PAIRWISE_ITEMS;
         }
         if(refs.arraysMetric && refs.genesMetric){
           refs.genesMetric.value = refs.arraysMetric.value || refs.genesMetric.value;
@@ -5008,16 +5043,14 @@
       }
     };
 
-    const updateViewControlState = () => {
+    const updateViewControlState = ({ previousView = null } = {}) => {
       const view = refs.view?.value || 'corr-columns';
       const isCorrelation = view.startsWith('corr');
       const isCorrelationColumns = view === 'corr-columns';
       const isCorrelationRows = view === 'corr-rows';
-      const previousViewState = typeof refs.view?.dataset?.heatmapLastView === 'string'
-        ? refs.view.dataset.heatmapLastView
-        : null;
-      const previousWasCorrelation = previousViewState ? previousViewState.startsWith('corr') : null;
-      const enteringDataValues = !isCorrelation && previousWasCorrelation !== false;
+      // Only a user view change leaves a correlation family. Projecting
+      // an existing Data-values owner must preserve its saved lock choice.
+      const enteringDataValues = !isCorrelation && String(previousView || '').startsWith('corr');
       Shared.statsInference?.refreshMountedControls?.(getHeatmapStatsInferenceTabId());
       syncCorrelationClusteringControls(view);
       const correlationOnlyRows = resolveHeatmapRoot()?.querySelectorAll?.('.heatmap-correlation-only') || [];
@@ -5046,6 +5079,13 @@
       }
       const significanceEnabled = !!refs.showSignificance?.checked;
       const showInferenceControls = isCorrelation && significanceEnabled;
+      if(refs.correlationConfidenceLevel){
+        const ownerControls = getHeatmapControlState(getHeatmapProjectionSession());
+        const visible = isCorrelation && (significanceEnabled || ownerControls.computeInference);
+        refs.correlationConfidenceLevel.disabled = !visible;
+        const field = refs.correlationConfidenceLevel.closest('label');
+        if(field) field.hidden = !visible;
+      }
       if(refs.showSignificance){
         refs.showSignificance.disabled = !isCorrelation;
       }
@@ -5055,52 +5095,17 @@
         if(field){ field.hidden = !showInferenceControls; }
       }
       if(refs.significanceDisplay){
-        refs.significanceDisplay.disabled = !isCorrelation || !significanceEnabled || !!refs.showValues?.checked;
+        refs.significanceDisplay.disabled = !isCorrelation || !significanceEnabled;
+        const numericOption = refs.significanceDisplay.querySelector('option[value="pvalue"]');
+        if(numericOption){
+          numericOption.disabled = !!refs.showValues?.checked;
+          numericOption.textContent = numericOption.disabled ? 'p / adjusted p (values hidden)' : 'p / adjusted p';
+        }
         const field = refs.significanceDisplay.closest?.('label');
         if(field){ field.hidden = !showInferenceControls; }
       }
 
-      const clusterRowsGroup = refs.clusterGenes?.closest?.('.heatmap-subgroup') || null;
-      const clusterColumnsGroup = refs.clusterArrays?.closest?.('.heatmap-subgroup') || null;
-      const rowDendrogramLabel = refs.showRowDendrogram?.closest?.('label') || null;
-      const columnDendrogramLabel = refs.showColumnDendrogram?.closest?.('label') || null;
-      const hideRowClustering = isCorrelationColumns;
-      const hideColumnClustering = isCorrelationRows;
-      const hideRowDendrogram = isCorrelationColumns;
-      const hideColumnDendrogram = isCorrelationRows;
-
-      if(clusterRowsGroup){
-        clusterRowsGroup.hidden = hideRowClustering;
-      }
-      if(clusterColumnsGroup){
-        clusterColumnsGroup.hidden = hideColumnClustering;
-      }
-      if(rowDendrogramLabel){
-        rowDendrogramLabel.hidden = hideRowDendrogram;
-      }
-      if(columnDendrogramLabel){
-        columnDendrogramLabel.hidden = hideColumnDendrogram;
-      }
-
-      if(refs.clusterGenes){
-        refs.clusterGenes.disabled = hideRowClustering;
-      }
-      if(refs.genesMetric){
-        refs.genesMetric.disabled = hideRowClustering || !refs.clusterGenes?.checked;
-      }
-      if(refs.showRowDendrogram){
-        refs.showRowDendrogram.disabled = hideRowDendrogram || !refs.clusterGenes?.checked;
-      }
-
-      if(refs.clusterArrays){
-        refs.clusterArrays.disabled = hideColumnClustering;
-      }
-      if(refs.arraysMetric){
-        refs.arraysMetric.disabled = hideColumnClustering || !refs.clusterArrays?.checked;
-      }
-      if(refs.showColumnDendrogram){
-        refs.showColumnDendrogram.disabled = hideColumnDendrogram || !refs.clusterArrays?.checked;
-      }
+      projectHeatmapClusteringControls(captureHeatmapControlStateFromDom());
 
       // Correlation views force the shared resizer lock. Data-values view keeps the
       // user's lock choice, except for the existing one-time unlock when leaving a
@@ -5119,17 +5124,14 @@
       }catch(err){
         debugLog('Debug: heatmap updateViewControlState aspect toggle error', err?.message || err);
       }
-      if(refs.view?.dataset){
-        refs.view.dataset.heatmapLastView = view;
-      }
       debugLog('Debug: heatmap view state updated', {
         view,
         isCorrelation,
         enteringDataValues,
-        hideRowClustering,
-        hideColumnClustering,
-        hideRowDendrogram,
-        hideColumnDendrogram
+        hideRowClustering: isCorrelationColumns,
+        hideColumnClustering: isCorrelationRows,
+        hideRowDendrogram: isCorrelationColumns,
+        hideColumnDendrogram: isCorrelationRows
       });
       syncHeatmapPaletteInputs(resolveHeatmapRoot());
     };
@@ -5206,7 +5208,7 @@
         if(dendrogramToggle){ dendrogramToggle.disabled = !enabled; }
       };
       bindHeatmapControlHandler(checkbox, 'change', `cluster-toggle-${checkbox.id || 'unknown'}`, () => {
-        if(!state.suspendControlSchedule && !getHeatmapClusterState().suppressClusterTouchTracking){
+        if(!state.suspendControlSchedule){
           updateHeatmapClusterState({ clusterControlsTouched: true });
         }
         update();
@@ -5215,7 +5217,7 @@
         schedule();
       });
       bindHeatmapControlHandler(select, 'change', `cluster-select-${select?.id || 'unknown'}`, () => {
-        if(!state.suspendControlSchedule && !getHeatmapClusterState().suppressClusterTouchTracking){
+        if(!state.suspendControlSchedule){
           updateHeatmapClusterState({ clusterControlsTouched: true });
         }
         updateViewControlState();
@@ -5223,7 +5225,7 @@
         schedule();
       });
       bindHeatmapControlHandler(dendrogramToggle, 'change', `dendrogram-toggle-${dendrogramToggle?.id || 'unknown'}`, () => {
-        if(!state.suspendControlSchedule && !getHeatmapClusterState().suppressClusterTouchTracking){
+        if(!state.suspendControlSchedule){
           updateHeatmapClusterState({ clusterControlsTouched: true });
         }
         updateViewControlState();
@@ -5236,7 +5238,12 @@
     bindHeatmapControlHandler(refs.view, 'change', 'view-change', (_event, owner) => {
       const ownerSession = owner?.session || getActiveHeatmapSessionForState();
       const previousModelType = getHeatmapRenderRuntime(ownerSession, { seedFromActive: false })?.lastRenderModel?.type || null;
-      updateViewControlState();
+      if(state.suspendControlSchedule){
+        updateViewControlState();
+        return;
+      }
+      const previousView = getHeatmapControlState(ownerSession, { syncFromDom: false, updateMirror: false })?.view;
+      updateViewControlState({ previousView });
       const controls = syncHeatmapControlStateToSession(ownerSession, captureHeatmapControlStateFromDom());
       const nextModelType = controls.view === 'values' ? 'values' : 'correlation';
       if(previousModelType && previousModelType !== nextModelType){
@@ -5317,7 +5324,7 @@
     });
     [refs.showRowDendrogram, refs.showColumnDendrogram].forEach(el => {
       bindHeatmapControlHandler(el, 'change', `dendrogram-toggle-${el?.id || 'unknown'}`, () => {
-        if(!state.suspendControlSchedule && !getHeatmapClusterState().suppressClusterTouchTracking){
+        if(!state.suspendControlSchedule){
           updateHeatmapClusterState({ clusterControlsTouched: true });
         }
         debugLog('Debug: heatmap toggle changed', { id: el.id, checked: el.checked });
@@ -5343,6 +5350,9 @@
           scheduleViewOnly(`toggle-${el?.id || 'unknown'}`, 'paint');
         }
       });
+    });
+    bindHeatmapControlHandler(refs.correlationConfidenceLevel, 'change', 'correlation-confidence-level', () => {
+      schedule();
     });
     bindHeatmapControlHandler(refs.significanceCorrection, 'change', 'significance-correction', () => {
       updateViewControlState();
@@ -5410,6 +5420,7 @@
     });
 
     const loadExampleData = () => {
+      if(global.Main?.session?.canLoadExampleForTab?.(getHeatmapProjectionTabId()) === false) return;
       const exampleRecord = Shared.exampleDatasets?.get?.('heatmap');
       const example = exampleRecord?.data;
       if(!Array.isArray(example)){
@@ -5465,15 +5476,9 @@
         console.warn('heatmap import skipped - Shared.tableImport.openFile unavailable');
         return;
       }
-      const hasFile = !!(fileInput?.files && fileInput.files[0]);
       const importOwnerTabId = String(state.hot?.__heatmapTabId || getHeatmapProjectionTabId() || '').trim() || null;
-      let forcedOverlay = false;
-      if(hasFile){
-        forcedOverlay = !!forceHeatmapOverlay({ reason: 'file-import', tabId: importOwnerTabId }, { message: 'Importing table data...' });
-        markHeatmapOverlayPending({ reason: 'file-import', tabId: importOwnerTabId });
-      }
       try{
-        const result = await tableImport.openFile(fileInput, {
+        await tableImport.openFile(fileInput, {
           hot: state.hot,
           minCols: 2,
           minRows: DEFAULT_ROWS,
@@ -5490,6 +5495,20 @@
             });
           },
           debugLabel: 'heatmap',
+          componentKey: 'heatmap',
+          onBeforeCompleted: (result, meta = {}) => {
+            if(!result?.prismHeatmapPresentation) return;
+            const tabId = String(meta.tabId || importOwnerTabId || '');
+            const owner = getHeatmapSession(tabId, {
+              tabId, reason: 'prism-derived-heatmap-import'
+            }, { create: false });
+            if(!owner || !isHeatmapSessionActiveForModuleState(owner)) return;
+            // The importer captured a content-derived identity from the raw
+            // observations. Never substitute the owner's temporary HOT revision;
+            // that would invalidate correct results on reopening a .graph file.
+            applyConfig({ ...getConfig(owner), ...result.prismHeatmapPresentation,
+              prismDerivedResult: result.prismAnalysisProvenance }, { session: owner });
+          },
           onProcessed: info => debugLog('heatmap data imported', info),
           onCompleted: (_result, meta = {}) => {
             const renderReason = 'import-load';
@@ -5498,17 +5517,17 @@
             forceHeatmapOverlay({ reason: renderReason, tabId }, { message: 'Rendering heatmap...' });
             // resolve after draw completes
           },
-          onOwnerInactive: (_result, meta) => {
-            resolveHeatmapOverlay({ reason: 'file-import-owner-inactive', tabId: meta?.tabId || importOwnerTabId || null });
+          onOwnerInactive: (result, meta) => {
+            if(!result?.prismHeatmapPresentation) return null;
+            // Shared lifecycle writes through to the original inactive tab,
+            // never whichever Heatmap tab happens to be projected now.
+            return { payloadPatch: { config: {
+              ...result.prismHeatmapPresentation,
+              prismDerivedResult: result.prismAnalysisProvenance
+            } } };
           }
         });
-        if(!result && forcedOverlay){
-          resolveHeatmapOverlay({ reason: 'file-import-empty', tabId: importOwnerTabId || null });
-        }
       }catch(err){
-        if(forcedOverlay){
-          resolveHeatmapOverlay({ reason: 'file-import-error', tabId: importOwnerTabId || null });
-        }
         console.error('heatmap import failed', err);
       }
     });
@@ -5542,6 +5561,10 @@
       });
     }
 
+    const owner = getHeatmapProjectionSession({ reason: 'heatmap-init-controls' });
+    if(owner){
+      applyHeatmapControlStateToDom(getHeatmapControlState(owner), { session: owner });
+    }
     updateViewControlState();
   }
 
@@ -5718,41 +5741,11 @@
       debugLog('Debug: heatmap collectTableData missing hot reference');
       return null;
     }
-    return parseHeatmapInputData(context.sourceData, 'collectTableData');
+    return parseHeatmapInputData(dataViewsApi.readAnalysisSourceMatrix(context), 'collectTableData');
   }
 
   function collectTableDataFromMatrix(matrix){
     return parseHeatmapInputData(matrix, 'collectTableDataFromMatrix');
-  }
-
-  function computeMean(values){
-    if(!Array.isArray(values) || values.length === 0){
-      return NaN;
-    }
-    let sum = 0;
-    let count = 0;
-    for(let index = 0; index < values.length; index += 1){
-      if(Number.isFinite(values[index])){
-        sum += values[index];
-        count += 1;
-      }
-    }
-    return count ? sum / count : NaN;
-  }
-
-  function computeMedian(values){
-    if(!Array.isArray(values) || values.length === 0){
-      return NaN;
-    }
-    const finite = values.filter(value => Number.isFinite(value)).sort((a, b) => a - b);
-    if(finite.length === 0){
-      return NaN;
-    }
-    const mid = Math.floor(finite.length / 2);
-    if(finite.length % 2 === 0){
-      return (finite[mid - 1] + finite[mid]) / 2;
-    }
-    return finite[mid];
   }
 
   function filterRowsBySettings(matrix, rowLabels, rowMeta, filters, columnCount){
@@ -5779,8 +5772,6 @@
       const row = matrix[i];
       const values = Array.isArray(row) ? row : [];
       let finiteCount = 0;
-      let sum = 0;
-      let sumSq = 0;
       let min = Infinity;
       let max = -Infinity;
       let absPassCount = 0;
@@ -5788,10 +5779,6 @@
         const value = values[valueIndex];
         if(!Number.isFinite(value)){ continue; }
         finiteCount += 1;
-        if(sdEnabled){
-          sum += value;
-          sumSq += value * value;
-        }
         if(rangeEnabled){
           if(value < min){ min = value; }
           if(value > max){ max = value; }
@@ -5801,10 +5788,7 @@
         }
       }
       const percentPresent = columnCount > 0 ? (finiteCount / columnCount) * 100 : 0;
-      const variance = sdEnabled && finiteCount > 1
-        ? (sumSq - ((sum * sum) / finiteCount)) / (finiteCount - 1)
-        : NaN;
-      const sd = Number.isFinite(variance) ? Math.sqrt(Math.max(variance, 0)) : NaN;
+      const sd=sdEnabled?Shared.numericMoments.standardDeviation(values.length,i=>values[i]):NaN;
       const range = rangeEnabled && finiteCount ? max - min : NaN;
       const passesPresent = !presentEnabled || presentThreshold === null || percentPresent >= presentThreshold;
       const passesSd = !sdEnabled || sdThreshold === null || (Number.isFinite(sd) && sd >= sdThreshold);
@@ -5910,151 +5894,44 @@
 
   function centerRows(matrix, mode){
     let adjusted = 0;
-    for(let i = 0; i < matrix.length; i += 1){
-      const row = matrix[i];
-      const center = mode === 'median' ? computeMedian(row) : computeMean(row);
-      if(!Number.isFinite(center) || center === 0){
-        continue;
-      }
-      for(let j = 0; j < row.length; j += 1){
-        if(Number.isFinite(row[j])){
-          row[j] -= center;
-          adjusted += 1;
-        }
-      }
+    for(const row of matrix){
+      adjusted += Shared.numericMoments.centerVector(row.length, i => row[i], (i, value) => { row[i] = value; }, mode);
     }
     debugLog('Debug: heatmap centerRows applied', { mode, adjusted });
     return adjusted;
   }
 
   function normalizeRows(matrix){
-    let normalized = 0;
-    let skipped = 0;
-    for(let i = 0; i < matrix.length; i += 1){
-      const row = matrix[i];
-      let sum = 0;
-      let sumSq = 0;
-      let count = 0;
-      for(let j = 0; j < row.length; j += 1){
-        const value = row[j];
-        if(Number.isFinite(value)){
-          sum += value;
-          sumSq += value * value;
-          count += 1;
-        }
-      }
-      const mean = count ? sum / count : NaN;
-      const variance = count > 1 ? (sumSq - ((sum * sum) / count)) / (count - 1) : NaN;
-      const std = Number.isFinite(variance) ? Math.sqrt(Math.max(variance, 0)) : NaN;
-      if(!Number.isFinite(std) || std === 0){
-        skipped += 1;
-        continue;
-      }
-      for(let j = 0; j < row.length; j += 1){
-        if(Number.isFinite(row[j])){
-          row[j] = (row[j] - (Number.isFinite(mean) ? mean : 0)) / std;
-          normalized += 1;
-        }
-      }
+    let normalized = 0, skipped = 0;
+    for(const row of matrix){
+      const result = Shared.numericMoments.normalize(row.length, i => row[i], (i, value) => { row[i] = value; });
+      normalized += result.normalized;
+      if(result.skipped) skipped += 1;
     }
     debugLog('Debug: heatmap normalizeRows applied', { normalized, skipped });
     return { normalized, skipped };
   }
 
   function centerColumns(matrix, mode){
-    if(!Array.isArray(matrix) || matrix.length === 0){
-      return 0;
-    }
-    const rowCount = matrix.length;
-    const columnCount = matrix[0].length;
     let adjusted = 0;
-    for(let colIndex = 0; colIndex < columnCount; colIndex += 1){
-      let center;
-      if(mode === 'median'){
-        // Inline median calculation to avoid allocating a column array via map().
-        // This duplicates computeMedian logic but avoids O(n) intermediate allocation per column.
-        const finite = [];
-        for(let rowIndex = 0; rowIndex < rowCount; rowIndex += 1){
-          const value = matrix[rowIndex][colIndex];
-          if(Number.isFinite(value)){
-            finite.push(value);
-          }
-        }
-        if(finite.length === 0){
-          continue;
-        }
-        finite.sort((a, b) => a - b);
-        const mid = Math.floor(finite.length / 2);
-        center = finite.length % 2 === 0 ? (finite[mid - 1] + finite[mid]) / 2 : finite[mid];
-      }else{
-        // For mean, single-pass computation without intermediate array allocation
-        let sum = 0;
-        let count = 0;
-        for(let rowIndex = 0; rowIndex < rowCount; rowIndex += 1){
-          const value = matrix[rowIndex][colIndex];
-          if(Number.isFinite(value)){
-            sum += value;
-            count += 1;
-          }
-        }
-        if(count === 0){
-          continue;
-        }
-        center = sum / count;
-      }
-      if(!Number.isFinite(center) || center === 0){
-        continue;
-      }
-      for(let rowIndex = 0; rowIndex < rowCount; rowIndex += 1){
-        if(Number.isFinite(matrix[rowIndex][colIndex])){
-          matrix[rowIndex][colIndex] -= center;
-          adjusted += 1;
-        }
-      }
+    const rows = matrix.length;
+    const columns = matrix[0]?.length || 0;
+    for(let column = 0; column < columns; column++){
+      adjusted += Shared.numericMoments.centerVector(rows, i => matrix[i][column], (i, value) => { matrix[i][column] = value; }, mode);
     }
     debugLog('Debug: heatmap centerColumns applied', { mode, adjusted });
     return adjusted;
   }
 
   function normalizeColumns(matrix){
-    if(!Array.isArray(matrix) || matrix.length === 0){
-      return { normalized: 0, skipped: 0 };
-    }
-    const rowCount = matrix.length;
-    const columnCount = matrix[0].length;
-    let normalized = 0;
-    let skipped = 0;
-    // Single-pass mean and std computation per column to avoid redundant array allocations
-    for(let colIndex = 0; colIndex < columnCount; colIndex += 1){
-      let sum = 0;
-      let sumSq = 0;
-      let count = 0;
-      for(let rowIndex = 0; rowIndex < rowCount; rowIndex += 1){
-        const value = matrix[rowIndex][colIndex];
-        if(Number.isFinite(value)){
-          sum += value;
-          sumSq += value * value;
-          count += 1;
-        }
-      }
-      if(count < 2){
-        skipped += 1;
-        continue;
-      }
-      const mean = sum / count;
-      const variance = (sumSq - count * mean * mean) / (count - 1);
-      const std = Math.sqrt(Math.max(variance, 0));
-      if(!Number.isFinite(std) || std === 0){
-        skipped += 1;
-        continue;
-      }
-      for(let rowIndex = 0; rowIndex < rowCount; rowIndex += 1){
-        const value = matrix[rowIndex][colIndex];
-        if(Number.isFinite(value)){
-          matrix[rowIndex][colIndex] = (value - mean) / std;
-          normalized += 1;
-        }
-      }
+    let normalized = 0, skipped = 0;
+    const rows = matrix.length;
+    const columns = matrix[0]?.length || 0;
+    for(let column = 0; column < columns; column++){
+      const result = Shared.numericMoments.normalize(rows, i => matrix[i][column],
+        (i, value) => { matrix[i][column] = value; });
+      normalized += result.normalized;
+      if(result.skipped) skipped += 1;
     }
     debugLog('Debug: heatmap normalizeColumns applied', { normalized, skipped });
     return { normalized, skipped };
@@ -6079,6 +5956,20 @@
     }
     debugLog('Debug: heatmap applyAdjustments summary', summary);
     return summary;
+  }
+
+  // Preserve every variable (including its UUID-bound position), dropping
+  // only observation positions where any analyzed variable is missing. For
+  // row-correlations observations are columns, not rows.
+  function selectHeatmapCompleteObservations(matrix, axis){
+    if(!Array.isArray(matrix) || !matrix.length) return [];
+    if(axis === 'rows'){
+      const width = matrix[0]?.length || 0;
+      const included = Array.from({length:width}, (_unused, index) => index)
+        .filter(index => matrix.every(row => Number.isFinite(row?.[index])));
+      return matrix.map(row => included.map(index => row[index]));
+    }
+    return matrix.filter(row => Array.isArray(row) && row.every(Number.isFinite));
   }
 
   function buildAxisItems(matrix, labels, axis){
@@ -6116,13 +6007,8 @@
   }
 
   function computeHeatmapCorrelationPValueInfo(corr, xs, ys, method, options = {}){
-    const bounded = Number.isFinite(corr)
-      ? Math.max(-0.999999999999, Math.min(0.999999999999, Number(corr)))
-      : NaN;
     const count = Math.min(xs?.length || 0, ys?.length || 0);
-    if(!Number.isFinite(bounded) || count < 3){
-      return { pValue:NaN, method:'not estimable', exact:false, hasTies:false };
-    }
+    if(count < 3 || !Number.isFinite(corr)) return {pValue:NaN,method:'not estimable',exact:false,hasTies:false};
     if(method === 'uncentered'){
       return { pValue:NaN, method:'not computed for uncentered correlation', exact:false, hasTies:false };
     }
@@ -6136,21 +6022,7 @@
         reason: result?.reason || null
       };
     }
-    const statsApi = global.jStat || null;
-    const tStatistic = bounded * Math.sqrt((count - 2) / Math.max(1e-12, 1 - (bounded * bounded)));
-    const helper = Shared.stats?.studentTTwoSidedPValue;
-    let pValue = NaN;
-    if(typeof helper === 'function'){
-      const value = helper(tStatistic, count - 2);
-      const numeric = toNumericPValue(value);
-      pValue = Number.isFinite(numeric) && numeric >= 0 && numeric <= 1 ? numeric : NaN;
-    }else{
-      const studentTCdf = (statsApi?.studentt && typeof statsApi.studentt.cdf === 'function')
-        ? statsApi.studentt.cdf.bind(statsApi.studentt)
-        : null;
-      const numeric = studentTCdf ? toNumericPValue(2 * (1 - studentTCdf(Math.abs(tStatistic), count - 2))) : NaN;
-      pValue = Number.isFinite(numeric) && numeric >= 0 && numeric <= 1 ? numeric : NaN;
-    }
+    const pValue=Shared.stats.pearsonAssociation(xs,ys).p;
     return {
       pValue,
       method:method === 'pearson' ? 'two-sided Student t approximation' : 'two-sided t approximation',
@@ -6159,26 +6031,8 @@
     };
   }
 
-  function computeUncenteredCorrelation(xs, ys){
-    const n = xs.length;
-    if(n === 0){
-      return NaN;
-    }
-    let sumXY = 0;
-    let sumX2 = 0;
-    let sumY2 = 0;
-    for(let i = 0; i < n; i += 1){
-      const x = xs[i];
-      const y = ys[i];
-      sumXY += x * y;
-      sumX2 += x * x;
-      sumY2 += y * y;
-    }
-    const denom = Math.sqrt(sumX2 * sumY2);
-    if(denom === 0){
-      return NaN;
-    }
-    return sumXY / denom;
+  function computeUncenteredCorrelation(xs,ys){
+    return Shared.numericMoments.pairedGeometry(xs,ys,false).r;
   }
 
   function calculateCorrelationEntry(vecA, vecB, method, calculateInference = false, inferenceOptions = {}){
@@ -6209,350 +6063,33 @@
     };
   }
 
-  function distanceBetweenVectors(vecA, vecB, metric){
-    // Optimized: inline aligned value processing to avoid redundant array allocations
-    const length = Math.min(vecA?.length || 0, vecB?.length || 0);
-    if(length === 0){
-      return { distance: 1, count: 0 };
+  function createHeatmapSpearmanRankCache(items, method, calculateInference){
+    if(method !== 'spearman' || calculateInference === true
+      || !items.every(item => item.vector.every(Number.isFinite))){
+      return null;
     }
-    if(metric === 'euclidean'){
-      // Direct computation without intermediate arrays.
-      // This duplicates alignVectors' finite-value filtering but avoids O(n) array allocation
-      // for the common euclidean case during hierarchical clustering.
-      let sumSq = 0;
-      let count = 0;
-      for(let i = 0; i < length; i += 1){
-        const a = vecA[i];
-        const b = vecB[i];
-        if(Number.isFinite(a) && Number.isFinite(b)){
-          const diff = a - b;
-          sumSq += diff * diff;
-          count += 1;
-        }
-      }
-      if(count === 0){
-        return { distance: 1, count: 0 };
-      }
-      const distance = Math.sqrt(sumSq / count);
-      return { distance, count };
-    }
-    // For correlation metrics, compute in single pass where possible
-    const { xs, ys } = alignVectors(vecA, vecB);
-    const count = xs.length;
-    if(count === 0){
-      return { distance: 1, count: 0 };
-    }
-    let corr;
-    if(metric === 'spearman'){
-      corr = computeCorrelation(xs, ys, 'spearman');
-    }else if(metric === 'uncentered'){
-      corr = computeUncenteredCorrelation(xs, ys);
-    }else{
-      corr = computeCorrelation(xs, ys, 'pearson');
-    }
-    const normalizedCorr = Number.isFinite(corr) ? Math.max(-1, Math.min(1, corr)) : NaN;
-    const distance = Number.isFinite(normalizedCorr) ? 1 - normalizedCorr : 1;
-    return { distance, count, corr: normalizedCorr };
+    // Only complete vectors can share ranks across pairs: with missing values,
+    // Spearman requires independently ranking each pairwise-complete subset.
+    return items.map(item => rankValues(item.vector));
   }
 
-  function hierarchicalCluster(items, metric, linkage){
-    const countItems = Array.isArray(items) ? items.length : 0;
-    const now = () => (global.performance && typeof global.performance.now === 'function') ? global.performance.now() : Date.now();
-    const startTime = now();
-    if(countItems === 0){
-      const emptyStore = { size: 0, values: new Float32Array(0), released: true };
-      debugLog('Debug: heatmap hierarchicalCluster skipped - no items', { metric, linkage });
-      return { order: [], tree: null, maxDistance: 0, steps: [], baseDistances: emptyStore };
-    }
-    if(countItems === 1){
-      const singletonStore = { size: 1, values: new Float32Array(0), released: true };
-      const durationSingleton = now() - startTime;
-      debugLog('Debug: heatmap hierarchicalCluster trivial', {
-        itemCount: 1,
-        metric,
-        linkage,
-        durationMs: Number(durationSingleton.toFixed(2))
-      });
+  function calculateHeatmapMatrixPair(items, i, j, method, calculateInference, pairCount, ranks){
+    if(ranks){
+      const value = computePearson(ranks[i], ranks[j]);
       return {
-        order: [items[0].index],
-        tree: { indices: [0], left: null, right: null, distance: 0 },
-        maxDistance: 0,
-        steps: [],
-        baseDistances: singletonStore
+        corr: Number.isFinite(value) ? Math.max(-1, Math.min(1, value)) : NaN,
+        count: items[i].vector.length,
+        pValue: NaN, pMethod: null, exactPValue: false, hasTies: false
       };
     }
+    return calculateCorrelationEntry(items[i].vector, items[j].vector,
+      method, calculateInference, { pairCount });
+  }
 
-    const baseDistanceStore = {
-      size: countItems,
-      values: new Float32Array((countItems * (countItems - 1)) / 2),
-      released: false
-    };
-    const baseValues = baseDistanceStore.values;
-    const writeBaseDistance = (i, j, value) => {
-      if(i === j){ return; }
-      const idx = packedDistanceIndex(countItems, i, j);
-      if(idx >= 0){
-        baseValues[idx] = value;
-      }
-    };
-    const readBaseDistance = (i, j) => {
-      if(i === j){ return 0; }
-      const idx = packedDistanceIndex(countItems, i, j);
-      if(idx < 0){ return 0; }
-      return baseValues[idx];
-    };
-
-    for(let i = 0; i < countItems; i += 1){
-      for(let j = i + 1; j < countItems; j += 1){
-        const { distance } = distanceBetweenVectors(items[i].vector, items[j].vector, metric);
-        const safeDistance = Number.isFinite(distance) ? distance : 1;
-        writeBaseDistance(i, j, safeDistance);
-      }
-    }
-
-    // Cache distances between dynamic clusters to avoid repeated O(n^2) scans (Lance-Williams updates).
-    const distanceCache = new Map();
-    const makeKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
-    const setDistance = (a, b, value) => {
-      if(a === b){ return; }
-      distanceCache.set(makeKey(a, b), value);
-    };
-    const getDistance = (a, b) => {
-      if(a === b){ return 0; }
-      const key = makeKey(a, b);
-      if(distanceCache.has(key)){
-        return distanceCache.get(key);
-      }
-      if(a < countItems && b < countItems){
-        const base = readBaseDistance(a, b);
-        distanceCache.set(key, base);
-        return base;
-      }
-      return 1;
-    };
-
-    const computeCentroidForIndices = indices => {
-      const length = items[0]?.vector?.length || 0;
-      const sums = Array.from({ length }, () => 0);
-      const counts = Array.from({ length }, () => 0);
-      for(const idx of indices){
-        const vector = items[idx].vector;
-        for(let i = 0; i < length; i += 1){
-          const value = vector[i];
-          if(Number.isFinite(value)){
-            sums[i] += value;
-            counts[i] += 1;
-          }
-        }
-      }
-      return sums.map((sum, idx) => counts[idx] > 0 ? sum / counts[idx] : NaN);
-    };
-
-    const getClusterCentroid = cluster => {
-      if(!cluster){ return []; }
-      if(!cluster.centroid){
-        cluster.centroid = computeCentroidForIndices(cluster.indices);
-      }
-      return cluster.centroid;
-    };
-
-    const linkageDistance = (clusterA, clusterB) => {
-      if(!clusterA || !clusterB){ return 1; }
-      const indicesA = clusterA.indices;
-      const indicesB = clusterB.indices;
-      if(linkage === 'centroid'){
-        const centroidA = getClusterCentroid(clusterA);
-        const centroidB = getClusterCentroid(clusterB);
-        const { distance } = distanceBetweenVectors(centroidA, centroidB, metric);
-        return Number.isFinite(distance) ? distance : 1;
-      }
-      let best = Infinity;
-      let worst = -Infinity;
-      let sum = 0;
-      let pairCount = 0;
-      for(const idxA of indicesA){
-        for(const idxB of indicesB){
-          const dist = readBaseDistance(idxA, idxB);
-          if(!Number.isFinite(dist)){ continue; }
-          if(linkage === 'single'){
-            if(dist < best){ best = dist; }
-          }else if(linkage === 'complete'){
-            if(dist > worst){ worst = dist; }
-          }else{
-            sum += dist;
-            pairCount += 1;
-          }
-        }
-      }
-      if(linkage === 'single'){
-        return Number.isFinite(best) ? best : 1;
-      }
-      if(linkage === 'complete'){
-        return Number.isFinite(worst) ? worst : 1;
-      }
-      return pairCount > 0 ? sum / pairCount : 1;
-    };
-
-    const clusters = items.map((item, index) => ({
-      id: index,
-      indices: [index],
-      left: null,
-      right: null,
-      distance: 0,
-      centroid: null,
-      version: 0,
-      size: 1
-    }));
-    const active = new Map();
-    clusters.forEach(cluster => {
-      active.set(cluster.id, cluster);
-    });
-    const steps = [];
-    let maxDistance = 0;
-    let nextClusterId = countItems;
-    const heap = createMinHeap((a, b) => a.distance - b.distance);
-
-    const pushCandidate = (idA, idB) => {
-      if(idA === idB){ return; }
-      const clusterA = active.get(idA);
-      const clusterB = active.get(idB);
-      if(!clusterA || !clusterB){ return; }
-      const firstId = idA < idB ? idA : idB;
-      const secondId = idA < idB ? idB : idA;
-      const distance = linkageDistance(clusterA, clusterB);
-      const safeDistance = Number.isFinite(distance) ? distance : 1;
-      heap.push({
-        distance: safeDistance,
-        aId: firstId,
-        bId: secondId,
-        aVersion: clusterA.version,
-        bVersion: clusterB.version,
-        aSize: clusterA.size,
-        bSize: clusterB.size
-      });
-      setDistance(firstId, secondId, safeDistance);
-    };
-
-    for(let i = 0; i < clusters.length; i += 1){
-      for(let j = i + 1; j < clusters.length; j += 1){
-        pushCandidate(clusters[i].id, clusters[j].id);
-      }
-    }
-
-    const pollNextPair = () => {
-      while(heap.size() > 0){
-        const entry = heap.pop();
-        if(!entry){ continue; }
-        const clusterA = active.get(entry.aId);
-        const clusterB = active.get(entry.bId);
-        if(!clusterA || !clusterB){
-          continue;
-        }
-        if(clusterA.version !== entry.aVersion || clusterB.version !== entry.bVersion){
-          continue;
-        }
-        return { clusterA, clusterB, distance: entry.distance };
-      }
-      return null;
-    };
-
-    while(active.size > 1){
-      let nextPair = pollNextPair();
-      if(!nextPair){
-        const remaining = Array.from(active.values());
-        if(remaining.length < 2){
-          break;
-        }
-        const clusterA = remaining[0];
-        const clusterB = remaining[1];
-        const fallbackDistance = linkageDistance(clusterA, clusterB);
-        debugLog('Debug: heatmap hierarchicalCluster fallback merge', {
-          clusterA: clusterA.id,
-          clusterB: clusterB.id,
-          linkage,
-          fallbackDistance
-        });
-        nextPair = { clusterA, clusterB, distance: Number.isFinite(fallbackDistance) ? fallbackDistance : 1 };
-      }
-
-      const { clusterA, clusterB } = nextPair;
-      const mergeDistance = Number.isFinite(nextPair.distance) ? nextPair.distance : 0;
-      active.delete(clusterA.id);
-      active.delete(clusterB.id);
-      const mergedIndices = clusterA.indices.concat(clusterB.indices).sort((a, b) => a - b);
-      const mergedCluster = {
-        id: nextClusterId,
-        indices: mergedIndices,
-        left: clusterA,
-        right: clusterB,
-        distance: mergeDistance,
-        centroid: null,
-        version: 0,
-        size: clusterA.size + clusterB.size
-      };
-      if(linkage === 'centroid'){
-        mergedCluster.centroid = computeCentroidForIndices(mergedIndices);
-      }
-      steps.push({ left: clusterA.indices.slice(), right: clusterB.indices.slice(), distance: mergeDistance });
-      maxDistance = Math.max(maxDistance, mergeDistance);
-      nextClusterId += 1;
-      active.set(mergedCluster.id, mergedCluster);
-      for(const other of active.values()){
-        if(other.id === mergedCluster.id){ continue; }
-        const dAC = getDistance(clusterA.id, other.id);
-        const dBC = getDistance(clusterB.id, other.id);
-        let newDistance = 1;
-        if(linkage === 'single'){
-          newDistance = Math.min(dAC, dBC);
-        }else if(linkage === 'complete'){
-          newDistance = Math.max(dAC, dBC);
-        }else{
-          const total = (clusterA.size * dAC) + (clusterB.size * dBC);
-          newDistance = (clusterA.size + clusterB.size) > 0 ? total / (clusterA.size + clusterB.size) : 1;
-        }
-        setDistance(mergedCluster.id, other.id, newDistance);
-        heap.push({
-          distance: newDistance,
-          aId: mergedCluster.id < other.id ? mergedCluster.id : other.id,
-          bId: mergedCluster.id < other.id ? other.id : mergedCluster.id,
-          aVersion: mergedCluster.version,
-          bVersion: other.version,
-          aSize: mergedCluster.size,
-          bSize: other.size
-        });
-      }
-    }
-
-    const root = Array.from(active.values())[0] || null;
-    const flatten = node => {
-      if(!node || !node.left || !node.right){
-        return node ? node.indices.slice() : [];
-      }
-      const leftOrder = flatten(node.left);
-      const rightOrder = flatten(node.right);
-      const leftMin = Math.min(...leftOrder);
-      const rightMin = Math.min(...rightOrder);
-      return leftMin <= rightMin ? leftOrder.concat(rightOrder) : rightOrder.concat(leftOrder);
-    };
-    const orderIndices = flatten(root);
-    const order = orderIndices.length > 0
-      ? orderIndices.map(idx => items[idx].index)
-      : items.map(item => item.index);
-
-    baseDistanceStore.released = true;
-    baseDistanceStore.values = new Float32Array(0);
-
-    const durationMs = now() - startTime;
-    debugLog('Debug: heatmap hierarchicalCluster summary', {
-      itemCount: countItems,
-      metric,
-      linkage,
-      maxDistance,
-      steps: steps.length,
-      durationMs: Number(durationMs.toFixed(2)),
-      candidatesProcessed: steps.length + 1
-    });
-    return { order, tree: root, steps, maxDistance, baseDistances: baseDistanceStore };
+  function hierarchicalCluster(items,metric,linkage){
+    const workload=resolveHeatmapPairwiseWorkload(items?.length??0,'Hierarchical clustering');
+    if(!workload.ok) throw new RangeError(workload.message);
+    return normalizeClusterResult(Shared.heatmapClustering.hierarchicalCluster(items,metric,linkage),items);
   }
 
   function normalizeClusterResult(result, items){
@@ -6639,11 +6176,20 @@
   }
 
   function resolveCluster(items, metric, linkage, drawToken, label, asyncState = null){
+    // Enforce the same pairwise budget for direct callers and worker jobs.
+    const workload = resolveHeatmapPairwiseWorkload(items?.length ?? 0, 'Hierarchical clustering');
+    if(!workload.ok){
+      return { result: null, promise: null, error: workload.message };
+    }
     if(!Array.isArray(items) || items.length < 2){
       return { result: null, promise: null };
     }
     if(!shouldUseClusterWorker(items)){
-      return { result: hierarchicalCluster(items, metric, linkage), promise: null };
+      try{
+        return {result:hierarchicalCluster(items,metric,linkage),promise:null};
+      }catch(error){
+        return {result:null,promise:null,error:error.message};
+      }
     }
     const workerApi = Shared.Workers;
     if(!workerApi
@@ -6733,12 +6279,25 @@
         workerSession.updatedAt = Date.now();
       }
       debugLog('Debug: heatmap cluster worker failed', { label, message: err?.message || String(err) });
-      return null;
+      return current ? {error:err?.message || String(err)} : null;
     }).finally(() => {
       unregisterCleanup();
     });
     debugLog('Debug: heatmap cluster worker scheduled', { label, count: items.length });
     return { result: null, promise };
+  }
+
+  function clusterResultOrError(state){
+    return state.error ? {error:state.error} : state.result;
+  }
+
+  function rejectInvalidClustering(result,drawToken,asyncState,session){
+    if(!result?.error) return false;
+    if(isHeatmapDrawCurrent(drawToken,asyncState)){
+      renderEmpty(result.error,session);
+      updateStats({type:'empty',message:result.error});
+    }
+    return true;
   }
 
   function collectSettings(session = null, options = {}){
@@ -6752,9 +6311,17 @@
       maskLower: isCorrelation ? !!controls.maskLower : false,
       showValues: !!controls.showValues,
       showSignificance: isCorrelation ? !!controls.showSignificance : false,
+      computeInference: isCorrelation ? !!controls.computeInference : false,
+      correlationConfidenceLevel: controls.correlationConfidenceLevel,
+      excludeIncompleteRows: isCorrelation ? !!controls.excludeIncompleteRows : false,
       significanceDisplay: controls.significanceDisplay,
       significanceCorrection: controls.significanceCorrection || 'bh',
-      inferenceLevel: getHeatmapInferenceLevel(controls.significanceCorrection || 'bh'),
+      // Native correlation's confidence level also specifies its unadjusted
+      // significance threshold. Derive it from the same owner-owned setting
+      // rather than carrying a second, potentially inconsistent Prism value.
+      inferenceLevel: isCorrelation && controls.computeInference
+        ? 1 - controls.correlationConfidenceLevel / 100
+        : getHeatmapInferenceLevel(controls.significanceCorrection || 'bh'),
       cellSize: controls.cellSize,
       fontSize: controls.fontSize,
       palette: getHeatmapPalette(session || getActiveHeatmapSessionForState()),
@@ -6791,6 +6358,9 @@
       maskLower: settings.maskLower,
       showValues: settings.showValues,
       showSignificance: settings.showSignificance,
+      computeInference: settings.computeInference,
+      correlationConfidenceLevel: settings.correlationConfidenceLevel,
+      excludeIncompleteRows: settings.excludeIncompleteRows,
       significanceDisplay: settings.significanceDisplay,
       significanceCorrection: settings.significanceCorrection || 'bh',
       inferenceLevel: settings.inferenceLevel,
@@ -6896,7 +6466,13 @@
     if(!raw){
       return { ok: false, reason: 'no-data' };
     }
-    let matrix = cloneMatrix(raw.matrix);
+    // Analysis and presentation must never mutate the HOT-owned source. Clone
+    // only when a numerical transform will write into the matrix; unmodified
+    // column correlations otherwise pay an unnecessary full-dataset copy.
+    const transforms = settings.adjust || {};
+    const mutatesValues = !!(transforms.logTransform || transforms.centerRowsMode
+      || transforms.normalizeRows || transforms.centerColumnsMode || transforms.normalizeColumns);
+    let matrix = mutatesValues ? cloneMatrix(raw.matrix) : raw.matrix;
     const logResult = settings.adjust?.logTransform ? applyLogTransform(matrix) : null;
     const filterResult = filterRowsBySettings(matrix, raw.rowLabels, raw.rowMeta, settings.filters, raw.columnLabels.length);
     matrix = filterResult.matrix;
@@ -7312,54 +6888,7 @@
 
   function resolveHeatmapViewContext(hotInstance){
     const hot = hotInstance || state.ensureHotForActiveTab?.() || state.hot || null;
-    const manager = hot ? (hot.__heatmapDataViewsManager || null) : null;
-    const activeView = manager?.getActiveView?.() || null;
-    let sourceView = activeView;
-    let sourceViewId = String(activeView?.id || manager?.getActiveViewId?.() || 'raw');
-    const visited = new Set();
-    while(sourceView && isHeatmapCorrelationMatrixDataView(sourceView) && !visited.has(sourceView.id)){
-      visited.add(sourceView.id);
-      const nextId = String(sourceView.sourceViewId || 'raw');
-      const nextView = manager?.getView?.(nextId) || null;
-      if(!nextView || nextView === sourceView){
-        const rawFallback = manager?.getView?.('raw') || null;
-        sourceView = rawFallback || nextView || sourceView;
-        sourceViewId = String(sourceView?.id || nextId || 'raw');
-        break;
-      }
-      sourceView = nextView;
-      sourceViewId = String(nextView.id || nextId || 'raw');
-    }
-    if(!sourceView && manager){
-      sourceView = manager.getView?.('raw') || activeView || null;
-      sourceViewId = String(sourceView?.id || 'raw');
-    }
-    const sourceData = (() => {
-      if(hot && activeView && sourceView && activeView === sourceView){
-        if(typeof hot.getIncludedDataMatrix === 'function'){
-          return hot.getIncludedDataMatrix();
-        }
-        if(Shared.hot?.getIncludedDataMatrix){
-          return Shared.hot.getIncludedDataMatrix(hot);
-        }
-      }
-      const rawMatrix = Array.isArray(sourceView?.data)
-        ? sourceView.data
-        : (Array.isArray(hot?.getData?.()) ? hot.getData() : []);
-      if(Shared.hot?.applyExclusionsToMatrix){
-        return Shared.hot.applyExclusionsToMatrix(rawMatrix, sourceView?.exclusions || null);
-      }
-      return rawMatrix;
-    })();
-    return {
-      hot,
-      manager,
-      activeView,
-      activeViewId: String(activeView?.id || manager?.getActiveViewId?.() || 'raw'),
-      sourceView,
-      sourceViewId,
-      sourceData
-    };
+    return dataViewsApi.resolveAnalysisSourceContext(hot, hot?.__heatmapDataViewsManager || null, isHeatmapCorrelationMatrixDataView);
   }
 
   function getHeatmapCorrelationMatrixViewRecords(manager){
@@ -7400,7 +6929,7 @@
         const label = model.orderedRowLabels?.[rowIndex] || `${rowHeader} ${rowIndex + 1}`;
         const values = Array.isArray(row)
           ? row.map(cell => {
-            const raw = Number(cell?.raw);
+            const raw = cell?.raw;
             if(!Number.isFinite(raw)){
               return '';
             }
@@ -7472,19 +7001,6 @@
     return true;
   }
 
-  function updateHeatmapCorrelationMatrixViewSource(manager, sourceViewId){
-    if(!manager || typeof manager.getActiveView !== 'function'){
-      return false;
-    }
-    const activeView = manager.getActiveView();
-    if(!isHeatmapCorrelationMatrixDataView(activeView)){
-      return false;
-    }
-    activeView.sourceViewId = String(sourceViewId || 'raw');
-    manager.refresh?.();
-    return true;
-  }
-
   function removeHeatmapCorrelationMatrixDataViews(options = {}){
     const manager = options.manager || resolveHeatmapViewContext(options.hot).manager;
     if(!manager || typeof manager.removeView !== 'function'){
@@ -7543,67 +7059,33 @@
     const summary = buildHeatmapCorrelationMatrixViewSummary(settings, model);
     const transformSpec = {
       type: 'heatmapCorrelationMatrix',
+      numericalVersion: Shared.dataViewPersistence.HEATMAP_NUMERICAL_VERSION,
       axis: settings.view === 'corr-rows' ? 'rows' : 'columns',
       method: settings.correlationMethod || 'pearson',
       useAbsolute: !!settings.useAbsolute
     };
-    const correlationViews = getHeatmapCorrelationMatrixViewRecords(manager);
-    const targetView = correlationViews.length ? correlationViews[0] : null;
-    correlationViews.slice(1).forEach(view => {
-      if(view?.id){
-        manager.removeView(view.id, {
-          reason: options.reason || 'heatmap-correlation-view-dedupe',
-          silent: true
-        });
-      }
-    });
-    if(targetView){
-      targetView.title = title;
-      manager.updateViewData(targetView.id, data, {
-        invalidateDescendants: true
-      });
-      targetView.sourceViewId = String(context.sourceViewId || 'raw');
-      targetView.transformSpec = transformSpec;
-      targetView.summary = summary;
-      manager.setViewExclusionSharing(targetView.id, false, { exclusions: null });
-      manager.refresh?.();
-      if(String(manager.getActiveViewId?.() || '') === String(targetView.id) && hot && typeof hot.loadData === 'function'){
-        const currentData = typeof hot.getData === 'function' ? hot.getData() : null;
-        if(!areHeatmapViewMatricesEqual(currentData, data)){
-          hot.__heatmapPendingProgrammaticLoadSource = HEATMAP_LOAD_SOURCE_CORRELATION_SYNC;
-          hot.loadData(data, {
-            source: HEATMAP_LOAD_SOURCE_CORRELATION_SYNC
-          });
-        }
-        syncHeatmapHotExclusions(hot, null, 'correlation-view-sync');
-      }
-      debugLog('Debug: heatmap correlation matrix data view updated', {
-        title,
-        sourceViewId: targetView.sourceViewId,
-        rows: data.length,
-        cols: data[0]?.length || 0
-      });
-      return true;
-    }
-    const createdView = manager.createDerivedView({
-      title,
-      data,
-      sourceViewId: context.sourceViewId || 'raw',
-      transformSpec,
-      summary,
-      shareExclusions: false,
-      exclusions: null,
+    const targetView = getHeatmapCorrelationMatrixViewRecords(manager)[0] || null;
+    const published = manager.publishComputedView({
+      viewId: targetView?.id || null,
+      computationKey: 'heatmap:correlation-matrix',
+      title, data, sourceViewId: context.sourceViewId || 'raw',
+      expectedSourceRevision: context.sourceRevision,
+      transformSpec, summary, shareExclusions: false, exclusions: null,
       activate: options.activate === true,
-      reason: options.reason || 'heatmap-correlation-view-create'
+      reason: options.reason || 'heatmap-correlation-view-sync'
     });
-    debugLog('Debug: heatmap correlation matrix data view created', {
-      id: createdView?.id || null,
-      title,
-      sourceViewId: context.sourceViewId || 'raw',
-      rows: data.length,
-      cols: data[0]?.length || 0
-    });
-    return !!createdView;
+    if(!published) return false;
+    manager.setViewExclusionSharing(published.id, false, { exclusions: null });
+    if(String(manager.getActiveViewId?.() || '') === published.id
+      && hot && typeof hot.loadData === 'function'){
+      const currentData = typeof hot.getData === 'function' ? hot.getData() : null;
+      if(!areHeatmapViewMatricesEqual(currentData, data)){
+        hot.__heatmapPendingProgrammaticLoadSource = HEATMAP_LOAD_SOURCE_CORRELATION_SYNC;
+        hot.loadData(data, { source: HEATMAP_LOAD_SOURCE_CORRELATION_SYNC });
+      }
+      syncHeatmapHotExclusions(hot, null, 'correlation-view-sync');
+    }
+    return true;
   }
 
   function stripHeatmapAdjustAndFilters(settings){
@@ -7696,6 +7178,7 @@
       activeView,
       keepCorrelationActive,
       materializationSourceViewId,
+      sourceRevision: materializationSourceView?.revision ?? null,
       sourceData,
       settings,
       existingMaterialized
@@ -7705,7 +7188,6 @@
   function clearHeatmapMaterializedSelection(context){
     const {
       manager,
-      hot,
       activeView,
       keepCorrelationActive,
       materializationSourceViewId,
@@ -7715,24 +7197,15 @@
       return false;
     }
     const wasActive = existingMaterialized.id === manager.getActiveViewId?.() && !keepCorrelationActive;
+    if(keepCorrelationActive){
+      if(!manager.selectComputedSource(activeView.id, materializationSourceViewId)) return false;
+    }
     manager.removeView(existingMaterialized.id, {
       reason: 'heatmap-transform-clear',
       silent: !wasActive
     });
     if(wasActive && materializationSourceViewId !== 'raw'){
       manager.activateView(materializationSourceViewId, { reason: 'heatmap-transform-clear' });
-    }
-    if(keepCorrelationActive){
-      updateHeatmapCorrelationMatrixViewSource(manager, materializationSourceViewId);
-      applyHeatmapDataTransformControlState(
-        resolveHeatmapDataTransformControlStateForView(manager.getActiveView?.() || activeView, manager)
-      );
-      markHeatmapOverlayPending('heatmap-transform-clear-correlation-source');
-      scheduleHeatmapDrawForSession(getHeatmapSessionForHot(hot, { reason: 'heatmap-transform-clear-correlation-source' }, { create: false }), {
-        force: true,
-        renderImpact: 'structural',
-        reason: 'heatmap-transform-clear-correlation-source'
-      });
     }
     return true;
   }
@@ -7752,6 +7225,8 @@
   }
 
   function commitHeatmapMaterialization(context, result){
+    if(context.manager.getActiveView() !== context.activeView
+      || context.manager.getView(context.materializationSourceViewId)?.revision !== context.sourceRevision) return false;
     if(!result?.ok){
       reportHeatmapMaterializationFailure(result, context.reason);
       return false;
@@ -7764,16 +7239,12 @@
     }
     const {
       manager,
-      hot,
       keepCorrelationActive,
       materializationSourceViewId,
       existingMaterialized,
       settings,
       reason
     } = context;
-    if(existingMaterialized){
-      manager.removeView(existingMaterialized.id, { reason: 'heatmap-transform-update', silent: true });
-    }
     const workerSummary = result.summary || null;
     const summary = result.processed
       ? buildHeatmapDerivedViewSummary(settings, result.processed)
@@ -7792,27 +7263,29 @@
       sourceViewId: materializationSourceViewId,
       transformSpec: {
         type: 'heatmapMaterialized',
+        numericalVersion: Shared.dataViewPersistence.HEATMAP_NUMERICAL_VERSION,
         dataTransformState: normalizeHeatmapDataTransformState(settings)
       },
       summary,
       shareExclusions: false,
       exclusions: null,
-      activate: !keepCorrelationActive,
+      activate: false,
+      expectedSourceRevision: context.sourceRevision,
       reason: reason || 'heatmap-transform'
     });
     if(!createdView || !createdView.id){
       return false;
     }
     if(keepCorrelationActive){
-      updateHeatmapCorrelationMatrixViewSource(manager, createdView.id);
-      markHeatmapOverlayPending('heatmap-transform-correlation-source');
-      scheduleHeatmapDrawForSession(getHeatmapSessionForHot(hot, { reason: 'heatmap-transform-correlation-source' }, { create: false }), {
-        force: true,
-        renderImpact: 'structural',
-        reason: 'heatmap-transform-correlation-source'
-      });
+      if(!manager.selectComputedSource(manager.getActiveViewId(), createdView.id)){
+        manager.removeView(createdView.id, { reason: 'heatmap-transform-cancelled', silent: true });
+        return false;
+      }
     }else{
       manager.activateView(createdView.id, { reason: reason || 'heatmap-transform' });
+    }
+    if(existingMaterialized){
+      manager.removeView(existingMaterialized.id, { reason: 'heatmap-transform-update', silent: true });
     }
     debugLog('Debug: heatmap derived data view created', {
       title: createdView.title || null,
@@ -8058,45 +7531,10 @@
   }
 
   function computePearson(xs, ys){
-    const n = xs.length;
-    if(n <= 1) return NaN;
-    if(global.jStat && typeof global.jStat.corrcoeff === 'function'){
-      return global.jStat.corrcoeff(xs, ys);
-    }
-    let sumX = 0, sumY = 0, sumXY = 0, sumX2 = 0, sumY2 = 0;
-    for(let i = 0; i < n; i += 1){
-      const x = xs[i];
-      const y = ys[i];
-      sumX += x;
-      sumY += y;
-      sumXY += x * y;
-      sumX2 += x * x;
-      sumY2 += y * y;
-    }
-    const numerator = (n * sumXY) - (sumX * sumY);
-    const denominator = Math.sqrt((n * sumX2 - sumX * sumX) * (n * sumY2 - sumY * sumY));
-    if(denominator === 0) return NaN;
-    return numerator / denominator;
+    return Shared.numericMoments.pairedGeometry(xs,ys).r;
   }
 
-  function rankValues(values){
-    const entries = values.map((value, index) => ({ value, index }));
-    entries.sort((a, b) => a.value - b.value);
-    const ranks = new Array(values.length);
-    let i = 0;
-    while(i < entries.length){
-      let j = i + 1;
-      while(j < entries.length && entries[j].value === entries[i].value){
-        j += 1;
-      }
-      const rank = (i + j + 1) / 2;
-      for(let k = i; k < j; k += 1){
-        ranks[entries[k].index] = rank;
-      }
-      i = j;
-    }
-    return ranks;
-  }
+  const rankValues=values=>Shared.numericMoments.rankValues(values);
 
   function computeCorrelation(xs, ys, method){
     if(xs.length !== ys.length || xs.length < 2) return NaN;
@@ -8106,71 +7544,6 @@
       return computePearson(rankX, rankY);
     }
     return computePearson(xs, ys);
-  }
-
-  function packedDistanceIndex(size, i, j){
-    if(i === j){ return -1; }
-    let a = i;
-    let b = j;
-    if(a > b){
-      a = j;
-      b = i;
-    }
-    return (a * (2 * size - a - 1)) / 2 + (b - a - 1);
-  }
-
-  function createMinHeap(compare){
-    const data = [];
-    const swap = (i, j) => {
-      const tmp = data[i];
-      data[i] = data[j];
-      data[j] = tmp;
-    };
-    const bubbleUp = index => {
-      let i = index;
-      while(i > 0){
-        const parent = Math.floor((i - 1) / 2);
-        if(compare(data[i], data[parent]) >= 0){ break; }
-        swap(i, parent);
-        i = parent;
-      }
-    };
-    const bubbleDown = index => {
-      let i = index;
-      while(true){
-        const left = i * 2 + 1;
-        const right = left + 1;
-        let smallest = i;
-        if(left < data.length && compare(data[left], data[smallest]) < 0){
-          smallest = left;
-        }
-        if(right < data.length && compare(data[right], data[smallest]) < 0){
-          smallest = right;
-        }
-        if(smallest === i){ break; }
-        swap(i, smallest);
-        i = smallest;
-      }
-    };
-    return {
-      push(item){
-        data.push(item);
-        bubbleUp(data.length - 1);
-      },
-      pop(){
-        if(data.length === 0){ return null; }
-        const top = data[0];
-        const last = data.pop();
-        if(data.length > 0 && last !== undefined){
-          data[0] = last;
-          bubbleDown(0);
-        }
-        return top;
-      },
-      size(){
-        return data.length;
-      }
-    };
   }
 
   function formatHeatmapSvgNumber(value, precision = 2){
@@ -9323,54 +8696,6 @@
     };
   }
 
-  function enforceHeatmapLockedProjection(svgBox){
-    const svg = svgBox?.querySelector?.('#heatmapSvg') || null;
-    const targetRatio = Number(svgBox?.dataset?.resizerLockedGeometryRatio);
-    const geometry = measureHeatmapLockedGeometry({ container: svgBox });
-    const viewBox = svg?.viewBox?.baseVal;
-    if(
-      !svg
-      || !(targetRatio > 0)
-      || !(geometry?.width > 0)
-      || !(geometry?.height > 0)
-      || !(viewBox?.width > 0)
-      || !(viewBox?.height > 0)
-    ){
-      return false;
-    }
-    const measuredRatio = geometry.width / geometry.height;
-    if(Math.abs(measuredRatio / targetRatio - 1) <= 0.001){
-      return false;
-    }
-    let minX = viewBox.x;
-    let minY = viewBox.y;
-    let width = viewBox.width;
-    let height = viewBox.height;
-    if(measuredRatio > targetRatio){
-      const nextWidth = width * measuredRatio / targetRatio;
-      minX -= (nextWidth - width) / 2;
-      width = nextWidth;
-    }else{
-      const nextHeight = height * targetRatio / measuredRatio;
-      minY -= (nextHeight - height) / 2;
-      height = nextHeight;
-    }
-    svg.setAttribute('viewBox', `${minX} ${minY} ${width} ${height}`);
-    const svgRect = svg.getBoundingClientRect?.();
-    applyTextAspectCorrection({
-      svg,
-      svgBox,
-      viewBoxWidth: width,
-      viewBoxHeight: height,
-      displayWidth: svgRect?.width,
-      displayHeight: svgRect?.height,
-      aspectLocked: false,
-      debugLabel: 'heatmap-locked-matrix-projection',
-      textScaleMode: HEATMAP_TEXT_SCALE_MODE
-    });
-    return true;
-  }
-
   function applySvgBoxAspect(svgBox, options){
     if(!svgBox || typeof svgBox.style?.setProperty !== 'function'){ return; }
     const opts = options || {};
@@ -9888,7 +9213,7 @@
     const pairResults = Array.isArray(stats?.pairResults) ? stats.pairResults.filter(Boolean) : [];
     const computableIndexes = getHeatmapComputablePairResultIndexes(pairResults);
     const computablePairResults = computableIndexes.map(index => pairResults[index]);
-    const showInference = stats?.showSignificance === true;
+    const showInference = stats?.showSignificance === true || stats?.computeInference === true;
     const savedInferencePairCount = Number.isFinite(Number(stats?.inferencePairCount))
       ? Math.max(0, Number(stats.inferencePairCount))
       : 0;
@@ -9954,6 +9279,16 @@
     };
   }
 
+  // Nominal, non-multiplicity-adjusted confidence intervals. The normal-z
+  // variance is method-dependent, and the level is owner state, not a fixed
+  // Prism-specific reporting assumption.
+  function heatmapCorrelationCI(raw, count, method, confidenceLevel = 95){
+    if(method !== 'pearson' && method !== 'spearman') return null;
+    const level = [90, 95, 99].includes(confidenceLevel) ? confidenceLevel : 95;
+    return Shared.stats?.correlationConfidenceInterval?.(
+      raw, count, 1 - level / 100, method) || null;
+  }
+
   function buildHeatmapFigureSummary(stats){
     if(!stats || typeof stats !== 'object'){ return null; }
     if(stats.type === 'values'){
@@ -9985,17 +9320,20 @@
       analysisRows.push({ label:'P-value method', value:inference.pValueMethodText });
     }else if(stats.method === 'spearman' && hasPairwiseInference){
       analysisRows.push({ label:'P-value method', value:inference.pValueMethodText });
-    }else if(stats.method === 'spearman' && stats.showSignificance){
+    }else if(stats.method === 'spearman' && (stats.showSignificance || stats.computeInference)){
       analysisRows.push({ label:'P-value method', value:inference.pValueMethodText });
-    }else if(stats.method === 'pearson' && stats.showSignificance){
+    }else if(stats.method === 'pearson' && (stats.showSignificance || stats.computeInference)){
       analysisRows.push({ label:'P-value method', value:inference.pValueMethodText });
-    }else if(stats.method === 'uncentered' && stats.showSignificance){
+    }else if(stats.method === 'uncentered' && (stats.showSignificance || stats.computeInference)){
       analysisRows.push({ label:'Inference', value:inference.pValueMethodText });
     }
     if(inference.unavailablePValueCount > 0 && hasPairwiseInference){
       analysisRows.push({ label:'P-value availability', value:`${inference.unavailablePValueCount} of ${inference.inferencePairCount} pairs had no computable p-value and were excluded from the adjustment family.` });
     }
     if(stats.useAbs){ analysisRows.push({ label:'Display', value:'Absolute correlations are displayed; signed coefficients are retained for statistical reporting.' }); }
+    if(stats.method === 'pearson' || stats.method === 'spearman'){
+      analysisRows.push({ label:'Correlation intervals', value:`${stats.correlationConfidenceLevel || 95}% nominal Fisher-z intervals (${stats.method === 'spearman' ? 'approximation for Spearman ranks' : 'Pearson'}), not multiplicity-adjusted; unavailable for fewer than four paired observations or boundary correlations.` });
+    }
     if(hasPairwiseInference){
       analysisRows.push({
         label:'Multiplicity',
@@ -10016,7 +9354,11 @@
       const adjusted = toNumericPValue(pair.adjustedPValue);
       const parts = [`${symbol} = ${Number.isFinite(raw) ? raw.toFixed(stats.decimals ?? 3) : '—'}`];
       if(Number.isFinite(n)) parts.push(`; n = ${n}`);
-      if(stats.showSignificance && Number.isFinite(rawP) && rawP >= 0 && rawP <= 1){
+      const ci = heatmapCorrelationCI(raw, n, stats.method, stats.correlationConfidenceLevel);
+      if(ci){
+        parts.push(`; ${stats.correlationConfidenceLevel || 95}% CI [${ci.low.toFixed(3)}, ${ci.high.toFixed(3)}]${stats.method === 'spearman' ? ' (approximate)' : ''}`);
+      }
+      if((stats.showSignificance || stats.computeInference) && Number.isFinite(rawP) && rawP >= 0 && rawP <= 1){
         parts.push('; raw p = ', Shared.statsReporting?.pValue?.(rawP, { fallback:formatHeatmapPValue(rawP) }) || formatHeatmapPValue(rawP));
         if(correction !== 'none' && Number.isFinite(adjusted)){
           parts.push('; adjusted p = ', Shared.statsReporting?.pValue?.(adjusted, { fallback:formatHeatmapPValue(adjusted) }) || formatHeatmapPValue(adjusted));
@@ -10024,26 +9366,27 @@
         if(pair.hasTies && stats.method === 'spearman'){
           parts.push(' (ties present)');
         }
-      }else if(stats.showSignificance){
+      }else if(stats.showSignificance || stats.computeInference){
         parts.push('; p-value unavailable');
       }
-      return { label:`${pair.left} vs ${pair.right}`, valueParts:parts, figureRole:'effect', figurePriority:65 };
+      return { label:`${pair.left} vs ${pair.right}`, valueParts:parts, figureRole:'comparison', figurePriority:65 };
     };
     if(hasPairwiseInference && pairResults.length){
       const level = Number(stats.inferenceLevel);
       const decisionP = pair => correction === 'none' ? toNumericPValue(pair.rawPValue ?? pair.pValue) : toNumericPValue(pair.adjustedPValue);
       const significant = pairResults.filter(pair => Number.isFinite(decisionP(pair)) && Number.isFinite(level) && decisionP(pair) <= level);
-      if(pairResults.length <= 6){
+      if(pairResults.length <= 3){
         pairResults.forEach(pair => resultRows.push(buildPairRow(pair)));
-      }else if(significant.length){
-        const ordered = significant.slice().sort((a,b) => decisionP(a) - decisionP(b));
-        const selected = ordered.slice(0,5);
-        resultRows.push({ label:'Significant pairs', value:`${significant.length} of ${inference.testedPairCount} computable pairs at the configured ${inference.correction === 'none' ? 'significance' : 'FDR'} threshold.`, figureRole:'effect', figurePriority:65 });
-        selected.forEach(pair => resultRows.push(buildPairRow(pair)));
       }else{
-        resultRows.push({ label:'Significant pairs', value:`0 of ${inference.testedPairCount} computable pairs at the configured ${inference.correction === 'bh' || inference.correction === 'by' ? 'FDR' : 'significance'} threshold.`, figureRole:'effect', figurePriority:65 });
-        const strongestPair = inference.computablePairResults.slice().sort((a,b) => Math.abs(Number(b.raw) || 0) - Math.abs(Number(a.raw) || 0))[0];
-        if(strongestPair) resultRows.push({ ...buildPairRow(strongestPair), label:`Strongest: ${strongestPair.left} vs ${strongestPair.right}` });
+        // A family-wide finding is useful on a figure; a selected list of
+        // significant pairs is not representative of the tested family.
+        resultRows.push({
+          label:'Pairwise inference',
+          value:`${significant.length} of ${inference.testedPairCount} computable pairs met the configured ${inference.correction === 'bh' || inference.correction === 'by' ? 'FDR' : 'significance'} threshold; individual results in the complete statistical report.`,
+          figureRole:'comparison-family',
+          figureFamilyCount:inference.testedPairCount,
+          figurePriority:65
+        });
       }
     }else{
       if(stats.strongest){
@@ -10105,11 +9448,11 @@
       appendStatRow('Items analyzed', String(stats.itemCount || 0));
       appendStatRow('Pairs evaluated', String(stats.pairCount || 0));
       appendStatRow('Method', methodLabel, { trailing: stats.useAbs ? [' (absolute values shown)'] : [] });
-      if(stats.showSignificance && stats.method !== 'uncentered' && reportPairCount > 0){
+      if((stats.showSignificance || stats.computeInference) && stats.method !== 'uncentered' && reportPairCount > 0){
         appendStatRow(isFdrCorrection ? 'FDR procedure' : 'Multiplicity control', correctionLabel, {
           trailing: [` (${inference.criterionLabel} = ${inference.levelLabel}; ${reportPairCount} computable unique pairs)`]
         });
-      }else if(stats.showSignificance){
+      }else if(stats.showSignificance || stats.computeInference){
         appendStatRow('Inference', inference.methodsText);
       }
       if(stats.rowClusterLabel){
@@ -10141,6 +9484,11 @@
         if(Number.isFinite(stats.strongest.count)){
           details.push(`n = ${stats.strongest.count}`);
         }
+        const strongestCi = heatmapCorrelationCI(stats.strongest.raw, stats.strongest.count,
+          stats.method, stats.correlationConfidenceLevel);
+        if(strongestCi){
+          details.push(`${stats.correlationConfidenceLevel || 95}% CI [${strongestCi.low.toFixed(3)}, ${strongestCi.high.toFixed(3)}]${stats.method === 'spearman' ? ' (approximate)' : ''}`);
+        }
         if(details.length){
           row.querySelector('.heatmap-stats-summary-row__value')?.append(global.document.createTextNode(` (${details.join(', ')})`));
         }
@@ -10165,8 +9513,13 @@
         Shared.statsReporting.appendReportPanel(state.statsEl, {
           methodsText: [
             `Heatmap correlation statistics were generated from the current numeric matrix using the ${methodLabel} method${stats.useAbs ? '; absolute correlations were displayed while raw signed values were retained where available for reporting' : ''}.`,
-            'Pairwise correlations used the available finite observations for each item pair.',
+            stats.excludeIncompleteRows
+              ? 'Correlations used only rows with finite observations across every selected item.'
+              : 'Pairwise correlations used the available finite observations for each item pair.',
             correlationInferenceText,
+            (stats.method === 'pearson' || stats.method === 'spearman')
+              ? `Correlation intervals use nominal ${stats.correlationConfidenceLevel || 95}% Fisher-z bounds${stats.method === 'spearman' ? ' (approximate for Spearman)' : ''}; these bounds are not multiplicity-adjusted and are unavailable for n ≤ 3 or |r| = 1.`
+              : 'Uncentered correlations have no Fisher-z interval.',
             'The displayed row and column order reflects the active clustering settings.'
           ].join(' '),
           resultsText: [
@@ -10182,11 +9535,14 @@
             itemCount: stats.itemCount || 0,
             pairCount: stats.pairCount || 0,
             showSignificance: !!stats.showSignificance,
+            computeInference: !!stats.computeInference,
+            correlationConfidenceLevel: stats.correlationConfidenceLevel || 95,
+            excludeIncompleteRows: !!stats.excludeIncompleteRows,
             significanceCorrection,
             inferenceLevel: Number.isFinite(Number(stats.inferenceLevel)) ? Number(stats.inferenceLevel) : null,
             inferencePairCount: inference.inferencePairCount,
             unavailablePValueCount: inference.unavailablePValueCount,
-            inference: stats.showSignificance && typeof Shared.statsInference?.createSnapshot === 'function'
+            inference: (stats.showSignificance || stats.computeInference) && typeof Shared.statsInference?.createSnapshot === 'function'
               ? Shared.statsInference.createSnapshot({
                   tabId:getHeatmapStatsInferenceTabId(),
                   method:significanceCorrection,
@@ -10203,9 +9559,8 @@
           scheduleFigureSummary: options.scheduleFigureSummary !== false
         });
       }
-      const hasDisplayedPValues = stats.showSignificance === true
-        && stats.method !== 'uncentered'
-        && pairResults.some(pair => {
+      const hasDisplayedPValues = (stats.showSignificance === true || stats.computeInference === true)
+        && stats.method !== 'uncentered'         && pairResults.some(pair => {
           const value = toNumericPValue(pair?.rawPValue ?? pair?.pValue);
           return Number.isFinite(value) && value >= 0 && value <= 1;
         });
@@ -10554,7 +9909,8 @@
     rowLabelFontSizePx = DEFAULT_HEATMAP_FONT_SIZE_PT,
     rowLabelDisplayScale = 1,
     rowLabelPaddingDisplayPx = 6,
-    scaleLabelReservePx = 48
+    scaleLabelReservePx = 48,
+    projectionScale = null
   } = {}){
     const contentWidth = Number(baseTotalWidth);
     const contentHeight = Number(totalHeight);
@@ -10577,7 +9933,9 @@
     };
     const targetWidth = Object.values(displayTargets).reduce((sum, value) => sum + value, 0);
     let logicalPerDisplayPixel = 1;
-    if(
+    if(Number.isFinite(projectionScale) && projectionScale > 0){
+      logicalPerDisplayPixel = 1 / projectionScale;
+    }else if(
       !Number.isFinite(contentWidth) || contentWidth <= 0
       || !Number.isFinite(displayWidth) || displayWidth <= targetWidth
     ){
@@ -10696,8 +10054,9 @@
     const dataStartX = matrixLeft + rowDendroWidth;
     const columnLabelPadding = Math.max(6, Math.round(maxColumnLabelFontSize * 0.35));
     const columnLabelDescenderPad = Math.max(4, Math.ceil(maxColumnLabelFontSize * 0.25));
-    const buildLayout = (adjustX, rowLabelDisplayScale, rowLabelPaddingDisplayPx) => {
+    const buildLayout = (adjustX, rowLabelDisplayScale, rowLabelPaddingDisplayPx, projectionScale = null) => {
       const lengthScale = Number.isFinite(adjustX) ? adjustX : 1;
+      const layoutMatrixTop = projectionScale > 0 ? matrixTop / projectionScale : matrixTop;
       const paddingY = columnLabelPadding * lengthScale;
       const descenderY = columnLabelDescenderPad * lengthScale;
       const labelRowHeight = Math.max(
@@ -10707,7 +10066,7 @@
       const baseTotalWidth = dataStartX
         + heatmapWidth
         + marginRight;
-      const projectedTotalHeight = matrixTop
+      const projectedTotalHeight = layoutMatrixTop
         + labelRowHeight
         + heatmapHeight
         + marginBottom
@@ -10721,13 +10080,15 @@
         rowLabelFontSizePx: maxRowLabelFontSize,
         rowLabelDisplayScale,
         rowLabelPaddingDisplayPx,
-        scaleLabelReservePx
+        scaleLabelReservePx,
+        projectionScale
       });
       return {
         ...rightRail,
+        matrixTop: layoutMatrixTop,
         labelRowHeight,
         totalWidth: baseTotalWidth + rightRail.totalWidth,
-        totalHeight: matrixTop + labelRowHeight + heatmapHeight + marginBottom,
+        totalHeight: layoutMatrixTop + labelRowHeight + heatmapHeight + marginBottom,
         paddingY,
         descenderY
       };
@@ -10776,8 +10137,61 @@
     // the row-label rail, and the matrix gap as one stable layout.
     let rowLabelPaddingDisplayPx = columnLabelPadding;
     let rowLabelDisplayScale = 1;
-    let solved = solveLayout(rowLabelDisplayScale, rowLabelPaddingDisplayPx);
-    for(let pass = 0; pass < 8; pass += 1){
+    let solved;
+    // Explicit role sizes use independent projections; only automatic correlation
+    // labels share the matrix-fit scale solved here.
+    const solveLockedProjection = options.rendererAspectLocked
+      && !options.rowLabelDisplaySizeOverride
+      && !options.columnLabelDisplaySizeOverride
+      && displayWidth > 0 && displayHeight > 0;
+    if(solveLockedProjection){
+      // Text correction preserves readable labels in display pixels. Reserve
+      // their corrected extent at the same scale as the matrix, rather than
+      // iterating a width-limited rail through its zero-remaining-width boundary.
+      const projectAtScale = scale => {
+        const roleScales = resolveHeatmapRoleTextScales({
+          metrics: {
+            rowCount, columnCount, cellSize,
+            maxRowLabelFontSize, maxColumnLabelFontSize,
+            rowLabelDisplaySizeOverride: options.rowLabelDisplaySizeOverride === true,
+            columnLabelDisplaySizeOverride: options.columnLabelDisplaySizeOverride === true
+          },
+          scaleX: scale,
+          scaleY: scale,
+          fallbackScale: scale,
+          independentLabels: options.independentLabels === true
+        });
+        const layout = buildLayout(
+          roleScales.columnLabel / scale,
+          roleScales.rowLabel,
+          columnLabelPadding * roleScales.columnLabel,
+          scale
+        );
+        return { layout, roleScales, scale };
+      };
+      let lower = 0;
+      let upper = Math.min(displayWidth / heatmapWidth, displayHeight / heatmapHeight);
+      // Occupied display width/height grow monotonically with matrix scale.
+      // Solve that fit directly; a failed fixed-point pass is not a valid scene.
+      for(let pass = 0; pass < 48; pass += 1){
+        const candidate = projectAtScale((lower + upper) / 2);
+        if(candidate.layout.totalWidth * candidate.scale <= displayWidth
+          && (candidate.layout.totalHeight + extraLabelRowHeight) * candidate.scale <= displayHeight){
+          lower = candidate.scale;
+        }else{
+          upper = candidate.scale;
+        }
+      }
+      const projected = projectAtScale(lower || upper);
+      rowLabelDisplayScale = projected.roleScales.rowLabel;
+      solved = {
+        layout: projected.layout,
+        aspectAdjust: { adjustX: 1, adjustY: 1 }
+      };
+    }else{
+      solved = solveLayout(rowLabelDisplayScale, rowLabelPaddingDisplayPx);
+    }
+    for(let pass = 0; !solveLockedProjection && pass < 8; pass += 1){
       const projection = resolveLayoutProjection(solved);
       const nextScale = resolveHeatmapProjectedRowLabelScale({
         metrics: {
@@ -10816,9 +10230,9 @@
       totalWidth: layout.totalWidth,
       totalHeight: layout.totalHeight + extraLabelRowHeight,
       matrixLeft,
-      matrixTop,
+      matrixTop: layout.matrixTop,
       dataStartX,
-      dataStartY: matrixTop + layout.labelRowHeight + extraLabelRowHeight,
+      dataStartY: layout.matrixTop + layout.labelRowHeight + extraLabelRowHeight,
       heatmapWidth,
       heatmapHeight,
       cellWidth: cellSize,
@@ -11391,10 +10805,14 @@
     const ownerTabId = ownerSession?.tabId || getHeatmapProjectionTabId() || null;
     const priorRenderRuntime = getHeatmapRenderRuntime(ownerSession, { seedFromActive: false });
     const priorTitleLayout = cloneSimple(
-      priorRenderRuntime?.pendingTitleLayout || priorRenderRuntime?.titleLayout || null
+      layoutAdjust?.titleLayoutBaseline
+        ? layoutAdjust.titleLayoutBaseline.titleLayout
+        : (priorRenderRuntime?.pendingTitleLayout || priorRenderRuntime?.titleLayout || null)
     );
     const priorLabelProjection = cloneSimple(
-      priorRenderRuntime?.labelProjection || state.svg?.__heatmapLabelProjection || null
+      layoutAdjust?.titleLayoutBaseline
+        ? layoutAdjust.titleLayoutBaseline.labelProjection
+        : (priorRenderRuntime?.labelProjection || state.svg?.__heatmapLabelProjection || null)
     );
     const rowCount = orderedRowLabels.length;
     const columnCount = orderedColumnLabels.length;
@@ -11502,7 +10920,6 @@
     };
     const graphTitleLineCount = String(graphTitleText).replace(/\r\n?/g, '\n').split('\n').length;
     const graphTitleLineHeight = Math.max(1, Number(graphTitleLayout.lineHeight) || Number(graphTitleLayout.fontSize) || titleFontSize);
-    const graphTitleAdditionalExtent = Math.max(0, graphTitleLineCount - 1) * graphTitleLineHeight;
     const resolvedTitleFontSize = Math.max(1, Number(graphTitleLayout.fontSize) || titleFontSize);
     const showRowDendrogramLayout = !!(showRowDendrogram && rowClustering?.tree);
     const showColumnDendrogramLayout = !!(showColumnDendrogram && columnClustering?.tree);
@@ -11543,7 +10960,7 @@
       titleLayoutCheck
     ) && priorTitleLayout.sceneWidth > 0 && priorTitleLayout.sceneHeight > 0;
     const priorTitleExtent = canReuseTitleLayout
-      ? Math.max(0, (Number(priorTitleLayout.lineCount) - 1) * Number(priorTitleLayout.lineHeight))
+      ? Math.max(0, Number(priorTitleLayout.additionalExtent ?? ((Number(priorTitleLayout.lineCount) - 1) * Number(priorTitleLayout.lineHeight))) || 0)
       : 0;
     const heavySceneLayout = useCanvasCellRender
       ? resolveHeavyHeatmapSceneLayout({
@@ -11656,8 +11073,7 @@
     const requestedTitleClearanceExtent = Number(layoutAdjust?.titleClearanceExtraExtent);
     // Reuse the prior correction as a starting estimate for the same owner and
     // title shape. The committed screen measurement below can raise or lower it.
-    const canReuseTitleClearanceExtent = priorTitleLayout?.modelType === 'values'
-      && priorTitleLayout.view === String(view || '')
+    const canReuseTitleClearanceExtent = canReuseTitleLayout
       && Number(priorTitleLayout.lineCount) === graphTitleLineCount;
     const titleClearanceExtraExtent = Number.isFinite(requestedTitleClearanceExtent)
       ? Math.max(0, requestedTitleClearanceExtent)
@@ -11673,19 +11089,15 @@
       totalHeight: baseSceneLayout.totalHeight + sceneTitleAdditionalExtent
     };
     if(canReuseTitleLayout){
-      const storedPriorExtent = Number(priorTitleLayout.additionalExtent);
-      const priorExtent = Number.isFinite(storedPriorExtent)
-        ? Math.max(0, storedPriorExtent)
-        : priorTitleExtent;
-      const priorBaseHeight = Math.max(1, priorTitleLayout.sceneHeight - priorExtent);
+      const priorBaseHeight = Math.max(1, priorTitleLayout.sceneHeight - priorTitleExtent);
       sceneLayout = {
         ...sceneLayout,
         totalWidth: priorTitleLayout.sceneWidth,
         totalHeight: priorBaseHeight + sceneTitleAdditionalExtent,
         matrixLeft: Number(priorLabelProjection.matrixLeft) || sceneLayout.matrixLeft,
-        matrixTop: (Number(priorLabelProjection.matrixTop) || 0) - priorExtent + sceneTitleAdditionalExtent,
+        matrixTop: (Number(priorLabelProjection.matrixTop) || 0) - priorTitleExtent + sceneTitleAdditionalExtent,
         dataStartX: Number(priorLabelProjection.dataStartX) || sceneLayout.dataStartX,
-        dataStartY: (Number(priorLabelProjection.dataStartY) || 0) - priorExtent + sceneTitleAdditionalExtent,
+        dataStartY: (Number(priorLabelProjection.dataStartY) || 0) - priorTitleExtent + sceneTitleAdditionalExtent,
         heatmapWidth: Number(priorLabelProjection.heatmapWidth) || sceneLayout.heatmapWidth,
         heatmapHeight: (Number(priorLabelProjection.cellHeight) || sceneLayout.cellHeight) * rowCount,
         cellWidth: Number(priorLabelProjection.cellWidth) || sceneLayout.cellWidth,
@@ -11726,7 +11138,7 @@
     // The title's anchor belongs to the original title band. Keep that anchor
     // fixed when an extra line expands the band and moves the matrix downward.
     const titleAnchorMatrixTop = Math.max(0, canReuseTitleLayout
-      ? (Number(priorLabelProjection.matrixTop) - (Number(priorTitleLayout.additionalExtent) || priorTitleExtent))
+      ? (Number(priorLabelProjection.matrixTop) - priorTitleExtent)
       : matrixTop - sceneTitleAdditionalExtent);
     const baseSceneHeight = Math.max(1, totalHeight - sceneTitleAdditionalExtent);
     // Heavy canvas heatmaps use a display-normalized scene. The raster matrix and
@@ -12323,7 +11735,7 @@
         aspectLocked: false,
         textScaleMode: HEATMAP_TEXT_SCALE_MODE
       });
-      if(graphTitleAdditionalExtent <= 0){
+      if(sceneTitleAdditionalExtent <= 0){
         ensureGraphViewport(state.svg, {
           padding: Math.max(fontSize, 16),
           minWidth: totalWidth,
@@ -12346,7 +11758,7 @@
         textScaleMode: HEATMAP_TEXT_SCALE_MODE
       });
     }else{
-      if(graphTitleAdditionalExtent <= 0){
+      if(sceneTitleAdditionalExtent <= 0){
         ensureGraphViewport(state.svg, {
           padding: Math.max(fontSize, 16),
           minWidth: totalWidth,
@@ -12393,7 +11805,10 @@
       view,
       modelType,
       drawSession: ownerSession,
-      layoutAdjust: nextLayoutAdjust
+      layoutAdjust: {
+        ...nextLayoutAdjust,
+        titleLayoutBaseline: { titleLayout: priorTitleLayout, labelProjection: priorLabelProjection }
+      }
     }));
     if(!usesNormalizedHeavyScene && reflowCount < maxReflowPasses){
       const getLabelBounds = (group) => {
@@ -12428,7 +11843,7 @@
         needsReflow = true;
       }
       const titleClearancePx = Math.max(4, Math.round(baseLabelFontSize * 0.3));
-      if(graphTitleAdditionalExtent <= 0 &&
+      if(sceneTitleAdditionalExtent <= 0 &&
         titleScreenBounds
         && columnLabelScreenBounds
         && Number.isFinite(titleScreenBounds.bottom)
@@ -12508,7 +11923,7 @@
     const isSymmetricCorrelationMatrix = rowCount === columnCount
       && orderedRowLabels.every((label, index) => label === orderedColumnLabels[index]);
     const skipFinalViewportExpansion = usesNormalizedHeavyScene
-      || graphTitleAdditionalExtent > 0
+      || sceneTitleAdditionalExtent > 0
       || (rendererAspectLocked && isSymmetricCorrelationMatrix);
     const finalSvgRect = state.svg?.getBoundingClientRect?.();
     if(!skipFinalViewportExpansion){
@@ -12541,7 +11956,7 @@
       if(!columnLabelNodes || !columnLabelNodes.length){
         return false;
       }
-      const minGapPx = graphTitleAdditionalExtent > 0
+      const minGapPx = sceneTitleAdditionalExtent > 0
         ? 0.5
         : Math.max(6, Math.round(Math.max(baseLabelFontSize, resolvedTitleFontSize) * 0.35));
       let adjusted = false;
@@ -12586,7 +12001,7 @@
           : (Number.isFinite(rawScaleYNow) && rawScaleYNow > 0 ? rawScaleYNow : 1);
         let remainingShiftView = overlapPx / Math.max(1e-6, effectiveScaleY);
         const currentTitleY = Number(title.getAttribute('y'));
-        if(graphTitleAdditionalExtent <= 0 && Number.isFinite(currentTitleY)){
+        if(sceneTitleAdditionalExtent <= 0 && Number.isFinite(currentTitleY)){
           const minTitleY = Math.max(
             Math.ceil(resolvedTitleFontSize + 2),
             Math.round(outerPadding * 0.35)
@@ -12642,7 +12057,7 @@
       }
       return adjusted;
     };
-    if(!usesNormalizedHeavyScene && graphTitleAdditionalExtent <= 0){
+    if(!usesNormalizedHeavyScene && sceneTitleAdditionalExtent <= 0){
       ensureTitleColumnLabelClearance();
     }else{
       // Explicit heatmap scene geometry already reserves title-line extent and
@@ -12656,11 +12071,7 @@
       }
       g.removeAttribute('transform');
     }
-    if(modelType === 'values' && resizerAspectLocked){
-      enforceHeatmapLockedProjection(svgBox);
-    }
-    applyHeatmapTextAspect('heatmap-text-correction-committed');
-    if(graphTitleAdditionalExtent > 0 && typeof chartStyle.stageGraphContentViewport === 'function'){
+    if(typeof chartStyle.stageGraphContentViewport === 'function'){
       const sceneViewScale = chartStyle.computeViewBoxScale?.({
         svg: state.svg,
         svgBox,
@@ -12698,6 +12109,10 @@
         renderedScaleY: rendererAspectLocked
           ? lockedScale
           : (Number.isFinite(rawScaleY) && rawScaleY > 0 ? rawScaleY : 1),
+        lockedContentProjection: modelType === 'values' && resizerAspectLocked
+          ? { sourceRatio: heatmapWidth / heatmapHeight,
+              targetRatio: Number(svgBox?.dataset?.resizerLockedGeometryRatio) }
+          : null,
         refineContentBounds: false,
         refineLegendReserve: false,
         preserveAspectRatio: preserveAspect,
@@ -12705,6 +12120,19 @@
         includeCarriedStatsFigureSummary: true
       };
       const titleViewport = chartStyle.stageGraphContentViewport(titleViewportOptions);
+      // Measure glyphs at the scale this viewport will publish. The reused SVG
+      // and plot can still carry a fitted or previous title's display width.
+      applyTextAspectCorrection({
+        svg: state.svg,
+        svgBox,
+        viewBoxWidth: totalWidth,
+        viewBoxHeight: totalHeight,
+        displayWidth: totalWidth * titleViewportOptions.renderedScaleX * drawableFrame.zoomScale,
+        displayHeight: totalHeight * titleViewportOptions.renderedScaleY * drawableFrame.zoomScale,
+        aspectLocked: rendererAspectLocked,
+        textScaleMode: HEATMAP_TEXT_SCALE_MODE,
+        debugLabel: 'heatmap-text-correction-before-title-measure'
+      });
       titleViewport?.commit?.();
       // Recompute text correction after the viewport has grown. Before commit,
       // the SVG still has its base CSS size while its viewBox includes the extra
@@ -12712,13 +12140,17 @@
       applyHeatmapTextAspect('heatmap-text-correction-committed');
       let renderedBounds = null;
       try{
-        const bounds = state.svg.getBBox?.();
-        const x = Number(bounds?.x);
-        const y = Number(bounds?.y);
-        const width = Number(bounds?.width);
-        const height = Number(bounds?.height);
-        if([x, y, width, height].every(Number.isFinite) && width >= 0 && height >= 0){
-          renderedBounds = { minX: x, minY: y, maxX: x + width, maxY: y + height };
+        // The multiline reflow also needs final scene bounds. Single-line
+        // titles use the shared title-only measurement to preserve scene layout.
+        if(graphTitleLineCount > 1){
+          const bounds = state.svg.getBBox?.();
+          const x = Number(bounds?.x);
+          const y = Number(bounds?.y);
+          const width = Number(bounds?.width);
+          const height = Number(bounds?.height);
+          if([x, y, width, height].every(Number.isFinite) && width >= 0 && height >= 0){
+            renderedBounds = { minX: x, minY: y, maxX: x + width, maxY: y + height };
+          }
         }
       }catch(_err){}
       if(renderedBounds){
@@ -12728,59 +12160,52 @@
         })?.commit?.();
         applyHeatmapTextAspect('heatmap-text-correction-final');
       }
-    }else if(typeof chartStyle.stageGraphContentViewport === 'function'){
-      // The title viewport is a redraw projection. Publish its zero-line
-      // reserve as well, so undo removes the prior SVG/plot slot and box margin.
-      chartStyle.stageGraphContentViewport({
-        svg: state.svg,
-        plot: state.svg.parentElement,
-        svgBox,
-        baseWidth: totalWidth,
-        baseHeight: totalHeight,
-        contentBounds: { minX: 0, minY: 0, maxX: totalWidth, maxY: totalHeight },
-        applySvgViewport: false,
-        refineContentBounds: false,
-        refineLegendReserve: false,
-        refineLegendVerticalReserve: false,
-        includeCarriedStatsFigureSummary: true
-      })?.commit?.();
     }
-    // Rotated Data values labels and the title receive separate text transforms.
-    // Their clearance is reliable only after both the content viewport and text
-    // correction have committed, so feed measured correction back into the scene.
+    // The title, column labels and correlation scale title receive independent
+    // text transforms. Resolve their clearance in one scene-layout constraint
+    // after text projection, retaining the original scene through each hand-off.
     const multilineTitleReflowed = Math.max(0, Number(layoutAdjust?.titleClearanceReflowed) || 0);
     if(
-      modelType === 'values'
-      && graphTitleLineCount > 1
+      (modelType === 'correlation' || (modelType === 'values' && graphTitleLineCount > 1))
       && multilineTitleReflowed < HEATMAP_MAX_MULTILINE_TITLE_REFLOW_PASSES
       && title
-      && columnLabelGroup
       && global.getComputedStyle?.(title)?.visibility !== 'hidden'
     ){
       const titleScreenBounds = title.getBoundingClientRect?.();
-      const columnScreenBounds = measureHeatmapNodeBounds(
-        columnLabelGroup.querySelectorAll('text'),
-        { screen: true }
-      );
-      if(
-        Number.isFinite(titleScreenBounds?.bottom)
-        && Number.isFinite(columnScreenBounds?.minY)
-      ){
+      const clearanceBands = [];
+      if(modelType === 'values' && columnLabelGroup){
+        const columnBounds = measureHeatmapNodeBounds(columnLabelGroup.querySelectorAll('text'), { screen: true });
+        if(columnBounds) clearanceBands.push(columnBounds);
+      }
+      if(correlationLegendTitle){
+        const scaleTitleBounds = measureHeatmapNodeBounds(
+          scaleGroup.querySelectorAll('[data-heatmap-correlation-legend-title-line]'), { screen: true }
+        );
+        // Reserve the scale-title band independently of graph-title width,
+        // so a horizontal title edit cannot change matrix placement.
+        if(scaleTitleBounds){
+          clearanceBands.push(scaleTitleBounds);
+        }
+      }
+      if(Number.isFinite(titleScreenBounds?.bottom)){
         const targetClearancePx = 4;
-        const currentClearancePx = columnScreenBounds.minY - titleScreenBounds.bottom;
+        const bandTop = clearanceBands.length ? Math.min(...clearanceBands.map(band => band.minY)) : Infinity;
+        const currentClearancePx = bandTop - titleScreenBounds.bottom;
         // Use the root SVG scale for the first correction; each bounded redraw
         // measures the transformed labels again and closes any residual error.
         const rootScreenScaleY = Math.abs(Number(state.svg.getScreenCTM?.()?.d));
-        if(Number.isFinite(currentClearancePx) && Number.isFinite(rootScreenScaleY) && rootScreenScaleY > 0){
+        if(Number.isFinite(rootScreenScaleY) && rootScreenScaleY > 0){
           const previousCorrection = titleClearanceExtraExtent;
-          const correctionDelta = (targetClearancePx - currentClearancePx) / rootScreenScaleY;
+          const correctionDelta = clearanceBands.length
+            ? (targetClearancePx - currentClearancePx) / rootScreenScaleY
+            : -previousCorrection;
           const nextCorrection = Math.max(0, previousCorrection + correctionDelta);
           if(Math.abs(nextCorrection - previousCorrection) > 0.5){
             debugLog('Debug: heatmap multiline title clearance reflow', {
               modelType,
               multilineTitleReflowed,
               titleBottom: titleScreenBounds.bottom,
-              columnLabelTop: columnScreenBounds.minY,
+              bandTop,
               currentClearancePx,
               targetClearancePx,
               correctionDelta,
@@ -12848,6 +12273,11 @@
       : apply(renderResult);
   }
 
+  // Prism statistical results are not an importable cache. This hook remains
+  // only as an inert compatibility API for legacy .graph archives; their old
+  // stored matrices must never be returned or rendered.
+  function resolvePrismNativeCorrelationModel(){ return null; }
+
   function renderCorrelationHeatmap(processed, settings, drawToken, asyncState = null){
     const renderSession = getHeatmapSession(asyncState?.meta?.tabId || getHeatmapProjectionTabId() || null, asyncState?.meta || {}, { create: false }) || getActiveHeatmapSessionForState();
     // Correlation-specific committed view state is published only when the new
@@ -12856,7 +12286,19 @@
     const viewContext = resolveHeatmapViewContext();
     const axis = settings.view === 'corr-columns' ? 'columns' : 'rows';
     const labels = axis === 'columns' ? processed.columnLabels : processed.rowLabels;
-    const items = buildAxisItems(processed.matrix, labels, axis);
+    const workload = resolveHeatmapPairwiseWorkload(labels.length,
+      axis === 'rows' ? 'Row correlation' : 'Column correlation');
+    if(!workload.ok){
+      renderEmpty(workload.message, renderSession);
+      updateStats({ type: 'empty', message: workload.message });
+      return false;
+    }
+    // Complete-row filtering belongs to the correlation observation
+    // projection. Do not change editable raw data or import saved Prism stats.
+    const matrixForCorrelation = settings.excludeIncompleteRows
+      ? selectHeatmapCompleteObservations(processed.matrix, axis)
+      : processed.matrix;
+    const items = buildAxisItems(matrixForCorrelation, labels, axis);
     if(items.length < 2){
       syncHeatmapCorrelationMatrixDataView(null, settings, {
         context: viewContext,
@@ -12871,17 +12313,16 @@
     let pairCount = 0;
     let strongest = null;
     let mostNegative = null;
+    const inferenceEnabled = settings.showSignificance || settings.computeInference;
+    const completeSpearmanRanks = createHeatmapSpearmanRankCache(
+      items, settings.correlationMethod, inferenceEnabled);
     for(let i = 0; i < items.length; i += 1){
       const selfCount = items[i].vector.filter(value => Number.isFinite(value)).length;
       matrix[i][i] = { raw: 1, count: selfCount, pValue: NaN };
       for(let j = i + 1; j < items.length; j += 1){
-        const entry = calculateCorrelationEntry(
-          items[i].vector,
-          items[j].vector,
-          settings.correlationMethod,
-          settings.showSignificance === true,
-          { pairCount: possiblePairCount }
-        );
+        const entry = calculateHeatmapMatrixPair(
+          items, i, j, settings.correlationMethod, inferenceEnabled,
+          possiblePairCount, completeSpearmanRanks);
         const raw = Number.isFinite(entry.corr) ? entry.corr : NaN;
         matrix[i][j] = { raw, count: entry.count, pValue: entry.pValue, pMethod:entry.pMethod, exactPValue:entry.exactPValue, hasTies:entry.hasTies };
         matrix[j][i] = { raw, count: entry.count, pValue: entry.pValue, pMethod:entry.pMethod, exactPValue:entry.exactPValue, hasTies:entry.hasTies };
@@ -12914,7 +12355,7 @@
     for(let i = 0; i < items.length; i += 1){
       for(let j = i + 1; j < items.length; j += 1){
         const pValue = toNumericPValue(matrix[i]?.[j]?.pValue);
-        if(settings.showSignificance && Number.isFinite(matrix[i]?.[j]?.raw)){
+        if(inferenceEnabled && Number.isFinite(matrix[i]?.[j]?.raw)){
           pairCells.push({ i, j, pValue, left:items[i].label, right:items[j].label, raw:matrix[i][j].raw, n:matrix[i][j].count, pMethod:matrix[i][j].pMethod, exactPValue:matrix[i][j].exactPValue, hasTies:matrix[i][j].hasTies });
         }
       }
@@ -12934,7 +12375,7 @@
     }));
     const adjustedPairResults = adjustHeatmapPairResults(
       pairResults,
-      settings.showSignificance ? significanceCorrection : 'none'
+      inferenceEnabled ? significanceCorrection : 'none'
     );
     const adjustedPairValues = adjustedPairResults.map(entry => toNumericPValue(entry.adjustedPValue));
     pairCells.forEach((entry, idx) => {
@@ -12951,6 +12392,7 @@
       : { result: null, promise: null };
 
     const renderWithCluster = (clusterResult) => {
+      if(rejectInvalidClustering(clusterResult,drawToken,asyncState,renderSession)) return false;
       const resolvedCluster = clusterResult || null;
       const orderPositions = resolvedCluster
         ? resolvedCluster.order.map(idx => positionByIndex.get(idx)).filter(idx => idx !== undefined)
@@ -12998,12 +12440,14 @@
           strongest,
           mostNegative: settings.useAbsolute ? null : mostNegative,
           showSignificance: !!settings.showSignificance,
+          computeInference: !!settings.computeInference,
+          correlationConfidenceLevel: settings.correlationConfidenceLevel,
+          excludeIncompleteRows: !!settings.excludeIncompleteRows,
           significanceCorrection,
           inferenceLevel: settings.inferenceLevel,
           testedPairCount: getHeatmapComputablePairResultIndexes(adjustedPairResults).length,
-          inferencePairCount: settings.showSignificance && settings.correlationMethod !== 'uncentered' ? pairCells.length : 0,
-          unavailablePValueCount: settings.showSignificance && settings.correlationMethod !== 'uncentered'
-            ? Math.max(0, pairCells.length - getHeatmapComputablePairResultIndexes(adjustedPairResults).length)
+          inferencePairCount: inferenceEnabled && settings.correlationMethod !== 'uncentered' ? pairCells.length : 0,
+          unavailablePValueCount: inferenceEnabled && settings.correlationMethod !== 'uncentered'             ? Math.max(0, pairCells.length - getHeatmapComputablePairResultIndexes(adjustedPairResults).length)
             : 0,
           pairResults: adjustedPairResults,
           rowClusterLabel: resolvedCluster && clusterConfig.enabled
@@ -13028,7 +12472,7 @@
       });
     }
 
-    return renderWithCluster(clusterState.result);
+    return renderWithCluster(clusterResultOrError(clusterState));
   }
 
   function renderValuesHeatmap(processed, settings, drawToken, asyncState = null){
@@ -13037,6 +12481,20 @@
       context: resolveHeatmapViewContext(),
       reason: 'heatmap-correlation-view-clear-values'
     });
+    // A user-selected clustering mode must be validated too. Never construct
+    // quadratic distance matrices just because a checkbox was restored.
+    for(const [enabled, count, title] of [
+      [settings.clustering.rows.enabled, processed.rowLabels.length, 'Row clustering'],
+      [settings.clustering.columns.enabled, processed.columnLabels.length, 'Column clustering']
+    ]){
+      if(!enabled){ continue; }
+      const workload = resolveHeatmapPairwiseWorkload(count, title);
+      if(!workload.ok){
+        renderEmpty(workload.message, renderSession);
+        updateStats({ type: 'empty', message: workload.message });
+        return false;
+      }
+    }
     const rowItems = buildAxisItems(processed.matrix, processed.rowLabels, 'rows');
     const columnItems = buildAxisItems(processed.matrix, processed.columnLabels, 'columns');
     const rowPositionByIndex = new Map(rowItems.map((item, idx) => [item.index, idx]));
@@ -13049,6 +12507,8 @@
       : { result: null, promise: null };
 
     const renderWithClusters = (rowCluster, columnCluster) => {
+      if(rejectInvalidClustering(rowCluster,drawToken,asyncState,renderSession)
+        || rejectInvalidClustering(columnCluster,drawToken,asyncState,renderSession)) return false;
       const resolvedRow = rowCluster || null;
       const resolvedColumn = columnCluster || null;
       const rowOrderPositions = resolvedRow
@@ -13120,8 +12580,8 @@
     };
 
     if(rowClusterState.promise || columnClusterState.promise){
-      const rowPromise = rowClusterState.promise || Promise.resolve(rowClusterState.result);
-      const columnPromise = columnClusterState.promise || Promise.resolve(columnClusterState.result);
+      const rowPromise = rowClusterState.promise || Promise.resolve(clusterResultOrError(rowClusterState));
+      const columnPromise = columnClusterState.promise || Promise.resolve(clusterResultOrError(columnClusterState));
       return Promise.all([rowPromise, columnPromise]).then(([rowCluster, columnCluster]) => {
         if(!isHeatmapDrawCurrent(drawToken, asyncState)){
           debugLog('Debug: heatmap cluster worker results ignored', { reason: 'stale-draw' });
@@ -13131,7 +12591,7 @@
       });
     }
 
-    return renderWithClusters(rowClusterState.result, columnClusterState.result);
+    return renderWithClusters(clusterResultOrError(rowClusterState),clusterResultOrError(columnClusterState));
   }
 
   function createCorrelationColorScale(viewOptions){
@@ -13200,16 +12660,24 @@
     };
   }
 
-  function getHeatmapDecisionMarker(viewOptions){
-    const correction=String(viewOptions?.significanceCorrection || 'none').toLowerCase();
-    return correction==='bh' || correction==='by' ? 'D' : '*';
+  function getHeatmapDecisionMarker(viewOptions, pValue){
+    const method = viewOptions.significanceCorrection || 'none';
+    const spec = Shared.statsInference.createDecisionSpec({
+      method, level: viewOptions.inferenceLevel,
+      valueKind: method === 'none' ? 'raw-p' : 'adjusted-p'
+    });
+    const mode = viewOptions.significanceDisplay === 'stars' ? 'stars' : 'decision';
+    const token = Shared.statsInference.formatSignificanceToken(pValue, spec, mode);
+    // Heatmap intentionally annotates only discoveries/significant cells.
+    // Keep its compact discovery marker and share the graded-star policy.
+    return token === 'Discovery' ? 'D' : token;
   }
 
   function formatHeatmapCorrelationCellText(cell, viewOptions){
     if(!viewOptions){
       return '';
     }
-    const value = Number(cell?.value);
+    const value = cell?.value;
       const pValue = toNumericPValue(cell?.pValue);
       const adjustedPValue = toNumericPValue(cell?.adjustedPValue);
     const effectivePValue = viewOptions.significanceCorrection === 'none' ? pValue : adjustedPValue;
@@ -13224,7 +12692,7 @@
       && effectivePValue <= inferenceLevel;
     if(showValues && Number.isFinite(value)){
       const base = value.toFixed(viewOptions.decimals ?? 2);
-      return significant ? `${base} ${getHeatmapDecisionMarker(viewOptions)}` : base;
+      return significant ? `${base} ${getHeatmapDecisionMarker(viewOptions, effectivePValue)}` : base;
     }
     if(!showSignificance || !significant){
       return '';
@@ -13232,7 +12700,7 @@
     if(viewOptions.significanceDisplay === 'pvalue'){
       return formatHeatmapPValue(effectivePValue);
     }
-    return getHeatmapDecisionMarker(viewOptions);
+    return getHeatmapDecisionMarker(viewOptions, effectivePValue);
   }
 
   function buildDrawPayloadFromModel(model, viewOptions){
@@ -13246,7 +12714,7 @@
         positive: hexToRgb(viewOptions.palette?.positive || DEFAULT_HEATMAP_PALETTE.positive)
       };
       const orderedCells = model.cells.map((row, rowIndex) => row.map((cell, columnIndex) => {
-        const raw = Number(cell?.raw);
+        const raw = cell?.raw;
         const count = Number(cell?.count);
         const pValue = toNumericPValue(cell?.pValue);
         const adjustedPValue = toNumericPValue(cell?.adjustedPValue);
@@ -13356,6 +12824,10 @@
       ? renderContext.meta
       : (renderContext && typeof renderContext === 'object' ? renderContext : {});
     const execution = renderContext?.execution || null;
+    if(!isHeatmapSessionActiveForModuleState(renderSession)) return false;
+    const drawToken = lifecycleMeta.drawToken ?? getHeatmapDrawRuntime(renderSession, { seedFromActive: false })?.token;
+    const canCommit = () => isHeatmapSessionActiveForModuleState(renderSession)
+      && isHeatmapDrawCurrent(drawToken, renderContext);
     if(model?.type === 'correlation'){
       const correctedModel = applyHeatmapCorrelationCorrection(model, viewOptions?.significanceCorrection);
       if(correctedModel !== model){
@@ -13369,7 +12841,7 @@
       return false;
     }
     const commit = () => {
-      if(execution && !execution.isCurrent?.()){
+      if(!canCommit()){
         return false;
       }
       if(model?.type === 'values'){
@@ -13386,7 +12858,7 @@
         ...payload,
         drawSession: renderSession
       });
-      if(execution && !execution.isCurrent?.()){
+      if(!canCommit()){
         return false;
       }
       updateHeatmapRenderRuntime(renderSession, runtime => {
@@ -13412,7 +12884,7 @@
       .then(() => execution.checkpoint?.())
       .then(() => commit())
       .catch(err => {
-        if(execution.signal?.aborted || !execution.isCurrent?.()){
+        if(execution.signal?.aborted || !canCommit()){
           debugLog('Debug: heatmap render commit cancelled', {
             tabId: renderSession?.tabId || null,
             message: err?.message || String(err)
@@ -13438,7 +12910,11 @@
     if(stats.type === 'correlation'){
       stats.useAbs = !!viewOptions?.useAbsolute;
       stats.showSignificance = !!viewOptions?.showSignificance;
-      if(!stats.showSignificance){
+      stats.computeInference = !!viewOptions?.computeInference;
+      stats.correlationConfidenceLevel = viewOptions?.correlationConfidenceLevel ?? 95;
+      stats.excludeIncompleteRows = !!viewOptions?.excludeIncompleteRows;
+      const inferenceEnabled = stats.showSignificance || stats.computeInference;
+      if(!inferenceEnabled){
         stats.testedPairCount = 0;
         stats.inferencePairCount = 0;
         stats.unavailablePValueCount = 0;
@@ -13448,7 +12924,7 @@
         ? String(viewOptions.significanceCorrection).toLowerCase()
         : 'bh';
       stats.inferenceLevel = viewOptions?.inferenceLevel;
-      if(stats.showSignificance){
+      if(inferenceEnabled){
         stats.pairResults = adjustHeatmapPairResults(stats.pairResults, stats.significanceCorrection);
         stats.testedPairCount = getHeatmapComputablePairResultIndexes(stats.pairResults).length;
         stats.inferencePairCount = stats.method === 'uncentered' ? 0 : stats.pairResults.length;
@@ -13688,7 +13164,8 @@
       const cachedRenderModel = renderRuntime?.lastRenderModel || getHeatmapActiveRenderModel(drawSession);
       const viewMatches = (cachedRenderModel?.type === 'values' && settings.view === 'values')
         || (cachedRenderModel?.type === 'correlation' && settings.view.startsWith('corr'));
-      if(isHeatmapPresentationDraw(drawOpts) && cachedRenderModel && viewMatches){
+      if(isHeatmapPresentationDraw(drawOpts) && cachedRenderModel && viewMatches
+        && !ownerHot.__heatmapDataViewsManager?.hasPendingComputedSelection()){
           const viewOptions = extractViewOptions(settings);
           const applied = renderModelWithView(cachedRenderModel, viewOptions, drawSession, {
             settingsSignature: createHeatmapSettingsSignature(settings)
@@ -13720,6 +13197,8 @@
           viewMatches
         });
       }
+      // Always recompute correlations from the owner's current raw observations
+      // and the mapped statistical settings, including after reopening a .graph.
       const processed = prepareProcessedData(settings);
       const dataSignature = createHeatmapDataSignatureFromProcessed(processed);
       const settingsSignature = createHeatmapSettingsSignature(settings);
@@ -13850,6 +13329,9 @@
       showValues: !!controls.showValues,
       showValuesUserOverride: !!controls.showValuesUserOverride,
       showSignificance: !!controls.showSignificance,
+      computeInference: !!controls.computeInference,
+      correlationConfidenceLevel: controls.correlationConfidenceLevel,
+      excludeIncompleteRows: !!controls.excludeIncompleteRows,
       significanceDisplay: controls.significanceDisplay,
       significanceCorrection: controls.significanceCorrection || 'bh',
       decimals: controls.decimals,
@@ -13863,6 +13345,7 @@
         tabId: getHeatmapProjectionTabId() || null
       }) || undefined,
       title: targetSession?.state?.titleText ?? state.titleText,
+      prismDerivedResult: sourceOnlyPrismCorrelationIdentity(targetSession?.state?.prismDerivedResult) || undefined,
       labelPositions: targetSession?.state?.labelPositions || state.labelPositions || null,
       dendrogram: {
         mode: dendroSettings.mode,
@@ -13886,6 +13369,22 @@
     };
   }
 
+  function sourceOnlyPrismCorrelationIdentity(record){
+    if(!record || record.mode !== 'analysis-result-linked-source') return null;
+    return {
+      sourceFormat: String(record.sourceFormat || ''),
+      mode: 'analysis-result-linked-source',
+      computation: 'graphitix-from-original-observations',
+      analysisId: String(record.analysisId || ''),
+      sourceSheetId: String(record.sourceSheetId || ''),
+      graphId: String(record.graphId || ''),
+      method: String(record.method || ''),
+      correlationConfidenceLevel: [90, 95, 99].includes(record.correlationConfidenceLevel)
+        ? record.correlationConfidenceLevel : 95,
+      excludeIncompleteRows: record.excludeIncompleteRows === true
+    };
+  }
+
   function applyConfig(config, options = {}){
     if(!config) return;
     const activeSessionForConfig = options.session || getActiveHeatmapSessionForState();
@@ -13901,12 +13400,20 @@
       ? compiledPayload.config
       : (cloneSimple(config) || {});
     resolvedConfig.colorScheme = requestedScheme;
+    // Native Prism graph palette is an explicitly imported document setting,
+    // not a recolorable preset. Preserve it across activation and reopen.
+    if(config.prismDerivedResult?.mode === 'analysis-result-linked-source' && config.colors){
+      resolvedConfig.colors = cloneSimple(config.colors);
+      resolvedConfig.prismDerivedResult = sourceOnlyPrismCorrelationIdentity(config.prismDerivedResult);
+    }
     runWithHeatmapControlSuspension(() => {
       const canUseLiveProjection = !activeSessionForConfig || isHeatmapSessionActiveForModuleState(activeSessionForConfig);
       const nextTitle = resolvedConfig.title !== undefined
         ? (resolvedConfig.title != null ? String(resolvedConfig.title) : '')
         : (activeSessionForConfig?.state?.titleText ?? state.titleText ?? 'Heatmap');
       if(activeSessionForConfig){
+        activeSessionForConfig.state.prismDerivedResult =
+          sourceOnlyPrismCorrelationIdentity(resolvedConfig.prismDerivedResult);
         activeSessionForConfig.state.titleText = nextTitle;
         activeSessionForConfig.updatedAt = Date.now();
       }
@@ -13947,6 +13454,9 @@
           ? resolvedConfig.showValuesUserOverride === true
           : true,
         showSignificance: resolvedConfig.showSignificance,
+        computeInference: resolvedConfig.computeInference,
+        correlationConfidenceLevel: resolvedConfig.correlationConfidenceLevel,
+        excludeIncompleteRows: resolvedConfig.excludeIncompleteRows,
         significanceDisplay: resolvedConfig.significanceDisplay,
         significanceCorrection: resolvedConfig.significanceCorrection,
         decimals: resolvedConfig.decimals,
@@ -14024,20 +13534,37 @@
 
   heatmap.getColorSchemePayload = getColorSchemePayload;
 
-  function getPayload(){
-    const payloadSession = getActiveHeatmapSessionForState();
+  function getPayload(context = {}){
+    const captureContext = Shared.componentLifecycle?.resolvePayloadCaptureContext?.('heatmap', context, {
+      component: heatmap,
+      projectedSession: projectedHeatmapSession,
+      root: state.root || null
+    }) || null;
+    const requestedTabId = captureContext?.requestedTabId
+      || (typeof context?.tabId === 'string' && context.tabId.trim() ? context.tabId.trim() : null);
+    if(requestedTabId && captureContext?.canCaptureLive !== true){
+      const canonicalPayload = cloneSimple(captureContext?.requestedTab?.payload || context?.tab?.payload);
+      return canonicalPayload && typeof canonicalPayload === 'object' ? canonicalPayload : null;
+    }
+    const payloadSession = requestedTabId
+      ? getHeatmapSession(requestedTabId, { tabId: requestedTabId, reason: 'heatmap-payload-owner-session' }, { create: false })
+      : getActiveHeatmapSessionForState();
     syncHeatmapControlStateToSession(payloadSession, captureHeatmapControlStateFromDom());
-    const activeHot = (typeof state.ensureHotForActiveTab === 'function' ? state.ensureHotForActiveTab() : null) || state.hot;
+    let activeHot = payloadSession?.managers?.hot
+      || (captureContext?.canCaptureLive === true || !requestedTabId ? state.hot : null);
+    if(activeHot && payloadSession && !heatmapHotBelongsToSession(activeHot, payloadSession)){
+      activeHot = null;
+    }
+    if(!activeHot){
+      const canonicalPayload = cloneSimple(captureContext?.requestedTab?.payload || context?.tab?.payload);
+      return canonicalPayload && typeof canonicalPayload === 'object' ? canonicalPayload : null;
+    }
     const notesSnapshot = getHeatmapNotesState(payloadSession, { syncFromControl: true });
     const notesText = notesSnapshot.text;
     const notesOpen = !!notesSnapshot.open;
-    const activeManager = ensureHeatmapDataViewsForHot(activeHot, {
-      wrapper: getHeatmapNodeById('heatmapHotWrapper') || null,
-      container: activeHot?.__heatmapHostContainer || getHeatmapNodeById('heatmapHot') || null
-    });
-    syncHeatmapActiveDataViewFromHot(activeHot, 'payload');
+    const activeManager = payloadSession?.managers?.dataViews || activeHot.__heatmapDataViewsManager || null;
     const dataViewsPayload = activeManager?.serialize?.({ includeData: true }) || null;
-    const includeDataViews = !!(dataViewsPayload && Array.isArray(dataViewsPayload.views) && dataViewsPayload.views.length > 1);
+    const includeDataViews = Shared.dataViewPersistence.shouldPersistDataViews(dataViewsPayload);
     const liveTableData = activeHot ? activeHot.getData() : [];
     const payloadSourceData = Shared.dataViews?.resolveRawDataForPersistence?.(dataViewsPayload, liveTableData)
       || liveTableData;
@@ -14080,6 +13607,62 @@
     return payload;
   }
   heatmap.getPayload = getPayload;
+
+  // Verify a generated column-correlation table independently of its
+  // saved render cache. Use the same observation parser, pair calculation
+  // and result-view builder as ordinary rendering. No active-tab state.
+  heatmap.verifySavedRawCorrelationViews = function verifySavedRawCorrelationViews(payload, tableUi){
+    const c=payload?.config, views=payload?.dataViews?.views, persistence=Shared.dataViewPersistence;
+    const excluded=value=>['rows','cols','cells'].some(key=>value?.[key]?.length);
+    if(payload?.type!=='heatmap'||c?.prismDerivedResult?.mode!=='analysis-result-linked-source'
+      ||c.prismDerivedResult.sourceFormat!=='prism'||c.view!=='corr-columns'
+      ||!['pearson','spearman'].includes(c.method)||c.useAbsolute!==false
+      ||c.excludeIncompleteRows!==false||c.computeInference!==true||c.showSignificance!==false
+      ||c.significanceCorrection!=='none'||c.clustering?.rows?.enabled||c.clustering?.columns?.enabled
+      ||hasHeatmapDataTransformSelection(normalizeHeatmapDataTransformState(c))
+      ||!Array.isArray(views)||!persistence?.verifyComputedViewOutput
+      ||excluded(payload.exclusions)||Object.keys(payload.filters?.columns||{}).length
+      ||tableUi?.sort?.length||(payload.activeDataViewId??'raw')!=='raw'
+      ||(payload.dataViews.activeViewId??'raw')!=='raw') return [];
+    const raw=views.filter(v=>v?.id==='raw'&&v.kind==='raw');
+    const outputs=views.filter(v=>v?.computationKey==='heatmap:correlation-matrix'
+      ||v?.transformSpec?.type==='heatmapCorrelationMatrix');
+    if(raw.length!==1||outputs.length!==1||raw[0].readOnly===true
+      ||excluded(raw[0].exclusions)||Object.keys(raw[0].filters?.columns||{}).length
+      ||!areHeatmapViewMatricesEqual(raw[0].data,payload.data)) return [];
+    const view=outputs[0];
+    const expectedSpec={type:'heatmapCorrelationMatrix',numericalVersion:persistence.HEATMAP_NUMERICAL_VERSION,
+      axis:'columns',method:c.method,useAbsolute:false};
+    if(!view.transformSpec||Object.keys(view.transformSpec).length!==Object.keys(expectedSpec).length
+      ||Object.entries(expectedSpec).some(([k,v])=>view.transformSpec[k]!==v)
+      ||Object.keys(view.transformOptions||{}).length||view.shareExclusions!==false
+      ||excluded(view.exclusions)||Object.keys(view.filters?.columns||{}).length) return [];
+    // The qualified source format has no formulas or row-title column.
+    if(!Array.isArray(raw[0].data)||raw[0].data.some(row=>!Array.isArray(row)
+      ||row.some(cell=>typeof cell==='string'&&cell.trimStart().startsWith('=')))) return [];
+    const parsed=parseHeatmapInputData(raw[0].data,'verifySavedRawCorrelationViews');
+    if(!parsed||parsed.columnLabels.length!==5||parsed.columnMeta.some((col,i)=>col.originalIndex!==i)) return [];
+    const settings={view:'corr-columns',correlationMethod:c.method,useAbsolute:false};
+    const labels=parsed.columnLabels,items=buildAxisItems(parsed.matrix,labels,'columns');
+    const ranks=createHeatmapSpearmanRankCache(items,c.method,false);
+    const cells=items.map(()=>items.map(()=>null));
+    for(let i=0;i<items.length;i++){
+      cells[i][i]={raw:1};
+      for(let j=i+1;j<items.length;j++){
+        const pair=calculateHeatmapMatrixPair(items,i,j,c.method,false,10,ranks);
+        cells[i][j]=cells[j][i]={raw:pair.corr};
+      }
+    }
+    const model={type:'correlation',orderedColumnLabels:labels,orderedRowLabels:labels,cells};
+    const expected=buildHeatmapCorrelationMatrixViewData(model,settings);
+    const summary=buildHeatmapCorrelationMatrixViewSummary(settings,model);
+    if(view.title!==buildHeatmapCorrelationMatrixViewTitle(settings)
+      ||!view.summary||Object.keys(view.summary).length!==Object.keys(summary).length
+      ||Object.entries(summary).some(([k,v])=>view.summary[k]!==v)
+      ||!persistence.verifyComputedViewOutput(views,view,{computationKey:'heatmap:correlation-matrix',
+        transformType:'heatmapCorrelationMatrix',replayable:false,runtimeOnly:false,data:expected})) return [];
+    return [view.id];
+  };
   {
     const tableUiHooks = Shared.hot?.makeTableUiStateHooks?.(
       () => (typeof state.ensureHotForActiveTab === 'function' ? state.ensureHotForActiveTab() : null) || state.hot,
@@ -14226,7 +13809,7 @@
       if(!skipDataLoad && state.hot){
         updateHeatmapClusterState({ suspendAutoClusterDefaults: true }, payloadSession);
         try{
-          state.hot.loadData(matrix);
+          state.hot.loadData(matrix, { structureOperation: 'hydrate' });
         }finally{
           updateHeatmapClusterState({ suspendAutoClusterDefaults: false }, payloadSession);
         }
@@ -14299,7 +13882,7 @@
 
   heatmap.__internals = Object.assign({}, heatmap.__internals, {
     hierarchicalCluster,
-    distanceBetweenVectors,
+    distanceBetweenVectors:Shared.heatmapClustering.distanceBetweenVectors,
     buildHeatmapDendrogramGeometry,
     mergeHeatmapDendrogramSegments,
     selectHeatmapProjectionIndices
@@ -14852,8 +14435,11 @@
   };
 
   heatmap.captureRuntimeState = function captureRuntimeState(meta = {}){
-    const requestedSession = getHeatmapSession(meta?.tab || meta?.tabId || null, meta, { create: false, fallbackActive: true })
-      || getActiveHeatmapSessionForState();
+    const captureOwner = Shared.componentLifecycle.resolveComponentRuntimeOwner('heatmap', meta);
+    if(!captureOwner){ return null; }
+    meta = captureOwner;
+    const requestedSession = getHeatmapSession(meta.tabId, meta, { create: false, fallbackActive: false });
+    if(!requestedSession){ return null; }
     const activeSession = getActiveHeatmapSessionForState();
     const sessionSnapshot = requestedSession === activeSession
       ? captureHeatmapSessionStateFromActive(requestedSession, {
@@ -14865,25 +14451,22 @@
     if(sessionSnapshot?.cache?.renderRuntime){
       snapshot.renderState = cloneSimple(sessionSnapshot.cache.renderRuntime) || null;
     }
-    rememberHeatmapOwnedRuntimeRecord(meta?.tab || meta?.tabId || sessionSnapshot?.tabId || null, snapshot, {
-      ...(meta || {}),
-      reason: meta.reason || 'heatmap-runtime-capture'
-    });
     debugLog('Debug: heatmap runtime snapshot captured', {
       tabId: sessionSnapshot?.tabId || meta?.tabId || getHeatmapProjectionTabId() || null,
       fromActive: requestedSession === activeSession,
       reason: meta.reason || 'heatmap-runtime-capture'
     });
-    return Shared.componentLifecycle?.rememberComponentRuntimeSnapshot?.(heatmap, snapshot, {
+    return Shared.componentLifecycle.rememberComponentRuntimeSnapshot('heatmap', snapshot, {
       ...(meta || {}),
       reason: meta.reason || 'heatmap-runtime-capture'
-    }) || snapshot;
+    });
   };
 
   heatmap.applyRuntimeState = function applyRuntimeState(snapshot, meta = {}){
-    const resolvedSnapshot = resolveHeatmapOwnedRuntimeSnapshot(snapshot, meta)
-      || Shared.componentLifecycle?.resolveComponentRuntimeSnapshot?.(heatmap, snapshot, meta)
-      || snapshot;
+    const restore = Shared.componentLifecycle.prepareComponentRuntimeRestore('heatmap', snapshot, meta);
+    if(!restore){ return false; }
+    ({ snapshot, meta } = restore);
+    const resolvedSnapshot = resolveHeatmapOwnedRuntimeSnapshot(snapshot, meta);
     if(!resolvedSnapshot || typeof resolvedSnapshot !== 'object'){
       return false;
     }
@@ -14908,10 +14491,6 @@
         reason: meta.reason || 'heatmap-runtime-apply'
       });
     }
-    rememberHeatmapOwnedRuntimeRecord(meta?.tab || meta?.tabId || session?.tabId || null, resolvedSnapshot, {
-      ...(meta || {}),
-      reason: meta.reason || 'heatmap-runtime-apply'
-    });
     Shared.componentLifecycle?.rememberComponentRuntimeSnapshot?.(heatmap, resolvedSnapshot, {
       ...(meta || {}),
       reason: meta.reason || 'heatmap-runtime-apply'
@@ -15684,8 +15263,9 @@
       });
     }
     const complete = hasCompleteHeatmapRenderCache({ plot: svgCache, stats: statsCache, renderState, svgRootState });
-    const cacheMeta = Shared.renderCacheSchema?.createMetadata?.({ component: 'heatmap', tabId: requestedSession.tabId, complete })
-      || { version: 2, component: 'heatmap', type: 'heatmap', tabId: requestedSession.tabId || null, complete };
+    const extra = { renderModelVersion: HEATMAP_RENDER_MODEL_CACHE_VERSION };
+    const cacheMeta = Shared.renderCacheSchema?.createMetadata?.({ component: 'heatmap', tabId: requestedSession.tabId, complete, extra })
+      || { version: 2, component: 'heatmap', type: 'heatmap', tabId: requestedSession.tabId || null, complete, ...extra };
     const cache = { plot: svgCache, stats: statsCache, renderState, svgRootState, __graphitixRenderCache: cacheMeta };
     Object.defineProperty(cache, '__graphitixLiveDomPreserved', { value: true });
     return cache;
@@ -15725,7 +15305,8 @@
       requiredSections: [],
       requireGraph: true
     }) ?? !!cache;
-    const heatmapComplete = sharedValid && hasCompleteHeatmapRenderCache(cache);
+    const heatmapComplete = sharedValid && cache?.__graphitixRenderCache?.renderModelVersion === HEATMAP_RENDER_MODEL_CACHE_VERSION
+      && hasCompleteHeatmapRenderCache(cache);
     if(sharedValid && !heatmapComplete){
       debugLog('Debug: heatmap render cache rejected as incomplete', {
         tabId: meta?.tabId || meta?.tab?.id || null,
@@ -16152,6 +15733,12 @@
       return false;
     }
 
+    // The cache was validated against this owner's applied layout. Its frame
+    // is the observer baseline, not a resize of the restored projection.
+    if(heatmapTextResizeObserverTarget === svg.closest?.('.svgbox')){
+      heatmapTextResizeObserverSize = readHeatmapObservedSize(heatmapTextResizeObserverTarget);
+      scheduleHeatmapResizeRefresh.clear(restoreSession.tabId);
+    }
     debugLog('Debug: heatmap render cache restored', {
       tabId: restoreSession.tabId || null,
       restoredSvg,
@@ -16223,6 +15810,7 @@
 
   heatmap.__testHooks = Object.assign({}, heatmap.__testHooks, {
     buildFigureSummary: stats => buildHeatmapFigureSummary(stats || {}),
+    renderModelWithView,
     benchmarkLoad: opts => benchmarkHeatmapLoad(opts),
     resolveRenderImpact: (options, fallback) => resolveHeatmapRenderImpact(options, fallback),
     sanitizeDrawOptions: (options, owner) => sanitizeHeatmapDrawOptions(options, owner),
@@ -16234,6 +15822,21 @@
     resolveLegendLayout: options => resolveHeatmapLegendLayout(options),
     resolveCorrelationLegendTitle: method => resolveHeatmapCorrelationLegendTitle(method),
     calculateCorrelationEntry: (left, right, method, calculateInference = false, options = {}) => calculateCorrelationEntry(left, right, method, calculateInference, options),
+    selectCompleteObservations: (matrix, axis) => selectHeatmapCompleteObservations(matrix, axis),
+    normalizeControls: source => normalizeHeatmapControlState(source),
+    resolveHeatmapAutomaticClustering: (rows, columns) => resolveHeatmapAutomaticClustering(rows, columns),
+    resolveHeatmapPairwiseWorkload: (items, action) => resolveHeatmapPairwiseWorkload(items, action),
+    hierarchicalCluster,
+    prepareProcessedDataFromRaw: (raw, settings) => prepareProcessedDataFromRaw(raw, settings),
+    parseHeatmapInputData: data => parseHeatmapInputData(data, 'test'),
+    computePairwiseCorrelationMatrix: (vectors, method = 'spearman') => {
+      const items = vectors.map((vector, index) => ({ index, label: String(index), vector }));
+      const ranks = createHeatmapSpearmanRankCache(items, method, false);
+      return items.map((item, i) => items.map((other, j) => i === j ? 1
+        : calculateHeatmapMatrixPair(items, i, j, method, false,
+          items.length * (items.length - 1) / 2, ranks).corr));
+    },
+    resolvePrismNativeCorrelationModel: (session, hot, settings) => resolvePrismNativeCorrelationModel(session, hot, settings),
     resolveProjectedRowLabelRail: options => resolveHeatmapProjectedRowLabelRail(options),
     resolveRightRailLayout: options => resolveHeatmapRightRailLayout(options),
     createRenderRuntime: (source, options = {}) => createDefaultHeatmapRenderRuntime(source, options),
@@ -16337,13 +15940,6 @@
 
 
 
-  Shared.componentLifecycle?.installInternalStateBridge?.(heatmap, {
-    componentKey: 'heatmap',
-    targets: [
-      { key: 'state', get: () => state, excludeKeys: ['hot', 'root', 'svg', 'svgBox', 'drawToken', 'statsPanelModel'] },
-      { key: 'notesState', get: () => notesState, excludeKeys: ['control'] }
-    ]
-  });
 
   heatmap.executeDesktopCommand = function executeDesktopCommand(command){
     const action = heatmap.__desktopCommandActions?.[command];

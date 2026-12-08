@@ -308,6 +308,10 @@ test('box formula reference highlighting follows displayed row coordinates after
 
   const sortIndicator = page.locator('#hot .ag-header-cell[col-id="c1"] .hot-filter-indicator').first();
   await expect(sortIndicator).toBeVisible();
+  await expect.poll(() => sortIndicator.evaluate(button => {
+    const arrow = getComputedStyle(button, '::before');
+    return arrow.content === '""' && parseFloat(arrow.borderTopWidth) > 0;
+  })).toBe(true);
   await sortIndicator.click();
   await page.getByRole('button', { name: 'Sort smallest to largest' }).click();
 

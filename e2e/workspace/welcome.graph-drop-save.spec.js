@@ -70,7 +70,8 @@ test('native Welcome file drop retains the original handle for delayed toolbar S
   });
   await page.locator('#scatterPage:not([hidden])').getByRole('tab', { name: 'General', exact: true }).click();
   // Let the drop/open gesture expire. Save must renew access using its own click.
-  await page.waitForTimeout(5500);
+  await expect.poll(() => page.evaluate(() => navigator.userActivation.isActive), { timeout: 10000 })
+    .toBe(false);
   const written = page.waitForEvent('console', {
     predicate: message => message.text() === 'E2E dropped graph written'
   });
@@ -90,6 +91,48 @@ test('native Welcome file drop retains the original handle for delayed toolbar S
     requests: 1, mode: 'readwrite', activation: true, writes: 1, pickers: 0,
     sameHandle: true, title: 'Edited dropped file'
   });
+});
+
+test('native PZFX drop can export a copy without touching the dropped original', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  await openWelcome(page);
+  page.on('dialog', dialog => dialog.accept());
+  const original = await fs.readFile(require('path').join(__dirname, '../../__tests__/fixtures/prism-binary/v10/parts-of-whole/donut.pzfx'));
+  const filePath = testInfo.outputPath('dropped-original.pzfx');
+  await fs.writeFile(filePath, original);
+  const box = await page.locator('#welcomeFileDropZone').boundingBox();
+  const cdp = await page.context().newCDPSession(page);
+  for (const type of ['dragEnter', 'dragOver', 'drop']) {
+    await cdp.send('Input.dispatchDragEvent', { type, x: box.x + box.width / 2, y: box.y + box.height / 2,
+      data: { items: [], files: [filePath], dragOperationsMask: 1 } });
+  }
+  await cdp.detach();
+  await expect.poll(() => page.evaluate(() => window.Main.session.getActiveTab()?.prismBinding?.sourceFormat), { timeout: 60_000 }).toBe('pzfx');
+  await page.evaluate(encoded => {
+    let disk = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
+    window.__pzfxDrop = { writes: 0, pickers: 0 };
+    const proto = window.FileSystemFileHandle.prototype;
+    proto.queryPermission = async () => 'granted';
+    proto.requestPermission = async () => 'granted';
+    proto.getFile = async () => new File([disk], 'dropped-original.pzfx');
+    proto.createWritable = async () => { window.__pzfxDrop.writes++; throw new Error('Original write forbidden'); };
+    window.showOpenFilePicker = async () => { window.__pzfxDrop.pickers++; throw new Error('Unexpected source picker'); };
+  }, original.toString('base64'));
+  await page.waitForFunction(() => window.Components?.pie?.isIdleForSnapshot?.() === true);
+  await page.evaluate(() => window.Components.pie.__testHooks.getSession(window.Main.session.getActiveTab().id)
+    .managers.hot.setDataAtCell(1, 1, '24', 'edit'));
+  const workspace = page.locator('#piePage:not([hidden])');
+  await workspace.getByRole('tab', { name: 'General', exact: true }).click();
+  await workspace.getByRole('button', { name: 'Save changes', exact: true }).click();
+  const [copy] = await Promise.all([
+    page.waitForEvent('download', { timeout: 30_000 }),
+    page.getByRole('dialog', { name: 'Save changes', exact: true }).getByRole('button', { name: 'Export Prism copy', exact: true }).click()
+  ]);
+  expect(copy.suggestedFilename()).toMatch(/-Graphitix-copy-.+\.pzfx$/);
+  expect(await fs.readFile(filePath)).toEqual(original);
+  expect(await page.evaluate(() => window.__pzfxDrop.writes)).toBe(0);
+  await expect(page.locator('#prismSaveFormatPrompt-status')).toContainText('Prism copy download started');
+  expect(await page.evaluate(() => window.__pzfxDrop.pickers)).toBe(0);
 });
 
 for (const mode of ['unsupported', 'null', 'rejected']) {
@@ -121,3 +164,45 @@ for (const mode of ['unsupported', 'null', 'rejected']) {
     }))).toEqual({ pickers: 0, dirty: true, target: 'dropped-original.graph' });
   });
 }
+
+
+test('Welcome overlapping import selections replace only the unconfirmed request', async ({page}) => {
+  test.setTimeout(90000);
+  await openWelcome(page);
+  await page.evaluate(() => {
+    const original = Shared.tableImport.previewFile;
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    window.__releaseFirstPreview = release;
+    Shared.tableImport.previewFile = async (file, options) => {
+      const result = await original(file, options);
+      if(file.name === 'first.csv') await gate;
+      return result;
+    };
+  });
+  const input = page.locator('#welcomeGraphFileInput');
+  const select = (name, value) => input.setInputFiles({
+    name, mimeType:'text/csv', buffer:Buffer.from('X,Y\n'+value+',2')
+  });
+  const dialog = page.locator('#welcomeDataImportPrompt');
+  await select('first.csv',11);
+  await expect(dialog).toBeVisible();
+  await select('second.csv',99);
+  await expect(dialog.locator('#welcomeDataImportMessage')).toContainText('second.csv');
+  const preview = dialog.locator('#welcomeDataImportPreview');
+  await expect(preview).toContainText('99');
+  await page.evaluate(() => window.__releaseFirstPreview());
+  await expect(preview).toContainText('99');
+  await dialog.locator('#welcomeDataImportOpen').click();
+  await expect.poll(() => page.evaluate(() => {
+    const tabs = Main.session.workspaceState.tabs.filter(t => !t.isWelcome);
+    return tabs.map(t=>({type:t.type,first:Number(t.payload?.data?.[1]?.[0])}));
+  }),{timeout:30000}).toEqual([{type:'box',first:99}]);
+  await expect(dialog).toBeHidden();
+  // A new unconfirmed dialog can be cancelled without creating another owner.
+  await select('cancelled.csv',42);
+  await expect(dialog).toBeVisible();
+  await dialog.locator('#welcomeDataImportCancel').click();
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(()=>Main.session.workspaceState.tabs.filter(t=>!t.isWelcome).length)).toBe(1);
+});

@@ -76,6 +76,59 @@ describe('componentLayout zoom behavior contract', () => {
     require('../../js/shared/componentLayout.js');
   });
 
+  test('layout restoration cannot erase or overwrite the mounted renderer envelope', () => {
+    const layout = window.Shared.componentLayout.createStandardPanels({
+      componentName: 'line',
+      selectors: {
+        tablePanel: '#lineTablePanel', graphPanel: '#lineGraphPanel',
+        configPanel: '#lineConfigPanel', panelResizer: '#linePanelResizer',
+        svgBox: '#lineSvgBox', resizeTarget: '#lineSvgBox'
+      }
+    });
+    const box = layout.elements.svgBox;
+    box.dataset.graphContentEnvelope = 'true';
+    box.dataset.graphPresentationWidth = '500';
+    box.dataset.cartesianLayoutGeneration = '7';
+    const state = layout.captureState();
+    expect(state.svgBox.dataset.graphContentEnvelope).toBeUndefined();
+    expect(state.svgBox.dataset.graphPresentationWidth).toBeUndefined();
+    expect(state.svgBox.dataset.cartesianLayoutGeneration).toBeUndefined();
+    layout.applyState(state, { resetStyles: true, resetDataset: true, skipSchedule: true });
+    expect(box.dataset.graphContentEnvelope).toBe('true');
+    expect(box.dataset.graphPresentationWidth).toBe('500');
+    expect(box.dataset.cartesianLayoutGeneration).toBe('7');
+    state.svgBox.dataset.graphContentEnvelope = 'false';
+    state.svgBox.dataset.graphPresentationWidth = '100';
+    state.svgBox.dataset.cartesianLayoutGeneration = '2';
+    layout.applyState(state, { resetStyles: true, resetDataset: true, skipSchedule: true });
+    expect(box.dataset.graphContentEnvelope).toBe('true');
+    expect(box.dataset.graphPresentationWidth).toBe('500');
+    expect(box.dataset.cartesianLayoutGeneration).toBe('7');
+    layout.destroy();
+  });
+
+  test('rendered theme marker never becomes a layout authority', () => {
+    const layout = window.Shared.componentLayout.createStandardPanels({
+      componentName: 'line',
+      selectors: {
+        tablePanel: '#lineTablePanel', graphPanel: '#lineGraphPanel',
+        configPanel: '#lineConfigPanel', panelResizer: '#linePanelResizer',
+        svgBox: '#lineSvgBox', resizeTarget: '#lineSvgBox'
+      }
+    });
+    const box = layout.elements.svgBox;
+    box.dataset.colorScheme = 'normal-dark';
+    const state = layout.captureState();
+    expect(state.svgBox.dataset.colorScheme).toBeUndefined();
+    layout.applyState(state, { resetStyles: true, resetDataset: true, skipSchedule: true });
+    expect(box.dataset.colorScheme).toBe('normal-dark');
+    state.svgBox.dataset.colorScheme = 'grayscale';
+    layout.applyState(state, { resetStyles: true, resetDataset: true, skipSchedule: true });
+    expect(box.dataset.colorScheme).toBe('normal-dark');
+    expect(layout.captureState().svgBox.dataset.colorScheme).toBeUndefined();
+    layout.destroy();
+  });
+
   test('layout capture preserves resizer authority when a checkbox projection disagrees', () => {
     const layout = window.Shared.componentLayout.createStandardPanels({
       componentName: 'line',
@@ -537,7 +590,7 @@ describe('componentLayout zoom behavior contract', () => {
     expect(frame.constrained).toBe(true);
   });
 
-  test('component aspect policy is authoritative across capture and layout restore', () => {
+  test('component aspect policy is enforced on projection and restore, never on capture', () => {
     window.Shared.syncPanelWidths = jest.fn();
     const policy = jest.fn(({ elements }) => {
       const svgBox = elements.svgBox;
@@ -568,7 +621,13 @@ describe('componentLayout zoom behavior contract', () => {
     });
 
     const svgBox = layout.elements.svgBox;
+    expect(policy).not.toHaveBeenCalled();
+    const before = svgBox.__sharedResizableBoxApi.getState().aspectLocked;
+    expect(layout.captureState().svgBox.dataset.resizerAspectLocked).toBe(String(before));
+    expect(policy).not.toHaveBeenCalled();
+    layout.syncAspectLockPolicy('initialized-owner-projection');
     const captured = layout.captureState();
+    expect(policy).toHaveBeenCalledTimes(1);
     expect(captured.svgBox.dataset).toEqual(expect.objectContaining({
       resizerAspectLocked: 'true',
       graphAspectLocked: 'true',
@@ -685,7 +744,7 @@ describe('componentLayout observer scheduling contract', () => {
       return { layoutChanged: false };
     });
 
-    window.Shared.componentLayout.createStandardPanels({
+    const layout = window.Shared.componentLayout.createStandardPanels({
       componentName: 'roc',
       selectors: {
         tablePanel: '#rocTablePanel',
@@ -705,6 +764,19 @@ describe('componentLayout observer scheduling contract', () => {
     const observerCall = window.Shared.syncPanelWidths.mock.calls.at(-1);
     expect(observerCall[4]?.forceSchedule).toBe(false);
     expect(scheduleDraw).not.toHaveBeenCalled();
+
+    layout.destroy();
+    const replacementApi = { destroy: jest.fn() };
+    document.getElementById('rocSvgBox').__sharedResizableBoxApi = replacementApi;
+    window.Shared.syncPanelWidths.mockClear();
+    tableHeight = 600;
+    observerCallback();
+    layout.syncPanels();
+    expect(layout.captureState()).toBeNull();
+    expect(layout.applyState(null, { resetStyles: true })).toBe(false);
+    layout.destroy();
+    expect(window.Shared.syncPanelWidths).not.toHaveBeenCalled();
+    expect(replacementApi.destroy).not.toHaveBeenCalled();
   });
 
 });

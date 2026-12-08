@@ -136,7 +136,15 @@ test(`${component.type} Additional ticks popup is a named dialog with entry and 
   await expect(trigger).toHaveAttribute('aria-controls', dialogId);
   const addMarkButton = dialog.getByRole('button', { name: '+ Add Mark' });
   await expect(addMarkButton).toBeVisible();
-  await expect(addMarkButton).toBeFocused();
+  if(component.type === 'box'){
+    await expect(addMarkButton).toBeFocused();
+  }else{
+    const addEquationButton = dialog.getByRole('button', { name: '+ Add Y = X', exact: true });
+    await expect(addEquationButton).toBeEnabled();
+    await expect(addEquationButton).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(addMarkButton).toBeFocused();
+  }
   expect(await addMarkButton.evaluate(node => ({ hidden: node.hidden, inlineDisplay: node.style.display, display: getComputedStyle(node).display })))
     .toEqual({ hidden: false, inlineDisplay: '', display: 'flex' });
   await expectDialogWithinViewport(page, dialog);

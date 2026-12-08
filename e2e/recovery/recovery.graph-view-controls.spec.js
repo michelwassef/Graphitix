@@ -8,7 +8,7 @@ const { reloadAndAcceptRecovery } = require('../helpers/recoveryDriver');
 
 async function clearDocumentStateDb(page) {
   await page.evaluate(() => {
-    window.localStorage.removeItem('graphitix.canonical-journal.v1');
+    window.localStorage.removeItem(window.Main.documentState.getRecoveryStorageKeys().local);
     return new Promise((resolve, reject) => {
       const request = window.indexedDB.open('graphitix-document-state', 2);
       request.onupgradeneeded = () => {
@@ -46,7 +46,7 @@ async function readJournalTab(page, tabId) {
         return;
       }
       const tx = db.transaction('canonical-journal', 'readonly');
-      const get = tx.objectStore('canonical-journal').get(`tab:${tabId}`);
+      const get = tx.objectStore('canonical-journal').get(window.Main.documentState.getRecoveryStorageKeys().prefix + 'tab:' + tabId);
       get.onsuccess = () => { db.close(); resolve(get.result || null); };
       get.onerror = () => { db.close(); resolve(null); };
     };
@@ -74,7 +74,7 @@ async function chooseTrustedOption(page, selector, value) {
 
 async function readLocalJournalValue(page, tabId, path) {
   return page.evaluate(({ tabId, path }) => {
-    const raw = window.localStorage.getItem('graphitix.canonical-journal.v1');
+    const raw = window.localStorage.getItem(window.Main.documentState.getRecoveryStorageKeys().local);
     if (!raw) return undefined;
     const journal = JSON.parse(raw);
     const tab = (journal.tabs || []).find(item => item.id === tabId);

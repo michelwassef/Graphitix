@@ -437,6 +437,31 @@ describe('Cartesian layout transaction', () => {
     }));
   });
 
+  test('publishes the same settled envelope to the owner, SVG and resizer after legend shrink', () => {
+    const plan = planner().planCartesianLayout({ ...baseInput(), externalExtensions: { right: 120 } });
+    const projectionTarget = { dataset: {} };
+    const target = { dataset: {}, __sharedResizableBoxApi: { commitCartesianLayout: jest.fn(() => true) } };
+    expect(planner().publishCartesianLayout(target, plan, {
+      tabId: 'tab-a', component: 'line', generation: 7, projectionTarget,
+      commitPresentation: () => {
+        Object.assign(projectionTarget.dataset, {
+          graphContentBaseWidth: '500', graphContentBaseHeight: '400',
+          graphContentReserveLeft: '0', graphContentReserveTop: '0',
+          graphContentReserveRight: '90', graphContentReserveBottom: '0'
+        });
+        return true;
+      }
+    })).toBe(true);
+    const published = target.__cartesianLayoutPlan;
+    expect(published.contentEnvelope.extensionRight).toBe(90);
+    expect(published.contentEnvelope.maxX).toBe(590);
+    expect(published.contentEnvelope.width).toBe(590);
+    expect(published.plotRect).toEqual(plan.plotRect);
+    expect(projectionTarget.__cartesianLayoutPlan).toBe(published);
+    expect(target.__sharedResizableBoxApi.commitCartesianLayout.mock.calls[0][0]).toBe(published);
+    expect(plan.contentEnvelope.extensionRight).toBe(120);
+  });
+
   test('publication provenance can be captured by owner identity without requiring the old generation', () => {
     const plan = planner().planCartesianLayout(baseInput());
     const target = { dataset: {} };

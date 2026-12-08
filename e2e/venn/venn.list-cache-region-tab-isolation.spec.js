@@ -108,7 +108,7 @@ async function configureVennTab(page, config) {
     const text = document.querySelector('#vennPage:not([hidden]) #significanceResults')?.textContent || '';
     return /hypergeometric|p-value|Overlap/i.test(text);
   }, null, { timeout: 20_000 });
-  await expect(page.locator('#vennPage:not([hidden]) #calcSignificance')).toHaveText('Calculate statistics');
+  await expect(page.locator('#vennPage:not([hidden]) #calcSignificance')).toHaveText('Calculate statistics again');
   await expect(page.locator('#vennPage:not([hidden]) #vennStatsStatus')).toContainText('Statistics calculated');
 }
 

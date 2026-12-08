@@ -5,6 +5,7 @@
 function loadModule() {
   jest.resetModules();
   delete window.Shared;
+  require('../../js/shared/theme/themeCatalog.js');
   require('../../js/shared/colorSchemes.js');
   return window.Shared.colorSchemes;
 }
@@ -102,7 +103,7 @@ describe('colorSchemes — categorical palette properties', () => {
   beforeEach(() => { cs = loadModule(); });
 
   test('grayscale palette consists of achromatic colors', () => {
-    const palette = cs.resolveCategoricalPaletteForType('box');
+    const palette = cs.resolveCategoricalPaletteForType('box', { schemeId: 'grayscale' });
     palette.forEach(hex => {
       const rgb = hexToRgb(hex);
       expect(rgb).not.toBeNull();

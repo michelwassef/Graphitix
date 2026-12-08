@@ -15,6 +15,34 @@ describe('chartStyle legend viewport', () => {
     require('../../js/shared/chartStyle.js');
   });
 
+  test('renders both triangle directions in shared legends', () => {
+    const layout = window.Shared.chartStyle.computeLegendLayout({ entries: [
+      { label: 'Up', shape: 'triangle-up', fill: '#00c000' },
+      { label: 'Down', shape: 'triangle-down', fill: '#ff8000' }
+    ], fontSize: 12 });
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const group = layout.renderer.draw(svg, { x: 0, y: 0 });
+    const paths = Array.from(group.querySelectorAll('path'));
+    expect(paths).toHaveLength(2);
+    const vertices = paths.map(node => node.getAttribute('d').match(/-?\d+(?:\.\d+)?/g).map(Number));
+    expect(vertices[0][1]).toBeLessThan(vertices[0][3]);
+    expect(vertices[1][1]).toBeGreaterThan(vertices[1][3]);
+    expect(paths.map(node => node.getAttribute('fill'))).toEqual(['#00c000', '#ff8000']);
+  });
+
+  test.each([['star',9],['asterisk',23]])('renders the %s marker in shared legends', (shape,lines) => {
+    const layout = window.Shared.chartStyle.computeLegendLayout({ entries: [
+      { label: 'Native star', swatch: { type: 'line-marker', line: { visible: false },
+        marker: { shape, fill: '#2468ac', stroke: '#123456', strokeWidth: 1 } } }
+    ], fontSize: 12 });
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const group = layout.renderer.draw(svg, { x: 0, y: 0 });
+    const star = group.querySelector('path');
+    expect(star).not.toBeNull();
+    expect(star.getAttribute('d').match(/L/g)).toHaveLength(lines);
+    expect(star.getAttribute('fill')).toBe('#2468ac');
+  });
+
   test('adds legend width outside the canonical plot viewport', () => {
     const { chartStyle } = window.Shared;
     const hidden = chartStyle.computeLegendViewport({
@@ -58,6 +86,34 @@ describe('chartStyle legend viewport', () => {
       baseWidth: 320, baseHeight: 200, legendWidth: long.legendWidthForMargin
     });
     expect(longViewport.rightWidth).toBeGreaterThan(shortViewport.rightWidth);
+  });
+
+  test('measures overflow in canonical SVG units and restores the display transform', () => {
+    const { chartStyle } = window.Shared;
+    const measure = scale => {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.style.setProperty('transform', `scale(${scale})`, 'important');
+      Object.defineProperty(svg, 'viewBox', { value: { baseVal: { width: 300, height: 200 } } });
+      svg.getScreenCTM = () => {
+        const factor = Number(svg.style.transform.match(/scale\(([^,)]+)/)?.[1] || 1);
+        return { a: factor, d: factor, b: 0, c: 0 };
+      };
+      svg.getBBox = jest.fn(() => ({
+        x: svg.getScreenCTM().a === 1 ? -18.22 : -18.607,
+        y: 0, width: 300, height: 200
+      }));
+      const projection = chartStyle.stageGraphContentViewport({
+        svg, baseWidth: 300, baseHeight: 200, refineTitleBounds: false
+      });
+      expect(projection.commit()).toBe(true);
+      expect(svg.getBBox).toHaveBeenCalled();
+      expect(svg.style.transform).toBe(`scale(${scale})`);
+      expect(svg.style.getPropertyPriority('transform')).toBe('important');
+      expect(svg.style.width).toBe('');
+      return svg.getAttribute('viewBox');
+    };
+    expect(measure(0.797)).toBe('-18.22 0 318.22 200');
+    expect(measure(0.75)).toBe(measure(0.797));
   });
 
   test('stages the viewport and commits the visible envelope atomically', () => {
@@ -279,6 +335,116 @@ describe('chartStyle legend viewport', () => {
     expect(svg.getAttribute('viewBox')).toBe('0 0 210 100');
   });
 
+  test.each([
+    { targetRatio: 1, expectedWidth: 200, expectedHeight: 100 },
+    { targetRatio: 4, expectedWidth: 100, expectedHeight: 200 }
+  ])('publishes the locked content projection and display scale together ($targetRatio)', ({
+    targetRatio, expectedWidth, expectedHeight
+  }) => {
+    const { chartStyle } = window.Shared;
+    const svgBox = document.createElement('div');
+    svgBox.dataset.resizerZoomLevel = '2';
+    const plot = document.createElement('div');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svgBox.appendChild(plot);
+    plot.appendChild(svg);
+    svg.getBoundingClientRect = () => ({ width: 400, height: 200 });
+    const projection = chartStyle.stageGraphContentViewport({
+      svgBox, plot, svg, baseWidth: 100, baseHeight: 100,
+      refineContentBounds: false, lockedContentProjection: { sourceRatio: 1, targetRatio }
+    });
+    projection.commit();
+    const [x, y, width, height] = svg.getAttribute('viewBox').split(' ').map(Number);
+    expect([width, height]).toEqual([expectedWidth, expectedHeight]);
+    expect(x).toBeLessThanOrEqual(0);
+    expect(y).toBeLessThanOrEqual(0);
+    expect(x + width).toBeGreaterThanOrEqual(100);
+    expect(y + height).toBeGreaterThanOrEqual(100);
+    expect((400 / width) / (200 / height)).toBeCloseTo(targetRatio, 6);
+    expect(Number(svg.dataset.graphContentRenderedScaleX)).toBeCloseTo(400 / (2 * width), 3);
+    expect(Number(svg.dataset.graphContentRenderedScaleY)).toBeCloseTo(200 / (2 * height), 3);
+    expect(Number(svg.dataset.graphContentReserveLeft) + Number(svg.dataset.graphContentReserveRight))
+      .toBeCloseTo(width - 100, 3);
+    expect(Number(svg.dataset.graphContentReserveTop) + Number(svg.dataset.graphContentReserveBottom))
+      .toBeCloseTo(height - 100, 3);
+  });
+
+  test('replanned legend overflow does not count the measured right edge twice', () => {
+    const { chartStyle } = window.Shared;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const legend = document.createElementNS(svg.namespaceURI, 'g');
+    legend.dataset.legendViewportContent = 'true';
+    legend.dataset.legendCanonicalOriginX = '120';
+    setLegendContentBounds(legend, { width: 40, height: 20 });
+    svg.appendChild(legend);
+    svg.getBBox = () => ({ x: 0, y: 0, width: 160, height: 80 });
+    const projection = chartStyle.stageGraphContentViewport({
+      svg, baseWidth: 100, baseHeight: 100, rightWidth: 55, legendWidth: 55
+    });
+    const expected = 60 + chartStyle.resolveGraphHorizontalEdgePadding();
+    expect(projection.measure().rightWidth).toBe(expected);
+    projection.commit({
+      userFrame: { width: 100, height: 100 },
+      contentEnvelope: {
+        minX: 0, minY: 0, maxX: 160, maxY: 100,
+        extensionLeft: 0, extensionTop: 0, extensionRight: 60, extensionBottom: 0
+      }
+    });
+    expect(projection.getViewport().rightWidth).toBe(expected);
+  });
+
+  test('final Cartesian publication retains the measured combined rail and actual content extent', () => {
+    const { chartStyle } = window.Shared;
+    const svgBox = document.createElement('div');
+    const plot = document.createElement('div');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const legend = document.createElementNS(svg.namespaceURI, 'g');
+    legend.dataset.legendViewportContent = 'true';
+    legend.dataset.legendCanonicalOriginX = '316';
+    setLegendContentBounds(legend, { width: 148, height: 20 });
+    svgBox.appendChild(plot);
+    plot.appendChild(svg);
+    svg.appendChild(legend);
+    svg.getBBox = () => ({ x: -26, y: 0, width: 490, height: 325 });
+    const projection = chartStyle.stageGraphContentViewport({
+      svgBox, plot, svg, baseWidth: 270, baseHeight: 284,
+      rightWidth: 250, legendWidth: 202, leftWidth: 26, bottomHeight: 41
+    });
+    expect(projection.measure().rightWidth).toBe(202);
+    projection.commit({
+      userFrame: { width: 270, height: 284 },
+      contentEnvelope: {
+        minX: -26, minY: 0, maxX: 472, maxY: 325,
+        extensionLeft: 26, extensionTop: 0, extensionRight: 202, extensionBottom: 41
+      }
+    });
+    expect(svg.getAttribute('viewBox')).toBe('-26 0 498 325');
+    expect(svg.dataset.graphContentReserveRight).toBe('202');
+    expect(svgBox.style.getPropertyValue('--graph-content-extra-right')).toBe('202px');
+  });
+
+  test('a measured content extent beyond the legend rail survives final publication', () => {
+    const { chartStyle } = window.Shared;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const legend = document.createElementNS(svg.namespaceURI, 'g');
+    legend.dataset.legendViewportContent = 'true';
+    legend.dataset.legendCanonicalOriginX = '110';
+    setLegendContentBounds(legend, { width: 20, height: 20 });
+    svg.appendChild(legend);
+    svg.getBBox = () => ({ x: 0, y: 0, width: 180, height: 100 });
+    const projection = chartStyle.stageGraphContentViewport({
+      svg, baseWidth: 100, baseHeight: 100, rightWidth: 100, legendWidth: 100
+    });
+    projection.commit({
+      userFrame: { width: 100, height: 100 },
+      contentEnvelope: {
+        minX: 0, minY: 0, maxX: 200, maxY: 100,
+        extensionLeft: 0, extensionTop: 0, extensionRight: 100, extensionBottom: 0
+      }
+    });
+    expect(svg.getAttribute('viewBox')).toBe('0 0 180 100');
+  });
+
   test('a smaller rendered legend replaces its Cartesian estimate without shrinking the graph frame', () => {
     const { chartStyle } = window.Shared;
     const svgBox = document.createElement('div');
@@ -340,6 +506,37 @@ describe('chartStyle legend viewport', () => {
     expect(svg.getBBox).toHaveBeenCalled();
     expect(svg.querySelector('g[data-stats-figure-summary="1"]')).toBe(summary);
     expect(svg.dataset.graphContentReserveBottom).toBe('0');
+    expect(svg.getAttribute('viewBox')).toBe('0 0 640 120');
+  });
+
+  test('excludes a clipped layer from refined graph bounds', () => {
+    const { chartStyle } = window.Shared;
+    const svgBox = document.createElement('div');
+    const plot = document.createElement('div');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const clipped = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    clipped.setAttribute('data-graph-viewport-exclude', '1');
+    svg.appendChild(clipped);
+    svgBox.appendChild(plot);
+    plot.appendChild(svg);
+    // A clipped layer can only paint inside the plot rail, so its far-away marks
+    // must not stretch the measured content envelope.
+    svg.getBBox = jest.fn(() => clipped.parentNode
+      ? { x: 0, y: -900, width: 640, height: 1200 }
+      : { x: 0, y: 0, width: 640, height: 120 });
+
+    const projection = chartStyle.stageGraphContentViewport({
+      svgBox,
+      plot,
+      svg,
+      baseWidth: 640,
+      baseHeight: 120,
+      refineContentBounds: true
+    });
+
+    expect(projection.commit()).toBe(true);
+    expect(svg.getBBox).toHaveBeenCalled();
+    expect(svg.querySelector('g[data-graph-viewport-exclude="1"]')).toBe(clipped);
     expect(svg.getAttribute('viewBox')).toBe('0 0 640 120');
   });
 
@@ -410,6 +607,101 @@ describe('chartStyle legend viewport', () => {
     expect(plot.style.getPropertyValue('--graph-content-viewport-height')).toBe('472px');
   });
 
+  test('legend viewport measures graph-title bounds on both horizontal sides', () => {
+    const { chartStyle } = window.Shared;
+    const svgBox = document.createElement('div');
+    const plot = document.createElement('div');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const title = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    title.setAttribute('data-font-role', 'graphTitle');
+    title.setAttribute('x', '320');
+    title.getBBox = jest.fn(() => ({ x: -45, y: 12, width: 730, height: 22 }));
+    svg.appendChild(title);
+    svgBox.appendChild(plot);
+    plot.appendChild(svg);
+
+    const projection = chartStyle.stageLegendViewport({
+      svgBox, plot, svg,
+      baseWidth: 640,
+      baseHeight: 400,
+      legendWidth: 24,
+      contentBounds: { minX: 0, minY: 0, maxX: 664, maxY: 400 }
+    });
+    const measured = projection.measure();
+    expect(measured.renderedTitleBounds).toEqual({ minX: -45, minY: 12, maxX: 685, maxY: 34 });
+    expect(measured.leftWidth).toBe(45);
+    expect(measured.rightWidth).toBe(45);
+    expect(measured.baseWidth).toBe(640);
+    expect(projection.commit()).toBe(true);
+
+    expect(svg.getAttribute('viewBox')).toBe('-45 0 730 400');
+    expect(svg.getAttribute('width')).toBe('730');
+    expect(svgBox.style.getPropertyValue('--graph-content-extra-left')).toBe('45px');
+    expect(svgBox.style.getPropertyValue('--graph-content-extra-right')).toBe('45px');
+    expect(title.getAttribute('x')).toBe('320');
+  });
+
+  test('does not reserve hidden graph-title layers', () => {
+    const { chartStyle } = window.Shared;
+    const svgBox = document.createElement('div');
+    const plot = document.createElement('div');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const hiddenLayer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    hiddenLayer.style.display = 'none';
+    const title = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    title.setAttribute('data-font-role', 'graphTitle');
+    title.getBBox = jest.fn(() => ({ x: -120, y: 12, width: 880, height: 22 }));
+    hiddenLayer.appendChild(title);
+    svg.appendChild(hiddenLayer);
+    svgBox.appendChild(plot);
+    plot.appendChild(svg);
+
+    const projection = chartStyle.stageGraphContentViewport({
+      svgBox, plot, svg,
+      baseWidth: 640,
+      baseHeight: 400,
+      refineContentBounds: false
+    });
+    projection.commit();
+
+    expect(title.getBBox).not.toHaveBeenCalled();
+    expect(svg.getAttribute('viewBox')).toBe('0 0 640 400');
+  });
+
+  test('final publication measures a graph title added after early layout measurement', () => {
+    const { chartStyle } = window.Shared;
+    const svgBox = document.createElement('div');
+    const plot = document.createElement('div');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svgBox.appendChild(plot);
+    plot.appendChild(svg);
+    const projection = chartStyle.stageGraphContentViewport({
+      svgBox, plot, svg,
+      baseWidth: 640,
+      baseHeight: 400,
+      refineContentBounds: false
+    });
+    projection.measure();
+
+    const title = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    title.setAttribute('data-font-role', 'graphTitle');
+    title.setAttribute('x', '320');
+    title.getBBox = jest.fn(() => ({ x: -90, y: 12, width: 820, height: 22 }));
+    svg.appendChild(title);
+    projection.commit({
+      userFrame: { width: 640, height: 400 },
+      contentEnvelope: {
+        minX: 0, minY: 0, maxX: 640, maxY: 400,
+        extensionLeft: 0, extensionTop: 0, extensionRight: 0, extensionBottom: 0
+      }
+    });
+
+    expect(projection.getViewport().renderedTitleBounds).toEqual({ minX: -90, minY: 12, maxX: 730, maxY: 34 });
+    expect(svg.getAttribute('viewBox')).toBe('-90 0 820 400');
+    expect(svgBox.style.getPropertyValue('--graph-content-extra-left')).toBe('90px');
+    expect(svgBox.style.getPropertyValue('--graph-content-extra-right')).toBe('90px');
+  });
+
   test('removes the transient envelope when the legend is hidden', () => {
     const { chartStyle } = window.Shared;
     const svgBox = document.createElement('div');
@@ -464,6 +756,58 @@ describe('chartStyle legend viewport', () => {
     expect(layeredPlot.dataset.graphContentViewport).toBeUndefined();
     expect(svgBox.dataset.graphContentEnvelope).toBe('true');
     expect(svgBox.style.getPropertyValue('--graph-content-extra-right')).toBe('180px');
+  });
+
+  test.each([0, 24])('restores a settled 2D envelope without remeasuring cached glyphs (carried reserve %s)', carriedReserve => {
+    const { chartStyle } = window.Shared;
+    const svgBox = document.createElement('div');
+    svgBox.className = 'svgbox';
+    const plot = document.createElement('div');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svgBox.appendChild(plot);
+    plot.appendChild(svg);
+    const legend = document.createElementNS(svg.namespaceURI, 'g');
+    legend.dataset.legendViewportContent = 'true';
+    legend.dataset.legendCanonicalOriginX = '110';
+    setLegendContentBounds(legend, { width: 40, height: 20 });
+    svg.appendChild(legend);
+    const title = document.createElementNS(svg.namespaceURI, 'text');
+    title.dataset.fontRole = 'graphTitle';
+    title.textContent = 'Graph title';
+    svg.appendChild(title);
+    if(carriedReserve){
+      svg.dataset.statsFigureSummaryCarried = '1';
+      svg.dataset.statsFigureSummaryCarryReserveBottom = String(carriedReserve);
+    }
+    chartStyle.stageGraphContentViewport({
+      svgBox, plot, svg, baseWidth: 100, baseHeight: 100,
+      legendWidth: 58, rightWidth: 58, leftWidth: 12, bottomHeight: 20
+    }).commit();
+    const expected = {
+      viewBox: svg.getAttribute('viewBox'),
+      width: svg.getAttribute('width'),
+      height: svg.getAttribute('height'),
+      data: { ...svg.dataset },
+      style: svgBox.style.cssText,
+      plotStyle: plot.style.cssText
+    };
+    // During restore, fonts or the mounted layout may not yet be settled.
+    // These measurements belong to a future fresh render, not this cache.
+    legend.getBBox = jest.fn(() => ({ x: 0, y: 0, width: 80, height: 20 }));
+    title.getBBox = jest.fn(() => ({ x: -40, y: 0, width: 100, height: 20 }));
+    svg.getBBox = jest.fn(() => ({ x: -40, y: 0, width: 260, height: 160 }));
+    for(let i = 0; i < 2; i += 1){
+      expect(chartStyle.rehydrateContentViewports(plot)).toBe(1);
+      expect(svg.getAttribute('viewBox')).toBe(expected.viewBox);
+      expect(svg.getAttribute('width')).toBe(expected.width);
+      expect(svg.getAttribute('height')).toBe(expected.height);
+      expect({ ...svg.dataset }).toEqual(expected.data);
+      expect(svgBox.style.cssText).toBe(expected.style);
+      expect(plot.style.cssText).toBe(expected.plotStyle);
+    }
+    expect(legend.getBBox).not.toHaveBeenCalled();
+    expect(title.getBBox).not.toHaveBeenCalled();
+    expect(svg.getBBox).not.toHaveBeenCalled();
   });
 
   test('rehydrates a 3D envelope idempotently from its authoritative viewport', () => {
@@ -522,6 +866,39 @@ describe('chartStyle legend viewport', () => {
     expect(svg.dataset.plot3dViewportWidth).toBe('820');
   });
 
+  test.each([-6, 4])('3D cache restores a measured legend reserve without measuring its delta again (%s)', delta => {
+    const { chartStyle } = window.Shared;
+    const svgBox = document.createElement('div');
+    svgBox.className = 'svgbox';
+    const plot = document.createElement('div');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const legend = document.createElementNS(svg.namespaceURI, 'g');
+    legend.dataset.legendViewportContent = 'true';
+    legend.dataset.legendContentX = '0';
+    legend.dataset.legendContentWidth = '80';
+    legend.getBBox = jest.fn(() => ({ x: 0, y: 0, width: 80 + delta, height: 24 }));
+    svgBox.appendChild(plot);
+    plot.appendChild(svg);
+    svg.appendChild(legend);
+    chartStyle.stagePlot3dViewport({
+      svgBox, plot, svg,
+      baseWidth: 270, baseHeight: 284,
+      canonicalWidth: 270, canonicalHeight: 284,
+      legendWidth: 112,
+      safeViewport: { minX: -60, minY: -60, maxX: 330, maxY: 344 }
+    }).commit();
+    const expected = svg.getAttribute('viewBox');
+    const reserve = svg.dataset.plot3dLegendReserveWidth;
+    expect(Number(reserve)).toBe(112 + delta);
+    expect(expected).toBe(`0 0 ${382 + delta} 284`);
+    legend.getBBox.mockClear();
+    expect(chartStyle.rehydrateContentViewports(plot)).toBe(1);
+    expect(svg.getAttribute('viewBox')).toBe(expected);
+    expect(svg.dataset.plot3dLegendReserveWidth).toBe(reserve);
+    expect(svgBox.style.getPropertyValue('--graph-content-extra-right')).toBe(`${reserve}px`);
+    expect(legend.getBBox).not.toHaveBeenCalled();
+  });
+
   test('3D titles and legends extend the viewport independently through cache restoration', () => {
     const { chartStyle } = window.Shared;
     const svgBox = document.createElement('div');
@@ -549,6 +926,44 @@ describe('chartStyle legend viewport', () => {
     expect(svg.dataset.plot3dCanonicalWidth).toBe('346');
     expect(svg.getAttribute('viewBox')).toBe('0 0 346 392');
     expect(svgBox.style.getPropertyValue('--graph-content-extra-right')).toBe('16px');
+  });
+
+  test('3D graph-title overflow expands the viewport without changing projector safety bounds', () => {
+    const { chartStyle } = window.Shared;
+    const svgBox = document.createElement('div');
+    const plot = document.createElement('div');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const title = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    title.setAttribute('data-font-role', 'graphTitle');
+    title.setAttribute('x', '320');
+    title.getBBox = jest.fn(() => ({ x: -90, y: 12, width: 840, height: 22 }));
+    svg.appendChild(title);
+    svgBox.appendChild(plot);
+    plot.appendChild(svg);
+    const projection = chartStyle.stagePlot3dViewport({
+      svgBox, plot, svg,
+      baseWidth: 640,
+      baseHeight: 400,
+      canonicalWidth: 640,
+      canonicalHeight: 400,
+      legendWidth: 40,
+      safeViewport: { minX: -80, minY: -20, maxX: 720, maxY: 420 }
+    });
+
+    projection.commit();
+    const viewport = projection.getViewport();
+    expect(svg.getAttribute('viewBox')).toBe('-90 0 840 400');
+    expect(svg.getAttribute('width')).toBe('840');
+    expect(viewport.plot3dWidth).toBe(840);
+    expect(viewport.plot3dMinX).toBe(-90);
+    expect(viewport.plot3dSafeWidth).toBe(800);
+    expect(viewport.plot3dGraphTitleReserveLeft).toBe(90);
+    expect(viewport.plot3dGraphTitleReserveRight).toBe(70);
+    expect(svg.dataset.plot3dCanonicalWidth).toBe('640');
+    expect(svg.dataset.plot3dSafeViewportMinX).toBe('-80');
+    expect(svgBox.style.getPropertyValue('--graph-content-extra-left')).toBe('90px');
+    expect(svgBox.style.getPropertyValue('--graph-content-extra-right')).toBe('110px');
+    expect(title.getAttribute('x')).toBe('320');
   });
 
   test('3D legend reserve follows the current rendered font bounds', () => {

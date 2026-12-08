@@ -20,30 +20,7 @@ function mulberry32(seed) {
   };
 }
 
-function isFiniteNumber(value) {
-  return typeof value === 'number' && Number.isFinite(value);
-}
-
-function compareNumber(actual, expected, label, tolerance = {}) {
-  const absTol = isFiniteNumber(tolerance.abs) ? tolerance.abs : 1e-8;
-  const relTol = isFiniteNumber(tolerance.rel) ? tolerance.rel : 1e-6;
-  if (expected == null) {
-    expect(actual == null || Number.isNaN(actual)).toBe(true);
-    return;
-  }
-  if (typeof expected === 'number' && !Number.isFinite(expected)) {
-    expect(typeof actual === 'number' && !Number.isFinite(actual)).toBe(true);
-    return;
-  }
-  if (!isFiniteNumber(actual) || !isFiniteNumber(expected)) {
-    throw new Error(`${label} must be finite: actual=${actual}, expected=${expected}`);
-  }
-  const diff = Math.abs(actual - expected);
-  const limit = Math.max(absTol, relTol * Math.max(1, Math.abs(expected)));
-  if (diff > limit) {
-    throw new Error(`${label} differs: actual=${actual}, expected=${expected}, diff=${diff}, limit=${limit}`);
-  }
-}
+const { expectClose: compareNumber } = require('../../test-support/oracleComparison');
 
 function compareNumberArray(actual, expected, label, tolerance = {}) {
   expect(Array.isArray(actual)).toBe(true);

@@ -57,6 +57,12 @@
       : previousImpact;
   };
 
+  // Results saved before a data/settings change are not evidence of a current
+  // computation. Missing legacy signatures are intentionally not trusted.
+  namespace.matchesComputedResultSignature = function matchesComputedResultSignature(saved, current){
+    return typeof saved === 'string' && saved.length > 0 && saved === current;
+  };
+
   namespace.isPresentationOnlyDraw = function isPresentationOnlyDraw(options = {}){
     const impact = namespace.normalizeRenderImpact(options?.renderImpact, 'analysis');
     return impact === 'paint' || impact === 'layout';
@@ -84,6 +90,329 @@
       await nextFrame();
     }
     return true;
+  };
+
+  // A deferred calculation belongs to the exact source revision, not to
+  // a result model, a projected DOM, or the currently selected component.
+  namespace.captureStatsRequestSource = function captureStatsRequestSource(owner, tab){
+    if(!tab || String(tab.id) !== String(owner?.tabId || '')) return null;
+    const manager = owner.managers?.dataViews;
+    const viewId = manager?.getActiveViewId?.();
+    const view = viewId && manager.getView?.(viewId);
+    const matrix = owner.managers?.hot?.getData?.();
+    if(!Array.isArray(matrix) || !viewId || !view
+      || typeof Shared.hot?.computeSourceContentSignature !== 'function') return null;
+    return {
+      tab, revision: Number(tab.userRevision) || 0,
+      viewId, signature: Shared.hot.computeSourceContentSignature(matrix),
+      exclusions: JSON.stringify(view.exclusions || null)
+    };
+  };
+
+  namespace.matchesStatsRequestSource = function matchesStatsRequestSource(request, source){
+    return !!request && !!source && request.tab === source.tab
+      && request.revision === source.revision && request.viewId === source.viewId
+      && request.signature === source.signature && request.exclusions === source.exclusions;
+  };
+
+  // Calculation intent is workspace-owner state, not numerical result state.
+  // Persist the small policy with the existing archive UI state; timers and
+  // readiness projections belong to the owning workspace session record only.
+  // Components keep their existing calculation, signature and publication paths.
+  const calculationAdapters = new Map();
+  const calculationDebounceMs = 300;
+  const calculationPolicy = namespace.statsCalculation = {};
+
+  function calculationTab(componentKey, owner){
+    const id = typeof owner === 'string' ? owner : owner?.tabId || owner?.id;
+    if(!id || !calculationAdapters.has(componentKey)) return null;
+    const tab = global.Main?.session?.workspaceState?.tabs?.find(entry => entry.id === id);
+    if(tab?.type !== componentKey) return null;
+    if(owner?.id && !owner?.tabId && owner !== tab) return null;
+    return tab;
+  }
+
+  function activeCalculationTab(tab){
+    return global.Main?.session?.getActiveTab?.() === tab
+      && calculationTab(tab.type, tab) === tab;
+  }
+
+  // Legacy files did not persist calculation history. These are evidence of a
+  // completed analysis, not permission to display the saved results as current.
+  // The component still has to verify its own scientific result signature.
+  function savedCalculationEvidence(tab, payload){
+    const stats = payload?.config?.stats;
+    switch(tab.type){
+      case 'box': return !!(stats?.deferredModel && stats.deferredContextSignature)
+        || (Number(stats?.lastRunVersion) > 0 && !!stats.contextSignature);
+      case 'scatter': return Number(stats?.lastRunVersion) > 0 && !!stats.contextSignature;
+      case 'line': return Number(stats?.lastRunVersion) > 0 && !!stats.signature;
+      case 'pie': return !!stats?.lastRunSignature;
+      case 'hist': return !!stats?.analysisModel && !!stats.analysisSignature && stats.analysisSignature !== 'stale';
+      case 'roc': return !!payload?.stats?.analysisSignature
+        && !!(payload.stats.compareResult || payload.stats.singleCurveInference);
+      case 'survival': return !!payload?.stats;
+      case 'venn': return !!payload?.analysis?.lastSignificance;
+      default: return false;
+    }
+  }
+
+  function readCalculationPolicy(tab, previousPayload = tab.payload){
+    const saved = tab.uiState?.statisticsCalculation;
+    if(saved?.component === tab.type){
+      return { component: tab.type, autoRecalculate: saved.autoRecalculate !== false,
+        hasCalculated: saved.hasCalculated === true,
+        confirmationRequired: saved.confirmationRequired === true,
+        pendingData: saved.pendingData === true && saved.autoRecalculate !== false
+          && saved.hasCalculated === true && saved.confirmationRequired !== true };
+    }
+    return { component: tab.type, autoRecalculate: true,
+      hasCalculated: savedCalculationEvidence(tab, previousPayload),
+      confirmationRequired: false, pendingData: false };
+  }
+
+  function writeCalculationPolicy(tab, policy){
+    const previous = tab.uiState?.statisticsCalculation;
+    if(previous && Object.keys(policy).every(key => previous[key] === policy[key])) return;
+    tab.uiState = { ...tab.uiState, statisticsCalculation: policy };
+  }
+
+  function calculationRuntime(tab, create = true){
+    const record = create
+      ? Shared.workspaceTabs?.ensureSessionRecord?.(tab, tab.type, { reason: 'statistics-calculation-policy' })
+      : Shared.workspaceTabs?.getSessionRecord?.(tab, tab.type, { reason: 'statistics-calculation-policy' });
+    if(!record) return null;
+    if(create && !record.statsCalculation){
+      record.statsCalculation = { phase: 'ready', disabled: true, task: null };
+    }
+    return record.statsCalculation || null;
+  }
+
+  function cancelCalculationTask(runtime){
+    if(!runtime) return;
+    if(runtime.task?.timer != null) global.clearTimeout(runtime.task.timer);
+    runtime.task = null;
+  }
+
+  function invalidateCalculationIntent(runtime){
+    if(!runtime) return;
+    cancelCalculationTask(runtime);
+    runtime.phase = 'ready';
+  }
+
+  function refreshCalculationAction(tab, statusMessage){
+    if(!activeCalculationTab(tab)) return;
+    const runtime = calculationRuntime(tab, false);
+    const adapter = calculationAdapters.get(tab.type);
+    const root = Shared.workspaceTabs?.getMountedRoot?.(tab, tab.type);
+    const button = root?.querySelector?.(`#${adapter.buttonId}`);
+    if(runtime && button){
+      Shared.statsReporting?.projectCalculationAction?.(button, { component: tab.type, owner: tab,
+        presentationOnly: true, statusMessage });
+      adapter.afterProjection?.(tab.id);
+    }
+  }
+
+  function completeCalculation(tab){
+    const policy = readCalculationPolicy(tab);
+    writeCalculationPolicy(tab, { ...policy, hasCalculated: true,
+      confirmationRequired: false, pendingData: false });
+    cancelCalculationTask(calculationRuntime(tab, false));
+  }
+
+  function abandonAutomaticCalculation(tab, runtime, statusMessage){
+    const policy = readCalculationPolicy(tab);
+    writeCalculationPolicy(tab, { ...policy, pendingData: false });
+    cancelCalculationTask(runtime);
+    refreshCalculationAction(tab, statusMessage);
+  }
+
+  function calculationInteractionLocked(){
+    const workspace = global.Main?.session?.workspaceState;
+    return workspace?.documentOperation?.active === true || workspace?.prismImportOperation?.active === true;
+  }
+
+  function scheduleAutomaticCalculation(tab){
+    if(!activeCalculationTab(tab) || !readCalculationPolicy(tab).pendingData) return;
+    const runtime = calculationRuntime(tab);
+    if(!runtime || runtime.task) return;
+    const task = { stage: 'queued', timer: null };
+    runtime.task = task;
+    const isCurrent = () => calculationTab(tab.type, tab) === tab
+      && calculationRuntime(tab, false) === runtime && runtime.task === task
+      && readCalculationPolicy(tab).pendingData;
+    const isActive = () => isCurrent() && activeCalculationTab(tab);
+    const pause = () => { if(runtime.task === task) cancelCalculationTask(runtime); };
+    const settle = async () => {
+      const component = global.Components?.[tab.type];
+      if(!component?.awaitReadyForSnapshot) return false;
+      const result = await component.awaitReadyForSnapshot({ tabId: tab.id,
+        reason: 'automatic-statistics-data-change', timeoutMs: 30000 });
+      return result?.ok === true;
+    };
+    task.timer = global.setTimeout(async () => {
+      task.timer = null;
+      if(!isActive()){ pause(); return; }
+      if(calculationInteractionLocked()){
+        pause(); scheduleAutomaticCalculation(tab); return;
+      }
+      task.stage = 'waiting';
+      try{
+        // Reuse the existing owner publication barrier. Never calculate against
+        // the context of a previous draw, an unsettled linked projection or an
+        // older computation which is still completing.
+        const ready = await settle();
+        if(!isActive()){ pause(); return; }
+        if(calculationInteractionLocked()){
+          pause(); scheduleAutomaticCalculation(tab); return;
+        }
+        if(!ready){ abandonAutomaticCalculation(tab, runtime, 'Statistics could not be updated automatically. Recalculate statistics to retry.'); return; }
+        if(runtime.phase === 'current'){
+          // An existing owner calculation (including native import) already
+          // produced current results, or the effective observations did not change.
+          completeCalculation(tab); refreshCalculationAction(tab); return;
+        }
+        if(runtime.disabled){ abandonAutomaticCalculation(tab, runtime); return; }
+        task.stage = 'calculating';
+        const result = await calculationAdapters.get(tab.type).run(tab.id);
+        if(!isActive()){ pause(); return; }
+        if(result === false){ abandonAutomaticCalculation(tab, runtime, 'Statistics could not be updated automatically. Recalculate statistics to retry.'); return; }
+        const finished = await settle();
+        if(!isActive()){ pause(); return; }
+        if(finished && runtime.phase === 'current'){
+          completeCalculation(tab); refreshCalculationAction(tab);
+        }else{
+          // Failure or insufficient input is a manual retry, not a retry loop.
+          abandonAutomaticCalculation(tab, runtime);
+        }
+      }catch(error){
+        if(isActive()){
+          abandonAutomaticCalculation(tab, runtime);
+          console.error('Automatic statistics calculation failed', { tabId: tab.id, component: tab.type, error });
+        }else pause();
+      }
+    }, calculationDebounceMs);
+  }
+
+  calculationPolicy.register = function registerStatsCalculation(componentKey, adapter){
+    if(typeof adapter?.run !== 'function' || typeof adapter?.buttonId !== 'string'){
+      throw new TypeError('Statistics calculation requires a run adapter and button ID.');
+    }
+    calculationAdapters.set(componentKey, Object.freeze({ run: adapter.run, buttonId: adapter.buttonId, afterProjection: adapter.afterProjection, replaysSource: adapter.replaysSource }));
+  };
+
+  calculationPolicy.read = function readStatsCalculation(componentKey, owner){
+    const tab = calculationTab(componentKey, owner);
+    return tab ? readCalculationPolicy(tab) : null;
+  };
+
+  // Reusing a workspace copies its durable analysis intent, not its live
+  // task or computation state. The target validates its own numerical results.
+  calculationPolicy.copyForDuplicate = function copyStatsCalculationForDuplicate(componentKey, sourceId, targetId){
+    const source = calculationTab(componentKey, sourceId);
+    const target = calculationTab(componentKey, targetId);
+    if(!source || !target || source === target) return false;
+    writeCalculationPolicy(target, readCalculationPolicy(source));
+    return true;
+  };
+
+  calculationPolicy.settingsChanged = function statsSettingsChanged(componentKey, owner){
+    const tab = calculationTab(componentKey, owner);
+    if(!tab) return;
+    const policy = readCalculationPolicy(tab);
+    invalidateCalculationIntent(calculationRuntime(tab));
+    if(policy.hasCalculated) writeCalculationPolicy(tab, { ...policy, confirmationRequired: true, pendingData: false });
+  };
+
+  calculationPolicy.sourceChanged = function statsSourceChanged(tab, previousPayload = tab?.payload){
+    if(!tab || calculationTab(tab.type, tab) !== tab) return;
+    // Replayable native computed views already follow their source through
+    // DataViews. Do not schedule a second calculation for those recipes.
+    if(calculationAdapters.get(tab.type).replaysSource?.(previousPayload)) return;
+    const policy = readCalculationPolicy(tab, previousPayload);
+    if(!policy.hasCalculated) return;
+    const runtime = calculationRuntime(tab);
+    invalidateCalculationIntent(runtime);
+    writeCalculationPolicy(tab, { ...policy, pendingData: policy.autoRecalculate && !policy.confirmationRequired });
+    // Do not leave a completed action visible until the scheduled redraw.
+    refreshCalculationAction(tab, calculationPolicy.invalidationMessage(tab.type, tab));
+    scheduleAutomaticCalculation(tab);
+  };
+
+  calculationPolicy.succeeded = function statsCalculationSucceeded(componentKey, owner){
+    const tab = calculationTab(componentKey, owner);
+    if(!tab) return;
+    const runtime = calculationRuntime(tab);
+    if(runtime){ runtime.phase = 'current'; runtime.disabled = false; }
+    completeCalculation(tab);
+    refreshCalculationAction(tab);
+  };
+
+  calculationPolicy.resume = function resumeStatsCalculation(tab){
+    if(tab && calculationTab(tab.type, tab) === tab) scheduleAutomaticCalculation(tab);
+  };
+
+  calculationPolicy.pause = function pauseStatsCalculation(tab){
+    if(tab && calculationTab(tab.type, tab) === tab) cancelCalculationTask(calculationRuntime(tab, false));
+  };
+
+  calculationPolicy.setAutomatic = function setAutomaticStatistics(componentKey, owner, enabled){
+    const tab = calculationTab(componentKey, owner);
+    if(!tab || !activeCalculationTab(tab)) return false;
+    const policy = readCalculationPolicy(tab);
+    if(policy.autoRecalculate === !!enabled) return false;
+    if(!enabled) cancelCalculationTask(calculationRuntime(tab, false));
+    writeCalculationPolicy(tab, { ...policy, autoRecalculate: !!enabled, pendingData: enabled ? policy.pendingData : false });
+    global.Main?.session?.markSessionDirty?.('statistics-auto-recalculation-preference', {
+      tabId: tab.id, type: tab.type, affectsPayload: false, origin: 'user'
+    });
+    refreshCalculationAction(tab, !enabled && policy.pendingData
+      ? 'Data changed. Recalculate statistics to update the results.' : undefined);
+    return true;
+  };
+
+  calculationPolicy.invalidationMessage = function statisticsInvalidationMessage(componentKey, owner, message){
+    const policy = calculationPolicy.read(componentKey, owner);
+    if(!policy) return message || 'Statistics ready to calculate.';
+    if(!policy.hasCalculated) return 'Statistics ready to calculate.';
+    if(policy.pendingData) return 'Updating statistics following data changes.';
+    return message || 'Statistics settings or data changed. Recalculate statistics to update the results.';
+  };
+
+  // Only a component's own currentness checks may record successful results.
+  // Repainting the button or toggling the preference cannot complete an analysis.
+  calculationPolicy.project = function projectStatsCalculation(componentKey, owner, phase, disabled){
+    const tab = calculationTab(componentKey, owner);
+    if(!tab || !activeCalculationTab(tab)) return null;
+    const runtime = calculationRuntime(tab);
+    if(!runtime) return null;
+    runtime.phase = phase;
+    if(typeof disabled === 'boolean') runtime.disabled = disabled;
+    const policy = readCalculationPolicy(tab);
+    if(phase === 'current' && (!policy.pendingData || runtime.task?.stage === 'calculating')){
+      completeCalculation(tab);
+    }
+    scheduleAutomaticCalculation(tab);
+    return calculationPolicy.presentation(componentKey, owner);
+  };
+
+  calculationPolicy.presentation = function statsCalculationPresentation(componentKey, owner){
+    const tab = calculationTab(componentKey, owner);
+    if(!tab || !activeCalculationTab(tab)) return null;
+    const runtime = calculationRuntime(tab, false);
+    if(!runtime) return null;
+    const policy = readCalculationPolicy(tab);
+    const busy = runtime.phase === 'calculating' || runtime.phase === 'preparing';
+    return {
+      phase: policy.pendingData && (!runtime.disabled || busy) ? 'recalculating'
+        : busy || runtime.phase === 'current' ? runtime.phase
+        : policy.hasCalculated ? 'invalidated' : 'ready',
+      disabled: runtime.disabled,
+      autoRecalculate: policy.autoRecalculate,
+      pendingData: policy.pendingData,
+      busy,
+      hasCalculated: policy.hasCalculated
+    };
   };
 
   namespace.mergeDrawOptions = function mergeDrawOptions(prev, next){
@@ -561,6 +890,21 @@
   };
 
 
+  // A control event must prove the owning workspace tab from its DOM ancestry.
+  // An explicit tab hint is only acceptable when it agrees with that owner.
+  // A missing target (programmatic call) may still use the caller's explicit ID
+  // or its established active-session fallback; an ownerless DOM event may not.
+  namespace.resolveControlEventTabId = function resolveControlEventTabId(event = null, meta = {}){
+    const target = event?.currentTarget || event?.target || meta?.target || null;
+    const explicit = normalizeLifecycleTabId(meta?.tabId || '');
+    if(!target){
+      return explicit;
+    }
+    if(target.isConnected === false){ return null; }
+    const owner = namespace.resolveTabIdFromTarget(target);
+    return owner && (!explicit || explicit === owner) ? owner : null;
+  };
+
   namespace.persistOwnedUserState = function persistOwnedUserState(componentKey = '', owner = null, options = {}){
     const key = normalizeLifecycleTabId(componentKey);
     const source = options && typeof options === 'object' ? options : {};
@@ -611,6 +955,52 @@
     }
 
     const activeTabId = normalizeLifecycleTabId(workspace.activeTabId || '');
+    // A Prism import has already constructed component-native owner state and
+    // provides a serializable projection. Persist that projection identically
+    // for active and inactive tabs; never let active DOM capture silently
+    // substitute a different model for the same imported graph.
+    if(source.origin === 'import' && source.payloadPatch && typeof source.payloadPatch === 'object'){
+      const patch = source.payloadPatch;
+      const importProjection = global.Shared?.tableImport;
+      if(typeof importProjection?.applyPrismOwnerPayloadPatch !== 'function'
+        || typeof importProjection?.matchesPrismOwnerPayloadPatch !== 'function'
+        || typeof sessionApi.updateTabPayload !== 'function') return false;
+      const reason = String(source.reason || `${key}-import-owner-state`).trim() || `${key}-import-owner-state`;
+      // Capture non-presentation state (data, analytical options, layout) from
+      // the active owner before overlaying the normalized presentation receipt.
+      if(activeTabId === ownerTabId && typeof sessionApi.persistActiveTabState === 'function'){
+        sessionApi.persistActiveTabState(ownerTab, {
+          reason: `${reason}:canonical-capture`,
+          origin: 'lifecycle',
+          snapshotIntent: { captureLivePayload: true, allowSkipLivePayloadCapture: false },
+          captureRenderCache: false
+        });
+      }
+      const changed = sessionApi.updateTabPayload(ownerTab, payload => {
+        const next = payload && typeof payload === 'object' && !Array.isArray(payload)
+          ? payload : { type: key, config: {} };
+        if(!next.type) next.type = key;
+        return importProjection.applyPrismOwnerPayloadPatch(next, patch);
+      }, { reason, origin: 'import' });
+      // updateTabPayload returns false for no-op projections as well as errors.
+      // Check committed fields; never mark an unsuccessfully stored import as
+      // accepted just because a component reported a successful style read.
+      if(!importProjection.matchesPrismOwnerPayloadPatch(ownerTab.payload, patch)) return false;
+      const workspaceConfig = global.Main?.components?.registry?.[key] || null;
+      if(changed && workspaceConfig){
+        try{
+          global.Shared?.workspaceTabs?.captureRuntimeState?.(ownerTab, key, workspaceConfig, {
+            reason, source: 'prism-import-owner-projection'
+          });
+        }catch(err){
+          warn('Imported owner runtime snapshot capture failed', {
+            componentKey: key, tabId: ownerTabId, reason,
+            message: err?.message || String(err)
+          });
+        }
+      }
+      return true;
+    }
     if(!activeTabId || activeTabId !== ownerTabId){
       const payloadPatch = source.payloadPatch;
       if(payloadPatch && typeof payloadPatch === 'object' && !Array.isArray(payloadPatch)
@@ -625,10 +1015,14 @@
           const reason = String(source.reason || `${key}-user-state-change`).trim() || `${key}-user-state-change`;
           const changed = sessionApi.updateTabPayload(ownerTab, payload => {
             const isRecord = value => value && typeof value === 'object' && !Array.isArray(value);
-            const merge = (target, patch) => {
+            const exactConfigFields = new Set(Array.isArray(source.replaceConfigFields) ? source.replaceConfigFields : []);
+            const merge = (target, patch, inConfig = false) => {
               Object.entries(patch).forEach(([field, value]) => {
-                if(isRecord(value)){
-                  target[field] = merge(isRecord(target[field]) ? target[field] : {}, value);
+                // Undo snapshots own whole style maps; recursive merge would resurrect removed overrides.
+                if(inConfig && exactConfigFields.has(field)){
+                  target[field] = value;
+                }else if(isRecord(value)){
+                  target[field] = merge(isRecord(target[field]) ? target[field] : {}, value, target === next && field === 'config');
                 }else{
                   target[field] = value;
                 }
@@ -742,8 +1136,11 @@
       return explicit;
     }
     const key = normalizeLifecycleTabId(componentKey || component?.__componentKey || options?.componentKey || '');
+    // The workspace session is the canonical active-owner source. The mounted
+    // component registry can still describe the previous owner during a tab
+    // transition, so it must not win here.
     const workspaceTabId = key
-      ? normalizeLifecycleTabId(global.Shared?.workspaceTabs?.getActiveSessionInfo?.(key)?.tabId || '')
+      ? normalizeLifecycleTabId(namespace.resolveWorkspaceActiveTabId(key) || '')
       : '';
     if(workspaceTabId){
       return workspaceTabId;
@@ -1001,7 +1398,7 @@
       if(!Object.prototype.hasOwnProperty.call(createOptions, 'initialData')){
         createOptions.initialData = hotInstance.getData() || [];
       }
-      hotInstance[managerField] = global.Shared.dataViews.createManager(createOptions);
+      hotInstance[managerField] = global.Shared.dataViews.createManager({ ...createOptions, ownerTable: hotInstance });
       created = true;
     }
     const manager = hotInstance[managerField] || null;
@@ -1147,6 +1544,7 @@
     }
 
     const mountOptions = {
+      ownerTabId,
       container,
       id: config?.id || (componentKey ? `${componentKey}-notes` : 'component-notes'),
       title: config?.title || 'Notes',
@@ -2524,17 +2922,19 @@
 
   function resolveGraphEditEventContext(target){
     const owner = resolveGraphEditOwner(target);
-    const componentKey = owner?.componentKey || global.Main?.session?.getActiveTab?.()?.type || '';
-    if(!componentKey){
+    // SVG is also used for ordinary interface icons. An event must identify
+    // a real workspace owner; the active graph is not a fallback owner.
+    if(!owner?.componentKey || !owner.tabId){
       return null;
     }
-    const tab = resolveTabForGraphEdit(componentKey, {
-      tabId: owner?.tabId || null,
-      target
-    });
+    const componentKey = owner.componentKey;
+    const tab = resolveTabForGraphEdit(componentKey, { tabId: owner.tabId, target });
+    if(!tab || tab.type !== componentKey){
+      return null;
+    }
     return {
       componentKey,
-      tabId: tab?.id || owner?.tabId || null,
+      tabId: tab.id,
       tab,
       owner,
       target
@@ -4035,7 +4435,54 @@
         if(!pending){
           return;
         }
-        fn.apply(pending.context, pending.args || []);
+        const traceMarker = global.Shared?.hot?.isPasteTraceEnabled?.() === true
+          ? global.Shared.hot.markPasteTrace
+          : null;
+        const drawStartedAt = (global.performance && typeof global.performance.now === 'function')
+          ? global.performance.now()
+          : Date.now();
+        traceMarker?.(tabId, 'component-draw-start', {
+          componentKey: key,
+          reason: meta.reason || options.reason || 'tab-scoped-frame-debounce'
+        });
+        try{
+          const result = fn.apply(pending.context, pending.args || []);
+          if(result && typeof result.then === 'function'){
+            result.then(() => {
+              traceMarker?.(tabId, 'component-draw-end', {
+                componentKey: key,
+                reason: meta.reason || options.reason || 'tab-scoped-frame-debounce',
+                drawDurationMs: Number((((global.performance && typeof global.performance.now === 'function')
+                  ? global.performance.now() : Date.now()) - drawStartedAt).toFixed(3))
+              });
+            }, error => {
+              traceMarker?.(tabId, 'component-draw-end', {
+                componentKey: key,
+                reason: meta.reason || options.reason || 'tab-scoped-frame-debounce',
+                drawDurationMs: Number((((global.performance && typeof global.performance.now === 'function')
+                  ? global.performance.now() : Date.now()) - drawStartedAt).toFixed(3)),
+                error: error?.message || String(error)
+              });
+              throw error;
+            });
+          }else{
+            traceMarker?.(tabId, 'component-draw-end', {
+              componentKey: key,
+              reason: meta.reason || options.reason || 'tab-scoped-frame-debounce',
+              drawDurationMs: Number((((global.performance && typeof global.performance.now === 'function')
+                ? global.performance.now() : Date.now()) - drawStartedAt).toFixed(3))
+            });
+          }
+        }catch(error){
+          traceMarker?.(tabId, 'component-draw-end', {
+            componentKey: key,
+            reason: meta.reason || options.reason || 'tab-scoped-frame-debounce',
+            drawDurationMs: Number((((global.performance && typeof global.performance.now === 'function')
+              ? global.performance.now() : Date.now()) - drawStartedAt).toFixed(3)),
+            error: error?.message || String(error)
+          });
+          throw error;
+        }
       }, staleMeta => {
         const pending = pendingByTab.get(tabId) || null;
         if(!pending || (handle != null && pending.handle !== handle)){
@@ -4088,6 +4535,11 @@
       }
       existing.handle = handle;
       return handle;
+    };
+
+    debounced.hasPending = function hasPending(tabLike){
+      const tabId = String(typeof tabLike === 'string' ? tabLike : tabLike?.id || '').trim();
+      return !!tabId && pendingByTab.get(tabId)?.scheduled === true;
     };
 
     debounced.clear = function clearDebounced(tabLike){
@@ -4209,29 +4661,99 @@
     if(!snapshot || typeof snapshot !== 'object'){
       return false;
     }
-    const owner = snapshot.__runtimeOwner || {};
-    const ownerComponent = String(owner.componentKey || snapshot.componentKey || componentKey || '').trim();
-    const ownerTabId = String(owner.tabId || snapshot.tabId || snapshot.workspaceTabId || '').trim();
-    if(componentKey && ownerComponent && ownerComponent !== componentKey){
-      return false;
-    }
-    if(tabId && ownerTabId && ownerTabId !== tabId){
-      return false;
-    }
-    return true;
+    // All identity claims must agree; the outer record and legacy mirror
+    // cannot override the authoritative owner stamp.
+    const records = [snapshot, snapshot.__runtimeOwner, snapshot.__internalState,
+      snapshot.ownedRuntime, snapshot.ownedRuntime?.__runtimeOwner];
+    return records.every(record => !record || (
+      [record.tabId, record.workspaceTabId].every(id => id == null || String(id).trim() === tabId)
+      && (record.componentKey == null || String(record.componentKey).trim() === componentKey)
+    ));
   }
 
+  namespace.runtimeSnapshotMatchesOwner = runtimeSnapshotMatchesOwner;
+
+  // Legacy module mirrors were never an archive authority. Preserve the
+  // explicit snapshot and documented fields, not its duplicate projection.
+  function withoutLegacyRuntimeMirror(snapshot){
+    if(!snapshot || !Object.prototype.hasOwnProperty.call(snapshot, '__internalState')){ return snapshot; }
+    const { __internalState, ...canonical } = snapshot;
+    return canonical;
+  }
+
+  // Snapshot provenance belongs to the lifetime of the indexed tab object,
+  // not its reusable string ID or the active component's draw generation.
+  const runtimeOwnerLifetimes = new WeakMap();
+  let nextRuntimeOwnerLifetime = 0;
+
+  function getRuntimeOwnerLifetime(tab, componentKey){
+    if(!tab){ return null; }
+    const session = global.Shared?.workspaceTabs?.getSessionRecord?.(tab, componentKey);
+    const identity = session || tab;
+    let lifetime = runtimeOwnerLifetimes.get(identity);
+    if(!lifetime){
+      lifetime = { id: ++nextRuntimeOwnerLifetime, sequence: 0 };
+      runtimeOwnerLifetimes.set(identity, lifetime);
+    }
+    return lifetime;
+  }
+
+  function runtimeSnapshotIsCurrent(snapshot, tab, componentKey){
+    const stamp = snapshot?.__runtimeOwner;
+    if(stamp?.version !== 3 && stamp?.lifetime == null){ return true; } // Legacy runtime input.
+    const lifetime = getRuntimeOwnerLifetime(tab, componentKey);
+    return !!lifetime && stamp.lifetime === lifetime.id
+      && stamp.sequence === lifetime.sequence
+      && stamp.userRevision === (Number(tab.userRevision) || 0)
+      && stamp.payloadVersion === (Number(tab.payloadVersion) || 0);
+  }
+
+  namespace.resolveComponentRuntimeOwner = function resolveComponentRuntimeOwner(componentKey, meta = {}, tabLike = null){
+    const references = [tabLike, meta.tab, meta.tabLike, meta.tabId, meta.workspaceTabId];
+    const explicitIds = references.map(value => typeof value === 'object' ? value?.id : value);
+    const tabId = String(explicitIds.find(id => id != null && String(id).trim()) || '').trim();
+    const tabs = global.Main?.session?.workspaceState?.tabs;
+    const tab = Array.isArray(tabs) ? tabs.find(item => String(item?.id || '') === tabId) : null;
+    if(!tabId || explicitIds.some(id => id != null && String(id).trim() !== tabId)
+      || (Array.isArray(tabs) && (!tab || (tab.type && tab.type !== componentKey)
+        || references.some(ref => ref && typeof ref === 'object' && ref !== tab)))){
+      return null;
+    }
+    return { ...meta, ...(tab ? { tab } : {}), tabId, componentKey };
+  };
+
+  namespace.prepareComponentRuntimeRestore = function prepareComponentRuntimeRestore(componentKey, snapshot, meta = {}){
+    const owner = namespace.resolveComponentRuntimeOwner(componentKey, meta);
+    if(!owner){ return null; }
+    if(snapshot != null && (!runtimeSnapshotMatchesOwner(snapshot, componentKey, owner.tabId)
+      || (owner.tab && typeof owner.tab === 'object' && !runtimeSnapshotIsCurrent(snapshot, owner.tab, componentKey)))){
+      return null;
+    }
+    return { snapshot: withoutLegacyRuntimeMirror(snapshot), meta: owner };
+  };
+
   function buildOwnedRuntimeSnapshot(componentKey, snapshot, tabId, meta = {}){
-    const owned = namespace.sanitizeRuntimeSnapshot(snapshot, {
+    const owned = namespace.sanitizeRuntimeSnapshot(withoutLegacyRuntimeMirror(snapshot), {
       ...(meta || {}),
       componentKey,
       tabId,
       reason: meta.reason || 'runtime-owner-hydrate'
     }) || {};
+    const tab = global.Shared?.workspaceTabs?.resolveTab?.(tabId) || null;
+    if(tab){ global.Shared?.workspaceTabs?.ensureSessionRecord?.(tab, componentKey, meta); }
+    const lifetime = getRuntimeOwnerLifetime(tab, componentKey);
+    // Re-publishing an already captured record cannot make its provenance newer.
+    const priorStamp = snapshot.__runtimeOwner;
+    const provenance = priorStamp?.lifetime != null
+      ? { lifetime: priorStamp.lifetime, sequence: priorStamp.sequence,
+          userRevision: priorStamp.userRevision, payloadVersion: priorStamp.payloadVersion }
+      : (lifetime ? { lifetime: lifetime.id, sequence: ++lifetime.sequence,
+          userRevision: Number(tab.userRevision) || 0, payloadVersion: Number(tab.payloadVersion) || 0 } : {});
     owned.__runtimeOwner = {
-      version: 2,
+      version: lifetime ? 3 : 2,
       componentKey,
       tabId,
+      ...provenance,
       storedAt: Date.now(),
       reason: meta.reason || 'runtime-owner-hydrate'
     };
@@ -4247,13 +4769,18 @@
   function storeOwnedRuntimeSnapshot(componentOrKey, componentKey, tab, tabId, owned, meta = {}){
     const snapshotKey = getRuntimeOwnerSnapshotKey(componentKey);
     try{
-      global.Shared?.workspaceTabs?.setRuntimeSnapshot?.(tab || tabId || null, snapshotKey, owned, {
-        ...(meta || {}),
-        tabId,
-        reason: meta.reason || 'runtime-owner-hydrate'
-      });
+      const workspace = global.Shared?.workspaceTabs;
+      if(typeof workspace?.setRuntimeSnapshot === 'function'){
+        const stored = workspace.setRuntimeSnapshot(tab || tabId || null, snapshotKey, owned, {
+          ...(meta || {}),
+          tabId,
+          reason: meta.reason || 'runtime-owner-hydrate'
+        });
+        if(!stored){ return null; }
+      }
     }catch(err){
       warn('Debug: component runtime owner workspace store failed', { componentKey, tabId, err: err?.message || String(err) });
+      return null;
     }
     try{
       const runtime = global.Shared?.workspaceTabs?.getSessionRuntime?.(tab || tabId || null, componentKey, { ...(meta || {}), tabId, reason: meta.reason || 'runtime-owner-session-store' }) || null;
@@ -4288,7 +4815,15 @@
           reason: meta.reason || 'runtime-owner'
         }, meta);
       }
-      return resolved;
+      const ownerMeta = namespace.resolveComponentRuntimeOwner(componentKey, {
+        ...meta, tab: meta.tab || resolved.tab || resolved.tabId
+      });
+      if(!ownerMeta){
+        return reportRuntimeOwnerViolation('Debug: component runtime owner rejected unindexed or conflicting tab', {
+          componentKey, tabId: resolved.tabId, reason: meta.reason || 'runtime-owner'
+        }, meta);
+      }
+      return { tabId: ownerMeta.tabId, tab: typeof ownerMeta.tab === 'object' ? ownerMeta.tab : resolved.tab };
     };
     const read = (meta = {}) => {
       const resolved = resolveOwner(meta);
@@ -4315,9 +4850,7 @@
         return null;
       }
       const owner = record.__runtimeOwner && typeof record.__runtimeOwner === 'object' ? record.__runtimeOwner : null;
-      const ownerComponent = String(owner?.componentKey || record.componentKey || componentKey || '').trim();
-      const ownerTabId = String(owner?.tabId || record.tabId || tabId || '').trim();
-      if((ownerComponent && ownerComponent !== componentKey) || (ownerTabId && ownerTabId !== tabId)){
+      if(!runtimeSnapshotMatchesOwner(record, componentKey, tabId)){
         return reportRuntimeOwnerViolation('Debug: component runtime owner record rejected', {
           componentKey,
           tabId,
@@ -4437,15 +4970,15 @@
           return null;
         }
         if(!runtimeSnapshotMatchesOwner(snapshot, componentKey, resolved.tabId)){
-          const owner = snapshot.__runtimeOwner || null;
-          if(owner && typeof owner === 'object'){
-            return reportRuntimeOwnerViolation('Debug: component runtime owner hydrate rejected mismatched snapshot', {
-              componentKey,
-              tabId: resolved.tabId,
-              owner,
-              reason: meta.reason || 'runtime-owner-hydrate'
-            }, meta);
-          }
+          return reportRuntimeOwnerViolation('Debug: component runtime owner hydrate rejected mismatched snapshot', {
+            componentKey,
+            tabId: resolved.tabId,
+            owner: snapshot.__runtimeOwner || null,
+            reason: meta.reason || 'runtime-owner-hydrate'
+          }, meta);
+        }
+        if(resolved.tab && !runtimeSnapshotIsCurrent(snapshot, resolved.tab, componentKey)){
+          return null;
         }
         const owned = buildOwnedRuntimeSnapshot(componentKey, snapshot, resolved.tabId, meta);
         return storeOwnedRuntimeSnapshot(componentOrKey, componentKey, resolved.tab, resolved.tabId, owned, meta);
@@ -4464,7 +4997,8 @@
             reason: meta.reason || 'runtime-owner-bind'
           }, meta);
         }
-        return cloneForLifecycle(snapshot);
+        if(resolved.tab && !runtimeSnapshotIsCurrent(snapshot, resolved.tab, componentKey)){ return null; }
+        return cloneForLifecycle(withoutLegacyRuntimeMirror(snapshot));
       },
       capture(snapshotOrFactory, meta = {}){
         const snapshot = typeof snapshotOrFactory === 'function'
@@ -4583,374 +5117,24 @@
       return null;
     }
     if(snapshot && typeof snapshot === 'object'){
-      if(runtimeSnapshotMatchesOwner(snapshot, componentKey, tabId)){
-        return snapshot;
-      }
+      const admission = namespace.prepareComponentRuntimeRestore(componentKey, snapshot, { ...meta, tabId });
+      if(admission){ return admission.snapshot; }
       warn('Debug: component runtime snapshot argument rejected for owner mismatch', {
         componentKey,
         tabId,
         owner: snapshot.__runtimeOwner || null,
         reason: meta.reason || 'resolve-component-runtime'
       });
-    }
-    return namespace.getComponentRuntimeSnapshot(componentOrKey, { ...(meta || {}), tabId });
-  };
-
-
-
-
-
-  const INTERNAL_STATE_DEFAULT_EXCLUDE = new Set([
-    'hot', 'root', 'svg', 'svgBox', 'layout', 'fileHandle', 'control', 'controls',
-    'container', 'wrapper', 'element', 'panel', 'host', 'doc', 'document', 'window',
-    'scheduleDraw', 'ensureHotForActiveTab', 'ensureTableForActiveTab', 'gridApi',
-    'columnApi', 'api', 'chart', 'plot', 'stage', 'worker', 'workers', 'timer',
-    'timeout', 'interval', 'raf', 'listener', 'listeners',
-    'drawToken', 'renderToken', 'workerToken', 'statsWorker', 'renderWorker',
-    'drawCooldownTimer', 'dataDrawTimer', 'statsComputationTimer',
-    'statsComputationPending', 'statsComputationOwnerTabId',
-    'drawInProgress', 'rotationPending', 'rotationPendingLogged',
-    'pendingDrawOpts', 'pendingDrawReasons', 'resizeInteractionActive',
-    'resizeObserveDrawMutedUntil', 'observer', 'observers', 'mutationObserver',
-    'resizeObserver', 'abortController', 'controller', 'controllers'
-  ]);
-
-  function shouldExcludeInternalStateKey(keyName, exclude){
-    const key = String(keyName || '');
-    if(!key || key.startsWith('__') || exclude.has(key)){
-      return true;
-    }
-    return /(Timer|Timeout|Interval|Raf|RAF|Worker|Observer|Controller|Token|Handler|Listener|Subscription)$/.test(key);
-  }
-
-  function isDomLike(value){
-    return !!(value && typeof value === 'object' && (
-      value.nodeType === 1
-      || value.nodeType === 9
-      || typeof value.appendChild === 'function'
-      || typeof value.querySelector === 'function'
-      || typeof value.getBoundingClientRect === 'function'
-    ));
-  }
-
-  function isCloneablePlain(value){
-    if(value == null){ return true; }
-    if(typeof value !== 'object'){
-      return typeof value !== 'function' && typeof value !== 'symbol';
-    }
-    if(isDomLike(value)){ return false; }
-    if(value instanceof Date){ return true; }
-    if(value instanceof RegExp){ return false; }
-    if(value instanceof Map || value instanceof WeakMap || value instanceof WeakSet){ return false; }
-    return true;
-  }
-
-  function snapshotInternalValue(value, options = {}, depth = 0, seen = new WeakSet()){
-    const maxDepth = Number.isFinite(Number(options.maxDepth)) ? Math.max(1, Number(options.maxDepth)) : 8;
-    if(depth > maxDepth){ return undefined; }
-    if(value == null){ return value; }
-    const valueType = typeof value;
-    if(valueType === 'function' || valueType === 'symbol' || valueType === 'undefined'){
-      return undefined;
-    }
-    if(valueType !== 'object'){
-      return value;
-    }
-    if(isDomLike(value)){
-      return undefined;
-    }
-    if(seen.has(value)){
-      return undefined;
-    }
-    seen.add(value);
-    try{
-      if(value instanceof Date){ return value.toISOString(); }
-      if(value instanceof Set){
-        const values = [];
-        value.forEach(item => {
-          const cloned = snapshotInternalValue(item, options, depth + 1, seen);
-          if(cloned !== undefined){ values.push(cloned); }
-        });
-        return { __graphitixInternalType: 'Set', values };
-      }
-      if(value instanceof Map || value instanceof WeakMap || value instanceof WeakSet){
-        return undefined;
-      }
-      if(Array.isArray(value)){
-        const output = new Array(value.length);
-        for(let index = 0; index < value.length; index += 1){
-          if(!Object.prototype.hasOwnProperty.call(value, index)){
-            output[index] = null;
-            continue;
-          }
-          const cloned = snapshotInternalValue(value[index], options, depth + 1, seen);
-          output[index] = cloned === undefined ? null : cloned;
-        }
-        return output;
-      }
-      const exclude = options.excludeKeys || INTERNAL_STATE_DEFAULT_EXCLUDE;
-      const output = {};
-      Object.keys(value).forEach(keyName => {
-        if(shouldExcludeInternalStateKey(keyName, exclude)){
-          return;
-        }
-        const cloned = snapshotInternalValue(value[keyName], options, depth + 1, seen);
-        if(cloned !== undefined){ output[keyName] = cloned; }
-      });
-      return output;
-    }finally{
-      seen.delete(value);
-    }
-  }
-
-  function applyInternalValue(target, snapshot, options = {}, depth = 0){
-    if(!target || typeof target !== 'object' || !snapshot || typeof snapshot !== 'object'){
-      return false;
-    }
-    const maxDepth = Number.isFinite(Number(options.maxDepth)) ? Math.max(1, Number(options.maxDepth)) : 8;
-    if(depth > maxDepth){ return false; }
-    const exclude = options.excludeKeys || INTERNAL_STATE_DEFAULT_EXCLUDE;
-    Object.keys(snapshot).forEach(keyName => {
-      if(shouldExcludeInternalStateKey(keyName, exclude)){
-        return;
-      }
-      const incoming = snapshot[keyName];
-      const current = target[keyName];
-      if(incoming && typeof incoming === 'object' && incoming.__graphitixInternalType === 'Set'){
-        if(current instanceof Set){
-          current.clear();
-          (incoming.values || []).forEach(value => current.add(value));
-        }else{
-          target[keyName] = new Set(incoming.values || []);
-        }
-        return;
-      }
-      if(Array.isArray(incoming)){
-        target[keyName] = incoming.map(item => cloneForLifecycle(item));
-        return;
-      }
-      if(incoming && typeof incoming === 'object'){
-        if(!isCloneablePlain(current) || current == null || Array.isArray(current)){
-          target[keyName] = cloneForLifecycle(incoming);
-          return;
-        }
-        applyInternalValue(current, incoming, options, depth + 1);
-        return;
-      }
-      target[keyName] = incoming;
-    });
-    return true;
-  }
-
-  function normalizeInternalTargets(options = {}){
-    const targets = Array.isArray(options.targets) ? options.targets : [];
-    return targets.map((target, index) => ({
-      key: String(target.key || target.name || `target${index}`),
-      get: typeof target.get === 'function' ? target.get : (() => target.object || null),
-      apply: typeof target.apply === 'function' ? target.apply : null,
-      excludeKeys: new Set([
-        ...Array.from(INTERNAL_STATE_DEFAULT_EXCLUDE),
-        ...(Array.isArray(options.excludeKeys) ? options.excludeKeys : []),
-        ...(Array.isArray(target.excludeKeys) ? target.excludeKeys : [])
-      ]),
-      maxDepth: target.maxDepth || options.maxDepth || 8
-    })).filter(target => typeof target.get === 'function');
-  }
-
-  namespace.installInternalStateBridge = function installInternalStateBridge(component, options = {}){
-    if(!component || typeof component !== 'object'){
       return null;
     }
-    const componentKey = String(options.componentKey || component.__componentKey || component.type || 'component');
-    if(component.__internalStateBridge?.componentKey === componentKey){
-      return component.__internalStateBridge;
-    }
-    const targets = normalizeInternalTargets(options);
-    const runtimeOwner = namespace.createRuntimeOwner(componentKey);
-
-    function resolveSnapshotOwnerTabId(snapshot, meta = {}){
-      const direct = snapshot?.tabId || snapshot?.workspaceTabId || null;
-      const internal = snapshot?.__internalState?.tabId || (snapshot?.targets ? snapshot.tabId : null) || null;
-      return String(direct || internal || '').trim() || null;
-    }
-
-    function snapshotMatchesTargetTab(snapshot, meta = {}){
-      const ownerTabId = resolveSnapshotOwnerTabId(snapshot, meta);
-      const targetTabId = requireExplicitTabId(meta, 'internal-state-target', componentKey);
-      if(!targetTabId){
-        return false;
-      }
-      return !(ownerTabId && ownerTabId !== targetTabId)
-        && (!snapshot?.componentKey || snapshot.componentKey === componentKey);
-    }
-
-    function canProject(tabId){
-      return namespace.canOwnerUseLiveProjection(componentKey, { tabId }, {
-        component,
-        session: { tabId }
-      });
-    }
-
-    // The owning lifecycle snapshot is the authority for compatibility state.
-    // Module targets are only live projections and cannot serve inactive owners.
-    function readStoredInternalState(meta){
-      const stored = runtimeOwner.get(meta)?.__internalState || null;
-      return stored && snapshotMatchesTargetTab(stored, meta) ? stored : null;
-    }
-
-    function storeInternalState(snapshot, meta){
-      return runtimeOwner.capture({
-        ...(runtimeOwner.get(meta) || {}),
-        __internalState: snapshot
-      }, meta);
-    }
-
-    function capture(meta = {}, retained = null){
-      const tabId = requireExplicitTabId(meta, 'capture-internal-state', componentKey);
-      if(!tabId){
-        return null;
-      }
-      if(!canProject(tabId)){
-        const stored = retained && snapshotMatchesTargetTab(retained, meta)
-          ? retained
-          : readStoredInternalState(meta);
-        return stored ? cloneForLifecycle(stored) : null;
-      }
-      const snapshot = {
-        version: 2,
-        componentKey,
-        tabId,
-        capturedAt: Date.now(),
-        reason: meta.reason || 'capture-internal-state',
-        runtimeGeneration: Number(component.__runtimeGeneration) || 0,
-        targets: {}
-      };
-      targets.forEach(target => {
-        try{
-          const object = target.get(meta);
-          if(object && typeof object === 'object'){
-            const captured = snapshotInternalValue(object, target);
-            if(captured && typeof captured === 'object'){
-              snapshot.targets[target.key] = captured;
-            }
-          }
-        }catch(err){
-          warn('Debug: internal state capture target failed', { componentKey, tabId, target: target.key, err: err?.message || String(err) });
-        }
-      });
-      storeInternalState(snapshot, { ...meta, tabId });
-      debug('Debug: internal state bridge captured', { componentKey, tabId, targetCount: Object.keys(snapshot.targets).length, reason: snapshot.reason });
-      return snapshot;
-    }
-
-    function apply(snapshot, meta = {}){
-      const incoming = snapshot && snapshot.targets ? snapshot : snapshot?.__internalState;
-      if(!incoming || !incoming.targets){
-        return false;
-      }
-      const tabId = requireExplicitTabId(meta, 'apply-internal-state', componentKey);
-      if(!tabId){
-        return false;
-      }
-      if(!snapshotMatchesTargetTab(incoming, { ...(meta || {}), tabId })){
-        warn('Debug: internal state apply rejected for wrong tab', {
-          componentKey,
-          tabId,
-          ownerTabId: resolveSnapshotOwnerTabId(incoming, meta),
-          reason: meta.reason || 'apply-internal-state'
-        });
-        return false;
-      }
-      storeInternalState(incoming, { ...meta, tabId });
-      if(!canProject(tabId)){
-        return true;
-      }
-      let applied = 0;
-      targets.forEach(target => {
-        const targetSnapshot = incoming.targets[target.key];
-        if(!targetSnapshot || typeof targetSnapshot !== 'object'){
-          return;
-        }
-        try{
-          if(target.apply){
-            target.apply(targetSnapshot, meta);
-          }else{
-            const object = target.get(meta);
-            if(object && typeof object === 'object'){
-              applyInternalValue(object, targetSnapshot, target);
-            }
-          }
-          applied += 1;
-        }catch(err){
-          warn('Debug: internal state apply target failed', { componentKey, tabId, target: target.key, err: err?.message || String(err) });
-        }
-      });
-      debug('Debug: internal state bridge applied', { componentKey, tabId, applied, reason: meta.reason || 'apply-internal-state' });
-      return applied > 0;
-    }
-
-    const originalCaptureRuntime = component.captureRuntimeState;
-    const originalApplyRuntime = component.applyRuntimeState;
-    const originalDeactivate = component.deactivateTab;
-    component.captureRuntimeState = function bridgedCaptureRuntimeState(meta = {}){
-      const tabId = requireExplicitTabId(meta, 'capture-runtime-state', componentKey);
-      if(!tabId){
-        return null;
-      }
-      const nextMeta = { ...meta, tabId, componentKey };
-      const retained = readStoredInternalState(nextMeta);
-      const finalize = base => {
-        if(!base || typeof base !== 'object'){
-          return base;
-        }
-        const internalState = capture(nextMeta, retained || base.__internalState);
-        const snapshot = { ...base, tabId, __internalState: internalState };
-        return runtimeOwner.capture(snapshot, nextMeta) || snapshot;
-      };
-      const base = typeof originalCaptureRuntime === 'function' ? originalCaptureRuntime.call(component, nextMeta) : {};
-      return base && typeof base.then === 'function' ? base.then(finalize) : finalize(base);
-    };
-    component.applyRuntimeState = function bridgedApplyRuntimeState(snapshot, meta = {}){
-      const tabId = requireExplicitTabId(meta, 'apply-runtime-state', componentKey);
-      if(!tabId){
-        return false;
-      }
-      if(snapshot && typeof snapshot === 'object' && (
-        !snapshotMatchesTargetTab(snapshot, { ...(meta || {}), tabId })
-        || (snapshot.__internalState && !snapshotMatchesTargetTab(snapshot.__internalState, { ...meta, tabId }))
-      )){
-        warn('Debug: bridged runtime apply rejected for wrong tab', {
-          componentKey,
-          tabId,
-          ownerTabId: resolveSnapshotOwnerTabId(snapshot, meta),
-          reason: meta.reason || 'apply-runtime-state'
-        });
-        return false;
-      }
-      const nextMeta = { ...(meta || {}), tabId, componentKey };
-      const result = typeof originalApplyRuntime === 'function' ? originalApplyRuntime.call(component, snapshot, nextMeta) : false;
-      const finalize = value => {
-        if(value !== false){
-          apply(snapshot, nextMeta);
-        }
-        return value;
-      };
-      return result && typeof result.then === 'function' ? result.then(finalize) : finalize(result);
-    };
-    component.deactivateTab = function bridgedDeactivateTab(tab, meta = {}){
-      const tabId = (tab && typeof tab === 'object' ? tab.id : tab) || meta?.tabId || null;
-      let result = true;
-      if(typeof originalDeactivate === 'function'){
-        result = originalDeactivate.call(component, tab, meta);
-      }
-      capture({ ...(meta || {}), tab, tabId, componentKey, reason: meta?.reason || 'deactivate-internal-state' });
-      return result;
-    };
-    const bridge = { componentKey, targets, capture, apply };
-    component.__internalStateBridge = bridge;
-    debug('Debug: internal state bridge installed', { componentKey, targetCount: targets.length });
-    return bridge;
+    const stored = namespace.getComponentRuntimeSnapshot(componentOrKey, { ...(meta || {}), tabId });
+    const admission = namespace.prepareComponentRuntimeRestore(componentKey, stored, { ...meta, tabId });
+    return admission?.snapshot || null;
   };
+
+
+
+
 
   namespace.componentTable = namespace.componentTable || {};
   namespace.componentTable.create = function createComponentTable(spec = {}){

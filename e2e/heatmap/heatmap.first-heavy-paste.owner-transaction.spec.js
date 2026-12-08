@@ -94,5 +94,23 @@ test('first heavy Heatmap paste supersedes a pending projection and survives tab
     rowCount: 1000,
     graphType: 'values'
   });
+  const sourceReads = await page.evaluate(async tabId => {
+    const heatmap = window.Components.heatmap;
+    await heatmap.awaitReadyForSnapshot({ tabId, reason: 'e2e-source-read-before' });
+    const hot = window.__LAST_HEATMAP_HOT__;
+    const read = hot.getIncludedDataMatrix;
+    let count = 0;
+    hot.getIncludedDataMatrix = function(...args) {
+      count += 1;
+      return read.apply(this, args);
+    };
+    try {
+      await heatmap.draw({ tabId, force: true, renderImpact: 'analysis', reason: 'e2e-source-read' });
+      return { count, rows: heatmap.__getState().lastStats?.rowCount };
+    } finally {
+      hot.getIncludedDataMatrix = read;
+    }
+  }, heatmapTabId);
+  expect(sourceReads).toEqual({ count: 1, rows: 1000 });
   expect(issues.critical).toEqual([]);
 });

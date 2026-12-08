@@ -1,0 +1,207 @@
+{
+  "schemaVersion": 1,
+  "evidenceLevel": "E1/native-structural-source-cross-reference-only",
+  "fileCount": 183,
+  "nativeGraphSections": 250,
+  "uniqueGraphBinaries": 202,
+  "semanticallyIndexed": 187,
+  "families": {
+    "bar": 64,
+    "strip": 77,
+    "series": 57,
+    "box": 28,
+    "violin": 6,
+    "pie": 12,
+    "unknown": 1,
+    "donut": 3,
+    "stacked": 2
+  },
+  "semanticRoles": {
+    "graph-frame": 187,
+    "plot-drawing": 599,
+    "axis-style-drawing": 374,
+    "axis-title": 522,
+    "graph-title": 187,
+    "legend-entry": 244,
+    "unclassified-text": 21
+  },
+  "semanticRelations": {
+    "styles-axis": 374,
+    "renders-plot": 599,
+    "defines-plot-frame": 187,
+    "titles-axis": 522,
+    "titles-graph": 187,
+    "labels-plot": 244
+  },
+  "roleCoverageByFamily": {
+    "bar": {
+      "joinedGraphs": 38,
+      "resolvedRoleGraphs": 38,
+      "roles": {
+        "graph-frame": 38,
+        "plot-drawing": 237,
+        "axis-style-drawing": 76,
+        "axis-title": 114,
+        "graph-title": 38,
+        "legend-entry": 20
+      },
+      "relations": {
+        "styles-axis": 76,
+        "renders-plot": 237,
+        "defines-plot-frame": 38,
+        "titles-axis": 114,
+        "titles-graph": 38,
+        "labels-plot": 20
+      }
+    },
+    "strip": {
+      "joinedGraphs": 60,
+      "resolvedRoleGraphs": 60,
+      "roles": {
+        "graph-frame": 60,
+        "plot-drawing": 147,
+        "axis-style-drawing": 120,
+        "axis-title": 180,
+        "graph-title": 60,
+        "legend-entry": 61
+      },
+      "relations": {
+        "styles-axis": 120,
+        "renders-plot": 147,
+        "defines-plot-frame": 60,
+        "titles-axis": 180,
+        "titles-graph": 60,
+        "labels-plot": 61
+      }
+    },
+    "series": {
+      "joinedGraphs": 48,
+      "resolvedRoleGraphs": 48,
+      "roles": {
+        "graph-frame": 48,
+        "plot-drawing": 121,
+        "axis-style-drawing": 96,
+        "graph-title": 48,
+        "axis-title": 144,
+        "legend-entry": 113
+      },
+      "relations": {
+        "styles-axis": 96,
+        "renders-plot": 121,
+        "defines-plot-frame": 48,
+        "titles-graph": 48,
+        "titles-axis": 144,
+        "labels-plot": 113
+      }
+    },
+    "box": {
+      "joinedGraphs": 24,
+      "resolvedRoleGraphs": 24,
+      "roles": {
+        "graph-frame": 24,
+        "plot-drawing": 70,
+        "axis-style-drawing": 48,
+        "graph-title": 24,
+        "axis-title": 72,
+        "legend-entry": 4
+      },
+      "relations": {
+        "styles-axis": 48,
+        "renders-plot": 70,
+        "defines-plot-frame": 24,
+        "titles-graph": 24,
+        "titles-axis": 72,
+        "labels-plot": 4
+      }
+    },
+    "violin": {
+      "joinedGraphs": 4,
+      "resolvedRoleGraphs": 4,
+      "roles": {
+        "graph-frame": 4,
+        "plot-drawing": 11,
+        "axis-style-drawing": 8,
+        "graph-title": 4,
+        "axis-title": 12,
+        "legend-entry": 2
+      },
+      "relations": {
+        "styles-axis": 8,
+        "renders-plot": 11,
+        "defines-plot-frame": 4,
+        "titles-graph": 4,
+        "titles-axis": 12,
+        "labels-plot": 2
+      }
+    },
+    "pie": {
+      "joinedGraphs": 10,
+      "resolvedRoleGraphs": 10,
+      "roles": {
+        "graph-frame": 10,
+        "plot-drawing": 10,
+        "axis-style-drawing": 20,
+        "graph-title": 10,
+        "unclassified-text": 18,
+        "legend-entry": 32
+      },
+      "relations": {
+        "styles-axis": 20,
+        "renders-plot": 10,
+        "defines-plot-frame": 10,
+        "titles-graph": 10,
+        "labels-plot": 32
+      }
+    },
+    "unknown": {
+      "joinedGraphs": 0,
+      "resolvedRoleGraphs": 0,
+      "roles": {},
+      "relations": {}
+    },
+    "donut": {
+      "joinedGraphs": 2,
+      "resolvedRoleGraphs": 2,
+      "roles": {
+        "graph-frame": 2,
+        "plot-drawing": 2,
+        "axis-style-drawing": 4,
+        "graph-title": 2,
+        "legend-entry": 8,
+        "unclassified-text": 2
+      },
+      "relations": {
+        "styles-axis": 4,
+        "renders-plot": 2,
+        "defines-plot-frame": 2,
+        "titles-graph": 2,
+        "labels-plot": 8
+      }
+    },
+    "stacked": {
+      "joinedGraphs": 1,
+      "resolvedRoleGraphs": 1,
+      "roles": {
+        "graph-frame": 1,
+        "plot-drawing": 1,
+        "axis-style-drawing": 2,
+        "graph-title": 1,
+        "legend-entry": 4,
+        "unclassified-text": 1
+      },
+      "relations": {
+        "styles-axis": 2,
+        "renders-plot": 1,
+        "defines-plot-frame": 1,
+        "titles-graph": 1,
+        "labels-plot": 4
+      }
+    }
+  },
+  "limitations": [
+    "Only declared active modern graphs have source-index-joined views; PZFX sections are not yet joined.",
+    "Radial 0x002F six-byte references remain unclassified, not silently mapped to plot IDs.",
+    "Axis spines, custom ticks, annotations and physical coordinate transforms remain unverified.",
+    "No owner-state, rendering, .graph recovery or native Prism edit certification is implied."
+  ]
+}

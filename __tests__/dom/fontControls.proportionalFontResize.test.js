@@ -76,6 +76,24 @@ describe('fontControls proportional font resize', () => {
     expect(xTitle.getAttribute('font-size')).toBe('10px');
   });
 
+  test('point sizes return exactly to their authored value across repeated resizes', () => {
+    const fontControls = window.Shared.fontControls;
+    const svgBox = document.getElementById('svgbox');
+    const title = createTextInSvgBox('Title');
+    fontControls.markText(title, { scopeId: 'scatter', key: 'graphTitle' });
+    fontControls.openForElement(title, { scopeId: 'scatter', key: 'graphTitle' });
+    const size = document.querySelector('.font-controls-panel__input--size');
+    size.value = '17.001';
+    size.dispatchEvent(new Event('change', { bubbles: true }));
+    for (const width of [137, 82, 241, 100, 137, 100]) {
+      svgBox.dataset.graphWidthPx = String(width);
+      svgBox.style.width = `${width}px`;
+      fontControls.applySavedStyle(title);
+      expect(fontControls.exportScopeStyles('scatter').graphTitle.fontSize).toBe('17.001pt');
+    }
+    expect(title.getAttribute('font-size')).toBe('17.001pt');
+  });
+
   test('selection and named collection sizes use the explicit rendered font scale', () => {
     const fontControls = window.Shared?.fontControls;
     const text = createTextInSvgBox('Dense label');
@@ -96,8 +114,8 @@ describe('fontControls proportional font resize', () => {
 
     size.value = '4.5';
     size.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(text.getAttribute('font-size')).toBe('19.2px');
-    expect(fontControls.exportScopeStyles('heatmap')?.['row-label-0']?.fontSize).toBe('19.2px');
+    expect(text.getAttribute('font-size')).toBe('14.4pt');
+    expect(fontControls.exportScopeStyles('heatmap')?.['row-label-0']?.fontSize).toBe('14.4pt');
 
     scope.value = 'collection';
     scope.dispatchEvent(new Event('change', { bubbles: true }));
@@ -105,8 +123,8 @@ describe('fontControls proportional font resize', () => {
 
     size.value = '6';
     size.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(text.getAttribute('font-size')).toBe('25.6px');
-    expect(fontControls.exportScopeStyles('heatmap')?.['__collection__:rowLabels']?.fontSize).toBe('25.6px');
+    expect(text.getAttribute('font-size')).toBe('19.2pt');
+    expect(fontControls.exportScopeStyles('heatmap')?.['__collection__:rowLabels']?.fontSize).toBe('19.2pt');
 
     scope.value = 'graph';
     scope.dispatchEvent(new Event('change', { bubbles: true }));

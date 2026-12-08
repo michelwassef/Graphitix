@@ -3,6 +3,7 @@
 
   const Shared = global.Shared = global.Shared || {};
   const graphArchive = Shared.graphArchive = Shared.graphArchive || {};
+  if (!Shared.linkedDatasets && typeof require === 'function') require('./linkedDatasets.js');
   if(!Shared.dataViewPersistence && typeof require === 'function'){
     try{
       require('./dataViewPersistence.js');
@@ -12,7 +13,13 @@
   }
 
   const ARCHIVE_FORMAT = 'venn-graph-archive';
-  const ARCHIVE_VERSION = 3;
+  const ARCHIVE_VERSION = 5;
+  const LEGACY_ARCHIVE_VERSION = 4;
+  const PRE_SOURCE_ARCHIVE_VERSION = 3;
+  // Version 6 is emitted only for typed summary sources. Older Graphitix
+  // versions must reject these archives before exposing SD/N as observations.
+  const SUMMARY_ARCHIVE_VERSION = 6;
+  const hasSummaryInput = tab => tab?.payload?.config?.inputData !== undefined || tab?.linkedSourceSchema != null;
   const DEFAULT_TAB_TITLE = 'Workspace';
   const ZIP_SCRIPT_URL = 'libs/jszip.min.js';
   const GRAPH_ARCHIVE_WORKER_URL = 'js/workers/graphArchive.worker.js';
@@ -76,6 +83,23 @@
       debugLog('clone.jsonFallback', { error: err?.message || String(err) });
       return value;
     }
+  }
+
+  async function prepareSourceArchive(documents, assets, tabs) {
+    return { documents: await ensurePrismDocument().prepareArchiveSources(documents, assets, tabs) };
+  }
+
+  function ensurePrismDocument() {
+    if (!Shared.prismCapabilities?.contract && typeof require === 'function') {
+      require('./prismCapabilities.js');
+    }
+    if (!Shared.prismDocument?.prepareArchiveSources && typeof require === 'function') {
+      require('./prismDocument.js');
+    }
+    if (!Shared.prismDocument?.prepareArchiveSources) {
+      throw new Error('Prism source validation is unavailable.');
+    }
+    return Shared.prismDocument;
   }
 
 
@@ -312,34 +336,6 @@
     return byteLength >= policy.thresholdBytes ? 'lite' : 'full';
   }
 
-  function escapeCsvCell(value) {
-    const text = value == null ? '' : String(value);
-    if (text.includes('"') || text.includes(',') || text.includes('\n') || text.includes('\r')) {
-      return '"' + text.replace(/"/g, '""') + '"';
-    }
-    return text;
-  }
-
-  function rowsToCsv(rows) {
-    if (!Array.isArray(rows) || !rows.length) {
-      return '';
-    }
-    const lines = new Array(rows.length);
-    for (let i = 0; i < rows.length; i += 1) {
-      const row = rows[i];
-      if (Array.isArray(row)) {
-        const cells = new Array(row.length);
-        for (let j = 0; j < row.length; j += 1) {
-          cells[j] = escapeCsvCell(row[j]);
-        }
-        lines[i] = cells.join(',');
-      } else {
-        lines[i] = escapeCsvCell(row);
-      }
-    }
-    return lines.join('\r\n');
-  }
-
   function parseCsv(text) {
     const source = String(text || '');
     if (!source) {
@@ -426,50 +422,6 @@
     } catch (err) {
       return value;
     }
-  }
-
-  function buildRawDataExport(data) {
-    if (Array.isArray(data)) {
-      const isMatrix = data.length === 0 || data.every(item => Array.isArray(item));
-      if (isMatrix) {
-        return {
-          mode: 'matrix',
-          csvText: rowsToCsv(data)
-        };
-      }
-      const lines = new Array(data.length);
-      for (let i = 0; i < data.length; i += 1) {
-        lines[i] = escapeCsvCell(data[i]);
-      }
-      return {
-        mode: 'vector',
-        csvText: lines.join('\r\n')
-      };
-    }
-    if (data && typeof data === 'object') {
-      const keys = Object.keys(data);
-      const rows = new Array(keys.length + 1);
-      rows[0] = ['field', 'value'];
-      for (let i = 0; i < keys.length; i += 1) {
-        const key = keys[i];
-        const raw = data[key];
-        const value = (raw !== null && typeof raw === 'object')
-          ? JSON.stringify(raw)
-          : String(raw == null ? '' : raw);
-        rows[i + 1] = [key, value];
-      }
-      return {
-        mode: 'object',
-        csvText: rowsToCsv(rows)
-      };
-    }
-    if (data === undefined) {
-      return { mode: 'none', csvText: '' };
-    }
-    return {
-      mode: 'value',
-      csvText: escapeCsvCell(String(data))
-    };
   }
 
   function restoreDataFromRows(rows, mode) {
@@ -706,36 +658,6 @@
     return Array.isArray(value);
   }
 
-  function replaySerializedDataViewTransform(sourceData, view) {
-    const transformsApi = Shared?.dataTransforms;
-    const transformSpec = view?.transformSpec;
-    const transformOptions = view?.transformOptions;
-    if (!transformsApi
-      || !transformSpec
-      || typeof transformSpec !== 'object'
-      || !transformOptions
-      || typeof transformOptions !== 'object'
-      || Array.isArray(transformOptions)) {
-      return null;
-    }
-    const replayOptions = { ...transformOptions, componentKey: 'graph-archive' };
-    const type = String(transformSpec.type || '').trim().toLowerCase();
-    if (type === 'pipeline') {
-      if (typeof transformsApi.applyPipeline !== 'function') {
-        return null;
-      }
-      return transformsApi.applyPipeline(
-        sourceData,
-        Array.isArray(transformSpec.specs) ? transformSpec.specs : [],
-        replayOptions
-      );
-    }
-    if (typeof transformsApi.applyTransform !== 'function') {
-      return null;
-    }
-    return transformsApi.applyTransform(sourceData, transformSpec, replayOptions);
-  }
-
   function hydratePayloadDataViews(payload) {
     if (!isPlainObject(payload) || !isPlainObject(payload.dataViews) || !Array.isArray(payload.dataViews.views)) {
       return payload;
@@ -785,64 +707,12 @@
       changed = true;
     }
 
-    const transformsApi = Shared?.dataTransforms;
-    if (transformsApi && (typeof transformsApi.applyTransform === 'function' || typeof transformsApi.applyPipeline === 'function')) {
-      const maxPasses = nextViews.length;
-      for (let pass = 0; pass < maxPasses; pass += 1) {
-        let progressed = false;
-        const byId = new Map();
-        for (let i = 0; i < nextViews.length; i += 1) {
-          const view = nextViews[i];
-          if (!isPlainObject(view)) {
-            continue;
-          }
-          byId.set(String(view.id || '').trim(), view);
-        }
-        for (let i = 0; i < nextViews.length; i += 1) {
-          const view = nextViews[i];
-          if (!isPlainObject(view)) {
-            continue;
-          }
-          if (String(view.kind || '').toLowerCase() === 'raw') {
-            continue;
-          }
-          if (Array.isArray(view.data) && view.data.length) {
-            continue;
-          }
-          if (!view.transformSpec) {
-            continue;
-          }
-          const replayableResolver = Shared.dataViewPersistence?.isViewReplayable;
-          if (typeof replayableResolver !== 'function' || replayableResolver(view) !== true) {
-            continue;
-          }
-          const sourceViewId = String(view.sourceViewId || 'raw').trim() || 'raw';
-          const sourceView = byId.get(sourceViewId);
-          const sourceData = Array.isArray(sourceView?.data) ? sourceView.data : null;
-          if (!sourceData || !sourceData.length) {
-            continue;
-          }
-          try {
-            const result = replaySerializedDataViewTransform(sourceData, view);
-            if (!result || result.ok === false || !Array.isArray(result.data)) {
-              continue;
-            }
-            view.data = result.data;
-            if (!view.summary && result.summary) {
-              view.summary = result.summary;
-            }
-            changed = true;
-            progressed = true;
-          } catch (err) {
-            debugLog('hydratePayloadDataViews.transformFailed', {
-              viewId: view.id || null,
-              error: err?.message || String(err)
-            });
-          }
-        }
-        if (!progressed) {
-          break;
-        }
+    const recompute = Shared.dataViewPersistence?.recomputeDependents;
+    if(typeof recompute === 'function'){
+      const refreshed = recompute(nextViews, 'raw', { reuseCurrent: (Number(payload.dataViews.version) || 0) >= 4, preserveMaterialized: true });
+      for(let index = 0; index < nextViews.length; index += 1){
+        if(refreshed.views[index] !== nextViews[index]) changed = true;
+        nextViews[index] = refreshed.views[index];
       }
     }
 
@@ -891,6 +761,9 @@
 
   async function buildArchiveBlobInMainThread(options = {}) {
     const tabs = Array.isArray(options.tabs) ? options.tabs : [];
+    const containsLinkedData = tabs.some(tab => !!tab?.datasetId);
+    const containsSummaryData = tabs.some(hasSummaryInput);
+    const datasetsInArchive = new Map();
     const activeIndex = resolveActiveIndex(Number(options.activeIndex), tabs.length);
     const scope = normalizeScope(options.scope, tabs.length);
     const compressionPolicy = resolveAdaptiveCompressionPolicy(options);
@@ -901,14 +774,27 @@
     const seenFolders = new Set();
     const manifest = {
       format: ARCHIVE_FORMAT,
-      version: ARCHIVE_VERSION,
+      version: containsSummaryData ? SUMMARY_ARCHIVE_VERSION : (containsLinkedData ? ARCHIVE_VERSION : LEGACY_ARCHIVE_VERSION),
+      ...(containsLinkedData || containsSummaryData ? { datasets: [] } : {}),
       scope,
       createdAt: new Date().toISOString(),
       fileName: archiveName,
       activeIndex,
       tabCount: tabs.length,
+      projectDetails: cloneValue(options.projectDetails || []),
       tabs: []
     };
+    const sourceArchive = await prepareSourceArchive(options.sourceDocuments, options.sourceAssets, tabs);
+    if (sourceArchive.documents.length) {
+      manifest.sourceSchemaVersion = 1;
+      manifest.sourceDocuments = sourceArchive.documents.map(document => ({
+        ...document.metadata,
+        assetPath: document.path
+      }));
+      sourceArchive.documents.forEach(document => {
+        zip.file(document.path, document.bytes);
+      });
+    }
     const startedAt = typeof global.performance !== 'undefined' && typeof global.performance.now === 'function'
       ? global.performance.now()
       : Date.now();
@@ -925,19 +811,113 @@
       const rehomeForRuntimeTab = value => runtimeTabId ? cloneAndRehomeTabScopedArchiveState(value, runtimeTabId) : value;
       const payload = optimizePayloadForArchive(rehomeForRuntimeTab(tab?.payload || null));
       const rawPayload = isPlainObject(payload) ? payload : null;
+      const summaryProjection = Shared.linkedDatasets.isSummaryProjection(tab?.dataBindings?.[0]?.projection);
+      if(hasSummaryInput(tab) && !summaryProjection){
+        const schema = Shared.linkedDatasets.sourceSchemaOf({ ...tab, payload: rawPayload });
+        if(!schema || !Shared.summaryData.supportsSummaryLayout(tab.type, schema)){
+          throw new Error('Invalid summary archive owner layout.');
+        }
+        Shared.summaryData.withSourcePayload(rawPayload, schema, rawPayload.data);
+      }
+      if(summaryProjection && !tab.datasetId) throw new Error('A native summary projection requires its canonical source.');
       const layout = tab?.layout || null;
       const rawDataResolver = Shared.dataViewPersistence?.resolveRawDataForPersistence;
       const archiveRawData = typeof rawDataResolver === 'function'
         ? rawDataResolver(rawPayload?.dataViews || null, rawPayload ? rawPayload.data : null)
         : (rawPayload ? rawPayload.data : null);
-      const payloadWithCanonicalRawData = rawPayload && Array.isArray(archiveRawData)
+      let payloadWithCanonicalRawData = rawPayload && Array.isArray(archiveRawData)
         ? { ...payload, data: archiveRawData }
         : payload;
-      const rawData = buildRawDataExport(archiveRawData);
+      const rawData = ensureArchiveSchema().buildRawDataExport(tab?.linkedSourceData || archiveRawData);
       const rawCsvText = rawData.csvText || '';
+      const rawCellTypes = rawData.mode === 'matrix'
+        ? ensureArchiveSchema().encodeMatrixCellTypes(tab?.linkedSourceData || archiveRawData)
+        : null;
+      const rawCellTypesText = rawCellTypes ? JSON.stringify(rawCellTypes) : null;
       const rawCsvByteLength = estimateUtf8Bytes(rawCsvText);
-      const payloadMode = resolvePayloadModeFromByteLength(rawCsvByteLength, payloadPolicy);
-      const payloadForArchive = payloadMode === 'lite' ? buildLitePayload(payloadWithCanonicalRawData) : payloadWithCanonicalRawData;
+      // CSV compaction has a lossless typed codec only for matrices. Other
+      // payload shapes must retain their JSON snapshot rather than reopening
+      // numeric/vector/object values as CSV strings.
+      const payloadMode = rawData.mode === 'matrix'
+        ? resolvePayloadModeFromByteLength(rawCsvByteLength, payloadPolicy) : 'full';
+      if(rawData.mode !== 'matrix'){
+        ensureArchiveSchema().assertJsonStableRawData(archiveRawData);
+      }
+      const datasetId = typeof tab?.datasetId === 'string' ? tab.datasetId : null;
+      if (datasetId && !/^[A-Za-z0-9_-]{1,160}$/.test(datasetId)) {
+        throw new Error('Unsafe linked dataset ID in workspace archive.');
+      }
+      if (datasetId) {
+        if (rawData.mode !== 'matrix') throw new Error('Linked data must use a source matrix.');
+        // The linked dataset store accepts only scalar source cells. Validate
+        // before publishing an archive, not later during project reopening.
+        Shared.linkedDatasets.copyMatrix(tab?.linkedSourceData || archiveRawData);
+        if (tab?.dataBindings?.[0]?.projection?.rowPlan && (!tab.linkedSourceData || !tab.linkedSourceRows)) {
+          throw new Error('Projected source archives require the canonical matrix and row identities.');
+        }
+        const schema = Shared.linkedDatasets.sourceSchemaOf(tab);
+        if (schema) {
+          Shared.linkedDatasets.normalizeSourceSchema(schema, tab?.linkedSourceData || archiveRawData);
+          if (tab.dataBindings?.[0]?.projection || tab.dataBindings?.[0]?.computed) {
+            throw new Error('Summary archives require a direct typed source projection.');
+          }
+          // Persist the descriptor exactly once, in the canonical dataset
+          // manifest. Retain a discriminator in each owner config so older
+          // raw-only readers also fail closed rather than treating SD/N as observations.
+          payloadWithCanonicalRawData = { ...payloadWithCanonicalRawData,
+            config: { ...payloadWithCanonicalRawData.config, inputData: { kind: 'linked-summary', version: 1 } } };
+        }
+        const projectionRoles = summaryProjection ? tab.dataBindings[0].projection.summaryRoles : null;
+        const previous = datasetsInArchive.get(datasetId);
+        if (previous && JSON.stringify(previous.projectionRoles) !== JSON.stringify(projectionRoles)) {
+          throw new Error('Linked tabs contain contradictory source projection roles.');
+        }
+        if (previous && JSON.stringify(previous.schema) !== JSON.stringify(schema)) {
+          throw new Error('Linked tabs contain contradictory source schemas; refusing to save.');
+        }
+        if (previous && (previous.csvText !== rawCsvText
+          || previous.cellTypesText !== rawCellTypesText)) {
+          throw new Error('Linked tabs contain contradictory source data; refusing to save.');
+        }
+        const rowMetadata = Shared.linkedDatasets.reconcileSourceRowMetadata(
+          previous?.rowMetadata || null, tab?.linkedSourceRows || null);
+        const sourceRows = rowMetadata || summaryProjection
+          ? Shared.linkedDatasets.normalizeSourceRows(tab?.linkedSourceData || archiveRawData, rowMetadata)
+          : null;
+        const columnMetadata = Shared.linkedDatasets.reconcileSourceColumnMetadata(
+          previous?.columnMetadata || null, tab?.linkedSourceColumns || null);
+        const sourceColumns = columnMetadata || summaryProjection
+          ? Shared.linkedDatasets.normalizeSourceColumns(tab?.linkedSourceData || archiveRawData, columnMetadata) : null;
+        if (previous) {
+          previous.columnMetadata = columnMetadata;
+          if (sourceColumns) previous.manifestEntry.columns = sourceColumns;
+          previous.rowMetadata = rowMetadata;
+          previous.rows = sourceRows;
+          if (sourceRows) previous.manifestEntry.rows = sourceRows;
+        } else {
+          const path = `datasets/${datasetId}/data.csv`;
+          const cellTypesFile = `datasets/${datasetId}/cell-types.json`;
+          const manifestEntry = { id: datasetId, dataFile: path, rawDataMode: rawData.mode,
+            cellTypesFile,
+            ...(sourceRows ? { rows: sourceRows } : {}),
+            ...(sourceColumns ? { columns: sourceColumns } : {}),
+            ...(schema ? { schema } : {}) };
+          datasetsInArchive.set(datasetId, {
+            csvText: rawCsvText, cellTypesText: rawCellTypesText,
+            mode: rawData.mode, path, rowMetadata, rows: sourceRows, columnMetadata, schema, projectionRoles, manifestEntry
+          });
+          manifest.datasets.push(manifestEntry);
+          const useCompression = compressionPolicy?.enabled && rawCsvByteLength >= compressionPolicy.thresholdBytes;
+          zip.file(path, rawCsvText, useCompression ? {
+            compression: 'DEFLATE', compressionOptions: { level: compressionPolicy.level }
+          } : undefined);
+          zip.file(cellTypesFile, rawCellTypesText, {
+            compression: 'DEFLATE', compressionOptions: { level: 1 }
+          });
+        }
+      }
+      const payloadForArchive = datasetId ? buildLitePayload(payloadWithCanonicalRawData)
+        : (payloadMode === 'lite' ? buildLitePayload(payloadWithCanonicalRawData) : payloadWithCanonicalRawData);
       const config = stripRawDataFromPayload(payloadWithCanonicalRawData);
       const exclusions = rawPayload && Object.prototype.hasOwnProperty.call(rawPayload, 'exclusions')
         ? payload.exclusions
@@ -947,31 +927,31 @@
       const hasUiState = !!(tab?.uiState && typeof tab.uiState === 'object' && Object.keys(tab.uiState).length > 0);
 
       const tabFiles = ensureArchiveSchema().buildTabFileMap(folderPath, {
+        rawCellTypes: !datasetId && rawData.mode === 'matrix',
         preview: hasPreview,
         renderCache: hasArchiveRenderCache,
         uiState: hasUiState
       });
-      const tabManifest = {
+      if (datasetId) tabFiles.rawCsv = null;
+      const { manifest: tabManifest, record: tabRecord } = ensureArchiveSchema().buildTabRecords(tab, payload, {
         index,
+        datasetId,
+        linkGroupId: datasetId ? (tab?.linkGroupId || null) : null,
+        dataBindings: datasetId ? cloneValue(tab?.dataBindings || [{ role: 'primary', datasetId }]) : [],
         title: tabTitle,
-        type: typeof tab?.type === 'string' ? tab.type : (typeof payload?.type === 'string' ? payload.type : null),
         folder: folderPath,
         runtimeTabId,
         rawDataMode: rawData.mode,
         payloadMode,
         files: tabFiles
-      };
-
-      zip.file(tabManifest.files.tab, JSON.stringify({
-        title: tabManifest.title,
-        type: tabManifest.type,
-        runtimeTabId: tabManifest.runtimeTabId || null,
-        matrixSignatures: Array.isArray(tab?.matrixSignatures) ? tab.matrixSignatures : [],
-        rawDataMode: tabManifest.rawDataMode,
-        payloadMode: tabManifest.payloadMode,
-        files: tabManifest.files
-      }));
+      });
+      zip.file(tabManifest.files.tab, JSON.stringify(tabRecord));
       zip.file(tabManifest.files.payload, JSON.stringify(payloadForArchive));
+      if(tabManifest.files.rawCellTypes){
+        zip.file(tabManifest.files.rawCellTypes, rawCellTypesText, {
+          compression: 'DEFLATE', compressionOptions: { level: 1 }
+        });
+      }
       const rawCsvOptions = compressionPolicy?.enabled && rawCsvByteLength >= compressionPolicy.thresholdBytes
         ? {
           compression: 'DEFLATE',
@@ -986,7 +966,7 @@
       if (rawCsvOptions) {
         compressedCsvCount += 1;
       }
-      zip.file(tabManifest.files.rawCsv, rawCsvText, rawCsvOptions || undefined);
+      if (!datasetId) zip.file(tabManifest.files.rawCsv, rawCsvText, rawCsvOptions || undefined);
       zip.file(tabManifest.files.config, JSON.stringify(config));
       zip.file(tabManifest.files.layout, JSON.stringify(rehomeForRuntimeTab(layout)));
       if (typeof exclusions !== 'undefined') {
@@ -1020,6 +1000,14 @@
       manifest.tabs.push(tabManifest);
     }
 
+    // Validate all typed owner identities against the final reconciled source
+    // metadata, rather than treating an earlier owner as the axis authority.
+    for (const tab of manifest.tabs) {
+      const projection = tab.dataBindings?.[0]?.projection;
+      if (!Shared.linkedDatasets.isSummaryProjection(projection)) continue;
+      const source = datasetsInArchive.get(tab.datasetId).manifestEntry;
+      Shared.linkedDatasets.validateSummarySourceIdentities(projection, source.rows.ids, source.columns.ids);
+    }
     zip.file('manifest.json', JSON.stringify(manifest));
     zip.file('README.txt', buildArchiveReadme(manifest));
 
@@ -1078,7 +1066,10 @@
           payloadMode: options.payloadMode || 'full',
           payloadLiteThresholdBytes: Number.isFinite(options.payloadLiteThresholdBytes)
             ? options.payloadLiteThresholdBytes
-            : ADAPTIVE_PAYLOAD_LITE_THRESHOLD_BYTES
+            : ADAPTIVE_PAYLOAD_LITE_THRESHOLD_BYTES,
+          sourceDocuments: options.sourceDocuments || [],
+          sourceAssets: options.sourceAssets || [],
+          projectDetails: options.projectDetails || []
         },
         timeoutMs,
         fallback: () => buildArchiveBlobInMainThread(options)
@@ -1114,7 +1105,8 @@
   }
 
   graphArchive.buildArchiveBlob = async function buildArchiveBlob(options = {}) {
-    const wantsWorker = options.useWorker !== false;
+    const wantsWorker = options.useWorker !== false
+      && !(Array.isArray(options.tabs) && options.tabs.some(tab => tab?.datasetId || hasSummaryInput(tab)));
     if (wantsWorker) {
       return buildArchiveBlobWithWorker(options);
     }
@@ -1145,6 +1137,44 @@
       throw new Error('Invalid .graph archive: missing manifest.json tabs array.');
     }
 
+    const restoreArchiveMatrix = async (csvText, typePath, expectedPath) => {
+      const sourceRows = parseCsv(csvText || '');
+      if(typePath == null) return restoreDataFromRows(sourceRows, 'matrix');
+      if(typePath !== expectedPath || !zip.file(typePath)){
+        throw new Error('Invalid or missing archive matrix type metadata.');
+      }
+      const metadata = await readJsonFileFromZip(zip, typePath);
+      const restored = ensureArchiveSchema().restoreTypedMatrix(sourceRows, metadata);
+      if(ensureArchiveSchema().buildRawDataExport(restored).csvText !== csvText){
+        throw new Error('Archive matrix type metadata conflicts with its CSV.');
+      }
+      return restored;
+    };
+
+    const archiveDatasets = new Map();
+    const archiveSourceRows = new Map();
+    const archiveSourceColumns = new Map();
+    const archiveSourceSchemas = new Map();
+    const archiveProjectionRoles = new Map();
+    if (manifest.version === ARCHIVE_VERSION || manifest.version === SUMMARY_ARCHIVE_VERSION) {
+      if (!Array.isArray(manifest.datasets)) throw new Error(`Version ${manifest.version} .graph is missing its dataset manifest.`);
+      for (const item of manifest.datasets) {
+        const datasetId = String(item?.id || '');
+        if (!/^[A-Za-z0-9_-]{1,160}$/.test(datasetId) || archiveDatasets.has(datasetId)
+          || item.dataFile !== `datasets/${datasetId}/data.csv` || item.rawDataMode !== 'matrix') {
+          throw new Error('Invalid linked dataset descriptor.');
+        }
+        if (!zip.file(item.dataFile)) throw new Error(`Missing linked dataset CSV: ${datasetId}`);
+        const csvText = await readTextFileFromZip(zip, item.dataFile);
+        archiveDatasets.set(datasetId, await restoreArchiveMatrix(csvText || '',
+          item.cellTypesFile, `datasets/${datasetId}/cell-types.json`));
+        archiveSourceRows.set(datasetId, Shared.linkedDatasets.normalizeSourceRows(archiveDatasets.get(datasetId), item.rows));
+        archiveSourceColumns.set(datasetId, Shared.linkedDatasets.normalizeSourceColumns(archiveDatasets.get(datasetId), item.columns));
+        archiveSourceSchemas.set(datasetId, Shared.linkedDatasets.normalizeSourceSchema(item.schema, archiveDatasets.get(datasetId)));
+      }
+    } else if (manifest.version !== LEGACY_ARCHIVE_VERSION && manifest.version !== PRE_SOURCE_ARCHIVE_VERSION) {
+      throw new Error(`Unsupported .graph archive version: ${manifest.version}`);
+    }
     const sessionTabs = [];
     for (let i = 0; i < manifest.tabs.length; i += 1) {
       const entry = manifest.tabs[i] || {};
@@ -1155,8 +1185,17 @@
         payload = null;
       }
       const shouldHydrateData = payloadMode === 'lite'
+        || (entry.rawDataMode === 'matrix' && files.rawCellTypes != null)
         || !payload
         || !Object.prototype.hasOwnProperty.call(payload, 'data');
+      // v4+ writers require a lossless JSON payload for non-matrix data.
+      // Legacy v3 recovery remains readable, but newer archives must not infer types.
+      if(manifest.version >= LEGACY_ARCHIVE_VERSION && ['object', 'vector', 'value'].includes(entry.rawDataMode)){
+        if(shouldHydrateData || ensureArchiveSchema().buildRawDataExport(payload.data).mode !== entry.rawDataMode){
+          throw new Error('Missing or invalid authoritative non-matrix archive payload.');
+        }
+        ensureArchiveSchema().assertJsonStableRawData(payload.data);
+      }
       const shouldHydrateExclusions = payloadMode === 'lite'
         || !payload
         || !Object.prototype.hasOwnProperty.call(payload, 'exclusions');
@@ -1166,10 +1205,55 @@
           payload = {};
         }
       }
-      if (shouldHydrateData) {
+      if(files.rawCellTypes != null && (entry.rawDataMode !== 'matrix'
+        || files.rawCellTypes !== `${entry.folder}/raw/cell-types.json`
+        || !zip.file(files.rawCellTypes))){
+        throw new Error('Invalid or missing archive matrix type metadata.');
+      }
+      const datasetId = typeof entry.datasetId === 'string' ? entry.datasetId : null;
+      if (datasetId) {
+        if (!archiveDatasets.has(datasetId) || files.rawCsv != null || entry.rawDataMode !== 'matrix') {
+          throw new Error('Invalid or missing shared dataset for archived tab.');
+        }
+        const binding = entry.dataBindings?.[0];
+        const schema = archiveSourceSchemas.get(datasetId);
+        const summaryProjection = Shared.linkedDatasets.isSummaryProjection(binding?.projection);
+        const roles = summaryProjection ? binding.projection.summaryRoles : null;
+        if (archiveProjectionRoles.has(datasetId) && JSON.stringify(archiveProjectionRoles.get(datasetId)) !== JSON.stringify(roles)) {
+          throw new Error('Archive owners disagree on native summary projection roles.');
+        }
+        archiveProjectionRoles.set(datasetId, roles);
+        if (summaryProjection) {
+          if (manifest.version !== SUMMARY_ARCHIVE_VERSION || schema) throw new Error('Invalid native summary archive binding.');
+          Shared.linkedDatasets.validateSummaryProjection(payload, archiveDatasets.get(datasetId), binding.projection);
+          Shared.linkedDatasets.validateSummarySourceIdentities(binding.projection,
+            archiveSourceRows.get(datasetId).ids, archiveSourceColumns.get(datasetId).ids);
+        } else if (schema) {
+          if (binding?.projection || binding?.computed) throw new Error('Invalid typed summary source projection.');
+          const projectedSchema = payload.config?.inputData;
+          const isSourceReference = projectedSchema?.kind === 'linked-summary' && projectedSchema.version === 1
+            && Object.keys(projectedSchema).length === 2;
+          if (!isSourceReference && (projectedSchema === undefined
+            || JSON.stringify(Shared.linkedDatasets.normalizeSourceSchema(projectedSchema, archiveDatasets.get(datasetId))) !== JSON.stringify(schema))) {
+            throw new Error('Archive owner schema conflicts with its canonical source.');
+          }
+          payload.config = { ...payload.config, inputData: schema };
+        } else if (payload.config?.inputData !== undefined) {
+          throw new Error('Missing canonical typed source schema.');
+        }
+        const projectedSource = Shared.linkedDatasets.projectData(archiveDatasets.get(datasetId), binding?.projection);
+        payload.data = binding?.computed
+          ? Shared.linkedDatasets.computePrimaryData(projectedSource, binding.computed, payload.config?.inputData)
+          : projectedSource;
+      } else if (shouldHydrateData) {
         const csvText = await readTextFileFromZip(zip, files.rawCsv);
-        const parsedRows = parseCsv(csvText || '');
-        const data = restoreDataFromRows(parsedRows, entry.rawDataMode || 'matrix');
+        if(files.rawCellTypes != null && entry.rawDataMode !== 'matrix'){
+          throw new Error('Invalid type metadata for non-matrix archive data.');
+        }
+        const data = entry.rawDataMode === 'matrix' && files.rawCellTypes
+          ? await restoreArchiveMatrix(csvText || '', files.rawCellTypes,
+            `${entry.folder}/raw/cell-types.json`)
+          : restoreDataFromRows(parseCsv(csvText || ''), entry.rawDataMode || 'matrix');
         payload.data = data;
       }
       if (shouldHydrateExclusions) {
@@ -1178,17 +1262,44 @@
           payload.exclusions = exclusions;
         }
       }
-      payload = hydratePayloadDataViews(payload);
+      if(payload.config?.inputData !== undefined){
+        const schema = Shared.linkedDatasets.normalizeSourceSchema(payload.config.inputData, payload.data);
+        if(!schema || !Shared.summaryData.supportsSummaryLayout(entry.type || payload.type, schema)){
+          throw new Error('Invalid summary archive owner layout.');
+        }
+        payload = Shared.summaryData.withSourcePayload(payload, schema, payload.data);
+      }else{
+        payload = hydratePayloadDataViews(payload);
+      }
       const tabInfo = await readJsonFileFromZip(zip, files.tab);
+      if (entry.prismBinding != null || tabInfo?.prismBinding != null) {
+        const sourceApi = ensurePrismDocument();
+        if (sourceApi.bindingSignature(entry.prismBinding, payload)
+          !== sourceApi.bindingSignature(tabInfo?.prismBinding, payload)) {
+          throw new Error('Invalid .graph archive: Prism tab binding metadata disagrees.');
+        }
+      }
       restorePayloadMatrixSignatures(payload, tabInfo?.matrixSignatures);
+      if ((tabInfo?.datasetId || null) !== (datasetId || null)
+        || (datasetId && (tabInfo.linkGroupId !== (entry.linkGroupId || null)
+          || JSON.stringify(tabInfo.dataBindings) !== JSON.stringify(entry.dataBindings)))) {
+        throw new Error('Linked dataset metadata differs between manifest and tab record.');
+      }
       const layout = await readJsonFileFromZip(zip, files.layout);
       const previewData = files.preview ? await readJsonFileFromZip(zip, files.preview) : null;
       const renderCacheData = files.renderCache ? await readJsonFileFromZip(zip, files.renderCache) : null;
       const uiStateData = files.uiState ? await readJsonFileFromZip(zip, files.uiState) : null;
       const embeddedRuntimeIds = Array.from(collectRuntimeWorkspaceIds({ layout, previewData, renderCacheData, uiStateData }));
-      sessionTabs.push({
+      const decodedTab = {
         title: entry.title || tabInfo?.title || `${DEFAULT_TAB_TITLE} ${i + 1}`,
         type: entry.type || tabInfo?.type || payload?.type || null,
+        datasetId,
+        linkGroupId: datasetId ? (entry.linkGroupId || null) : null,
+        dataBindings: datasetId ? cloneValue(entry.dataBindings || [{ role: 'primary', datasetId }]) : [],
+        linkedSourceData: datasetId ? archiveDatasets.get(datasetId) : null,
+        linkedSourceRows: datasetId ? archiveSourceRows.get(datasetId) : null,
+        linkedSourceColumns: datasetId ? archiveSourceColumns.get(datasetId) : null,
+        linkedSourceSchema: datasetId ? archiveSourceSchemas.get(datasetId) : null,
         archiveRuntimeTabId: entry.runtimeTabId || tabInfo?.runtimeTabId || embeddedRuntimeIds[embeddedRuntimeIds.length - 1] || null,
         archiveRuntimeTabIds: embeddedRuntimeIds,
         matrixSignatures: Array.isArray(tabInfo?.matrixSignatures) ? tabInfo.matrixSignatures : [],
@@ -1200,8 +1311,67 @@
         archiveRenderCache: renderCacheData?.cache && typeof renderCacheData.cache === 'object' ? renderCacheData.cache : null,
         archiveRenderCacheSignature: renderCacheData?.payloadSignature || null,
         archiveRenderCacheLayoutSignature: renderCacheData?.layoutSignature || null,
-        uiState: uiStateData && typeof uiStateData === 'object' ? uiStateData : null
-      });
+        uiState: uiStateData && typeof uiStateData === 'object' ? uiStateData : null,
+        prismImportName: typeof tabInfo?.prismImportName === 'string' ? tabInfo.prismImportName : '',
+        prismBinding: tabInfo?.prismBinding && typeof tabInfo.prismBinding === 'object'
+          ? tabInfo.prismBinding
+          : null
+      };
+      sessionTabs.push(Shared.summaryData?.migrateBoxOwner(decodedTab) || decodedTab);
+    }
+
+    const sourceDocuments = [];
+    const sourceAssets = [];
+    if (Object.prototype.hasOwnProperty.call(manifest, 'sourceDocuments')) {
+      if (manifest.sourceSchemaVersion !== 1 || !Array.isArray(manifest.sourceDocuments)) {
+        throw new Error('Invalid .graph archive: unsupported Prism source section.');
+      }
+      const seenSourceIds = new Set();
+      let totalSourceBytes = 0;
+      for (const rawDescriptor of manifest.sourceDocuments) {
+        ensurePrismDocument().validateDescriptor(rawDescriptor);
+        const sourceId = String(rawDescriptor?.sourceId || '');
+        if (!/^[A-Za-z0-9_-]{1,160}$/.test(sourceId) || seenSourceIds.has(sourceId)) {
+          throw new Error('Invalid .graph archive: Prism source IDs must be unique and safe.');
+        }
+        seenSourceIds.add(sourceId);
+        const assetPath = `sources/${sourceId}/baseline.prism`;
+        if (rawDescriptor.assetPath !== assetPath) {
+          throw new Error(`Invalid .graph archive: unexpected Prism asset path for ${sourceId}.`);
+        }
+        const entry = zip.file(assetPath);
+        if (!entry) throw new Error(`Invalid .graph archive: Prism source asset is missing for ${sourceId}.`);
+        const maximumBytes = Number(Shared?.prismDocument?.constants?.maxSourceBytes) || (512 * 1024 * 1024);
+        const bytes = await graphArchive.readZipEntryLimitedBytes(entry, maximumBytes);
+        totalSourceBytes += bytes.byteLength;
+        if (totalSourceBytes > maximumBytes) {
+          throw new Error('Invalid .graph archive: Prism source assets exceed the archive limit.');
+        }
+        const expectedLength = Number(rawDescriptor.baselineByteLength);
+        const expectedHash = String(rawDescriptor.baselineHash || '').toLowerCase();
+        const actualHash = await Shared?.prismDocument?.sha256?.(bytes);
+        if (!Number.isSafeInteger(expectedLength) || bytes.byteLength !== expectedLength
+          || !/^[a-f0-9]{64}$/.test(expectedHash) || actualHash !== expectedHash) {
+          throw new Error(`Invalid .graph archive: Prism source asset integrity check failed for ${sourceId}.`);
+        }
+        const descriptor = { ...rawDescriptor };
+        delete descriptor.assetPath;
+        descriptor.baselineAssetId = sourceId;
+        descriptor.assetStatus = 'available';
+        sourceDocuments.push(descriptor);
+        sourceAssets.push({ sourceId, bytes });
+      }
+      const sourceIds = new Set(sourceDocuments.map(document => String(document.sourceId)));
+      for (const tab of sessionTabs) {
+        const boundSourceId = String(tab?.prismBinding?.sourceId || '');
+        if (boundSourceId && !sourceIds.has(boundSourceId)) {
+          throw new Error(`Invalid .graph archive: tab references missing Prism source ${boundSourceId}.`);
+        }
+        if (boundSourceId) ensurePrismDocument().validateSourceBindingProof(
+          sourceDocuments.find(document => document.sourceId === boundSourceId),tab.prismBinding);
+      }
+    } else if (sessionTabs.some(tab => tab?.prismBinding?.sourceId)) {
+      throw new Error('Invalid .graph archive: Prism tab bindings have no source section.');
     }
 
     const activeIndex = resolveActiveIndex(Number(manifest.activeIndex), sessionTabs.length);
@@ -1214,8 +1384,11 @@
         scope,
         savedAt: manifest.createdAt || new Date().toISOString(),
         activeIndex,
+        sourceDocuments,
+        projectDetails: cloneValue(manifest.projectDetails || []),
         tabs: sessionTabs
-      }
+      },
+      sourceAssets
     };
   };
 
@@ -1294,6 +1467,7 @@
   graphArchive.constants = Object.freeze({
     format: ARCHIVE_FORMAT,
     version: ARCHIVE_VERSION,
+    summaryVersion: SUMMARY_ARCHIVE_VERSION,
     adaptiveCompressThresholdBytes: ADAPTIVE_COMPRESS_THRESHOLD_BYTES,
     adaptivePayloadLiteThresholdBytes: ADAPTIVE_PAYLOAD_LITE_THRESHOLD_BYTES
   });

@@ -91,6 +91,16 @@ describe('ROC stats panel owner contract', () => {
     expect(runtime).toContain('captureStatsPanel: true');
   });
 
+  test('inactive payload capture serializes the live owner instead of its stale archive projection', () => {
+    const payload = sourceBlock(rocSource(), '  function getPayload(context = {})', '  roc.getPayload = getPayload;');
+    expect(payload).toContain('const ownerState = payloadSession.state;');
+    expect(payload).toContain('getRocSession(ownerTabId, { tabId: ownerTabId }, { create: false, fallbackActive: false })');
+    expect(payload).toContain('const notesSnapshot = payloadSession.notes || {}');
+    expect(payload).not.toContain('labelColors: state.labelColors');
+    expect(payload).not.toContain('const canonicalPayload = cloneSimple(requestedTab?.payload)');
+    expect(payload).not.toContain('captureRocSessionStateFromActive(getRocProjectionSession(');
+  });
+
   test('owner restore never falls back to the projected stats model or projected target', () => {
     const block = sourceBlock(
       rocSource(),
@@ -123,25 +133,31 @@ describe('ROC stats panel owner contract', () => {
     const payloadApply = sourceBlock(
       source,
       '  function applyRocPayload(payload, meta)',
-      '  async function saveFile()'
+      '  function initExportsAndFiles()'
     );
     expect(payloadApply).toContain('setRocAdvisorState(statsConfig.advisor || {}, payloadSession || scheduleTargetSession');
   });
 
   test('published derived results write through to the owning payload without invalidating the rendered frame', () => {
     const source = rocSource();
-    const helper = functionBlock(source, "persistRocDerivedResultsToOwnerPayload(session = null, reason = 'roc-draw-results-published')", 'markRocOverlayPending(');
-    expect(helper).toContain("const tab = tabId ? (tabs.find(item => item && String(item.id || '').trim() === tabId) || null) : null");
-    expect(helper).toContain('compareResult: normalizeRocCompareResultModel(shaped.results?.compareResult || shaped.state?.compareResult || null)');
-    expect(helper).toContain('resultsModel: panelModel.resultsModel || null');
-    expect(helper).toContain('reportModel: panelModel.reportModel || null');
-    expect(helper).toContain('sessionApi.updateTabPayload(tab, draft => {');
-    expect(helper).toContain("origin: 'system'");
+    const helper = sourceBlock(source, '  function persistRocDerivedResultsToOwnerPayload(', '  let rocLegendControl');
+    expect(helper).toContain('receipt.tab.id !== owner.tabId');
+    expect(helper).toContain("'stats.compareResult': normalizeRocCompareResultModel(owner.results?.compareResult || owner.state?.compareResult || null)");
+    expect(helper).toContain("'stats.resultsModel': panelModel.resultsModel || null");
+    expect(helper).toContain("'stats.reportModel': panelModel.reportModel || null");
+    expect(helper).toContain('sessionApi.publishDerivedTabPayload(receipt,');
+    expect(helper).not.toContain('updateTabPayload');
+    expect(helper).not.toContain('intervalSettings');
+    expect(helper).not.toContain('compareSelection');
     expect(helper).toContain('renderEquivalent: true');
 
     const draw = sourceBlock(source, '  async function drawRoc(meta = {}, session = null)', '  // PART: PERSISTENCE');
-    expect(draw).toContain("persistRocDerivedResultsToOwnerPayload(drawSession, 'roc-draw-results-published')");
-    expect(draw.indexOf('framePublication.commit()')).toBeLessThan(draw.indexOf("persistRocDerivedResultsToOwnerPayload(drawSession, 'roc-draw-results-published')"));
+    const capture = 'captureDerivedPublicationOwner?.(drawTabId)';
+    const publish = 'persistRocDerivedResultsToOwnerPayload(drawSession, publicationOwner)';
+    expect(draw).toContain(capture);
+    expect(draw).toContain(publish);
+    expect(draw.indexOf(capture)).toBeLessThan(draw.indexOf('createExecutionContext'));
+    expect(draw.indexOf('framePublication.commit()')).toBeLessThan(draw.indexOf(publish));
   });
 
   test('delayed report ordering closes over the owner target instead of rediscovering active ROC DOM', () => {
@@ -187,11 +203,31 @@ describe('ROC stats panel owner contract', () => {
     expect(comparison).toContain("section: 'comparisons'");
     expect(comparison).toContain("className: 'roc-curve-comparison-card'");
     expect(comparison).toContain("const metricLabel = normalizedGraphType === 'roc' ? 'ΔAUC' : 'ΔAP';");
-    expect(comparison).toContain("caption: 'Curve comparison'");
+    expect(comparison).toContain('caption: comparisonTitle');
+    expect(comparison).toContain("'Difference between two ROC AUCs'");
+    expect(comparison).toContain("'Difference between two average precision values'");
     expect(comparison).toContain('statsResults.insertBefore(rendered.wrapper, statsResults.firstChild || null)');
     expect(source).toContain('populateRocCompareOptions(seriesNames, ownerSession = null)');
     expect(source).toContain('commitRocCompareStateToSession(session, {');
     expect(source).not.toContain("state.compareResult.textContent");
+  });
+
+  test('comparison reporting derives its CI level and method from the stored result', () => {
+    const source = rocSource();
+    expect(source).toContain('function resolveRocComparisonCiPercent(diffResult, options = {})');
+    expect(source).toContain('function resolveRocComparisonMethodKind(diffResult, diffMethod)');
+
+    const comparison = functionBlock(source, 'renderRocComparisonStatsPanel(stats, graphType, diffResult, options = {})', 'appendRocReportPanel');
+    expect(comparison).toContain('const ciPercent = resolveRocComparisonCiPercent(diffResult, { ...options, session, refs: rocRefs });');
+    expect(comparison).toContain('label: `${ciPercent}% CI`');
+    expect(comparison).toContain("methodKind === 'bootstrap' || methodKind === 'permutation'");
+    expect(comparison).toContain('${methodLabel} resampling used ${Number(diffResult.iterations)');
+
+    const summary = functionBlock(source, 'buildRocFigureSummary(stats, graphType, diffResult, options = {})', 'appendRocReportPanel');
+    expect(summary).toContain('resolveRocComparisonCiPercent(diffResult, formatOptions)');
+
+    const report = sourceBlock(source, '  function appendRocReportPanel(stats, graphType, diffResult, options = {})', '  function getRocSessionForDrawMeta');
+    expect(report).toContain('resolveRocComparisonCiPercent(diffResult, formatOptions)');
   });
 
   test('does not retain a comparison result when the loaded curves or selected pair are not comparable', () => {

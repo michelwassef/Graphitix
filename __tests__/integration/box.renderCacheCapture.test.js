@@ -59,6 +59,7 @@ describe('Box render-cache capture contract', () => {
     svg.id = 'boxSvg';
     svg.setAttribute('width', '320');
     svg.setAttribute('height', '240');
+    svg.dataset.boxViewportReserves = JSON.stringify({ xLabelPx: 53, significancePx: 0, leftPx: 0, rightPx: 0 });
     svg.setAttribute('data-color-scheme', 'default');
     const graphBody = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     graphBody.setAttribute('data-box-shape', 'body');
@@ -98,7 +99,7 @@ describe('Box render-cache capture contract', () => {
     expect(cache).toEqual(expect.objectContaining({
       __graphitixRenderCache: expect.objectContaining({
         component: 'box',
-        renderGeometryVersion: 2,
+        renderGeometryVersion: box.__testHooks.getBoxRenderGeometryVersion(),
         type: 'box',
         tabId,
         complete: true
@@ -117,7 +118,12 @@ describe('Box render-cache capture contract', () => {
     cache.__graphitixRenderCache.renderGeometryVersion = 1;
     expect(box.restoreRenderCache(cache, { tabId, skipStateMutation: true })).toBe(false);
     expect(plot.querySelector('#boxSvg')).toBe(svg);
-    cache.__graphitixRenderCache.renderGeometryVersion = 2;
+    cache.__graphitixRenderCache.renderGeometryVersion = box.__testHooks.getBoxRenderGeometryVersion();
+    const cachedSvg = cache.plot.fragment.querySelector('svg');
+    const reserves = cachedSvg.dataset.boxViewportReserves;
+    delete cachedSvg.dataset.boxViewportReserves;
+    expect(box.restoreRenderCache(cache, { tabId, skipStateMutation: true })).toBe(false);
+    cachedSvg.dataset.boxViewportReserves = reserves;
 
     expect(box.restoreRenderCache(cache, {
       tabId,
@@ -144,6 +150,8 @@ describe('Box render-cache capture contract', () => {
     svg.id = 'boxSvg';
     svg.setAttribute('width', '320');
     svg.setAttribute('height', '240');
+    svg.dataset.boxViewportReserves = JSON.stringify({ xLabelPx: 53, significancePx: 0, leftPx: 0, rightPx: 0 });
+    svg.setAttribute('data-box-category-anchors', '[]');
     const graphBody = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     graphBody.setAttribute('data-box-shape', 'body');
     graphBody.setAttribute('d', 'M0 0 L10 0 L10 10 Z');

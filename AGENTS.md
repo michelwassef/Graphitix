@@ -89,7 +89,7 @@ Rules:
 - DataViews managers, notes controls, HOT managers, auxiliary UI managers, and analysis panels must be owned by the tab session or by a documented owner-keyed registry.
 - Component code and tests must be able to resolve the manager for a tab without relying on the currently active component singleton.
 - Lazy manager creation must take the owner tab id/session explicitly.
-- For DataView-enabled components, canonical top-level `payload.data` is Raw. Replace DataView matrices through the manager mutation APIs, never by assigning view `.data` directly; changing a source matrix must recursively invalidate replayability for already-materialized descendants so lite/adaptive reopen preserves the exact saved session.
+- For DataView-enabled components, top-level `payload.data` is the **workspace primary dataset**: normally editable Raw; when `dataBindings[0].computed` is present, it is the read-only computed primary projected from the separately persisted canonical linked source and original recipe. Derived workspace payloads must never become an authoritative editable copy of Raw. Replace view matrices through the owner manager/projection APIs, never by assigning view `.data` directly. Source edits invalidate/recompute replayable descendants, while unsupported statistical results remain invalidated until their existing engine recomputes them. Lite/adaptive reopening must preserve the exact saved session.
 
 ### 3.7 Module-global registry retirement
 

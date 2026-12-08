@@ -21,6 +21,19 @@ describe('Shared stats reporting layout', () => {
     await flushAll();
   });
 
+  test('preserves statistical warning accessibility across panel capture and restore', () => {
+    const source = document.createElement('div');
+    source.innerHTML = '<div class="roc-auc-ci-warning" role="alert" aria-live="polite">AUC CI unavailable.</div>';
+    const target = document.createElement('div');
+    const reporting = global.Shared.statsReporting;
+    const saved = reporting.capturePanelModel(source);
+    reporting.restorePanelModel(target, saved);
+    const warning = target.querySelector('.roc-auc-ci-warning');
+    expect(warning?.textContent).toBe('AUC CI unavailable.');
+    expect(warning?.getAttribute('role')).toBe('alert');
+    expect(warning?.getAttribute('aria-live')).toBe('polite');
+  });
+
   test('reporting panel is rendered as a standalone bottom section when no advanced content exists', async () => {
     const target = document.createElement('div');
     target.id = 'pieStatsResults';
@@ -83,6 +96,28 @@ describe('Shared stats reporting layout', () => {
     expect(controls.querySelector('.stats-results-title')?.textContent).toBe('Results');
     expect(controls.querySelector('.stats-pvalue-format-select')).toBeTruthy();
     expect(JSON.stringify(reporting.capturePanelModel(target))).not.toContain('stats-results-title');
+  });
+
+  test('configuration details and copy preserve every reported setting beyond the old 14-entry limit', () => {
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const analysisSpec = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [
+      `setting${i + 1}`, `value-${i + 1}`
+    ]));
+
+    global.Shared.statsReporting.appendReportPanel(target, {
+      methodsText: 'Methods.',
+      resultsText: 'Results.',
+      analysisSpec
+    });
+
+    const details = target.querySelector('.stats-report-panel__configuration');
+    const settings = Array.from(details.querySelectorAll('.stats-report-panel__summary-item'));
+    expect(details.querySelector('summary').textContent).toBe('Configuration details (20 settings)');
+    expect(settings).toHaveLength(20);
+    expect(settings[19].textContent).toContain('value-20');
+    const copy = target.querySelector('.stats-report-panel__header button[aria-label="Configuration summary: copy to clipboard"]');
+    expect(copy.__statsReportCopyText).toContain('value-20');
   });
 
   test('a separate report host enhances its tracked ancestor, not the host itself', () => {
@@ -433,7 +468,38 @@ describe('Shared stats reporting disclosure persistence', () => {
     }));
   });
 
-  test('a stale panel remains visible but is excluded from the current saved model', () => {
+  test('calculation action distinguishes ready, current, invalidated and running results', () => {
+    const button = document.createElement('button');
+    const panel = document.createElement('div');
+    const reporting = global.Shared.statsReporting;
+    reporting.projectCalculationAction(button, { disabled: false, panel });
+    expect(button.textContent).toBe('Calculate statistics');
+    reporting.projectCalculationAction(button, { disabled: false, phase: 'current' });
+    expect(button.textContent).toBe('Calculate statistics again');
+    reporting.markPanelStale(panel);
+    reporting.projectCalculationAction(button, { disabled: false, panel });
+    expect(button.textContent).toBe('Calculate statistics');
+    reporting.projectCalculationAction(button, { disabled: false, phase: 'invalidated' });
+    expect(button.textContent).toBe('Recalculate statistics');
+    reporting.projectCalculationAction(button, { phase: 'calculating' });
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toBe('Calculating…');
+  });
+
+  test('invalidation preserves a separately mounted report host identity but clears its contents', () => {
+    const target = document.createElement('div');
+    const host = document.createElement('div');
+    target.appendChild(host);
+    target.__statsReportHost = host;
+    host.textContent = 'Previous report';
+    target.prepend(document.createTextNode('Previous results'));
+    global.Shared.statsReporting.markPanelStale(target);
+    expect(target.firstElementChild).toBe(host);
+    expect(target.textContent).toBe('');
+    expect(host.textContent).toBe('');
+  });
+
+  test('invalidation clears previous results and excludes them from the saved model', () => {
     const target = document.createElement('div');
     document.body.appendChild(target);
     const reporting = global.Shared.statsReporting;
@@ -442,12 +508,11 @@ describe('Shared stats reporting disclosure persistence', () => {
       methodsText: 'Previous method.',
       resultsText: 'Previous report.'
     });
-    const visibleText = target.textContent;
-
     reporting.markPanelStale(target);
 
     expect(target.getAttribute('data-stats-stale')).toBe('true');
-    expect(target.textContent).toBe(visibleText);
+    expect(target.textContent).toBe('');
+    expect(target.querySelector('.stats-table-card, .stats-report-panel')).toBeNull();
     expect(reporting.capturePanelModel(target)).toEqual({ resultsModel: null, reportModel: null });
   });
 });

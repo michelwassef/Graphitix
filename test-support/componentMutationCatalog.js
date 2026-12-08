@@ -1,5 +1,7 @@
 'use strict';
 
+const BOX_GRAPH_TYPES = Object.freeze(['strip', 'box', 'notched', 'bar', 'violin']);
+
 // Explicit persistence probes used by the browser contract matrix.  These are
 // test metadata, not payload defaults and not a second application state store.
 // A probe names one real durable field, its valid alternative, and the evidence
@@ -28,14 +30,14 @@ const COMPONENT_MUTATION_CATALOG = Object.freeze({
       requiredPayloadPaths: ['config.graphType', 'config.colorScheme', 'meta.graphSizing.display.widthPx']
     },
     mutations: [
-      { id: 'box.graph-type', kind: 'parameter', path: 'config.graphType', operation: 'enum-cycle', values: ['strip', 'box', 'violin'], fingerprint: ['config.graphType'] },
+      { id: 'box.graph-type', kind: 'parameter', path: 'config.graphType', operation: 'enum-cycle', values: BOX_GRAPH_TYPES, fingerprint: ['config.graphType'] },
       { id: 'box.color-scheme', kind: 'style', path: 'config.colorScheme', operation: 'scheme-cycle', values: ['grayscale', 'scientific', 'soft'], fingerprint: ['config.colorScheme', 'config.fill', 'config.border'] },
       { id: 'box.indexed-shape-style', kind: 'style', path: 'config.shapeStyles.0.fill', operation: 'set-value', value: '#0e7490', fingerprint: ['config.shapeStyles.0.fill'], requiresDomWitness: false },
       { id: 'box.connect-points', kind: 'parameter', path: 'config.connectPointsAcrossDatasets', operation: 'boolean-toggle', fingerprint: ['config.connectPointsAcrossDatasets'] },
       { id: 'box.width', kind: 'layout', path: 'meta.graphSizing.display.widthPx', operation: 'number-delta', delta: 72, fingerprint: ['meta.graphSizing.display.widthPx'] }
     ],
     uiMutations: [
-      { id: 'box.graph-type', kind: 'parameter', path: 'config.graphType', selector: '#boxGraphType', action: 'select-alternative', values: ['strip', 'box', 'notched', 'bar', 'violin'] },
+      { id: 'box.graph-type', kind: 'parameter', path: 'config.graphType', selector: '#boxGraphType', action: 'select-alternative', values: BOX_GRAPH_TYPES },
       { id: 'box.color-scheme', kind: 'style', path: 'config.colorScheme', selector: 'select[data-color-scheme-select="1"][data-component-type="box"]', action: 'select-alternative', values: ['scientific', 'soft', 'normal', 'grayscale'] },
       { id: 'box.width', kind: 'layout', authority: 'layout', path: 'display.widthPx', selector: '.svgbox .resizer-vertical', action: 'drag-horizontal', delta: 72, minDelta: 16 }
     ],

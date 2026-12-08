@@ -1,17 +1,15 @@
 'use strict';
 
 const REVIEWED_PARTIAL_BOOTSTRAPS = Object.freeze({
+  '__tests__/unit/linkedDatasets.xyOwnerMetadata.test.js': 'loads explicit shared data and component dependencies to test pure Line and Scatter owner metadata transforms without mounting a DOM',
+  '__tests__/unit/regression.analysisIdentity.test.js': 'uses explicit shared numerical dependencies to exercise pure Line and Scatter analysis identity and report hooks without mounting a DOM',
   '__tests__/architecture/box.referenceStats.contract.test.js': 'injects jStat and replaces the worker module with a VM fixture',
   '__tests__/dom/hist.drawableFrame.test.js': 'supplies only the layout contract needed by the frame test',
   '__tests__/dom/hist.panel-layout.test.js': 'uses a deterministic chartStyle measurement double',
-  '__tests__/dom/hist.schedulerOwnership.test.js': 'isolates the lifecycle scheduler contract',
-  '__tests__/unit/line.regressionOverlaySegmentation.test.js': 'tests a pure projection helper with an intentionally empty shared namespace',
   '__tests__/integration/regression.persistence.test.js': 'continues a production bootstrap at the component boundary',
   '__tests__/dom/requested-defaults.contract.test.js': 'owns a focused workspace fixture and tests source contracts',
-  '__tests__/unit/roc.classificationSetup.test.js': 'isolates the ROC normalization contract with the lifecycle dependency only',
-  '__tests__/dom/roc.statistics.standard.test.js': 'loads the statistical primitives explicitly for numerical tests',
+  '__tests__/unit/roc.classificationSetup.test.js': 'isolates ROC classification normalization with shared numeric moments and lifecycle dependencies',
   '__tests__/unit/resampling.contract.test.js': 'loads the statistical primitives explicitly for seeded ROC resampling tests',
-  '__tests__/unit/scatter.pointStyleOverrides.test.js': 'tests style resolution with intentionally minimal globals',
   '__tests__/unit/stats.audit.remediation.components.test.js': 'uses a reviewed cross-component statistical fixture with explicit shared dependencies',
   '__tests__/statistical-oracle/stats.extended.coverage.test.js': 'uses a reviewed cross-component statistical fixture with explicit shared dependencies',
   '__tests__/statistical-oracle/stats.component.differential.edges.test.js': 'loads the Heatmap component beside shared primitives to compare its correlation hook against Python SciPy',

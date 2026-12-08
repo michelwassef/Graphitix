@@ -202,7 +202,14 @@
       thresholded = true;
       displayOperator = '<';
     }else{
-      const decimalPlaces = decimalPlacesForPValue(bounded, decimals, digits);
+      // A reporting policy may cap decimals so a probability is printed at a
+      // fixed precision even when its magnitude would otherwise expand the
+      // significant-digit window. Without a cap the historical adaptive
+      // behaviour is preserved.
+      const requestedPlaces = decimalPlacesForPValue(bounded, decimals, digits);
+      const decimalPlaces = Number.isInteger(options.maxDecimals) && options.maxDecimals >= 0
+        ? Math.min(requestedPlaces, Math.min(MAX_DECIMAL_PLACES, options.maxDecimals))
+        : requestedPlaces;
       if(decimalPlaces > MAX_DECIMAL_PLACES){
         // Decimal mode remains readable at extreme magnitudes. Scientific
         // mode is available when the exact tiny value must be shown.
@@ -221,8 +228,60 @@
     });
   }
 
+  // Figure captions need bounded precision without claiming that a rounded
+  // probability equals 0 or 1. In particular, inequalities are rounded
+  // *outwards*: rounding p < 0.0012 to p < 0.001 would assert a false bound.
+  // This policy is deliberately separate from detailed-report formatting.
+  function formatCompact(value, options = {}){
+    const numeric = toNumericValue(value);
+    const operator = ['<', '>', '<=', '>=', '≤', '≥', '='].includes(options.operator)
+      ? options.operator : '=';
+    if(!Number.isFinite(numeric)){
+      return { operator:'=', value:'unavailable (not estimable)', invalid:true };
+    }
+    if(numeric < 0 || numeric > 1){
+      return { operator:'=', value:'unavailable (invalid probability)', invalid:true };
+    }
+    const floor = Number.isFinite(options.displayFloor) && options.displayFloor > 0 && options.displayFloor < 1
+      ? options.displayFloor : 0.001;
+    const lowerBound = operator === '=' || operator === '<' || operator === '<=' || operator === '≤';
+    if(numeric < floor && lowerBound){
+      return {
+        operator:operator === '=' ? '<' : operator,
+        value:String(floor), invalid:false, displayFloor:true
+      };
+    }
+    if(operator === '=' && numeric > 0 && numeric < 1 && Number(numeric.toFixed(3)) === 1){
+      return { operator:'>', value:'0.999', invalid:false };
+    }
+    if(operator === '='){
+      const rounded = Number(numeric.toFixed(3));
+      // A compact display must not round a p-value across an ordinary
+      // decision boundary and then imply exact equality with that boundary.
+      // These are display inequalities, not recalculated decisions. The
+      // canonical report retains the unrounded p-value and selected alpha.
+      if([0.01, 0.05, 0.1].some(level => rounded === level && numeric !== level)){
+        return { operator:numeric < rounded ? '<' : '>', value:String(rounded), invalid:false };
+      }
+      return { operator, value:formatFixedTrimmed(numeric, 3), invalid:false };
+    }
+    if(numeric === 0 || numeric === 1){
+      return { operator, value:String(numeric), invalid:false };
+    }
+    // Keep three significant figures for a reported inequality boundary.
+    // Decimal quantization must not strengthen the original inequality.
+    const places = Math.min(15, Math.max(3, 2 - Math.floor(Math.log10(numeric))));
+    const multiplier = 10 ** places;
+    const rounded = Number(numeric.toFixed(places));
+    const outward = (operator === '<' || operator === '<=' || operator === '≤')
+      ? (rounded < numeric ? rounded + 1 / multiplier : rounded)
+      : (rounded > numeric ? rounded - 1 / multiplier : rounded);
+    return { operator, value:formatFixedTrimmed(outward, places), invalid:false };
+  }
+
   const api = Shared.pValueFormatter = Shared.pValueFormatter || {};
   api.format = format;
+  api.formatCompact = formatCompact;
   api.formatScientific = formatScientific;
   api.formatFixedTrimmed = formatFixedTrimmed;
   api.toNumericValue = toNumericValue;

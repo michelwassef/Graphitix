@@ -61,11 +61,22 @@ function findVisiblePointTarget(root, selector){
     const top = Math.max(clip.top, rect.top);
     const bottom = Math.min(clip.bottom, rect.bottom);
     if(right <= left || bottom <= top){ continue; }
-    const x = (left + right) / 2;
-    const y = (top + bottom) / 2;
-    const hit = document.elementFromPoint(x, y);
-    if(hit === points[index] || hit?.closest?.(selector) === points[index]){
-      return { index, x, y };
+    // Native contextmenu events use integer CSS-pixel coordinates. A hit
+    // at a fractional SVG center need not hit the same mark after rounding.
+    const centerX = Math.round((left + right) / 2);
+    const centerY = Math.round((top + bottom) / 2);
+    const candidates = [[centerX, centerY]];
+    for(let y = Math.ceil(top); y < bottom; y += 1){
+      for(let x = Math.ceil(left); x < right; x += 1){
+        if(x !== centerX || y !== centerY) candidates.push([x, y]);
+      }
+    }
+    for(const [x, y] of candidates){
+      if(x < left || x >= right || y < top || y >= bottom) continue;
+      const hit = document.elementFromPoint(x, y);
+      if(hit === points[index] || hit?.closest?.(selector) === points[index]){
+        return { index, x, y };
+      }
     }
   }
   return null;
@@ -138,16 +149,23 @@ test(`${component.type} point menu supports keyboard navigation after the point 
     expect(pointerTarget, `${component.type} should have a point under the visible pointer area`).not.toBeNull();
     const contextPoint = plot.locator(component.pointSelector).nth(pointerTarget.index);
     const scrollBeforeMenu = await contextPoint.evaluate(captureScrollState);
+    await page.mouse.move(pointerTarget.x, pointerTarget.y);
+    expect(await contextPoint.evaluate((node, { x, y, selector }) => {
+      const hit = document.elementFromPoint(x, y);
+      return hit === node || hit?.closest(selector) === node;
+    }, { ...pointerTarget, selector: component.pointSelector })).toBe(true);
     await page.mouse.click(pointerTarget.x, pointerTarget.y, { button: 'right' });
     await expect(menu).toBeVisible();
     await expect(item).toBeVisible();
     const scrollAfterMenu = await contextPoint.evaluate(captureScrollState);
     expect(scrollAfterMenu).toEqual(scrollBeforeMenu);
     await expectTargetsAtLeast24(item, `${component.type} point menu`);
-    if(component.type === 'scatter'){
-      const itemPadding = await item.evaluate(node => getComputedStyle(node).padding);
-      expect(itemPadding).toBe('6px 10px');
-    }
+    const itemSpacing = await item.evaluate(node => {
+      const style = getComputedStyle(node);
+      return { padding: style.padding, sharedPadding: style.getPropertyValue('--ui-menu-item-padding').trim() };
+    });
+    expect(itemSpacing.sharedPadding).not.toBe('');
+    expect(itemSpacing.padding).toBe(itemSpacing.sharedPadding);
     const menuBounds = await menu.boundingBox();
     const viewport = page.viewportSize();
     expect(menuBounds).not.toBeNull();
@@ -586,14 +604,33 @@ test('large aggregated Scatter avoids per-point tab stops and keeps its data gri
   const grid = page.locator('#scatterPage:not([hidden]) #scatterHot [role="grid"]');
   const rawTab = page.locator('#scatterPage:not([hidden]) .data-view-tabs__tab[data-view-id="raw"]').first();
   await expect(rawTab).toBeVisible();
-  const rawTabRadii = await rawTab.evaluate(node => {
-    const style = getComputedStyle(node);
-    return [style.borderTopLeftRadius, style.borderTopRightRadius,
-      style.borderBottomRightRadius, style.borderBottomLeftRadius];
-  });
-  expect(rawTabRadii).toEqual(['5px', '5px', '0px', '0px']);
+  const rawTabItem = rawTab.locator('..');
+  // The item owns the visual border; its buttons can be replaced during draw.
+  await expect(rawTabItem).toHaveCSS('border-top-left-radius', '5px');
+  await expect(rawTabItem).toHaveCSS('border-top-right-radius', '5px');
+  await expect(rawTabItem).toHaveCSS('border-bottom-right-radius', '0px');
+  await expect(rawTabItem).toHaveCSS('border-bottom-left-radius', '0px');
   const rawSaveButton = page.locator('#scatterPage:not([hidden]) .data-view-tabs__save[data-view-id="raw"]').first();
   await expect(rawSaveButton).toBeVisible();
+  for(const zoom of [1, 1.5]){
+    const hitRegions = await rawTab.evaluate((node, zoom) => {
+      const item = node.parentElement;
+      const previousZoom = item.style.zoom;
+      item.style.zoom = String(zoom);
+      try {
+        return Array.from(item.querySelectorAll('button'), button => {
+          const rect = button.getBoundingClientRect();
+          return { left: rect.left, right: rect.right, width: rect.width, height: rect.height };
+        });
+      } finally {
+        item.style.zoom = previousZoom;
+      }
+    }, zoom);
+    expect(hitRegions).toHaveLength(2);
+    expect(hitRegions[0].right).toBeLessThanOrEqual(hitRegions[1].left + 0.1);
+    expect(hitRegions[1].width).toBeGreaterThanOrEqual(24 * zoom - 0.1);
+    expect(hitRegions[1].height).toBeGreaterThanOrEqual(24 * zoom - 0.1);
+  }
   await rawSaveButton.focus();
   let enteredGridByKeyboard = false;
   const tabTrail = [];

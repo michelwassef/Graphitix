@@ -8,7 +8,7 @@
   const VISIBLE_CLASS = 'is-visible';
   const DEFAULT_MESSAGE = 'Rendering chart...';
   const MIN_VISIBLE_MS = 150;
-  const overlayStates = new Set();
+  const jobOverlayStates = new Set();
   let jobsSubscriptionBound = false;
 
   function isDebug(){
@@ -104,8 +104,6 @@
       hideTimer: null
     };
     overlayState.set(host, state);
-    overlayStates.add(state);
-    bindJobsSubscription();
     return state;
   }
 
@@ -115,9 +113,9 @@
     }
     jobsSubscriptionBound = true;
     Shared.jobs.onChange(() => {
-      overlayStates.forEach(state => {
+      jobOverlayStates.forEach(state => {
         if(!state?.overlay?.isConnected){
-          overlayStates.delete(state);
+          jobOverlayStates.delete(state);
           return;
         }
         const jobId = state.jobId || state.overlay.dataset.jobId || '';
@@ -163,9 +161,12 @@
     if(job?.id){
       state.overlay.dataset.jobId = job.id;
       state.jobId = job.id;
+      jobOverlayStates.add(state);
+      bindJobsSubscription();
     }else{
       delete state.overlay.dataset.jobId;
       state.jobId = null;
+      jobOverlayStates.delete(state);
     }
     const showActions = !!job && (job.cancellable || job.retryable || status === 'cancelled' || status === 'error');
     state.actionsEl.hidden = !showActions;
@@ -205,6 +206,7 @@
       delete state.overlay.dataset.jobId;
       delete state.overlay.dataset.jobStatus;
       state.jobId = null;
+      jobOverlayStates.delete(state);
       state.actionsEl.hidden = true;
       state.stopButton.hidden = false;
       state.retryButton.hidden = true;
@@ -276,9 +278,13 @@
     return true;
   }
 
+  function getOwnedHandleState(handle){
+    const state = handle?.host ? overlayState.get(handle.host) : null;
+    return state?.handles.has(handle.id) ? state : null;
+  }
+
   function setMessage(handle, message){
-    if(!handle || !handle.host){ return false; }
-    const state = overlayState.get(handle.host);
+    const state = getOwnedHandleState(handle);
     if(!state){ return false; }
     updateMessage(state, message);
     return true;
@@ -288,6 +294,23 @@
   loadingOverlay.hide = hide;
   loadingOverlay.hideHost = hideHost;
   loadingOverlay.setMessage = setMessage;
+
+  // File parsing is not a render job. Use the originating table's host and
+  // a specific handle, never the active graph host or its Stop/Retry controls.
+  loadingOverlay.beginTableImportProgress = function beginTableImportProgress(hotInstance, tabId){
+    if(!tabId || Shared.hot?.resolveTableTabId?.({ hotInstance, allowMissingOwner: true }) !== tabId){ return null; }
+    const tab = global.Main?.session?.workspaceState?.tabs?.find(item => String(item.id) === String(tabId));
+    if(!tab || tab.isWelcome || !tab.type){ return null; }
+    const root = Shared.workspaceTabs?.getMountedRoot?.(tab, tab.type);
+    const host = hotInstance?.rootElement;
+    if(!host?.isConnected || !root?.contains?.(host)){ return null; }
+    return show(host, {
+      component: tab.type,
+      reason: 'table-import',
+      message: 'Importing table data...',
+      replaceExisting: true
+    });
+  };
 
   loadingOverlay.createController = function createController(config = {}){
     const getHost = typeof config.getHost === 'function'
@@ -313,17 +336,16 @@
       if(handle){
         if(job && payload?.status === 'error'){
           Shared.jobs?.fail?.(job.id, payload?.error || new Error(payload?.reason || 'Rendering failed'));
-          renderJobState(overlayState.get(handle.host), Shared.jobs?.get?.(job.id));
+          const state = getOwnedHandleState(handle);
+          const ownsJob = state?.jobId === job.id;
+          if(ownsJob) renderJobState(state, Shared.jobs?.get?.(job.id));
+          else handle = null;
           job = null;
-          return true;
+          return ownsJob;
         }
         if(job && Shared.jobs?.isCancelled?.(job.id)){
-          const state = overlayState.get(handle.host);
-          const ownsVisibleHandle = !!(
-            state?.handles?.has?.(handle.id)
-            && (!state.jobId || state.jobId === job.id)
-          );
-          if(ownsVisibleHandle){
+          const state = getOwnedHandleState(handle);
+          if(state?.jobId === job.id){
             renderJobState(state, Shared.jobs?.get?.(job.id));
             return true;
           }
@@ -343,67 +365,67 @@
         job = null;
         return true;
       }
-      const host = getHost(payload || {});
-      if(host){
-        loadingOverlay.hideHost(host, {
-          reason: payload?.reason || payload?.source || null,
-          component: config.component || null
-        });
-      }
       return false;
     };
     const showNow = payload => {
-      const host = getHost(payload || {});
-      if(!host){
-        clearPendingShow();
-        return null;
-      }
       const jobOptions = typeof config.createJobOptions === 'function'
         ? config.createJobOptions(payload || {})
         : (config.jobOptions && typeof config.jobOptions === 'object' ? config.jobOptions : {});
       const component = config.component || jobOptions.component || null;
-      const resolvedTabId = jobOptions.tabId
+      const resolvedTabId = payload?.tabId
+        || jobOptions.tabId
         || (typeof config.getTabId === 'function' ? config.getTabId(payload || {}) : null)
-        || payload?.tabId
         || null;
+      const tabs = global.Main?.session?.workspaceState?.tabs;
+      // Component refs may already point at a different tab when the
+      // delayed show runs. Only the captured owner's root is authoritative.
+      let host;
+      if(component && Array.isArray(tabs)){
+        const owner = tabs.find(tab => String(tab.id) === String(resolvedTabId) && tab.type === component && !tab.isWelcome);
+        const root = owner && Shared.workspaceTabs?.getMountedRoot?.(owner, component);
+        const panel = root?.isConnected ? root.querySelector('#' + component + 'GraphPanel') : null;
+        host = panel?.querySelector('.svgbox') || panel;
+      }else{
+        host = getHost(payload || {});
+      }
+      if(!host){
+        clearPendingShow();
+        return null;
+      }
       const retry = typeof jobOptions.retry === 'function'
         ? jobOptions.retry
-        : (() => {
+        : (meta => {
+            const ownedState = getOwnedHandleState(handle);
+            if(!ownedState || !handle.host.isConnected || ownedState.jobId !== meta?.id || handle.jobId !== meta?.id) return;
             const retryMessage = baseMessage || DEFAULT_MESSAGE;
-            if(handle){
-              job = Shared.jobs?.start?.({
-                kind: jobOptions.kind || 'graph',
-                component,
-                tabId: resolvedTabId,
-                tabTitle: jobOptions.tabTitle || null,
-                label: jobOptions.label || retryMessage,
-                message: retryMessage,
-                reason: 'overlay-retry',
-                cancellable: jobOptions.cancellable !== false,
-                activityDelayMs: Number.isFinite(Number(jobOptions.activityDelayMs))
-                  ? Number(jobOptions.activityDelayMs)
-                  : 0,
-                retry,
-                onCancel,
-                replaceForOwner: true
-              }) || null;
-              const overlay = overlayState.get(handle.host);
-              updateMessage(overlay, retryMessage);
-              renderJobState(overlay, job);
-              activate(overlay);
-              handle.jobId = job?.id || null;
-            }else{
-              showNow({
-                reason: 'overlay-retry',
-                message: retryMessage,
-                tabId: resolvedTabId || null,
-                immediate: true,
-                delayMs: 0
-              });
-            }
+            job = Shared.jobs?.start?.({
+              kind: jobOptions.kind || 'graph',
+              component,
+              tabId: resolvedTabId,
+              tabTitle: jobOptions.tabTitle || null,
+              label: jobOptions.label || retryMessage,
+              message: retryMessage,
+              reason: 'overlay-retry',
+              cancellable: jobOptions.cancellable !== false,
+              activityDelayMs: Number.isFinite(Number(jobOptions.activityDelayMs))
+                ? Number(jobOptions.activityDelayMs)
+                : 0,
+              retry,
+              onCancel,
+              replaceForOwner: true
+            }) || null;
+            updateMessage(ownedState, retryMessage);
+            renderJobState(ownedState, job);
+            activate(ownedState);
+            handle.jobId = job?.id || null;
             const retryJobId = job?.id || null;
             const targetComponent = component ? global.Components?.[component] : null;
             const runRetry = () => {
+              if(!retryJobId || job?.id !== retryJobId) return;
+              if(!getOwnedHandleState(handle) || !handle.host.isConnected){
+                settleCurrent({ reason: 'overlay-retry-superseded' });
+                return;
+              }
               if(!targetComponent || typeof targetComponent.draw !== 'function'){
                 if(job?.id === retryJobId){
                   settleCurrent({ reason: 'overlay-retry-missing-component', status: 'error' });
@@ -483,7 +505,8 @@
     };
     return {
       queue(meta){
-        const payload = typeof meta === 'object' && meta !== null ? meta : { reason: meta };
+        const request = typeof meta === 'object' && meta !== null ? meta : { reason: meta };
+        const payload = { ...request, tabId: request.tabId || config.getTabId?.(request) || null };
         if(handle && payload?.message){
           loadingOverlay.setMessage(handle, payload.message);
           return handle;

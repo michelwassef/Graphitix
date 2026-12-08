@@ -6,6 +6,7 @@
 const NODE_UNIT_TESTS = Object.freeze([
   '__tests__/unit/stats.advisorPolicies.test.js',
   '__tests__/unit/hist.advisor.test.js',
+  '__tests__/unit/histFrequencyModel.test.js',
   '__tests__/unit/stats.twoSampleKolmogorovSmirnov.test.js',
   '__tests__/unit/box.advisor.test.js',
   '__tests__/unit/box.assumptions.test.js',
@@ -50,6 +51,7 @@ const NODE_UNIT_TESTS = Object.freeze([
   '__tests__/unit/performance.test.js',
   '__tests__/unit/box.stats.fallback.test.js',
   '__tests__/unit/chartStyle.axisTicks.buildScale.test.js',
+  '__tests__/unit/chartStyle.axisTicks.frameSpan.test.js',
   '__tests__/unit/chartStyle.axisTicks.logScale.test.js',
   '__tests__/unit/chartStyle.xAxisEndpointMargins.test.js',
   '__tests__/unit/chartStyle.formatScientific.test.js',
@@ -66,6 +68,7 @@ const NODE_UNIT_TESTS = Object.freeze([
   '__tests__/unit/roc.classificationSetup.test.js',
   '__tests__/unit/line.regressionOverlaySegmentation.test.js',
   '__tests__/unit/line.model.test.js',
+  '__tests__/unit/datasetPresentation.test.js',
   '__tests__/unit/regression.logisticSummary.test.js',
   '__tests__/unit/scatter.pointStyleOverrides.test.js',
   '__tests__/unit/scatter.regressionOverlayRange.test.js',
@@ -187,6 +190,7 @@ const DOM_UNIT_TESTS = Object.freeze([
   '__tests__/dom/tableImport.paste.aggrid.test.js',
   '__tests__/dom/tableImport.prism.test.js',
   '__tests__/dom/tabs.documentOperation.test.js',
+  '__tests__/dom/tabs.linkedGroupPresentation.test.js',
   '__tests__/dom/additionalLineControls.pathCompatibility.test.js',
   '__tests__/dom/axisControls.init.test.js',
   '__tests__/dom/axisControls.editing.test.js',
@@ -276,7 +280,10 @@ const STATISTICAL_ORACLE_TESTS = Object.freeze([
   '__tests__/statistical-oracle/stats.matrix.box.test.js',
   '__tests__/statistical-oracle/stats.matrix.line.test.js',
   '__tests__/statistical-oracle/stats.matrix.scatter.test.js',
-  '__tests__/statistical-oracle/stats.extended.coverage.test.js'
+  '__tests__/statistical-oracle/stats.extended.coverage.test.js',
+  '__tests__/statistical-oracle/stats.survival.cox-delayed-entry.test.js',
+  '__tests__/statistical-oracle/stats.numeric-stress.test.js',
+  '__tests__/statistical-oracle/stats.mixedEffects.reml.test.js'
 ]);
 
 const STATISTICAL_ORACLE_TEST_SET = new Set(STATISTICAL_ORACLE_TESTS);

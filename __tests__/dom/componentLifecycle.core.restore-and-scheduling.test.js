@@ -62,6 +62,7 @@ describe('session teardown contract', () => {
     const sourceLayoutSignature = session.serializePayloadSignature(sourceLayout);
     const sourceCache = {
       __graphitixRenderCache: {
+        version: window.Shared.renderCacheSchema.SCHEMA_VERSION,
         complete: true,
         type: 'box',
         tabId: 'workspace-99',
@@ -108,6 +109,51 @@ describe('session teardown contract', () => {
       payloadSignature: restored.payloadSignature,
       layoutSignature: restored.layoutSignature
     }));
+  });
+
+  test.each(['valid', 'changed-data', 'wrong-owner', 'stale-cartesian'])('legacy exact stamped cache admission: %s', async mode => {
+    require('../../js/shared/hot.js');
+    const sourcePayload = { type: 'box', data: [['A'], [1]] };
+    const sourceLayout = { component: 'box', tabId: 'workspace-99', width: 640, height: 480 };
+    const digest = window.Shared.hot.computeExactMatrixContentSignature(sourcePayload.data);
+    const legacySignature = JSON.stringify({ type: 'box', data: { __graphitixMatrixSignature: digest, rows: 2 } });
+    const layoutSignature = session.serializePayloadSignature(sourceLayout);
+    const stamp = 'hot-matrix:workspace-99:r1:rows2:cols1';
+    Object.defineProperty(sourcePayload.data, '__graphitixMatrixSignature', { value: stamp });
+    if(mode === 'changed-data') sourcePayload.data[1][0] = 2;
+    const result = await session.applySessionData({ activeIndex: 0, tabs: [{
+      title: 'Box', type: 'box', archiveRuntimeTabId: 'workspace-99',
+      payload: sourcePayload, layout: sourceLayout,
+      matrixSignatures: [{ path: ['data'], signature: stamp }],
+      archiveRenderCacheSignature: legacySignature, archiveRenderCacheLayoutSignature: layoutSignature,
+      archiveRenderCache: {
+        __graphitixRenderCache: {
+          version: window.Shared.renderCacheSchema.SCHEMA_VERSION,
+          complete: true, type: 'box', tabId: mode === 'wrong-owner' ? 'workspace-98' : 'workspace-99',
+          cartesianLayout: {
+            complete: true, owner: { tabId: 'workspace-99', component: 'box', generation: 12 },
+            publicationGeneration: 12,
+            payloadSignature: mode === 'stale-cartesian' ? 'stale' : legacySignature,
+            layoutSignature
+          }
+        },
+        plot: { markup: '<svg data-workspace-tab-id="workspace-99"></svg>' }
+      }
+    }] }, { reason: 'legacy-exact-cache-test', activateTab: jest.fn(() => true) });
+    const restored = session.workspaceState.tabs.find(tab => tab.id === result.targetTabId);
+    if(mode !== 'valid') {
+      expect(restored.archiveRenderCache).toBeNull();
+      return;
+    }
+    const canonical = session.serializePayloadSignature({ type: 'box', data: [['A'], [1]] });
+    expect(canonical).not.toBe(legacySignature);
+    expect(restored.payloadSignature).toBe(canonical);
+    expect(restored.archiveRenderCacheSignature).toBe(canonical);
+    expect(restored.archiveRenderCache.__graphitixRenderCache.cartesianLayout.payloadSignature).toBe(canonical);
+    expect(restored.archiveRenderCache.__graphitixRenderCache.cartesianLayout.owner.tabId).toBe(restored.id);
+    expect(restored.userModified).toBe(false);
+    expect(restored.payloadDirty).toBe(false);
+    expect(session.peekArchiveRenderCache(restored)?.payloadSignature).toBe(canonical);
   });
 
   test('applySessionData rejects stale nested Cartesian archive provenance even when outer signatures match', async () => {

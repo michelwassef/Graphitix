@@ -67,6 +67,42 @@ describe('Shared.visualProjection', () => {
     expect(axis.hasAttribute('stroke')).toBe(false);
   });
 
+  test.each(['line', 'hist', 'pie', 'roc', 'survival'])(
+    '%s excludes axis hit geometry from binding and cached target collection', component => {
+      const svg = createSvg();
+      const axis = document.createElementNS(svg.namespaceURI, 'line');
+      const hit = document.createElementNS(svg.namespaceURI, 'rect');
+      const frame = document.createElementNS(svg.namespaceURI, 'rect');
+      svg.append(axis, hit, frame);
+      hit.dataset.axisControl = '1';
+      hit.dataset.axisHitTarget = '1';
+      hit.setAttribute('stroke', 'none');
+      hit.setAttribute('fill', 'transparent');
+      hit.setAttribute('pointer-events', 'fill');
+      axis.dataset.axisControl = '1';
+      const options = { component, channel: 'axis', tabId: 'tab-a' };
+      const projection = window.Shared.visualProjection;
+      expect(projection.bind([axis, hit, frame], options)).toBe(true);
+      expect(hit.hasAttribute('data-graphitix-visual-target')).toBe(false);
+      expect(projection.bind(hit, options)).toBe(false);
+
+      // Archived SVGs can carry an obsolete visual-target registration.
+      for (const [name, value] of Object.entries(axis.dataset)) {
+        if (name.startsWith('visual') || name === 'graphitixVisualTarget') hit.dataset[name] = value;
+      }
+      expect(projection.collect(svg, options)).toEqual([axis, frame]);
+      expect(projection.apply(svg, {
+        ...options, attributes: { stroke: '#123456', strokeWidth: 3 }
+      })).toBe(true);
+      expect(axis.getAttribute('stroke')).toBe('#123456');
+      expect(frame.getAttribute('stroke')).toBe('#123456');
+      expect(hit.getAttribute('stroke')).toBe('none');
+      expect(hit.hasAttribute('stroke-width')).toBe(false);
+      expect(hit.getAttribute('fill')).toBe('transparent');
+      expect(hit.getAttribute('pointer-events')).toBe('fill');
+    }
+  );
+
   test('supports keyed series projections', () => {
     const svg = createSvg();
     const first = document.createElementNS(svg.namespaceURI, 'path');

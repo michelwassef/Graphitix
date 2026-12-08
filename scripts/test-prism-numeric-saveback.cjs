@@ -1,0 +1,111 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root=path.join(__dirname,'..');
+const JSZip=require(root+'/libs/jszip.min.js');
+global.JSZip=JSZip;global.Shared={};
+for(const f of ['prismBinary','prismCapabilities','prismDocument','prismCodec','prismWriter'])require(root+'/js/shared/'+f+'.js');
+const S=global.Shared;
+(async()=>{
+const sourceBytes=new Uint8Array(fs.readFileSync(path.join(root,'__tests__','fixtures','prism-binary','v10','matched-pzfx','individual-baseline-boxplot.prism')));
+const zip=await JSZip.loadAsync(sourceBytes);const json=JSON.parse(await zip.file('document.json').async('string'));
+const graphId=json.sheets.graphs[0],dataSheetId=json.sheets.data[0];
+const graph=await zip.file(`graphs/${graphId}/data.bin`).async('uint8array');
+const dataSheet=JSON.parse(await zip.file(`data/sheets/${dataSheetId}/sheet.json`).async('string'));
+const graphSheet=JSON.parse(await zip.file(`graphs/${graphId}/sheet.json`).async('string'));
+const p=S.prismBinary.parseOuter(graph);
+const g=S.prismBinary.extractAxisGeometry(p),a=S.prismBinary.extractAxisThickness(p),r=S.prismBinary.extractAxisRanges(p),f=S.prismBinary.extractAxisTextStyles(p),t=S.prismBinary.extractAxisTickLengths(p),frame=S.prismBinary.extractAxisFrameGrid(p);
+const calibration=S.prismCodec.capabilities.axisThickness.importCalibration;
+const base={type:'box',data:[[1,2]],config:{xMin:'',xMax:'',yMin:'',yMax:'',showFrame:frame.showFrame,showGrid:frame.gridAxes.y,logScale:false,logBase:'10',axis:{strokeWidth:calibration.intercept+calibration.slope*a.points,prismAxisTargetPx:{x:g.x.cssPixelsAt96Dpi,y:g.y.cssPixelsAt96Dpi},tickInterval:{x:r.x.majorTickInterval,y:r.primaryY.majorTickInterval},tickStart:{x:r.x.tickStart,y:r.primaryY.tickStart},majorTickLength:{x:t.x.lengthPx,y:t.y.lengthPx},notation:{x:'decimal',y:'decimal'}},fontStyles:{xTick:{fontSize:f.x.fontSizePt+'pt',fontWeight:f.x.bold?'700':'400'},yTick:{fontSize:f.y.fontSizePt+'pt',fontWeight:f.y.bold?'700':'400'}}}};
+const meta={title:'Test',type:'box',uiState:null}, layout={svgBox:{dataset:{cartesianAxisLengthX:String(g.x.cssPixelsAt96Dpi),cartesianAxisLengthY:String(g.y.cssPixelsAt96Dpi),cartesianEnvelopeMaxX:'221'}}};let proof=await S.prismDocument.createSavebackProof(base,layout,meta);proof.prismGraphBinaryHash=await S.prismDocument.sha256(graph);proof.prismAxisThicknessPoints=a.points;
+const binding={component:'box',graphId,dataSheetId,tableId:dataSheet.table.uid,datasetIds:dataSheet.table.dataSets,graphDatasetIds:graphSheet.inputDataSets,savebackProof:proof};
+const options={sourceBytes,descriptor:{baselineHash:await S.prismDocument.sha256(sourceBytes)},bindings:[{tab:{id:'one',...meta,payload:base,layout},binding}]};
+const clone=obj=>JSON.parse(JSON.stringify(obj));
+let runs=0;
+async function check(name,mut,read,expected){const payload=clone(base);mut(payload);options.bindings[0].tab.payload=payload;
+const result=await S.prismWriter.preflight(options);
+assert.equal(result.available,true,`${name}: ${JSON.stringify(result.changes||result.reason)}`);
+assert.equal(result.status,'candidate',`${name}: status ${result.status}`);
+const modified=await JSZip.loadAsync(result.candidateBytes,{checkCRC32:true});
+for(const name of Object.keys(zip.files)){if(zip.files[name].dir)continue;
+ if(name===`graphs/${graphId}/data.bin`) continue;
+ assert.deepEqual(await modified.file(name).async('uint8array'),await zip.file(name).async('uint8array'),`${name} altered`);
+}
+const binary=await modified.file(`graphs/${graphId}/data.bin`).async('uint8array');
+const decoded=S.prismBinary.parseOuter(binary);
+assert.ok(decoded,`invalid graph binary ${name}`);
+if(read)assert.deepEqual(read(decoded),expected,`${name}: incorrect readback`);
+console.log('PASS',name);runs++;
+}
+await check('fractional axis thickness',b=>b.config.axis.strokeWidth=3.25,p=>Math.round(S.prismBinary.extractAxisThickness(p).points*1e4)/1e4,2.3922);
+await check('arbitrary axis X length',b=>b.config.axis.prismAxisTargetPx.x=148.32,p=>S.prismBinary.extractAxisGeometry(p).x.cssPixelsAt96Dpi,148.32);
+await check('Y length and secondary mirror',b=>b.config.axis.prismAxisTargetPx.y=155.52,p=>[S.prismBinary.extractAxisGeometry(p).y.cssPixelsAt96Dpi,S.prismBinary.extractAxisGeometry(p).secondaryY.cssPixelsAt96Dpi],[155.52,155.52]);
+const layoutWithEditedAxisLength=clone(layout);layoutWithEditedAxisLength.svgBox.dataset.cartesianAxisLengthX='148.32';options.bindings[0].tab.layout=layoutWithEditedAxisLength;const layoutLengthResult=await S.prismWriter.preflight(options);assert.equal(layoutLengthResult.available,true,JSON.stringify(layoutLengthResult.changes||layoutLengthResult.reason));assert.equal(layoutLengthResult.status,'candidate');const layoutLengthZip=await JSZip.loadAsync(layoutLengthResult.candidateBytes);const layoutLengthGraph=new Uint8Array(await layoutLengthZip.file(`graphs/${graphId}/data.bin`).async('uint8array'));assert.equal(S.prismBinary.extractAxisGeometry(S.prismBinary.parseOuter(layoutLengthGraph)).x.cssPixelsAt96Dpi,148.32);options.bindings[0].tab.layout=layout;console.log('PASS rendered X axis length writes Prism geometry');runs++;
+delete proof.numericFields['/layout/svgBox/dataset/cartesianAxisLengthX'];options.bindings[0].tab.layout=layoutWithEditedAxisLength;const olderProofLengthResult=await S.prismWriter.preflight(options);assert.equal(olderProofLengthResult.available,true,JSON.stringify(olderProofLengthResult.changes||olderProofLengthResult.reason));assert.equal(olderProofLengthResult.status,'candidate');options.bindings[0].tab.layout=layout;console.log('PASS missing axis-length proof value is recovered from the exact Prism graph');runs++;
+await check('fractional major tick',b=>b.config.axis.tickInterval.x=0.625,p=>S.prismBinary.extractAxisRanges(p).x.majorTickInterval,0.625);
+await check('manual X bounds',b=>{b.config.xMin=0.25;b.config.xMax=12.75},p=>S.prismBinary.extractAxisRanges(p).x,{manual:true,min:.25,max:12.75,majorTickInterval:1,tickStart:1});
+await check('tick length 10px',b=>b.config.axis.majorTickLength.y=10,p=>S.prismBinary.extractAxisTickLengths(p).y.lengthPx,10);
+await check('tick font 15pt',b=>b.config.fontStyles.xTick.fontSize='15pt',p=>S.prismBinary.extractAxisTextStyles(p).x.fontSizePt,15);
+await check('tick font normal',b=>b.config.fontStyles.xTick.fontWeight='400',p=>S.prismBinary.extractAxisTextStyles(p).x.bold,false);
+await check('scientific X notation',b=>b.config.axis.notation.x='scientific',p=>S.prismBinary.extractAxisNumberFormats(p).x.notation,'scientific');
+await check('frame visibility',b=>b.config.showFrame=true,p=>S.prismBinary.extractAxisFrameGrid(p).showFrame,true);
+await check('grid visibility',b=>b.config.showGrid=true,p=>S.prismBinary.extractAxisFrameGrid(p).gridAxes,{x:false,y:true});
+const twoAxes=S.prismCodec.patchAxisNumericFields(graph,[{path:'/payload/config/showGrid',value:true}],{component:'line'});
+assert.deepEqual(S.prismBinary.extractAxisFrameGrid(S.prismBinary.parseOuter(twoAxes.after)).gridAxes,{x:true,y:true});
+console.log('PASS Line combined-grid toggle changes both axes');runs++;
+await check('log Y scale and base 2',b=>{b.config.logScale=true;b.config.logBase='2'},p=>S.prismBinary.extractAxisScales(p).primaryY,{type:'log',base:2,code:2});
+await check('combined 8 edits',b=>{b.config.axis.strokeWidth=3.25;b.config.axis.prismAxisTargetPx.y=155.52;b.config.axis.tickInterval.x=.5;b.config.fontStyles.xTick.fontWeight='400';b.config.axis.notation.x='scientific';b.config.showFrame=true;b.config.showGrid=true;b.config.axis.majorTickLength.y=10;});
+// Non-representable native values must not be silently rounded or relabeled.
+async function blocked(name, mutate, reason){
+  const payload = clone(base);
+  mutate(payload);
+  options.bindings[0].tab.payload=payload;
+  const result=await S.prismWriter.preflight(options);
+  assert.equal(result.available,false,`${name} must not be accepted`);
+  assert.match(result.reason,reason);
+  console.log('PASS',name);runs++;
+}
+await blocked('odd-length tick not silently rounded',b=>b.config.axis.majorTickLength.y=9,/cannot write this graph setting/i);
+await blocked('unmapped auto notation not silently changed to decimal',b=>b.config.axis.notation.x='auto',/cannot write this graph setting/i);
+// Two Graphitix tabs can import the same Prism graph but remain independent;
+// one original Prism graph cannot reflect conflicting tab edits.
+options.bindings=[{tab:{id:'one',...meta,payload:clone(base),layout},binding},
+  {tab:{id:'two',...meta,payload:clone(base),layout},binding:clone(binding)}];
+options.bindings[0].tab.payload.config.axis.strokeWidth=3.25;
+options.bindings[1].tab.payload.config.axis.strokeWidth=4.25;
+const duplicate=await S.prismWriter.preflight(options);
+assert.equal(duplicate.available,false);
+assert.match(duplicate.reason,/multiple graphitix tabs/i);
+console.log('PASS independent tabs bound to same source graph are explicitly rejected');runs++;
+options.bindings=[options.bindings[0]];
+// A second edit to the same saved project must use the promoted source hash,
+// the promoted per-graph binary hash, and the exact matching tab proof.
+const first=clone(base);first.config.axis.strokeWidth=3.25;
+options.bindings[0].tab.payload=first;
+const firstSave=await S.prismWriter.preflight(options);
+assert.equal(firstSave.available,true);
+assert.equal(firstSave.status,'candidate');
+const proof2=await S.prismDocument.createSavebackProof(first, layout, meta);
+proof2.prismGraphBinaryHash=await S.prismDocument.sha256(firstSave.patches[0].after);
+proof2.prismAxisThicknessPoints=firstSave.patches[0].points;
+options.sourceBytes=firstSave.candidateBytes;
+options.descriptor.baselineHash=firstSave.candidateHash;
+options.bindings[0].binding={...binding,savebackProof:proof2};
+const second=clone(first);second.config.axis.tickInterval.x=.375;
+options.bindings[0].tab.payload=second;
+const secondSave=await S.prismWriter.preflight(options);
+assert.equal(secondSave.available,true, JSON.stringify(secondSave.changes||secondSave.reason));
+assert.equal(secondSave.status,'candidate');
+const twice=await JSZip.loadAsync(secondSave.candidateBytes,{checkCRC32:true});
+const secondGraph=await twice.file(`graphs/${graphId}/data.bin`).async('uint8array');
+const parsedTwice=S.prismBinary.parseOuter(secondGraph);
+assert.equal(S.prismBinary.extractAxisRanges(parsedTwice).x.majorTickInterval,.375);
+assert.ok(Math.abs(S.prismBinary.extractAxisThickness(parsedTwice).points-2.3922)<.0001);
+console.log('PASS successive saves against promoted source baseline');runs++;
+options.sourceBytes=sourceBytes;
+options.descriptor.baselineHash=await S.prismDocument.sha256(sourceBytes);
+options.bindings[0].binding=binding;
+options.bindings[0].tab.payload=clone(base);options.bindings[0].tab.payload.data[0][0]=999; const unsupported=await S.prismWriter.preflight(options);assert.equal(unsupported.available,false);console.log('PASS unsupported data not silently saved');runs++;
+console.log(`PASS ${runs} checks`);
+})().catch(e=>{console.error(e);process.exitCode=1});

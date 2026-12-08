@@ -2,7 +2,8 @@
   'use strict';
 
   const Shared = global.Shared = global.Shared || {};
-  const SCHEMA_VERSION = 3;
+  // Version 5 invalidates cached patterns that overlap borders, not saved owner data.
+  const SCHEMA_VERSION = 5;
 
   function normalizeText(value){
     const text = String(value == null ? '' : value).trim();

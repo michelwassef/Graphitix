@@ -67,6 +67,7 @@ describe('color scheme default isolation', () => {
       }
     };
 
+    require('../../js/shared/theme/themeCatalog.js');
     require('../../js/shared/colorSchemes.js');
     const schemes = window.Shared?.colorSchemes;
     expect(schemes?.applyToActiveTab).toBeTruthy();
@@ -119,6 +120,7 @@ describe('color scheme default isolation', () => {
       }
     };
 
+    require('../../js/shared/theme/themeCatalog.js');
     require('../../js/shared/colorSchemes.js');
     const schemes = window.Shared?.colorSchemes;
     expect(schemes.applyToActiveTab('line', 'dark')).toBe(true);
@@ -127,4 +129,41 @@ describe('color scheme default isolation', () => {
     if(hasLivePayload) expect(activeTab.payload.data).toEqual([['X', 'Owned Y'], [1, 2]]);
     expect(activeTab.payload?.config?.colorScheme).toBe('dark');
   });
+});
+
+test('completed owner activation projects the restored appearance without delayed work', () => {
+  jest.resetModules();
+  delete window.Shared;
+  document.body.innerHTML = '<div id="linePage"><div class="config-panel"></div><div class="svgbox"></div></div>';
+  require('../../js/shared/theme/themeCatalog.js');
+  require('../../js/shared/colorSchemes.js');
+  const cs = window.Shared.colorSchemes;
+  const root = document.getElementById('linePage');
+  const light = cs.applyToPayload('line', { type: 'line', config: {} }, 'normal');
+  const dark = cs.applyAppearanceToPayload('line', light, 'dark');
+  const owner = { id: 'restored-line', type: 'line', payload: light };
+  const subscribe = jest.fn();
+  const schedule = jest.fn();
+  window.Shared.workspaceTabs = { resolveTabScopedRoot: () => root };
+  window.Shared.componentLifecycle = {
+    onLifecycleEvent: subscribe,
+    scheduleComponentTimeout: schedule,
+    scheduleComponentFrame: schedule
+  };
+  window.Main = {
+    session: { getActiveTab: () => owner },
+    components: { get: () => ({ getPayload: () => owner.payload }) }
+  };
+  cs.init();
+  const appearance = root.querySelector('[data-color-appearance-select="1"]');
+  expect(appearance.value).toBe('light');
+  owner.payload = dark;
+  const notify = subscribe.mock.calls[0][0];
+  notify({ action: 'activate-complete', componentKey: 'line', tabId: 'other-line' });
+  expect(appearance.value).toBe('light');
+  notify({ action: 'activate-complete', componentKey: 'line', tabId: owner.id });
+  expect(appearance.value).toBe('dark');
+  expect(root.querySelector('.svgbox').dataset.colorScheme).toBe('normal-dark');
+  expect(owner.payload).toBe(dark);
+  expect(schedule).not.toHaveBeenCalled();
 });

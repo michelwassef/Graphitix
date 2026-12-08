@@ -184,11 +184,16 @@ describe('live projection ownership normalization', () => {
     });
   });
 
-  test.each(['box', 'scatter', 'heatmap', 'line', 'pca'])('%s import completion keeps the originating tab owner', component => {
+  test.each(['box', 'scatter', 'heatmap', 'line', 'pca', 'hist', 'roc', 'surface', 'pie', 'survival'])('%s delegates table import progress to the shared importer', component => {
     const source = read(`js/components/${component}.js`);
-    expect(source).toContain('const importOwnerTabId');
-    expect(source).toContain("reason: 'file-import-empty', tabId: importOwnerTabId || null");
-    expect(source).toContain("reason: 'file-import-error', tabId: importOwnerTabId || null");
+    expect(source).toMatch(/tableImport\.openFile\(/);
+    expect(source).not.toContain('forcedOverlay');
+  });
+
+  test('table parsing progress is released through its originating handle', () => {
+    const importer = read('js/shared/tableImport.js');
+    expect(importer).toContain('beginTableImportProgress?.(importOptions.hot, ownerTabId)');
+    expect(importer).toMatch(/finally\s*\{\s*if\(progressHandle\)\{ Shared\.loadingOverlay\?\.hide\?\.\(progressHandle\); \}/);
   });
 
   test('Venn UniProt tooltip drops an async result after its owner changes', () => {

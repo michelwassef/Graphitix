@@ -7,6 +7,51 @@
     try{ require('./editableCombobox.js'); }catch(_err){}
   }
   const hotNS = Shared.hot = Shared.hot || {};
+  // A physical permutation is also a semantic transaction when a table opts
+  // into atomic column groups. Ungrouped columns (X, labels, spare columns)
+  // retain their slots; each group can only occupy an equally sized group slot
+  // with its original internal order. An empty group list permits no moves.
+  // Short historical permutations retain identity for later capacity columns.
+  hotNS.isColumnPermutationAllowed = function isColumnPermutationAllowed(permutation, colCount, groups = null){
+    if(!Number.isSafeInteger(colCount) || colCount < 0 || !Array.isArray(permutation)
+      || !permutation.length || permutation.length > colCount
+      || new Set(permutation).size !== permutation.length){
+      return false;
+    }
+    for(let index = 0; index < permutation.length; index++){
+      const oldIndex = permutation[index];
+      if(!Number.isInteger(oldIndex) || oldIndex < 0 || oldIndex >= permutation.length) return false;
+    }
+    if(groups === null) return true;
+    if(!Array.isArray(groups)) return false;
+    const slots = new Map();
+    const occupied = new Set();
+    for(const group of groups){
+      const { startCol, span } = group || {};
+      if(!Number.isSafeInteger(startCol) || !Number.isSafeInteger(span)
+        || startCol < 0 || span < 1 || span > colCount - startCol){
+        return false;
+      }
+      slots.set(startCol, span);
+      for(let col = startCol; col < startCol + span; col++){
+        if(occupied.has(col)) return false;
+        occupied.add(col);
+      }
+    }
+    const oldAt = col => col < permutation.length ? permutation[col] : col;
+    for(let col = 0; col < colCount; col++){
+      if(!occupied.has(col) && oldAt(col) !== col) return false;
+    }
+    for(const [start, span] of slots){
+      const oldStart = oldAt(start);
+      if(slots.get(oldStart) !== span) return false;
+      for(let offset = 1; offset < span; offset++){
+        if(oldAt(start + offset) !== oldStart + offset) return false;
+      }
+    }
+    return true;
+  };
+
   const hotFilterModel = Shared.hotFilterModel = Shared.hotFilterModel || {};
   if(typeof hotFilterModel.cloneFilterState !== 'function' && typeof require === 'function'){
     try{
@@ -45,7 +90,65 @@
   if(typeof hotUiStateNamespace.createHotUiStateAdapter !== 'function'){
     throw new Error('Shared.hot requires js/shared/hotUiStateAdapter.js');
   }
+  // Matrix fingerprints are content-based and stable across JSON-based
+  // save/reopen. HOT's __graphitixMatrixSignature remains a *runtime* change
+  // stamp; it must never be treated as proof of persistent input equality.
+  // Cache identities are checksums, not cryptographic authentication tokens.
+  const computeMatrixContentSignature = (matrix, trimGridPadding) => {
+    if(!Array.isArray(matrix)) return null;
+    const isBlank = value => value == null || value === '';
+    let rows = matrix.length;
+    let cols = 0;
+    for(let r = 0; r < rows; r += 1){
+      const row = matrix[r];
+      if(!Array.isArray(row)) return null;
+      if(trimGridPadding){
+        for(let c = row.length - 1; c >= 0; c -= 1){
+          if(!isBlank(row[c])){
+            cols = Math.max(cols, c + 1);
+            break;
+          }
+        }
+      }else{
+        cols = Math.max(cols, row.length);
+      }
+    }
+    if(trimGridPadding){
+      while(rows > 0 && matrix[rows - 1].every(isBlank)) rows -= 1;
+    }
+    // Full-content, order-sensitive, length-framed 128-bit rolling checksum.
+    // No sampling: edits to any observation or any exact-matrix dimension
+    // affect the signature. Include source padding only in the exact mode.
+    let a = 2166136261, b = 2246822519, c = 3266489917, d = 668265263;
+    const feed = text => {
+      for(let i = 0; i < text.length; i += 1){
+        const code = text.charCodeAt(i);
+        a = Math.imul(a ^ code, 16777619);
+        b = Math.imul(b ^ code, 2246822519);
+        c = Math.imul(c ^ code, 3266489917);
+        d = Math.imul(d ^ code, 668265263);
+      }
+    };
+    feed(`matrix-content-v1:${trimGridPadding ? 'source' : 'exact'}:${rows}:${cols}:`);
+    for(let r = 0; r < rows; r += 1){
+      const row = matrix[r];
+      if(!trimGridPadding) feed(`row-size:${row.length}:`);
+      for(let col = 0; col < (trimGridPadding ? cols : row.length); col += 1){
+        const value = col < row.length ? row[col] : null;
+        const encoded = JSON.stringify(value === undefined || (trimGridPadding && value === '') ? null : value);
+        if(typeof encoded !== 'string') return null;
+        feed(`${encoded.length}:`);
+        feed(encoded);
+      }
+    }
+    return `matrix-${trimGridPadding ? 'source' : 'exact'}-v1:${rows}x${cols}:`
+      + [a,b,c,d].map(n => (n >>> 0).toString(16).padStart(8,'0')).join('');
+  };
+  hotNS.computeSourceContentSignature = matrix => computeMatrixContentSignature(matrix, true);
+  hotNS.computeExactMatrixContentSignature = matrix => computeMatrixContentSignature(matrix, false);
+
   const MIN_INPUT_COLS = 12;
+  const COMPACT_PASTE_HISTORY_CELL_THRESHOLD = 2048;
   const resolveGridOverlayStrokeWidth = (pixelRatio, requestedWidth = 1)=>{
     const ratio = Number.isFinite(Number(pixelRatio)) && Number(pixelRatio) > 0 ? Number(pixelRatio) : 1;
     const width = Number.isFinite(Number(requestedWidth)) && Number(requestedWidth) > 0 ? Number(requestedWidth) : 1;
@@ -91,6 +194,125 @@
       console.error('Shared.hot resolve tab by id error', { tabId: id, err });
       return null;
     }
+  };
+
+  // A workspace history entry addresses a source, not a retired editor.
+  // Standalone (non-workspace) tables intentionally retain their own lifetime.
+  const tableHistoryExecutors = new WeakMap();
+  const sourceIdentities = new WeakMap();
+  hotNS.getSourceIdentity = function getSourceIdentity(owner){
+    if(!sourceIdentities.has(owner)) sourceIdentities.set(owner, Symbol('input-source'));
+    return sourceIdentities.get(owner);
+  };
+  hotNS.setSourceIdentity = function setSourceIdentity(owner, identity){
+    if(resolveTabById(owner?.id) !== owner || typeof identity !== 'symbol') throw new Error('Invalid source identity.');
+    sourceIdentities.set(owner, identity);
+  };
+  // Resolve only the exact registered workspace owner, never an active mirror.
+  hotNS.getOwnedTable = function getOwnedTable(owner){
+    if(!owner || resolveTabById(owner.id) !== owner) return null;
+    const entry = tabTablePools[owner.type]?.byTab?.[owner.id];
+    const table = entry?.instance;
+    return !entry?.creating && table && !table.__destroyed && !table.destroyed ? table : null;
+  };
+  const attachedDataViewsManager = table => Object.keys(table || {}).map(key =>
+    /DataViewsManager$/.test(key) ? table[key] : null).find(manager =>
+      manager && typeof manager.serialize === 'function') || null;
+  hotNS.getAttachedDataViewsManager = attachedDataViewsManager;
+  // DataViews is an owner-local source graph, not merely a grid decoration.
+  // Never publish a detached manager or resolve through the active tab.
+  hotNS.markOwnedDataViewsMutation = function markOwnedDataViewsMutation(table, manager, reason){
+    const owner = resolveTabById(table?.__workspaceTabId);
+    if(!owner || hotNS.getOwnedTable(owner) !== table || attachedDataViewsManager(table) !== manager) return false;
+    return global.Main.session.markTabUserModified(owner, `${owner.type}-data-view-${reason || 'change'}`, {
+      origin:'user', source:'data-view', affectsPayload:true
+    });
+  };
+  // History is addressed to the live owner and logical source, not a grid
+  // instance or a manager captured before a subsequent hydration.
+  hotNS.recordOwnedDataViewHistory = function recordOwnedDataViewHistory(table, manager, command){
+    const owner=resolveTabById(table?.__workspaceTabId);
+    if(!owner||hotNS.getOwnedTable(owner)!==table||attachedDataViewsManager(table)!==manager) return false;
+    const history=Shared.undoManager;
+    if(!history?.record) return false;
+    const identity=hotNS.getSourceIdentity(owner),datasetId=owner.datasetId||null;
+    const apply=direction=>{
+      if(resolveTabById(owner.id)!==owner||hotNS.getSourceIdentity(owner)!==identity
+        ||(owner.datasetId||null)!==datasetId||global.Main.session.getActiveTab()!==owner) return history.BLOCKED;
+      const current=attachedDataViewsManager(hotNS.getOwnedTable(owner));
+      return current?.applyTransformHistory?.(command,direction)===true?true:history.BLOCKED;
+    };
+    return history.record({tabId:owner.id,label:command.creating?'Transform data':'Remove transformed data view',
+      undo:()=>apply('undo'),redo:()=>apply('redo')});
+  };
+
+  hotNS.isEmptyIndependentInput = function isEmptyIndependentInput(table){
+    return !!table && !table.__destroyed && !table.__dataViewsReadOnly
+      && !(attachedDataViewsManager(table)?.getViewCount?.() > 1)
+      && table.hasEnteredInput?.() === false;
+  };
+  const tableHistorySchema = table => {
+    const schema = table.getSummarySourceSchema?.();
+    if(schema){
+      // Dataset capacity can grow during a cell edit. It is not a change of
+      // interpretation; layout, roles and statistic meaning are.
+      const { datasets, ...interpretation } = schema;
+      return JSON.stringify(interpretation);
+    }
+    return 'raw:' + (attachedDataViewsManager(table)?.getActiveViewId?.() || 'raw');
+  };
+  const tableHistoryTarget = table => {
+    const owner = resolveTabById(table.__workspaceTabId);
+    const pooled = owner && tabTablePools[owner.type]?.byTab?.[owner.id]?.instance === table;
+    return { owner: pooled ? owner : null, standalone: pooled ? null : table,
+      datasetId: owner?.datasetId || null, identity: pooled ? hotNS.getSourceIdentity(owner) : null,
+      schema: tableHistorySchema(table) };
+  };
+  const resolveHistoryEditor = target => {
+    const owner = target.owner;
+    if(owner && (resolveTabById(owner.id) !== owner || (owner.datasetId || null) !== target.datasetId
+      || hotNS.getSourceIdentity(owner) !== target.identity)) return null;
+    const table = owner ? hotNS.getOwnedTable(owner) : target.standalone;
+    if(!table || table.__destroyed || table.destroyed || tableHistorySchema(table) !== target.schema) return null;
+    return table.__dataViewsReadOnly === true ? null : table;
+  };
+  function recordSourceHistory(manager, metadata, target, command){
+    const replay = direction => {
+      const table = resolveHistoryEditor(target);
+      const execute = table && tableHistoryExecutors.get(table);
+      if(!execute) return manager.BLOCKED;
+      return execute(command, direction) === false ? manager.BLOCKED : true;
+    };
+    return manager.record({ ...metadata, undo: () => replay('undo'), redo: () => replay('redo') });
+  }
+
+  // The owner payload selects the grid's interpretation at construction time.
+  // A schema change cannot be performed by replacing the cells of a raw grid.
+  hotNS.resolveOwnerSummaryTableOptions = function resolveOwnerSummaryTableOptions(type, tabId){
+    const tab = resolveTabById(tabId);
+    if(!tab || tab.payload?.config?.inputData === undefined) return null;
+    if(tab.type !== type || (tab.datasetId && !Shared.linkedDatasets?.isSummaryProjection?.(tab.dataBindings?.[0]?.projection)) || !Shared.summaryData.supportsSummaryLayout(type,
+      Shared.summaryData.createSourceReader(tab.payload.config.inputData).schema)){
+      throw new Error('Unsupported summary table owner.');
+    }
+    const source = Shared.summaryData.withSourcePayload(tab.payload, tab.payload.config.inputData, tab.payload.data);
+    return { data: source.data, summarySource: source.config.inputData, lockSummaryStructure: true };
+  };
+
+  hotNS.validateOwnerSourcePayload = function validateOwnerSourcePayload(instance, payload, type){
+    let mountedSchema = instance?.getSummarySourceSchema?.() || null;
+    const schema = payload?.config?.inputData;
+    if(schema === undefined && !mountedSchema) return null;
+    if(schema === undefined || !mountedSchema || !Shared.summaryData.supportsSummaryLayout(type, mountedSchema)){
+      throw new Error('Owner payload and mounted table input modes disagree.');
+    }
+    if(JSON.stringify(Shared.summaryData.createSourceReader(schema).schema) !== JSON.stringify(mountedSchema)
+      && Shared.linkedDatasets?.isSummaryProjection?.(global.Main?.session?.getLinkedSourceProjection?.(instance))){
+      if(!instance.replaceSummarySourceProjection(schema, payload.data)) throw new Error('Linked summary schema projection was not admitted.');
+      mountedSchema = instance.getSummarySourceSchema();
+    }
+    const source = Shared.summaryData.withSourcePayload(payload, mountedSchema, payload.data);
+    return source.config.inputData;
   };
 
   const resolveTabIdFromNode = node => {
@@ -165,6 +387,9 @@
         return active;
       }
     }
+    // Optional ownership discovery (e.g. import inspection without a grid)
+    // is not a request to create or mutate an owner-scoped table.
+    if(meta.allowMissingOwner === true){ return null; }
     return reportMissingTableOwner({
       type: meta.type || meta.componentType || null,
       reason: meta.reason || meta.source || 'resolve-table-tab-id',
@@ -441,6 +666,7 @@
       reason: meta.reason || 'table-import',
       hotInstance,
       mutationDepth: 0,
+      deferDraw: meta.deferDraw !== false,
       deferredDrawCount: 0,
       paintCompletedAt: null,
       startedAt: global.performance?.now?.() ?? Date.now()
@@ -460,7 +686,7 @@
     }
     const tabId = resolveOwnerTabId(owner) || resolveOwnerTabId(options);
     const transaction = tabId ? ownerProjectionTransactions.get(tabId) : null;
-    if(transaction){
+    if(transaction?.deferDraw){
       transaction.deferredDrawCount += 1;
       return true;
     }
@@ -489,6 +715,9 @@
     if(!hotNS.isOwnerProjectionTransactionCurrent(transaction)){
       return callback();
     }
+    // Reading a file owns its generation but must not suppress ordinary
+    // graph draws until it actually starts replacing the editor projection.
+    transaction.deferDraw = true;
     transaction.mutationDepth = Math.max(0, Number(transaction.mutationDepth) || 0) + 1;
     try{
       return callback();
@@ -612,23 +841,31 @@
     }
   };
 
-  const syncOwnerTabTableUiState = (hotInstance, reason) => {
-    const { tab } = resolveTableOwnerSessionAndTab({
-      hotInstance,
-      reason: reason || 'table-ui-state-change'
-    });
-    if(!tab || tab.isWelcome){
+  const captureOwnerTableUiState = (tab, hotInstance) => {
+    if(!tab || tab.isWelcome || !hotInstance){
       return false;
     }
     const tableState = captureHotUiState(hotInstance);
-    if(!tableState){
+    if(!tableState || tableState.tabId !== String(tab.id)){
       return false;
     }
+    if(JSON.stringify(tab.uiState?.component?.table) === JSON.stringify(tableState)) return false;
     tab.uiState = tab.uiState && typeof tab.uiState === 'object' ? tab.uiState : {};
     tab.uiState.component = tab.uiState.component && typeof tab.uiState.component === 'object'
       ? tab.uiState.component
       : {};
     tab.uiState.component.table = tableState;
+    return true;
+  };
+
+  const syncOwnerTabTableUiState = (hotInstance, reason) => {
+    // UI-only user actions require an already stamped table owner. Unlike
+    // initial table construction, they must never guess the active tab.
+    if(!hotInstance || isSessionPayloadSyncSuppressedInstance({ hotInstance })) return false;
+    const ownerId = resolveTableUiStateOwnerTabId(hotInstance);
+    const tab = ownerId && resolveTabById(ownerId);
+    if(isOwnerProjectionMutationActive(getOwnerProjectionTransaction(tab), hotInstance)
+      || !captureOwnerTableUiState(tab, hotInstance)) return false;
     markTabUserModifiedForOwner(tab, reason || 'table-ui-state-change', {
       affectsPayload: false,
       source: 'table-ui',
@@ -695,44 +932,36 @@
     if (Shared.dataViews?.isTableProjectionActive?.(hotInstance)) {
       return { checked: true, payload: null };
     }
-    const keys = Object.keys(hotInstance);
-    for (let i = 0; i < keys.length; i += 1) {
-      const key = keys[i];
-      if (!/DataViewsManager$/.test(key) && key !== '__dataViewsManager') {
-        continue;
+    const manager = attachedDataViewsManager(hotInstance);
+    if(!manager) return { checked:false, payload:null };
+    try {
+      if(typeof manager.updateActiveData === 'function' && typeof hotInstance.getData === 'function'){
+        // The enclosing HOT transaction commits this source and its descendants.
+        // Do not schedule a second user checkpoint for the same edit.
+        manager.updateActiveData(hotInstance.getData() || []);
       }
-      const manager = hotInstance[key];
-      if (!manager || typeof manager.serialize !== 'function') {
-        continue;
+      const updateExclusions = manager.updateActiveExclusions || manager.updateSharedExclusions;
+      if (typeof updateExclusions === 'function') {
+        const exclusions = Object.prototype.hasOwnProperty.call(meta, 'exclusions')
+          ? meta.exclusions
+          : hotInstance.exportExclusions?.();
+        updateExclusions.call(manager, exclusions || null);
       }
-      try {
-        if(typeof manager.updateActiveData === 'function' && typeof hotInstance.getData === 'function'){
-          manager.updateActiveData(hotInstance.getData() || [], { userMutation: meta.dataMutation === true });
-        }
-        const updateExclusions = manager.updateActiveExclusions || manager.updateSharedExclusions;
-        if (typeof updateExclusions === 'function') {
-          const exclusions = Object.prototype.hasOwnProperty.call(meta, 'exclusions')
-            ? meta.exclusions
-            : hotInstance.exportExclusions?.();
-          updateExclusions.call(manager, exclusions || null);
-        }
-        if (typeof manager.updateActiveFilters === 'function') {
-          const filters = Object.prototype.hasOwnProperty.call(meta, 'filters')
-            ? meta.filters
-            : hotInstance.exportFilters?.();
-          manager.updateActiveFilters(filters || null);
-        }
-        if (typeof manager.getViewCount === 'function' && manager.getViewCount() <= 1) {
-          return { checked: true, payload: null };
-        }
-        const payload = manager.serialize({ includeData: true }) || null;
-        return { checked: true, payload };
-      } catch (err) {
-        console.error('Shared.hot data views payload capture failed', { key, err });
+      if (typeof manager.updateActiveFilters === 'function') {
+        const filters = Object.prototype.hasOwnProperty.call(meta, 'filters')
+          ? meta.filters
+          : hotInstance.exportFilters?.();
+        manager.updateActiveFilters(filters || null);
+      }
+      if (typeof manager.getViewCount === 'function' && manager.getViewCount() <= 1) {
         return { checked: true, payload: null };
       }
+      const payload = manager.serialize({ includeData: true }) || null;
+      return { checked: true, payload };
+    } catch (err) {
+      console.error('Shared.hot data views payload capture failed', err);
+      return { checked: true, payload: null };
     }
-    return { checked: false, payload: null };
   };
 
   const mergeCapturedDataViewsIntoPayload = (nextPayload, dataViewsCapture) => {
@@ -760,6 +989,7 @@
   // Component bootstrap seeds (header defaults) are system-originated table mutations.
   // They must never patch persisted tab payloads, especially during duplicate/rebind flows.
   const SESSION_PAYLOAD_SYNC_SUPPRESSED_SOURCES = new Set([
+    'linked-dataset-history',
     'box-default-header-seed',
     'heatmap-default-header-seed',
     'hist-default-header-seed',
@@ -852,6 +1082,7 @@
   };
 
   const syncOwnerTabPayloadDataChanges = (changes, reason, meta = {}) => {
+    if(meta.hotInstance?.__destroyed === true) return false;
     const normalizedChanges = Array.isArray(changes)
       ? changes.filter(change => change
           && Number.isInteger(change.row)
@@ -913,8 +1144,17 @@
         affectsPayload: true
       });
     }
+    if(meta.hotInstance?.getSummarySourceSchema?.()){
+      return syncOwnerTabPayloadFullData(meta.hotInstance.getSourceData(), effectiveReason, { ...meta, summaryChanges: normalizedChanges });
+    }
+    const linkedMutation = session.commitLinkedSourceMutation?.(meta.hotInstance, { changes: normalizedChanges, source: meta.source });
+    if(linkedMutation?.blocked) return false;
+    if(linkedMutation?.reprojected){
+      return syncOwnerTabPayloadFullData(meta.hotInstance.getSourceData(), effectiveReason,
+        { ...meta, linkedSourceCommitted: true });
+    }
     const component = resolveComponentForTab(tab);
-    const dataViewsCapture = captureAttachedDataViewsPayload(meta.hotInstance || null, { dataMutation: true });
+    const dataViewsCapture = captureAttachedDataViewsPayload(meta.hotInstance || null);
     if (typeof component?.applyTablePayloadChanges !== 'function' && typeof session?.commitTabPayload === 'function') {
       const currentPayload = tab.payload && typeof tab.payload === 'object'
         ? tab.payload
@@ -944,7 +1184,8 @@
       return session.commitTabPayload(tab, nextPayload, {
         reason: effectiveReason,
         origin: 'user',
-        renderEquivalent: meta.affectsAnalysis === false
+        renderEquivalent: meta.affectsAnalysis === false,
+        statsSourceChanged: meta.affectsAnalysis !== false
       });
     }
     const updated = session.updateTabPayload(tab, draft => {
@@ -998,7 +1239,8 @@
     }, {
       reason: effectiveReason,
       origin: 'user',
-      renderEquivalent: meta.affectsAnalysis === false
+      renderEquivalent: meta.affectsAnalysis === false,
+        statsSourceChanged: meta.affectsAnalysis !== false
     });
     if (!updated) {
       if (payloadDataMatchesChanges(tab.payload, normalizedChanges)) {
@@ -1016,7 +1258,7 @@
   };
 
   const syncOwnerTabPayloadFullData = (matrix, reason, meta = {}) => {
-    if(!Array.isArray(matrix) || isSessionPayloadSyncSuppressedSource(meta.source) || isSessionPayloadSyncSuppressedInstance(meta)){
+    if(meta.hotInstance?.__destroyed === true || !Array.isArray(matrix) || isSessionPayloadSyncSuppressedSource(meta.source) || isSessionPayloadSyncSuppressedInstance(meta)){
       return false;
     }
     const effectiveReason = reason || 'table-data-replace';
@@ -1045,16 +1287,22 @@
       releaseOwnerTabRestoreSuppression(tab, effectiveReason);
     }
     const component = resolveComponentForTab(tab);
+    const summarySchema = meta.hotInstance?.getSummarySourceSchema?.();
+    const linkedMutation = !meta.linkedSourceCommitted
+      ? session.commitLinkedSourceMutation?.(meta.hotInstance, meta.summaryChanges
+        ? { changes: meta.summaryChanges, source: meta.source }
+        : { replace: true, source: meta.source, structure: meta.sourceStructure }) : null;
+    if(linkedMutation?.blocked) return false;
     const currentPayload = tab.payload && typeof tab.payload === 'object'
       ? tab.payload
       : createPayloadForTab(tab);
-    const payloadMatrix = matrix.map(row => Array.isArray(row) ? row.slice() : []);
-    let nextPayload = {
-      ...(currentPayload || {}),
-      data: payloadMatrix
-    };
-    if(typeof component?.applyTablePayloadData === 'function'){
-      const applied = component.applyTablePayloadData(nextPayload, payloadMatrix, {
+    const sourceMatrix = linkedMutation?.reprojected ? meta.hotInstance.getSourceData() : matrix;
+    let nextPayload = summarySchema
+      ? Shared.summaryData.withEditorSourcePayload(currentPayload,
+        summarySchema, meta.hotInstance.getSummarySourcePayload().matrix)
+      : { ...(currentPayload || {}), data: sourceMatrix.map(row => Array.isArray(row) ? row.slice() : []) };
+    if(!summarySchema && typeof component?.applyTablePayloadData === 'function'){
+      const applied = component.applyTablePayloadData(nextPayload, nextPayload.data, {
         tab,
         reason: effectiveReason,
         hotInstance: meta.hotInstance || null,
@@ -1064,8 +1312,10 @@
         nextPayload = applied;
       }
     }
-    const dataViewsCapture = captureAttachedDataViewsPayload(meta.hotInstance || null, { dataMutation: true });
-    mergeCapturedDataViewsIntoPayload(nextPayload, dataViewsCapture);
+    if(!summarySchema){
+      const dataViewsCapture = captureAttachedDataViewsPayload(meta.hotInstance || null);
+      mergeCapturedDataViewsIntoPayload(nextPayload, dataViewsCapture);
+    }
     const liveExclusions = meta.hotInstance?.exportExclusions?.();
     if(liveExclusions && typeof liveExclusions === 'object'){
       nextPayload.exclusions = liveExclusions;
@@ -1077,10 +1327,21 @@
     if(typeof meta.updatePayload === 'function'){
       nextPayload = meta.updatePayload(nextPayload, tab) || nextPayload;
     }
-    return session.commitTabPayload(tab, nextPayload, {
+    // Structural reorder publication includes the final grid UI snapshot
+    // before notifying dirty-state observers. Other callers retain their
+    // existing capture policy.
+    const uiChanged = meta.captureTableUi === true && captureOwnerTableUiState(tab, meta.hotInstance);
+    const changed = session.commitTabPayload(tab, nextPayload, {
       reason: effectiveReason,
-      origin: 'user'
+      origin: 'user',
+      statsSourceChanged: meta.affectsAnalysis !== false
     });
+    if(uiChanged && !changed){
+      markTabUserModifiedForOwner(tab, effectiveReason, {
+        affectsPayload: false, source: meta.source, captureCanonical: false
+      });
+    }
+    return changed || uiChanged;
   };
 
   const syncActiveTabPayloadDataChanges = (changes, reason, meta = {}) => {
@@ -1147,7 +1408,8 @@
       return nextPayload;
     }, {
       reason: effectiveReason,
-      origin: 'user'
+      origin: 'user',
+      statsSourceChanged: true
     });
   };
 
@@ -1175,12 +1437,291 @@
       console.debug(message, payload);
     }
   };
+  // Paste tracing is deliberately transient. It records phase timings, not
+  // clipboard contents, DOM nodes, sessions, or AG Grid objects. It is opt-in
+  // so diagnostics never add work or console noise to the normal paste path.
+  const pasteTraceHistory = hotNS.__pasteTraceHistory = Array.isArray(hotNS.__pasteTraceHistory)
+    ? hotNS.__pasteTraceHistory
+    : [];
+  hotNS.__pasteTraceEnabled = hotNS.__pasteTraceEnabled === true;
+  const isPasteTraceEnabled = () => hotNS.__pasteTraceEnabled === true;
+  hotNS.isPasteTraceEnabled = isPasteTraceEnabled;
+  hotNS.setPasteTraceEnabled = enabled => {
+    hotNS.__pasteTraceEnabled = enabled === true;
+    if(!hotNS.__pasteTraceEnabled){
+      pasteTraceHistory.length = 0;
+    }
+    return hotNS.__pasteTraceEnabled;
+  };
+  hotNS.__pasteTraceSeq = Number.isInteger(hotNS.__pasteTraceSeq) ? hotNS.__pasteTraceSeq : 0;
+  const pasteTraceNow = () => (global.performance && typeof global.performance.now === 'function')
+    ? global.performance.now()
+    : Date.now();
+  const pasteTraceNumber = value => Number(Number(value || 0).toFixed(3));
+  const pasteTraceComponent = instance => String(
+    instance?.__componentType
+    || instance?.__graphitixComponentType
+    || instance?.__hotComponentType
+    || ''
+  ).trim() || null;
+  const pasteTraceTabId = instance => normalizeOwnerTabId(
+    instance?.__workspaceTabId
+    || instance?.__graphitixTabId
+    || instance?.__hotWorkspaceTabId
+    || resolveTabIdFromNode(instance?.rootElement || null)
+  );
+  const getPasteTraceGridSnapshot = instance => {
+    const root = instance?.rootElement;
+    const api = instance?.gridApi;
+    const centerRows = root?.querySelectorAll?.('.ag-center-cols-container .ag-row')?.length;
+    const allRows = root?.querySelectorAll?.('.ag-row')?.length;
+    const viewport = root?.querySelector?.('.ag-body-viewport');
+    return {
+      displayedRows: Number(api?.getDisplayedRowCount?.()) || 0,
+      renderedRows: Number(api?.getRenderedNodes?.()?.length) || Number(centerRows) || 0,
+      domRows: Number(centerRows) || 0,
+      allDomRows: Number(allRows) || 0,
+      viewportClientHeight: Number(viewport?.clientHeight) || 0,
+      viewportScrollHeight: Number(viewport?.scrollHeight) || 0
+    };
+  };
+  const pasteTraceIsActive = trace => !!(trace && !trace.completedAt);
+  const markPasteTrace = (trace, phase, details = {}) => {
+    if(!pasteTraceIsActive(trace) || typeof phase !== 'string' || !phase){
+      return null;
+    }
+    const at = pasteTraceNow();
+    const event = {
+      phase,
+      elapsedMs: pasteTraceNumber(at - trace.startedAt),
+      sincePreviousMs: pasteTraceNumber(at - trace.lastAt),
+      ...details
+    };
+    trace.lastAt = at;
+    trace.events.push(event);
+    return event;
+  };
+  const getPasteTraceGaps = trace => trace.events.slice(1).flatMap((event, index) => {
+    const previous = trace.events[index];
+    if(!previous || event.sincePreviousMs < 50){
+      return [];
+    }
+    const startMs = previous.elapsedMs;
+    const endMs = event.elapsedMs;
+    return [{
+      from: previous.phase,
+      to: event.phase,
+      startMs,
+      endMs,
+      durationMs: event.sincePreviousMs,
+      longTasks: trace.longTasks.filter(task => (
+        task.startMs < endMs && task.startMs + task.durationMs > startMs
+      )),
+      longAnimationFrames: trace.longAnimationFrames.filter(frame => (
+        frame.startMs < endMs && frame.startMs + frame.durationMs > startMs
+      ))
+    }];
+  });
+  const finishPasteTrace = (trace, phase = 'trace-complete', details = {}) => {
+    if(!pasteTraceIsActive(trace)){
+      return trace || null;
+    }
+    markPasteTrace(trace, phase, details);
+    trace.completedAt = pasteTraceNow();
+    trace.totalMs = pasteTraceNumber(trace.completedAt - trace.startedAt);
+    trace.performanceObservers.forEach(observer => {
+      try{ observer.disconnect(); }catch(_err){}
+    });
+    trace.performanceObservers.length = 0;
+    return trace;
+  };
+  const installPasteTracePerformanceObservers = trace => {
+    const Observer = global.PerformanceObserver;
+    if(typeof Observer !== 'function'){
+      trace.longTaskObservation = 'unsupported';
+      trace.longAnimationFrameObservation = 'unsupported';
+      return;
+    }
+    const observe = (type, callback, onActive, onFailure) => {
+      try{
+        const observer = new Observer(callback);
+        observer.observe({ type, buffered: false });
+        trace.performanceObservers.push(observer);
+        onActive();
+      }catch(err){
+        onFailure(err);
+      }
+    };
+    observe('longtask', list => {
+      if(!pasteTraceIsActive(trace)) return;
+      list.getEntries().forEach(entry => {
+        const record = {
+          startMs: pasteTraceNumber(entry.startTime - trace.startedAt),
+          startedBeforeTrace: entry.startTime < trace.startedAt,
+          durationMs: pasteTraceNumber(entry.duration),
+          name: String(entry.name || ''),
+          attribution: Array.from(entry.attribution || []).slice(0, 4).map(item => ({
+            name: String(item?.name || ''),
+            entryType: String(item?.entryType || ''),
+            containerType: String(item?.containerType || ''),
+            containerName: String(item?.containerName || ''),
+            containerSrc: String(item?.containerSrc || '')
+          }))
+        };
+        trace.longTasks.push(record);
+        if(trace.longTasks.length > 64) trace.longTasks.shift();
+      });
+    }, () => { trace.longTaskObservation = 'active'; }, err => {
+      trace.longTaskObservation = `failed:${err?.message || String(err)}`;
+    });
+    observe('long-animation-frame', list => {
+      if(!pasteTraceIsActive(trace)) return;
+      list.getEntries().forEach(entry => {
+        const relative = value => {
+          const numeric = Number(value);
+          return Number.isFinite(numeric) && numeric > 0
+            ? pasteTraceNumber(numeric - trace.startedAt)
+            : null;
+        };
+        const record = {
+          startMs: relative(entry.startTime),
+          startedBeforeTrace: Number(entry.startTime) < trace.startedAt,
+          durationMs: pasteTraceNumber(entry.duration),
+          blockingDurationMs: pasteTraceNumber(entry.blockingDuration),
+          renderStartMs: relative(entry.renderStart),
+          styleAndLayoutStartMs: relative(entry.styleAndLayoutStart),
+          scripts: Array.from(entry.scripts || []).slice(0, 16).map(script => ({
+            startMs: relative(script?.startTime),
+            durationMs: pasteTraceNumber(script?.duration),
+            forcedStyleAndLayoutDurationMs: pasteTraceNumber(script?.forcedStyleAndLayoutDuration),
+            invoker: String(script?.invoker || ''),
+            sourceURL: String(script?.sourceURL || ''),
+            sourceFunctionName: String(script?.sourceFunctionName || '')
+          }))
+        };
+        trace.longAnimationFrames.push(record);
+        if(trace.longAnimationFrames.length > 32) trace.longAnimationFrames.shift();
+      });
+    }, () => { trace.longAnimationFrameObservation = 'active'; }, err => {
+      trace.longAnimationFrameObservation = `failed:${err?.message || String(err)}`;
+    });
+  };
+  const beginPasteTrace = (instance, details = {}) => {
+    if(!instance || !isPasteTraceEnabled()){
+      return null;
+    }
+    const pasteEventAt = pasteTraceNow();
+    const keyboardStartedAt = Number(instance.__clipboardPasteKeydownAt);
+    const startedAt = Number.isFinite(keyboardStartedAt)
+      && keyboardStartedAt > 0 && pasteEventAt - keyboardStartedAt < 10000
+      ? keyboardStartedAt
+      : pasteEventAt;
+    instance.__clipboardPasteKeydownAt = null;
+    const trace = {
+      traceId: `paste-${++hotNS.__pasteTraceSeq}`,
+      component: pasteTraceComponent(instance),
+      tabId: pasteTraceTabId(instance),
+      hotInstanceId: instance.__hotInstanceId || null,
+      sequenceOnInstance: (Number(instance.__pasteTraceCount) || 0) + 1,
+      startedAt,
+      lastAt: startedAt,
+      completedAt: null,
+      totalMs: null,
+      tableReadyMs: null,
+      longTasks: [],
+      longTaskObservation: 'pending',
+      longAnimationFrames: [],
+      longAnimationFrameObservation: 'pending',
+      performanceObservers: [],
+      events: []
+    };
+    instance.__pasteTraceCount = trace.sequenceOnInstance;
+    instance.__graphitixPasteTrace = trace;
+    pasteTraceHistory.push(trace);
+    while(pasteTraceHistory.length > 40){
+      pasteTraceHistory.shift();
+    }
+    markPasteTrace(trace, 'paste-start', {
+      source: details.source || 'clipboard',
+      eventDeliveryMs: pasteTraceNumber(pasteEventAt - startedAt),
+      selection: details.selection || null,
+      firstForInstance: trace.sequenceOnInstance === 1
+    });
+    installPasteTracePerformanceObservers(trace);
+    return trace;
+  };
+  const getPasteTrace = instance => instance?.__graphitixPasteTrace || null;
+  const markPasteTraceForOwner = (tabId, phase, details = {}) => {
+    const ownerTabId = normalizeOwnerTabId(tabId);
+    const component = String(details.componentKey || details.component || '').trim() || null;
+    for(let index = pasteTraceHistory.length - 1; index >= 0; index -= 1){
+      const trace = pasteTraceHistory[index];
+      if(!pasteTraceIsActive(trace)
+        || (ownerTabId && trace.tabId !== ownerTabId)
+        || (component && trace.component && trace.component !== component)){
+        continue;
+      }
+      const event = markPasteTrace(trace, phase, details);
+      if(phase === 'component-draw-end'){
+        finishPasteTrace(trace, 'trace-complete', {
+          componentDrawDurationMs: event?.drawDurationMs ?? null
+        });
+      }
+      return event;
+    }
+    return null;
+  };
+  hotNS.beginPasteTrace = beginPasteTrace;
+  hotNS.markPasteTrace = markPasteTraceForOwner;
+  hotNS.getPasteTraceReport = (options = {}) => {
+    const requestedTabId = normalizeOwnerTabId(options.tabId || options.workspaceTabId);
+    const requestedComponent = String(options.component || options.componentKey || '').trim() || null;
+    const limit = Math.max(1, Math.min(40, Number(options.limit) || 10));
+    return pasteTraceHistory
+      .filter(trace => (!requestedTabId || trace.tabId === requestedTabId)
+        && (!requestedComponent || trace.component === requestedComponent))
+      .slice(-limit)
+      .map(trace => ({
+        traceId: trace.traceId,
+        component: trace.component,
+        tabId: trace.tabId,
+        hotInstanceId: trace.hotInstanceId,
+        sequenceOnInstance: trace.sequenceOnInstance,
+        totalMs: trace.totalMs,
+        tableReadyMs: trace.tableReadyMs,
+        completed: !!trace.completedAt,
+        longTaskObservation: trace.longTaskObservation || 'none',
+        longTasks: trace.longTasks.map(task => ({
+          startMs: task.startMs,
+          startedBeforeTrace: task.startedBeforeTrace === true,
+          durationMs: task.durationMs,
+          name: task.name,
+          attribution: task.attribution
+        })),
+        longAnimationFrameObservation: trace.longAnimationFrameObservation || 'none',
+        longAnimationFrames: trace.longAnimationFrames.map(frame => ({
+          startMs: frame.startMs,
+          startedBeforeTrace: frame.startedBeforeTrace === true,
+          durationMs: frame.durationMs,
+          blockingDurationMs: frame.blockingDurationMs,
+          renderStartMs: frame.renderStartMs,
+          styleAndLayoutStartMs: frame.styleAndLayoutStartMs,
+          scripts: frame.scripts
+        })),
+        gaps: getPasteTraceGaps(trace),
+        events: trace.events.map(event => ({ ...event }))
+      }));
+  };
+  hotNS.clearPasteTraceReport = () => {
+    pasteTraceHistory.length = 0;
+  };
   const FILTER_MENU_MAX_VISIBLE_VALUES = 400;
   hotNS.__instanceSeq = Number.isInteger(hotNS.__instanceSeq) ? hotNS.__instanceSeq : 0;
   hotNS.__activeClipboardSelectionOwner = hotNS.__activeClipboardSelectionOwner || null;
   hotNS.__clipboardOutlineRevision = Number.isSafeInteger(hotNS.__clipboardOutlineRevision)
     ? hotNS.__clipboardOutlineRevision
     : 0;
+  let clipboardWriteGeneration = 0;
   const advanceClipboardOutlineRevision = ()=>{
     hotNS.__clipboardOutlineRevision += 1;
     return hotNS.__clipboardOutlineRevision;
@@ -1317,6 +1858,28 @@
     return !!element.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],.ag-cell-inline-editing,.ag-popup-editor,.ag-cell-editor,.ag-input-field-input');
   };
 
+  // Logical grid selection survives moving focus to workspace tabs or buttons.
+  // Resolve that owner identically before Ctrl+V's native default action and
+  // when receiving native paste, rather than relying on the last focused grid.
+  const resolveDocumentPasteEntry = (router, event) => {
+    if(!event || event.defaultPrevented || isDocumentPasteTargetEditable(event.target)){
+      return null;
+    }
+    const candidates = Array.from(router.entries || [])
+      .filter(entry => isKeyboardShortcutEntryEligible(entry)
+        && typeof entry.handlePaste === 'function'
+        && (typeof entry.canHandlePaste !== 'function' || entry.canHandlePaste(event) === true));
+    const directEntry = findKeyboardShortcutEntryForNode(router, event.target)
+      || findKeyboardShortcutEntryForNode(router, router.doc.activeElement);
+    if(candidates.includes(directEntry)){
+      return directEntry;
+    }
+    if(candidates.includes(router.activeEntry)){
+      return router.activeEntry;
+    }
+    return candidates.length === 1 ? candidates[0] : null;
+  };
+
   const ensureHotKeyboardShortcutRouter = doc => {
     if(!doc || typeof doc.addEventListener !== 'function'){
       return null;
@@ -1356,7 +1919,29 @@
         return;
       }
       const key = String(event.key || '').toLowerCase();
-      if(key !== 'c' && key !== 'x'){
+      if(key !== 'c' && key !== 'x' && key !== 'v'){
+        return;
+      }
+      if(key === 'v'){
+        const entry = resolveDocumentPasteEntry(router, event);
+        if(entry){
+          if(isPasteTraceEnabled()){
+            entry.instance.__clipboardPasteKeydownAt = pasteTraceNow();
+          }
+          if(typeof entry.handlePasteShortcut === 'function'){
+            let handled = false;
+            try{
+              handled = entry.handlePasteShortcut(event, key) === true;
+            }catch(err){
+              console.error('Shared.hot paste shortcut routing failed', {
+                message: err?.message || String(err)
+              });
+            }
+            if(handled){
+              router.activeEntry = entry;
+            }
+          }
+        }
         return;
       }
       const directEntry = findKeyboardShortcutEntryForNode(router, event.target)
@@ -1381,12 +1966,7 @@
       if(directEntry){
         return;
       }
-      const candidates = Array.from(router.entries || [])
-        .filter(entry => isKeyboardShortcutEntryEligible(entry)
-          && typeof entry.handlePaste === 'function'
-          && (typeof entry.canHandlePaste !== 'function' || entry.canHandlePaste(event) === true));
-      const activeEntry = candidates.includes(router.activeEntry) ? router.activeEntry : null;
-      const entry = activeEntry || (candidates.length === 1 ? candidates[0] : null);
+      const entry = resolveDocumentPasteEntry(router, event);
       if(!entry){
         return;
       }
@@ -1423,6 +2003,7 @@
       instance,
       container,
       handleShortcut: options.handleShortcut,
+      handlePasteShortcut: typeof options.handlePasteShortcut === 'function' ? options.handlePasteShortcut : null,
       handlePaste: typeof options.handlePaste === 'function' ? options.handlePaste : null,
       canHandlePaste: typeof options.canHandlePaste === 'function' ? options.canHandlePaste : null,
       hasSelection: typeof options.hasSelection === 'function' ? options.hasSelection : null,
@@ -2093,7 +2674,7 @@
       });
     }
     try{
-      if(entry.container?.parentNode){
+      if(entry.container?.parentNode && meta.preserveContainer !== true){
         entry.container.parentNode.removeChild(entry.container);
       }
       if(entry.container){
@@ -2120,6 +2701,25 @@
       reason: meta.reason || 'dispose-table-for-tab'
     });
     return true;
+  };
+
+  // Replace only the editor projection. Its tab, component session, layout and
+  // history remain alive; the normal payload hydrator constructs the next grid.
+  hotNS.isInputEditorReady = owner => !!hotNS.getOwnedTable(owner) && !getOwnerProjectionTransaction(owner);
+
+  hotNS.retireInputEditor = function retireInputEditor(owner, component){
+    const pool = tabTablePools[owner?.type];
+    const entry = pool?.byTab?.[owner?.id];
+    if(resolveTabById(owner?.id) !== owner || resolveActiveTabId() !== owner.id
+      || !hotNS.isInputEditorReady(owner) || !entry.container?.parentNode) return false;
+    const manager = attachedDataViewsManager(entry.instance);
+    if(component.detachInputEditor?.(owner.id, entry.instance) !== true) return false;
+    manager?.destroy?.();
+    // Keep the host itself: it is also the component's DOM-binding sentinel
+    // and is referenced by the owner layout manager. Only its grid is retired.
+    return hotNS.disposeTableForTab(owner.type, owner.id, {
+      reason:'input-editor-replacement', preserveContainer:true
+    });
   };
 
   hotNS.disposeTab = function disposeTab(tabLike, meta = {}){
@@ -2250,6 +2850,28 @@
   };
 
   function createStandardTableAgGrid(container, dimensions, scheduleDraw, overrides){
+    // An opted-in owner supplies its typed source, not arbitrary role headers.
+    // Independent summary owners have a canonical source and a separate
+    // capacity projection. Raw owners retain their ordinary growth path.
+    const summarySource = overrides?.summarySource;
+    let declaredSummarySchema = summarySource === undefined ? null : Shared.summaryData.createSourceReader(summarySource).schema;
+    let summaryEditor = null;
+    if(declaredSummarySchema){
+      const canonical = Shared.summaryData.sourceMatrix(declaredSummarySchema, overrides.data);
+      const capacity = Shared.summaryData.editorCapacity(declaredSummarySchema, canonical,
+        Math.max(MIN_INPUT_COLS, dimensions?.cols || 0));
+      const matrix = capacity.matrix;
+      summaryEditor = Shared.summaryData.createEditorModel(capacity.schema, matrix);
+      dimensions = { ...dimensions, cols: matrix[0].length, rows: matrix.length };
+      overrides = { ...overrides, data: matrix, headerRowCount: summaryEditor.headerRowCount,
+        firstRowIsHeader: true, headerRowIndex: 0, pinFirstRow: summaryEditor.headerRowCount,
+        enableFormulaEvaluation: false, enableFormulaReferenceSelection: false, shrinkOnLoadData: false,
+        autoGrowth: { ...overrides.autoGrowth }, columnGroups: summaryEditor.columnGroups,
+        hotOptions: { ...overrides.hotOptions, colHeaders: summaryEditor.colHeaders,
+          nestedHeaders: summaryEditor.nestedHeaders, atomicColumnMoves: true,
+          ...(summaryEditor.rowLabels ? { rowHeaders: true } : {}),
+          ...(overrides.lockSummaryStructure ? { manualColumnMove: false } : {}) } };
+    }
     const debugLabel = overrides?.debugLabel || container?.id || 'hot-ag';
     const gridCalls = global.__GRID_CALLS__ = global.__GRID_CALLS__ || [];
     const recordCall = (type, payload)=>{
@@ -2279,7 +2901,8 @@
     const scheduleFn = typeof scheduleDraw === 'function' ? scheduleDraw : null;
     let rowCount = Math.max(0, Number(dimensions?.rows ?? 0));
     const requestedColCount = Math.max(0, Number(dimensions?.cols ?? 0));
-    let colCount = Math.max(MIN_INPUT_COLS, requestedColCount);
+    const minimumInputColumns = summaryEditor ? 1 : MIN_INPUT_COLS;
+    let colCount = Math.max(minimumInputColumns, requestedColCount);
     const scheduleOnLoadData = overrides?.scheduleOnLoadData ?? true;
     const treatFirstRowAsHeader = overrides?.firstRowIsHeader !== false;
     let headerRowIndex = treatFirstRowAsHeader
@@ -2298,10 +2921,19 @@
     const preserveExclusionsOnLoad = overrides?.preserveExclusionsOnLoad === true;
     const preserveFiltersOnLoad = overrides?.preserveFiltersOnLoad === true;
     const shrinkOnLoadData = overrides?.shrinkOnLoadData !== false;
+    // A component may reuse its starter matrix while creating tables for
+    // multiple workspace tabs. Each table must own its live matrix; otherwise
+    // one tab's first large paste expands the starter matrix for every later
+    // tab and leaks both data shape and cell values across owners.
     const baseData = Array.isArray(overrides?.data) ? overrides.data : null;
     const hotOptions = overrides?.hotOptions || {};
     const hotMatrixSignatureId = `${debugLabel || 'grid'}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2)}`;
     let dataRevision = 0;
+    // A public HOT read must never expose editable owner storage. Cache one
+    // detached, immutable matrix per revision (and invalidate on spare-capacity
+    // growth). Repeated reads do not copy large tables.
+    let publicMatrixSnapshot = null;
+    const invalidatePublicMatrixSnapshot = ()=>{ publicMatrixSnapshot = null; };
     const stampMatrixSignature = (matrix, reason)=>{
       if(!Array.isArray(matrix)){
         return null;
@@ -2333,8 +2965,13 @@
     };
     const markDataRevision = (reason)=>{
       dataRevision += 1;
+      invalidatePublicMatrixSnapshot();
       stampMatrixSignature(dataHandle?.current, reason);
       return dataRevision;
+    };
+    const markCapacityChange = (reason)=>{
+      invalidatePublicMatrixSnapshot();
+      stampMatrixSignature(dataHandle?.current, reason);
     };
     const singleClickEdit = typeof hotOptions.singleClickEdit === 'boolean'
       ? hotOptions.singleClickEdit
@@ -2422,12 +3059,29 @@
     const userAfterRemoveCol = hotOptions.afterRemoveCol;
     const userAfterColumnMove = hotOptions.afterColumnMove;
     const userBeforeKeyDown = hotOptions.beforeKeyDown;
-    let colHeadersSetting = hotOptions.colHeaders;
+    // Structural column edits also shift header labels. They must belong to
+    // this table, not to a caller's (possibly frozen or shared) settings.
+    const ownColumnHeaders = headers => Array.isArray(headers) ? headers.slice() : headers;
+    let colHeadersSetting = ownColumnHeaders(hotOptions.colHeaders);
     let rowHeadersSetting = hotOptions.rowHeaders;
     let nestedHeadersSetting = hotOptions.nestedHeaders;
+    let summaryHeaderRevision = -1;
+    const refreshSummaryHeaderProjection = ()=>{
+      if(!summaryEditor || summaryHeaderRevision === dataRevision) return false;
+      const next = summaryEditor.projectHeaders(dataHandle.current);
+      summaryHeaderRevision = dataRevision;
+      if(JSON.stringify(next) === JSON.stringify(nestedHeadersSetting)) return false;
+      nestedHeadersSetting = next;
+      instance.__agNestedHeaders = next;
+      return true;
+    };
     let columnGroupsSetting = Object.prototype.hasOwnProperty.call(overrides || {}, 'columnGroups')
       ? overrides.columnGroups
       : hotOptions.columnGroups;
+    // The owner projects the same logical groups used by headers and drag
+    // handles. Raw tables retain their existing physical-column behavior.
+    let atomicColumnMoves = hotOptions.atomicColumnMoves === true;
+    const acceptsSourceCell = (row, col, value) => !summaryEditor || summaryEditor.validateCell(row, col, value).status !== 'invalid';
     const headerWidthManager = { invalidateColumns: noop, reset: noop }; // placeholder for compat
     const detectedEnterpriseModules = global.agGrid?.ModuleRegistry?.registeredModules || [];
     if (detectedEnterpriseModules.some(mod => /Enterprise/i.test(mod?.moduleName || ''))) {
@@ -2435,17 +3089,75 @@
     }
     const hasEnterprise = false;
 
-    const sharedLoadRows = typeof WeakSet === 'function' ? new WeakSet() : null;
-    const markRowsShared = (matrix)=>{
-      if(!sharedLoadRows || !Array.isArray(matrix)){
-        return;
+    // Structured cells are uncommon, but must be detached as thoroughly as
+    // numeric rows: a caller retaining { nested: ... } must not modify the
+    // owner's data through a nested reference.
+    const cloneCellObject = (value, seen = new WeakMap())=>{
+      if(!value || typeof value !== 'object') return value;
+      if(seen.has(value)) return seen.get(value);
+      if(value instanceof Date) return new Date(value.getTime());
+      if(value instanceof RegExp) return new RegExp(value.source, value.flags);
+      if(Array.isArray(value)){
+        const copy = new Array(value.length);
+        seen.set(value, copy);
+        for(let i = 0; i < value.length; i++) if(i in value) copy[i] = cloneCellObject(value[i], seen);
+        return copy;
       }
-      for(let r = 0; r < matrix.length; r++){
-        if(Array.isArray(matrix[r])){
-          sharedLoadRows.add(matrix[r]);
+      const prototype = Object.getPrototypeOf(value);
+      if(prototype === Object.prototype || prototype === null){
+        const copy = Object.create(prototype);
+        seen.set(value, copy);
+        const descriptors = Object.getOwnPropertyDescriptors(value);
+        for(const key of Reflect.ownKeys(descriptors)){
+          const descriptor = descriptors[key];
+          // An accessor is not an ownership-safe data property. Materialize
+          // its current value into the detached cell instead of retaining a
+          // getter that could observe or mutate another owner's state.
+          const cell = Object.prototype.hasOwnProperty.call(descriptor, 'value')
+            ? descriptor.value : value[key];
+          Object.defineProperty(copy, key, {
+            value: cloneCellObject(cell, seen), enumerable: descriptor.enumerable,
+            configurable: true, writable: true
+          });
         }
+        return copy;
       }
+      if(typeof global.structuredClone === 'function') return global.structuredClone(value);
+      throw new TypeError('HOT cannot adopt a mutable unsupported cell object without structuredClone');
     };
+    const isImmutableCell = (value, seen)=>{
+      if(!value || typeof value !== 'object') return true;
+      if(value instanceof Date || value instanceof Map || value instanceof Set || ArrayBuffer.isView(value)) return false;
+      if(!Object.isFrozen(value)) return false;
+      const visited = seen || new WeakSet();
+      if(visited.has(value)) return true;
+      visited.add(value);
+      if(!Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype
+        && Object.getPrototypeOf(value) !== null) return false;
+      const descriptors = Object.getOwnPropertyDescriptors(value);
+      return Reflect.ownKeys(descriptors).every(key=>{
+        const descriptor = descriptors[key];
+        return Object.prototype.hasOwnProperty.call(descriptor, 'value')
+          && isImmutableCell(descriptor.value, visited);
+      });
+    };
+    const ownCell = value => (!value || typeof value !== 'object')
+      ? value
+      : (isImmutableCell(value) ? value : cloneCellObject(value));
+    const freezeDetachedCell = (value, seen = new WeakSet())=>{
+      if(!value || typeof value !== 'object' || seen.has(value)) return value;
+      seen.add(value);
+      if(Array.isArray(value) || Object.getPrototypeOf(value) === Object.prototype
+        || Object.getPrototypeOf(value) === null){
+        Reflect.ownKeys(value).forEach(key => freezeDetachedCell(value[key], seen));
+        Object.freeze(value);
+      }
+      return value;
+    };
+    const readCell = value => (value && typeof value === 'object')
+      ? freezeDetachedCell(cloneCellObject(value))
+      : value;
+    const sharedLoadRows = new WeakSet();
     const ensureMutableRowAt = (matrix, rowIndex, minCols = 0)=>{
       if(!Array.isArray(matrix)){
         return null;
@@ -2458,10 +3170,11 @@
         matrix.push([]);
       }
       let row = Array.isArray(matrix[r]) ? matrix[r] : [];
-      if(sharedLoadRows && sharedLoadRows.has(row)){
-        const previous = row;
+      // A borrowed row can occur at multiple indices (or in a second load).
+      // Keep its WeakSet membership: copying one reference does not transfer
+      // ownership of any other reference to the same source row.
+      if(sharedLoadRows.has(row) || !Object.isExtensible(row)){
         row = row.slice();
-        sharedLoadRows.delete(previous);
         matrix[r] = row;
       }else if(matrix[r] !== row){
         matrix[r] = row;
@@ -2478,8 +3191,13 @@
       return row;
     };
     const ensureDims = (matrix, targetRows, targetCols)=>{
+      // Spare-capacity growth is not a user edit, but both public snapshots
+      // and the matrix shape stamp must reflect the additional capacity.
+      invalidatePublicMatrixSnapshot();
+      const previousRows = matrix.length;
+      const previousCols = colCount;
       const totalRows = Math.max(targetRows, matrix.length);
-      let maxCols = Math.max(targetCols, MIN_INPUT_COLS);
+      let maxCols = Math.max(targetCols, minimumInputColumns);
       for(let r = 0; r < matrix.length; r++){
         const row = Array.isArray(matrix[r]) ? matrix[r] : [];
         maxCols = Math.max(maxCols, row.length);
@@ -2488,24 +3206,27 @@
         ensureMutableRowAt(matrix, r, maxCols);
       }
       colCount = Math.max(colCount, maxCols);
+      if(matrix.length !== previousRows || colCount !== previousCols){
+        stampMatrixSignature(matrix, 'ensureDims:capacity');
+      }
       return matrix;
     };
-    const adoptMatrixForLoad = (matrix, targetRows, targetCols, options = {})=>{
+    const adoptMatrixForLoad = (matrix, targetRows, targetCols)=>{
       const source = Array.isArray(matrix) ? matrix : [];
       const totalRows = Math.max(Math.max(0, Number(targetRows) || 0), source.length);
       const adopted = new Array(totalRows);
-      let maxCols = Math.max(Math.max(0, Number(targetCols) || 0), MIN_INPUT_COLS);
+      let maxCols = Math.max(Math.max(0, Number(targetCols) || 0), minimumInputColumns);
       for(let r = 0; r < totalRows; r++){
         const row = Array.isArray(source[r]) ? source[r] : [];
-        adopted[r] = row;
-        if(row.length > maxCols){
-          maxCols = row.length;
-        }
+        // Only demonstrably immutable DataViews rows may be borrowed. All
+        // mutable caller rows are copied on adoption, not on each read.
+        const borrowed = Object.isFrozen(row)
+          && row.every(value => isImmutableCell(value));
+        adopted[r] = borrowed ? row : row.map(ownCell);
+        if(borrowed) sharedLoadRows.add(row);
+        if(row.length > maxCols) maxCols = row.length;
       }
       colCount = Math.max(colCount, maxCols);
-      if(options.shareRows !== false){
-        markRowsShared(adopted);
-      }
       return adopted;
     };
 
@@ -2611,7 +3332,8 @@
       return trimmed;
     };
 
-    let data = baseData ? ensureDims(baseData, rowCount, colCount) : createEmptyData(rowCount, colCount);
+    let data = baseData ? ensureDims(adoptMatrixForLoad(baseData, rowCount, colCount), rowCount, colCount)
+      : createEmptyData(rowCount, colCount);
     const baseRowCount = rowCount;
     const baseColCount = colCount;
     const dataHandle = {
@@ -2621,7 +3343,9 @@
       },
       markDataChanged(reason){
         return markDataRevision(reason || 'dataHandle');
-      }
+      },
+      adoptCell(value){ return ownCell(value); },
+      readCell(value){ return readCell(value); }
     };
     const resolveCurrentRawCellValue = (physicalRow, physicalCol)=>{
       const row = Number(physicalRow);
@@ -2633,6 +3357,21 @@
       return rowValues ? rowValues[col] : undefined;
     };
     stampMatrixSignature(data, 'initial');
+    const getPublicMatrix = ()=>{
+      if(publicMatrixSnapshot) return publicMatrixSnapshot;
+      const current = dataHandle.current;
+      const snapshot = current.map(row=>{
+        if(Object.isFrozen(row) && row.every(value=>isImmutableCell(value))) return row;
+        const copy = row.map(readCell);
+        return Object.freeze(copy);
+      });
+      Object.defineProperties(snapshot, {
+        __graphitixMatrixSignature: { value: current.__graphitixMatrixSignature, enumerable: false },
+        __graphitixMatrixRevision: { value: dataRevision, enumerable: false }
+      });
+      publicMatrixSnapshot = Object.freeze(snapshot);
+      return publicMatrixSnapshot;
+    };
     const formulaEvaluationState = {
       enabled: !!enableFormulaEvaluation,
       model: null,
@@ -3433,6 +4172,12 @@
     let selectedHeaderColumns = new Set();
     let selectedHeaderPhysicalRows = new Set();
     let keyboardShortcutRegistration = null;
+    let asyncClipboardPasteToken = null;
+    let nativeClipboardPasteCatcher = null;
+    let nativeClipboardPasteToken = null;
+    let clipboardPermissionStatus = null;
+    let clipboardPermissionChangeHandler = null;
+    let clipboardPermissionGeneration = 0;
     let clipboardOutlineState = null;
     let normalizedClipboardOutlineRanges = [];
     const selectionOutlines = [];
@@ -3458,7 +4203,6 @@
     let pasteSelectionLockRange = null;
     let pendingSelectionReassertRange = null;
     let pendingSelectionReassertReason = null;
-    let pendingSelectionReassertAttempts = 0;
     let selectionReassertScheduled = false;
 
     const normalizeRange = (range)=>{
@@ -3507,7 +4251,7 @@
       return selectionRangeOverride || normalizedSelectionRange || normalizeRange(lastRange);
     };
 
-    const syncGridApiSelectionToRange = (api, range)=>{
+    const syncGridApiSelectionToRange = (api, range, options = {})=>{
       const normalized = normalizeRange(range);
       if(!api || !normalized){
         return false;
@@ -3548,12 +4292,14 @@
       }catch(err){
         // best-effort only
       }
-      try{
-        if(typeof api.redrawRows === 'function'){
-          api.redrawRows();
+      if(options.redraw !== false){
+        try{
+          if(typeof api.redrawRows === 'function'){
+            api.redrawRows();
+          }
+        }catch(err){
+          // best-effort only
         }
-      }catch(err){
-        // best-effort only
       }
       return synced;
     };
@@ -3564,7 +4310,6 @@
         return false;
       }
       const api = options.api || instance?.gridApi || null;
-      pendingSelectionReassertRange = normalized;
       if(options.preservePasteSelectionLock !== true){
         clearPasteDrivenSelectionState();
       }
@@ -3572,7 +4317,9 @@
       clearSelectedHeaderRows();
       setLastRange(normalized);
       if(options.syncGridApi !== false){
-        syncGridApiSelectionToRange(api, normalized);
+        syncGridApiSelectionToRange(api, normalized, {
+          redraw: options.render !== false
+        });
       }
       if(options.render !== false){
         renderAg(api);
@@ -3583,17 +4330,13 @@
       return true;
     };
 
-    const scheduleSelectionReassert = (range, reason, options = {})=>{
+    const scheduleSelectionReassert = (range, reason)=>{
       const normalized = normalizeRange(range);
       if(!normalized || !container){
         return;
       }
       pendingSelectionReassertRange = normalized;
       pendingSelectionReassertReason = reason || null;
-      pendingSelectionReassertAttempts = Math.max(
-        pendingSelectionReassertAttempts,
-        Number.isFinite(options.attempts) ? Math.max(1, Number(options.attempts)) : 6
-      );
       if(selectionReassertScheduled){
         return;
       }
@@ -3607,17 +4350,14 @@
         selectionReassertScheduled = false;
         const nextRange = pendingSelectionReassertRange;
         const nextReason = pendingSelectionReassertReason;
-        const remaining = pendingSelectionReassertAttempts;
-        if(!nextRange || remaining <= 0){
-          pendingSelectionReassertRange = null;
-          pendingSelectionReassertReason = null;
-          pendingSelectionReassertAttempts = 0;
+        pendingSelectionReassertRange = null;
+        pendingSelectionReassertReason = null;
+        if(!nextRange){
           return;
         }
-        pendingSelectionReassertAttempts = Math.max(0, remaining - 1);
         applyProgrammaticSelectionRange(nextRange, {
           api: instance?.gridApi || null,
-          render: true,
+          render: false,
           syncGridApi: true,
           fireHook: false,
           preservePasteSelectionLock: true
@@ -3626,16 +4366,8 @@
           hotDebug('Debug: Shared.hot selection reasserted', {
             debugLabel,
             reason: nextReason,
-            range: nextRange,
-            remainingAttempts: pendingSelectionReassertAttempts
+            range: nextRange
           });
-        }
-        if(pendingSelectionReassertAttempts > 0){
-          selectionReassertScheduled = true;
-          rafLocal(run);
-        }else{
-          pendingSelectionReassertRange = null;
-          pendingSelectionReassertReason = null;
         }
       };
       rafLocal(run);
@@ -3806,7 +4538,9 @@
       }
       clipboardOutlineState = nextState;
       normalizedClipboardOutlineRanges = nextState ? nextState.ranges.slice() : [];
-      if(options.render !== false){
+      if(options.render === 'decorations'){
+        renderSelectionDecorations();
+      }else if(options.render !== false){
         renderAg(instance?.gridApi || null);
       }
       return nextState;
@@ -5056,6 +5790,7 @@
     };
 
     const ensureRowsForTarget = (targetRow)=>{
+      if(summaryEditor && ['column','grouped'].includes(summaryEditor.schema.layout)) return;
       if(!Number.isInteger(targetRow) || targetRow < 0){
         return;
       }
@@ -5084,7 +5819,8 @@
       const allowed = Math.max(0, colCap - colCount);
       const amount = Math.min(needed, allowed);
       if(amount > 0){
-        instance.alter('insert_col_end', Math.max(0, colCount - 1), amount, 'fillGrow');
+        if(summaryEditor) growSummaryColumns(colCount + amount);
+        else instance.alter('insert_col_end', Math.max(0, colCount - 1), amount, 'fillGrow');
       }
     };
 
@@ -5745,11 +6481,14 @@
     const normalizeLoadDataOptions = (options)=>{
       const normalized = {
         source: 'loadData',
+        structureOperation: 'replace',
         recordUndo: false,
         skipUndo: false,
         suppressSchedule: false,
         undoLabel: null,
-        maxUndoCells: loadDataUndoMaxCells
+        maxUndoCells: loadDataUndoMaxCells,
+        forceRowCount: null,
+        forceColCount: null
       };
       if(typeof options === 'string' && options.trim()){
         normalized.source = options.trim();
@@ -5760,6 +6499,9 @@
       }
       if(typeof options.source === 'string' && options.source.trim()){
         normalized.source = options.source.trim();
+      }
+      if(['replace', 'hydrate', 'import', 'view-projection', 'restore'].includes(options.structureOperation)){
+        normalized.structureOperation = options.structureOperation;
       }
       if(options.recordUndo === true){
         normalized.recordUndo = true;
@@ -5775,6 +6517,12 @@
       }
       if(Number.isFinite(options.maxUndoCells)){
         normalized.maxUndoCells = Math.max(0, Number(options.maxUndoCells));
+      }
+      if(Number.isInteger(options.forceRowCount) && options.forceRowCount >= 0){
+        normalized.forceRowCount = options.forceRowCount;
+      }
+      if(Number.isInteger(options.forceColCount) && options.forceColCount >= 0){
+        normalized.forceColCount = options.forceColCount;
       }
       return normalized;
     };
@@ -5814,17 +6562,9 @@
       return Array.from(composed.values());
     };
 
-    const captureLockedMutationChanges = (changes)=>{
-      if(!Array.isArray(lockedMutationChangeCapture) || !Array.isArray(changes) || !changes.length){
-        return;
-      }
-      for(let i = 0; i < changes.length; i += 1){
-        const entry = changes[i];
-        if(!Array.isArray(entry)){
-          continue;
-        }
-        lockedMutationChangeCapture.push(entry.slice());
-      }
+    const captureLockedMutationChanges = changes => {
+      if(!Array.isArray(lockedMutationChangeCapture)) return;
+      for(const change of changes) lockedMutationChangeCapture.push({...change});
     };
 
     const captureLockedMutationChangesDuring = (fn)=>{
@@ -5960,6 +6700,8 @@
       const prevRows = matrix.length;
       const prevCols = colCount;
       ensureDims(matrix, Math.max(maxRow + 1, rowCount), Math.max(maxCol + 1, colCount));
+      const payloadChanges = [];
+      const validChanges = [];
       for(let i = 0; i < list.length; i++){
         const change = list[i];
         if(!change){
@@ -5970,9 +6712,16 @@
         if(!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || col < 0){
           continue;
         }
-        matrix[row][col] = direction === 'undo' ? change.prev : change.next;
+        const value = direction === 'undo' ? change.prev : change.next;
+        matrix[row][col] = ownCell(value);
+        payloadChanges.push({ row, col, value });
+        validChanges.push(change);
+      }
+      if(!validChanges.length){
+        return;
       }
       dataHandle.current = matrix;
+      markDataRevision(`history-${direction}`);
       let formulaSynchronized = false;
       if(formulaEvaluationState.enabled){
         const model = ensureFormulaModelCurrent('apply-physical-changes');
@@ -6007,12 +6756,171 @@
         colHeaders = resolveColHeaders(colCount);
         rebuildColumns(instance.gridApi);
       }
+      const source = changeSource || `UndoRedo.${direction}`;
+      refreshColumnFiltersForDataMutation(`history-${direction}`);
+      syncOwnerTabPayloadDataChanges(payloadChanges, `table-history-${direction}`, {
+        source,
+        hotInstance: instance,
+        affectsAnalysis: validChanges.some(change => physicalChangeAffectsAnalysis(change, direction))
+      });
+      // Undo/redo is a data mutation, not merely a grid repaint. Components
+      // (including DataViews) observe the same afterChange contract as edits.
+      // Resolve visual rows once; filtering may hide a physical row, but its
+      // owner payload must still be updated above.
+      const visualRows = new Map();
+      const api = instance?.gridApi;
+      if(api && typeof api.getDisplayedRowCount === 'function' && typeof api.getDisplayedRowAtIndex === 'function'){
+        const displayedCount = api.getDisplayedRowCount();
+        for(let visualRow = 0; visualRow < displayedCount; visualRow += 1){
+          const physicalRow = Number(api.getDisplayedRowAtIndex(visualRow)?.data?.__rowIndex);
+          if(Number.isInteger(physicalRow) && physicalRow >= 0){
+            visualRows.set(physicalRow, visualRow + (usePinnedRows ? pinRowCount : 0));
+          }
+        }
+      }
+      const visualChanges = validChanges.flatMap(change => {
+        const row = change.row;
+        const visualRow = usePinnedRows && row < pinRowCount
+          ? row
+          : (visualRows.size ? visualRows.get(row) : toVisualRowIndex(row));
+        if(!Number.isInteger(visualRow)){
+          return [];
+        }
+        return [[visualRow, change.col,
+          direction === 'undo' ? change.next : change.prev,
+          direction === 'undo' ? change.prev : change.next]];
+      });
+      if(visualChanges.length){
+        fireHook('afterChange', visualChanges, source);
+      }
       triggerSchedule('afterChange', {
-        source: changeSource || `UndoRedo.${direction}`,
-        physicalChanges: list,
+        source,
+        physicalChanges: validChanges,
         direction
       });
       renderAg(instance.gridApi);
+    };
+
+    // Large clipboard pastes are one rectangular operation. Storing one
+    // object per changed cell makes both recording and undo unnecessarily
+    // expensive, and the cell-only form cannot restore rows created by the
+    // paste. Keep a compact before/after rectangle plus the exact dimensions.
+    const applyCompactPasteHistory = (patch, direction, changeSource)=>{
+      if(!patch || !Array.isArray(dataHandle.current)){
+        return false;
+      }
+      const matrix = dataHandle.current;
+      const targetRows = direction === 'undo' ? patch.previousDataRows : patch.nextDataRows;
+      const targetCols = direction === 'undo' ? patch.previousColCount : patch.nextColCount;
+      const targetRowSetting = direction === 'undo' ? patch.previousRowSetting : patch.nextRowSetting;
+      const targetValues = direction === 'undo' ? patch.oldRows : patch.newRows;
+      if(!Number.isInteger(targetRows) || targetRows < 0
+        || !Number.isInteger(targetCols) || targetCols < minimumInputColumns
+        || !Array.isArray(targetValues)){
+        return false;
+      }
+
+      const previousDataRows = matrix.length;
+      const previousColCount = colCount;
+      matrix.length = targetRows;
+      for(let rowIndex = 0; rowIndex < targetRows; rowIndex += 1){
+        const row = ensureMutableRowAt(matrix, rowIndex, targetCols);
+        if(row && row.length > targetCols){
+          row.length = targetCols;
+        }
+      }
+      for(let rowOffset = 0; rowOffset < targetValues.length; rowOffset += 1){
+        const rowIndex = patch.startRow + rowOffset;
+        if(rowIndex < 0 || rowIndex >= targetRows){
+          continue;
+        }
+        const values = Array.isArray(targetValues[rowOffset]) ? targetValues[rowOffset] : [];
+        const row = ensureMutableRowAt(matrix, rowIndex, targetCols);
+        for(let colOffset = 0; colOffset < values.length; colOffset += 1){
+          const colIndex = patch.startCol + colOffset;
+          if(colIndex >= 0 && colIndex < targetCols){
+            row[colIndex] = ownCell(values[colOffset]);
+          }
+        }
+      }
+
+      data = matrix;
+      dataHandle.current = matrix;
+      rowCount = targetRowSetting;
+      colCount = targetCols;
+      markDataRevision(`paste-history-${direction}`);
+      if(formulaEvaluationState.enabled){
+        markFormulaModelDirty(`paste-history-${direction}`);
+      }
+      colHeaders = resolveColHeaders(colCount);
+      if(matrix.length !== previousDataRows){
+        syncRowData(instance.gridApi);
+      }
+      if(colCount !== previousColCount){
+        rebuildColumns(instance.gridApi);
+      }
+
+      const savedSelection = direction === 'undo'
+        ? patch.selectionBefore
+        : patch.selectionAfter;
+      if(savedSelection){
+        const maxRow = Math.max(0, targetRows - 1);
+        const maxCol = Math.max(0, targetCols - 1);
+        const selection = {
+          from: {
+            row: Math.min(maxRow, Math.max(0, savedSelection.from.row)),
+            col: Math.min(maxCol, Math.max(0, savedSelection.from.col))
+          },
+          to: {
+            row: Math.min(maxRow, Math.max(0, savedSelection.to.row)),
+            col: Math.min(maxCol, Math.max(0, savedSelection.to.col))
+          }
+        };
+        setLastRange(selection);
+        setSelectionRangeOverride(selection);
+        applyProgrammaticSelectionRange(selection, {
+          api: instance.gridApi,
+          render: false,
+          syncGridApi: true,
+          fireHook: false
+        });
+      }
+
+      const physicalChanges = [];
+      const oldRows = Array.isArray(patch.oldRows) ? patch.oldRows : [];
+      const newRows = Array.isArray(patch.newRows) ? patch.newRows : [];
+      const changeRows = Math.max(oldRows.length, newRows.length);
+      for(let rowOffset = 0; rowOffset < changeRows; rowOffset += 1){
+        const oldValues = Array.isArray(oldRows[rowOffset]) ? oldRows[rowOffset] : [];
+        const newValues = Array.isArray(newRows[rowOffset]) ? newRows[rowOffset] : [];
+        const changeCols = Math.max(oldValues.length, newValues.length);
+        for(let colOffset = 0; colOffset < changeCols; colOffset += 1){
+          const prev = oldValues[colOffset];
+          const next = newValues[colOffset];
+          if(valuesMatchForChange(prev, next)){
+            continue;
+          }
+          physicalChanges.push({
+            row: patch.startRow + rowOffset,
+            col: patch.startCol + colOffset,
+            prev,
+            next
+          });
+        }
+      }
+      refreshColumnFiltersForDataMutation(`paste-history-${direction}`);
+      syncOwnerTabPayloadFullData(matrix, `table-paste-history-${direction}`, {
+        source: changeSource || `UndoRedo.${direction}.paste`,
+        hotInstance: instance,
+        affectsAnalysis: true
+      });
+      triggerSchedule('afterChange', {
+        source: changeSource || `UndoRedo.${direction}.paste`,
+        physicalChanges,
+        direction
+      });
+      renderAg(instance.gridApi);
+      return true;
     };
 
     const invalidatePendingClipboardMove = (reason, matcher)=>{
@@ -6036,60 +6944,18 @@
       return true;
     };
 
-    const applyUndoStep = (step, direction)=>{
-      if(!step){
-        return false;
-      }
-      const operations = Array.isArray(step.operations) && step.operations.length
-        ? step.operations
-        : [{ apply: applyPhysicalChanges, changes: step.changes }];
-      let applied = false;
-      for(let i = 0; i < operations.length; i += 1){
-        const operation = operations[i];
-        const safeChanges = composePhysicalChanges([operation?.changes]);
-        if(!safeChanges.length){
-          continue;
-        }
-        const applyOperation = typeof operation?.apply === 'function'
-          ? operation.apply
-          : applyPhysicalChanges;
-        applyOperation(safeChanges, direction, `UndoRedo.${direction}`);
-        applied = true;
-      }
-      return applied;
-    };
-
     const applyRecordedUndoStep = (step, direction)=>{
-      if(!step){
-        return false;
-      }
-      invalidatePendingClipboardMove(`${direction}:${step?.label || 'step'}`, pending => pending?.step === step || pending?.step?.id === step?.id);
-      let applied = false;
-      withUndoLock(direction, ()=>{
-        applied = applyUndoStep(step, direction);
-      });
-      return applied;
+      if(!step) return false;
+      invalidatePendingClipboardMove(`${direction}:${step.label}`, pending => pending?.step === step);
+      const changes = composePhysicalChanges([step.changes]);
+      if(changes.length) applyPhysicalChanges(changes, direction, `UndoRedo.${direction}`);
+      return changes.length > 0 || step.clipboardMoveMerged === true;
     };
 
     const pushUndoStep = (label, physicalChanges, options = {})=>{
+      if(global.Main?.session?.isLinkedTableSource?.(instance)) return;
       const safeChanges = composePhysicalChanges([physicalChanges]);
-      const safeOperations = Array.isArray(options.operations)
-        ? options.operations
-          .map(operation=>{
-            const operationChanges = composePhysicalChanges([operation?.changes]);
-            if(!operationChanges.length){
-              return null;
-            }
-            return {
-              apply: typeof operation?.apply === 'function' ? operation.apply : applyPhysicalChanges,
-              changes: operationChanges
-            };
-          })
-          .filter(Boolean)
-        : [];
-      if(!safeChanges.length && !safeOperations.length){
-        return;
-      }
+      if(!safeChanges.length) return;
       if(options.preservePendingClipboardMove !== true){
         invalidatePendingClipboardMove(options.invalidateReason || label || 'pushUndoStep');
       }
@@ -6098,20 +6964,10 @@
         label: label || `table:${debugLabel}:change`,
         changes: safeChanges
       };
-      if(safeOperations.length){
-        step.operations = safeOperations;
-      }
       if(options.pendingClipboardMove === true){
         step.pendingClipboardMove = true;
       }
-      undoManager.record({
-        label: step.label,
-        scope: undoScope,
-        tabId: resolveUndoTabId(),
-        undo: ()=>applyRecordedUndoStep(step, 'undo'),
-        redo: ()=>applyRecordedUndoStep(step, 'redo')
-      });
-      return step;
+      return recordEditorCommand(step.label, { kind: 'cells', step }) ? step : null;
     };
 
     const registerPendingClipboardMove = (clipboardText, sourceChanges)=>{
@@ -6122,13 +6978,7 @@
       }
       const step = pushUndoStep(`table:${debugLabel}:cut`, safeSourceChanges, {
         preservePendingClipboardMove: true,
-        pendingClipboardMove: true,
-        operations: [
-          {
-            apply: applyPhysicalChanges,
-            changes: safeSourceChanges
-          }
-        ]
+        pendingClipboardMove: true
       });
       if(!step){
         hotNS.__pendingClipboardMove = null;
@@ -6139,8 +6989,7 @@
         clipboardText,
         sourceChanges: safeSourceChanges,
         sourceInstance: instance,
-        sourceDebugLabel: debugLabel,
-        sourceApplyPhysicalChanges: applyPhysicalChanges
+        sourceDebugLabel: debugLabel
       };
       hotNS.__pendingClipboardMove = pending;
       return pending;
@@ -6151,61 +7000,22 @@
       if(!pending || !pending.step || pending.step.pendingClipboardMove !== true){
         return null;
       }
-      if(!clipboardText || clipboardText !== pending.clipboardText){
+      // A move within one source is one history entry. Cross-owner cut and
+      // paste are independent mutations of their respective sources.
+      if(pending.sourceInstance !== instance || !clipboardText || clipboardText !== pending.clipboardText){
         return null;
       }
       return pending;
     };
 
-    const upgradePendingClipboardMoveForPaste = (pending, pastePhysicalChanges, targetApplyPhysicalChanges, targetLabel)=>{
-      if(!pending || !pending.step){
-        return false;
-      }
+    const upgradePendingClipboardMoveForPaste = (pending, pastePhysicalChanges)=>{
+      if(!pending?.step || pending.sourceInstance !== instance) return false;
       const step = pending.step;
-      const sourceChanges = composePhysicalChanges([pending.sourceChanges]);
-      const targetChanges = composePhysicalChanges([pastePhysicalChanges]);
-      const sourceApply = typeof pending.sourceApplyPhysicalChanges === 'function'
-        ? pending.sourceApplyPhysicalChanges
-        : applyPhysicalChanges;
-      const targetApply = typeof targetApplyPhysicalChanges === 'function'
-        ? targetApplyPhysicalChanges
-        : applyPhysicalChanges;
-      const operations = [];
-      if(sourceApply === targetApply){
-        operations.push({
-          apply: sourceApply,
-          changes: composePhysicalChanges([sourceChanges, targetChanges])
-        });
-      }else{
-        if(sourceChanges.length){
-          operations.push({
-            apply: sourceApply,
-            changes: sourceChanges
-          });
-        }
-        if(targetChanges.length){
-          operations.push({
-            apply: targetApply,
-            changes: targetChanges
-          });
-        }
-      }
       step.label = `table:${pending.sourceDebugLabel}:move`;
       step.pendingClipboardMove = false;
       step.clipboardMoveMerged = true;
-      step.operations = operations;
-      step.changes = operations.length === 1
-        ? operations[0].changes.slice()
-        : sourceChanges.slice();
+      step.changes = composePhysicalChanges([pending.sourceChanges, pastePhysicalChanges]);
       hotNS.__pendingClipboardMove = null;
-      if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
-        hotDebug('Debug: Shared.hot clipboard move step upgraded for paste', {
-          debugLabel,
-          sourceDebugLabel: pending.sourceDebugLabel,
-          targetDebugLabel: targetLabel || debugLabel,
-          operationCount: operations.length
-        });
-      }
       return true;
     };
 
@@ -6234,7 +7044,7 @@
       return list;
     };
 
-    const recordUndoFromVisualChanges = (changeLabel, changesForHook, source)=>{
+    const recordUndoFromPhysicalChanges = (changeLabel, physical, source)=>{
       if(undoLockDepth > 0){
         return;
       }
@@ -6244,11 +7054,78 @@
       if(isUndoSuppressedSource(source)){
         return;
       }
-      const physical = buildPhysicalChangeListFromVisualChanges(changesForHook);
       if(!physical.length){
         return;
       }
       pushUndoStep(`table:${debugLabel}:${changeLabel || (source || 'change')}`, physical);
+    };
+
+    const recordEditorCommand = (label, command) => !instance.__destroyed && recordSourceHistory(undoManager,
+      { label, scope: undoScope, tabId: resolveUndoTabId() }, tableHistoryTarget(instance), command);
+
+    // Source-specific state belongs to the same undo entry as its table mutation.
+    const captureTableSourceState = () => hotOptions.captureSourceStructureState?.() ?? null;
+    const recordSpliceHistory = (axis, at, count, inserting, before, after, removed, headers, sourceBefore) => {
+      if(global.Main?.session?.isLinkedTableSource?.(instance)) return false;
+      const label = `table:${debugLabel}:${inserting ? 'insert' : 'delete'}-${axis === 'row' ? 'rows' : 'cols'}`;
+      return recordEditorCommand(label, { kind: 'splice', axis, at, count, inserting,
+        before, after, removed, headers, sourceBefore, sourceAfter: axis === 'column' ? captureTableSourceState() : null });
+    };
+
+    const applySpliceHistory = (command, direction) => {
+      const {axis, at, count, inserting, removed, headers} = command;
+      const undo = direction === 'undo';
+      const insert = undo ? !inserting : inserting;
+      const source = `${direction}:${inserting ? 'insert' : 'delete'}-${axis === 'row' ? 'rows' : 'cols'}`;
+      // Use ordinary structural hooks to remap the owner's indexed metadata.
+      // Publish only the final restored cells, not the intermediate blank splice.
+      const applied = withTablePayloadSyncSuppressed(instance, () => {
+        if(instance.alter(insert ? (axis === 'row' ? 'insert_row_above' : 'insert_col_left')
+          : (axis === 'row' ? 'remove_row' : 'remove_col'), at, count, source) === false) return false;
+        if(insert && removed){
+          const matrix = dataHandle.current;
+          if(axis === 'row'){
+            for(let r=0; r<count; r++) matrix[at+r] = removed[r].map(ownCell);
+            ensureDims(matrix, matrix.length, colCount);
+          }else{
+            for(let r=0; r<matrix.length; r++){
+              const row = ensureMutableRowAt(matrix, r);
+              for(let c=0; c<count; c++) row[at+c] = ownCell(removed[r]?.[c] ?? '');
+            }
+            if(Array.isArray(colHeadersSetting) && Array.isArray(headers)){
+              colHeadersSetting.splice(at,count,...headers);
+              colHeaders = resolveColHeaders(colCount);
+            }
+          }
+          markDataRevision('history-splice-restore');
+          markFormulaModelDirty('history-splice-restore');
+          syncRowData(instance.gridApi);
+          if(axis === 'column') rebuildColumns(instance.gridApi);
+        }
+        exclusionController.importState(undo ? command.before : command.after);
+        if(command.sourceBefore != null || command.sourceAfter != null){
+          hotOptions.restoreSourceStructureState?.(undo ? command.sourceBefore : command.sourceAfter);
+        }
+        return true;
+      });
+      if(!applied) return false;
+      refreshColumnFiltersForDataMutation('history-splice-restore');
+      syncOwnerTabPayloadFullData(dataHandle.current, 'table-history-splice', {
+        source, hotInstance: instance, affectsAnalysis: true, captureTableUi: true
+      });
+      triggerSchedule('afterChange',{source});
+      renderAg(instance.gridApi);
+      return true;
+    };
+
+    const recordCompactPasteHistory = (patch, label)=>{
+      if(!patch || !Number.isInteger(patch.changedCells) || patch.changedCells <= 0 || undoLockDepth > 0){
+        return false;
+      }
+      invalidatePendingClipboardMove(label || 'compact-paste-history');
+      const historyLabel = label || `table:${debugLabel}:paste`;
+      if(global.Main?.session?.isLinkedTableSource?.(instance)) return false;
+      return recordEditorCommand(historyLabel, { kind: 'compact-paste', patch });
     };
 
     const applyLoadDataMatrix = (nextData, options = {})=>{
@@ -6260,6 +7137,14 @@
       }
     };
     const _applyLoadDataMatrix = (nextData, options = {})=>{
+      if(summaryEditor){
+        const canonical = Shared.summaryData.projectEditorSource(declaredSummarySchema,nextData);
+        const capacity = Shared.summaryData.editorCapacity(canonical.schema,canonical.matrix,
+          Math.max(colCount,MIN_INPUT_COLS), rowCount);
+        setSummaryEditor(capacity.schema, capacity.matrix);
+        nextData = capacity.matrix;
+        options = { ...options, forceRowCount: nextData.length, forceColCount: nextData[0].length };
+      }
       const source = typeof options.source === 'string' && options.source ? options.source : 'loadData';
       const hasForcedRows = Number.isFinite(options.forceRowCount);
       const hasForcedCols = Number.isFinite(options.forceColCount);
@@ -6276,11 +7161,11 @@
       if(incoming && shrinkOnLoadData && !hasForcedDims){
         const debugEnabled = typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled();
         const shape = getMatrixShape(incoming);
-        const filledShape = getMatrixFilledShape(incoming);
-        const trimmedShape = {
-          rows: Math.max(0, Math.min(shape.rows, filledShape.rows)),
-          cols: Math.max(0, Math.min(shape.cols, filledShape.cols))
-        };
+        // Hydration and view switching project an existing owner matrix.
+        // Only replacement/import may discard its trailing blank capacity.
+        const projectsOwnerMatrix = options.structureOperation === 'hydrate'
+          || options.structureOperation === 'view-projection';
+        const trimmedShape = projectsOwnerMatrix ? shape : getMatrixFilledShape(incoming);
         if(trimmedShape.rows < shape.rows || trimmedShape.cols < shape.cols){
           incoming = trimMatrixToShape(incoming, trimmedShape);
           if(debugEnabled){
@@ -6294,7 +7179,7 @@
           }
         }
         const nextRows = Math.max(baseRowCount, trimmedShape.rows);
-        const nextCols = Math.max(baseColCount, trimmedShape.cols, MIN_INPUT_COLS);
+        const nextCols = Math.max(baseColCount, trimmedShape.cols, minimumInputColumns);
         if(nextRows !== rowCount || nextCols !== colCount){
           if(debugEnabled){
             hotDebug('Debug: Shared.hot loadData resized', {
@@ -6317,7 +7202,7 @@
         rowCount = Math.max(0, Number(options.forceRowCount) || 0);
       }
       if(hasForcedCols){
-        colCount = Math.max(MIN_INPUT_COLS, Number(options.forceColCount) || MIN_INPUT_COLS);
+        colCount = Math.max(minimumInputColumns, Number(options.forceColCount) || minimumInputColumns);
       }
       if(incoming){
         rowCount = Math.max(rowCount, incoming.length);
@@ -6356,7 +7241,12 @@
         rows: data.length,
         firstRow: trimRow(Array.isArray(data[0]) ? data[0] : null)
       });
-      fireHook('afterLoadData');
+      fireHook('afterLoadData', {
+        source,
+        structureOperation: options.structureOperation || 'replace',
+        rowCount,
+        columnCount: colCount
+      });
       if(scheduleOnLoadData && options.suppressSchedule !== true){
         triggerSchedule('afterLoadData', { source });
       }
@@ -6370,6 +7260,25 @@
       return true;
     };
 
+    // Full-table edits and their undo/redo snapshots must publish through the
+    // same owner-aware path as individual cell edits. Never infer ownership from
+    // the currently visible table: history can target an inactive tab.
+    const publishLoadDataMutation = (source, reason, linkedSourceCommitted)=>
+      syncOwnerTabPayloadFullData(dataHandle.current, reason, {
+        hotInstance: instance,
+        source,
+        affectsAnalysis: true,
+        linkedSourceCommitted
+      });
+
+    const completeLoadDataMutation = (source, reason, schedule = true, linkedSourceCommitted = false)=>{
+      const published = publishLoadDataMutation(source, reason, linkedSourceCommitted);
+      if(schedule && scheduleOnLoadData){
+        triggerSchedule('afterLoadData', { source });
+      }
+      return published;
+    };
+
     const applyLoadDataUndoSnapshot = (snapshot, source)=>{
       if(!snapshot || snapshot.kind !== 'full'){
         return false;
@@ -6378,10 +7287,14 @@
         cloneMatrix(snapshot.data),
         {
           source: typeof source === 'string' && source ? source : 'UndoRedo.loadData',
+          structureOperation: 'restore',
           forceRowCount: snapshot.rowCount,
           forceColCount: snapshot.colCount,
           exclusionsState: snapshot.exclusions,
-          filtersState: snapshot.filters
+          filtersState: snapshot.filters,
+          // History publication follows source-structure restoration, not the
+          // intermediate AG Grid projection.
+          suppressSchedule: true
         }
       )) !== false;
     };
@@ -6703,69 +7616,66 @@
       }
     };
 
-    const copySelectionToClipboard = async (snapshotOverride)=>{
-      const snapshot = snapshotOverride || resolveClipboardSelectionSnapshot();
-      if(snapshot.text == null || !snapshot.ranges.length){
-        return false;
+    // Capture visual-to-physical addressing before yielding to the OS.
+    // Sorting/filtering can change it without changing the source matrix.
+    const captureClipboardSelectionMapping = ranges => {
+      const rows = new Map(), cols = new Map();
+      for(const range of ranges){
+        for(let row=range.from.row; row<=range.to.row; row++){
+          if(!rows.has(row)) rows.set(row, toPhysicalRowIndex(row));
+        }
+        for(let col=range.from.col; col<=range.to.col; col++){
+          if(!cols.has(col)) cols.set(col, toPhysicalColIndex(col));
+        }
       }
-      const ok = await writeClipboardText(snapshot.text);
-      if(!ok){
-        return false;
-      }
-      invalidatePendingClipboardMove('copy');
-      setClipboardOutlineState({
-        mode: 'copy',
-        ranges: snapshot.ranges,
-        clipboardText: normalizeClipboardText(snapshot.text)
-      }, 'copy');
-      fireAfterCopy((snapshot.useSelectedRows || snapshot.useSelectedColumns)
-        ? snapshot.ranges
-        : snapshot.normalized);
-      return true;
+      return { rows, cols };
     };
+    const isCurrentClipboardSelectionMapping = ({rows,cols}) =>
+      [...rows].every(([visual,physical]) => Number.isInteger(physical)
+        && physical >= 0 && physical < dataHandle.current.length && toPhysicalRowIndex(visual) === physical)
+      && [...cols].every(([visual,physical]) => Number.isInteger(physical)
+        && physical >= 0 && physical < colCount && toPhysicalColIndex(visual) === physical);
 
-    const cutSelectionToClipboard = async (snapshotOverride)=>{
-      invalidatePendingClipboardMove('new-cut');
+    const writeClipboardSelection = async (snapshotOverride, mode)=>{
+      const cut = mode === 'cut';
+      if(cut && (summaryEditor || instance.__dataViewsReadOnly === true)) return false;
       const snapshot = snapshotOverride || resolveClipboardSelectionSnapshot();
-      if(snapshot.text == null || !snapshot.ranges.length){
-        return false;
-      }
+      if(snapshot.text == null || !snapshot.ranges.length) return false;
+      const owner = captureClipboardOwner(instance, container);
+      const mapping = captureClipboardSelectionMapping(snapshot.ranges);
+      if(!isCurrentClipboardOwner(instance, container, owner)
+        || !isCurrentClipboardSelectionMapping(mapping)) return false;
+      const generation = ++clipboardWriteGeneration;
+      // A newer intent must never merge with an earlier cut history entry.
+      invalidatePendingClipboardMove(mode);
       const ok = await writeClipboardText(snapshot.text);
-      if(!ok){
-        return false;
-      }
+      if(!ok || generation !== clipboardWriteGeneration
+        || !isCurrentClipboardOwner(instance, container, owner)
+        || !isCurrentClipboardSelectionMapping(mapping)) return false;
       const normalizedClipboard = normalizeClipboardText(snapshot.text);
-      setClipboardOutlineState({
-        mode: 'cut',
-        ranges: snapshot.ranges,
-        clipboardText: normalizedClipboard
-      }, 'cut');
+      if(cut){
+        if(instance.__dataViewsReadOnly === true) return false;
+        const changes = snapshot.ranges.flatMap(range =>
+          buildVisualClearChangesForColumns(
+            Array.from({length:range.to.col-range.from.col+1},(_,i)=>range.from.col+i),
+            range.from.row,range.to.row));
+        // Capture at the actual physical mutation, not by resolving the same
+        // visual addresses again after a filter refresh or a change hook.
+        let accepted;
+        const cutPhysicalChanges = withUndoLock('clipboard-cut-clear', ()=>
+          captureLockedMutationChangesDuring(()=>{ accepted=instance.setDataAtCell(changes,'cut'); }));
+        if(accepted === false) return false;
+        registerPendingClipboardMove(normalizedClipboard, cutPhysicalChanges);
+      }
+      if(isCurrentClipboardSelectionMapping(mapping)){
+        setClipboardOutlineState({mode,ranges:snapshot.ranges,clipboardText:normalizedClipboard},mode);
+      }
       fireAfterCopy((snapshot.useSelectedRows || snapshot.useSelectedColumns)
-        ? snapshot.ranges
-        : snapshot.normalized);
-      const changes = snapshot.useSelectedRows
-        ? buildVisualClearChangesForRows(snapshot.selectedRows)
-        : (snapshot.useSelectedColumns
-          ? buildVisualClearChangesForColumns(
-            snapshot.selectedColumns,
-            snapshot.rowSpan.startRow,
-            snapshot.rowSpan.endRow
-          )
-          : buildVisualClearChangesForColumns(
-            Array.from(
-              { length: Math.max(0, snapshot.normalized.to.col - snapshot.normalized.from.col + 1) },
-              (_, offset)=>snapshot.normalized.from.col + offset
-            ),
-            snapshot.normalized.from.row,
-            snapshot.normalized.to.row
-          ));
-      const capturedChanges = withUndoLock('clipboard-cut-clear', ()=>captureLockedMutationChangesDuring(()=>{
-        instance.setDataAtCell(changes, 'cut');
-      })) || [];
-      const cutPhysicalChanges = buildPhysicalChangeListFromVisualChanges(capturedChanges);
-      registerPendingClipboardMove(normalizedClipboard, cutPhysicalChanges);
+        ? snapshot.ranges : snapshot.normalized);
       return true;
     };
+    const copySelectionToClipboard = snapshot => writeClipboardSelection(snapshot,'copy');
+    const cutSelectionToClipboard = snapshot => writeClipboardSelection(snapshot,'cut');
 
     const pinFirstRow = overrides?.pinFirstRow;
     let pinRowCount = Number.isInteger(pinFirstRow)
@@ -6784,6 +7694,12 @@
       const rowBufferLarge = Number.isFinite(raw.rowBufferLarge)
         ? raw.rowBufferLarge
         : (Number.isFinite(raw.rowBuffer) ? raw.rowBuffer : 6);
+      // Use the large-table buffer from the start. Switching rowBuffer while
+      // replacing rowData makes AG Grid perform another layout exactly when a
+      // paste first crosses the large-data threshold.
+      const stableRowBuffer = Number.isFinite(raw.rowBuffer)
+        ? raw.rowBuffer
+        : rowBufferLarge;
       const suppressColumnVirtualisation = typeof raw.suppressColumnVirtualisation === 'boolean'
         ? raw.suppressColumnVirtualisation
         : null;
@@ -6792,6 +7708,7 @@
         thresholds,
         rowBuffer,
         rowBufferLarge,
+        stableRowBuffer,
         suppressColumnVirtualisation
       };
     })();
@@ -6841,7 +7758,7 @@
         cols,
         cells,
         isLarge,
-        rowBuffer: isLarge ? virtualizationConfig.rowBufferLarge : virtualizationConfig.rowBuffer,
+        rowBuffer: isLarge ? virtualizationConfig.rowBufferLarge : virtualizationConfig.stableRowBuffer,
         suppressColumnVirtualisation: virtualizationConfig.suppressColumnVirtualisation
       };
     };
@@ -6853,7 +7770,7 @@
 
     const virtualizationStateMatches = (prev, next)=>(
       !!prev
-      && prev.isLarge === next.isLarge
+      && prev.enabled === next.enabled
       && prev.rowBuffer === next.rowBuffer
       && prev.suppressColumnVirtualisation === next.suppressColumnVirtualisation
     );
@@ -7142,15 +8059,19 @@
     };
 
     const ROW_HEADER_MIN_WIDTH = 24;
-    const ROW_HEADER_MAX_WIDTH = 96;
-    const ROW_HEADER_HORIZONTAL_PAD = 14;
+    const ROW_HEADER_MAX_WIDTH = summaryEditor?.rowLabels ? 160 : 96;
+    const ROW_HEADER_HORIZONTAL_PAD = summaryEditor?.rowLabels ? 30 : 14;
     const ROW_HEADER_DIGIT_WIDTH = 8;
-    let rowHeaderWidth = 30;
+    let rowHeaderWidth = summaryEditor?.rowLabels ? estimateStatisticRowHeaderWidth() : 30;
+    function estimateStatisticRowHeaderWidth(){
+      return Math.min(ROW_HEADER_MAX_WIDTH, Math.max(ROW_HEADER_MIN_WIDTH,
+        Math.max(...summaryEditor.rowLabels.map(label => label.length)) * ROW_HEADER_DIGIT_WIDTH + ROW_HEADER_HORIZONTAL_PAD));
+    }
     let rowHeaderWidthUpdatePending = false;
 
     const estimateRowHeaderWidthForLabels = labels=>{
       const maxLen = labels.reduce((max, label)=>Math.max(max, String(label || '').length), 0);
-      return Math.max(
+      return summaryEditor?.rowLabels ? estimateStatisticRowHeaderWidth() : Math.max(
         ROW_HEADER_MIN_WIDTH,
         Math.min(ROW_HEADER_MAX_WIDTH, Math.ceil((maxLen * ROW_HEADER_DIGIT_WIDTH) + ROW_HEADER_HORIZONTAL_PAD))
       );
@@ -7172,6 +8093,14 @@
       }
       rowHeaderWidth = width;
       const api = instance?.gridApi;
+      const pasteTrace = getPasteTrace(instance);
+      if(pasteTrace){
+        markPasteTrace(pasteTrace, 'row-header-width-update-start', {
+          width,
+          reason,
+          ...getPasteTraceGridSnapshot(instance)
+        });
+      }
       const columnStateApi = resolveColumnStateApi(api);
       try{
         if(columnStateApi && typeof columnStateApi.applyColumnState === 'function'){
@@ -7182,8 +8111,22 @@
         }else if(api && typeof api.setGridOption === 'function'){
           api.setGridOption('columnDefs', buildColumnDefs());
         }
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'row-header-width-update-end', {
+            width,
+            reason,
+            ...getPasteTraceGridSnapshot(instance)
+          });
+        }
       }catch(err){
         console.error('Shared.hot row header width update error', { debugLabel, reason, err });
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'row-header-width-update-error', {
+            width,
+            reason,
+            message: err?.message || String(err)
+          });
+        }
       }
     };
 
@@ -7197,13 +8140,41 @@
       const raf = typeof win?.requestAnimationFrame === 'function'
         ? win.requestAnimationFrame.bind(win)
         : (fn)=>win.setTimeout(fn, 16);
+      const pasteTrace = getPasteTrace(instance);
+      if(pasteTrace){
+        markPasteTrace(pasteTrace, 'row-header-width-raf-requested', {
+          reason,
+          ...getPasteTraceGridSnapshot(instance)
+        });
+      }
       raf(()=>{
         rowHeaderWidthUpdatePending = false;
+        const rafTrace = getPasteTrace(instance);
+        if(rafTrace){
+          markPasteTrace(rafTrace, 'row-header-width-raf-start', {
+            reason,
+            ...getPasteTraceGridSnapshot(instance)
+          });
+        }
         const labels = collectVisibleRowHeaderLabels();
         if(!labels.length){
+          if(rafTrace){
+            markPasteTrace(rafTrace, 'row-header-width-raf-end', {
+              reason,
+              labels: 0,
+              ...getPasteTraceGridSnapshot(instance)
+            });
+          }
           return;
         }
         applyRowHeaderWidth(estimateRowHeaderWidthForLabels(labels), reason || 'visible-row-headers');
+        if(rafTrace){
+          markPasteTrace(rafTrace, 'row-header-width-raf-end', {
+            reason,
+            labels: labels.length,
+            ...getPasteTraceGridSnapshot(instance)
+          });
+        }
       });
     };
 
@@ -7211,14 +8182,84 @@
       if(!api || typeof api.addEventListener !== 'function'){
         return;
       }
-      const handler = event=>updateVisibleRowHeaderWidth(event?.type || 'grid-event');
-      ['bodyScroll', 'bodyScrollEnd', 'viewportChanged', 'modelUpdated', 'firstDataRendered'].forEach(eventName=>{
+      const handler = event=>{
+        const eventType = event?.type || 'grid-event';
+        updateVisibleRowHeaderWidth(eventType);
+        const pasteTrace = getPasteTrace(instance);
+        if(!pasteTrace){
+          return;
+        }
+        if(eventType === 'modelUpdated' || eventType === 'firstDataRendered' || eventType === 'rowDataUpdated'){
+          pasteTrace.agGridModelUpdated = true;
+          if(eventType === 'modelUpdated'){
+            markPasteTrace(pasteTrace, 'ag-grid-model-updated', {
+              event: eventType,
+              ...getPasteTraceGridSnapshot(instance)
+            });
+          }else{
+            markPasteTrace(pasteTrace, `ag-grid-${eventType}`, {
+              event: eventType,
+              ...getPasteTraceGridSnapshot(instance)
+            });
+          }
+        }
+      };
+      ['bodyScroll', 'bodyScrollEnd', 'viewportChanged', 'modelUpdated', 'firstDataRendered', 'rowDataUpdated'].forEach(eventName=>{
         try{
           api.addEventListener(eventName, handler);
           cleanupFns.push(()=>{ try{ api.removeEventListener?.(eventName, handler); }catch(_err){} });
         }catch(_err){}
       });
     };
+
+    function createStatisticHeaderButton(role){
+      const doc = container?.ownerDocument || document;
+      const button = doc.createElement('button');
+      button.type = 'button';
+      button.className = 'hot-statistic-header';
+      button.dataset.statisticRole = role.key;
+      button.dataset.sessionIgnoreDirty = '1';
+      button.textContent = role.label;
+      button.title = `Change ${role.label} input format for the entire table`;
+      button.setAttribute('aria-label', `Change ${role.label} input format`);
+      button.setAttribute('aria-haspopup', 'menu');
+      button.setAttribute('aria-expanded', 'false');
+      button.addEventListener('click', event => {
+        event.preventDefault(); event.stopPropagation();
+        const tabId = getColumnFormatTableOwner(instance);
+        if(!tabId || tabId !== resolveActiveTabId() || !button.isConnected) return;
+        if(customContextMenu?.__hotMenuAnchor === button){
+          closeCustomMenu({ reason: 'toggle', restoreFocus: true });
+          return;
+        }
+        const items = Shared.summaryData.statisticHeaderChoices(summaryEditor.schema.format, role.key).map(choice =>
+          choice === 'separator' ? choice : { ...choice, action: () => {
+            if(!button.isConnected || getColumnFormatTableOwner(instance) !== tabId || resolveActiveTabId() !== tabId) return;
+            Shared.workspaceToolbar.requestSummaryFormatChange(tabId, choice.format);
+          } });
+        openCustomMenu(event, items, button, { anchor: button, label: `${role.label} input format (entire table)` });
+      });
+      return button;
+    }
+
+    class StatisticRowHeader {
+      init(params){
+        const role = summaryEditor.statisticHeaderRole('row', params?.data?.__rowIndex);
+        this.role = role?.key ?? null;
+        this.roleLabel = role?.label ?? null;
+        this.gui = role ? createStatisticHeaderButton(role) : (container?.ownerDocument || document).createElement('span');
+      }
+      refresh(params){
+        // Preserve a live menu trigger on ordinary refresh, but rebuild it
+        // when an in-place schema edit changes the displayed statistic.
+        const role = summaryEditor.statisticHeaderRole('row', params?.data?.__rowIndex);
+        return this.role === (role?.key ?? null) && this.roleLabel === (role?.label ?? null);
+      }
+      getGui(){ return this.gui; }
+      destroy(){
+        if(customContextMenu?.__hotMenuAnchor === this.gui) closeCustomMenu({ reason: 'header-disposed' });
+      }
+    }
 
     const buildRowHeaderColDef = ()=>{
       if(!rowHeadersEnabled){
@@ -7253,6 +8294,7 @@
             return '';
           }
 
+          if(summaryEditor?.rowLabels) return summaryEditor.rowLabels[physicalRow - summaryEditor.headerRowCount] || '';
           if(typeof rowHeadersSetting === 'function'){
             try{
               // Pass logical index so numbering aligns with "first row below pinned rows"
@@ -7272,6 +8314,7 @@
 
           return String(logicalRowIndex + 1);
         },
+        ...(summaryEditor?.rowLabels ? { cellRenderer: StatisticRowHeader } : {}),
         cellClass: 'hot-row-header',
         headerClass: 'hot-row-header'
       };
@@ -7339,7 +8382,8 @@
             nextDefs.push(children[0]);
             continue;
           }
-          nextDefs.push({ headerName: headerName || '', children });
+          nextDefs.push({ headerName: headerName || '', children,
+            ...(summaryEditor ? { headerClass: 'hot-summary-dataset-header' } : {}) });
         }
         while(cursor < currentDefs.length){
           nextDefs.push(currentDefs[cursor]);
@@ -7362,7 +8406,8 @@
     const fixedDataColWidth = Math.round(Number.isFinite(overrides?.fixedColumnWidth) && overrides.fixedColumnWidth > 0
       ? overrides.fixedColumnWidth
       : DEFAULT_DATA_COLUMN_WIDTH);
-    const pinFirstDataColumn = overrides?.pinFirstColumn === true;
+    let pinFirstDataColumn = overrides?.pinFirstColumn === true;
+    let managesFirstColumnPinning = Object.hasOwn(overrides || {},'pinFirstColumn');
     const rowSelectionConfig = Object.prototype.hasOwnProperty.call(overrides || {}, 'rowSelection')
       ? overrides.rowSelection
       : null;
@@ -8397,6 +9442,16 @@
       if(!entry || typeof entry !== 'object'){
         return null;
       }
+      // Atomic groups must be exact owner projections, not the permissive
+      // aliases/clipping accepted for visual-only legacy groups.
+      if(atomicColumnMoves && (!Number.isSafeInteger(entry.startCol)
+        || !Number.isSafeInteger(entry.span) || entry.startCol < 0 || entry.span < 1
+        || entry.span > colCount - entry.startCol
+        || (entry.endCol != null && entry.endCol !== entry.startCol + entry.span - 1)
+        || (entry.columns != null && (!Array.isArray(entry.columns) || entry.columns.length !== entry.span
+          || entry.columns.some((col, offset) => col !== entry.startCol + offset))))){
+        return null;
+      }
       let startRaw = entry.startCol ?? entry.start ?? entry.col ?? entry.column ?? entry.anchorCol ?? entry.anchor;
       let spanRaw = entry.span ?? entry.count ?? entry.colspan ?? entry.width;
       let endRaw = entry.endCol ?? entry.end;
@@ -8456,11 +9511,19 @@
         const group = normalizeColumnGroupEntry(entries[i]);
         if(group){
           normalized.push(group);
+        }else if(atomicColumnMoves){
+          return []; // A malformed owner projection must not authorize a partial move.
         }
       }
       normalized.sort((a, b)=>a.startCol - b.startCol || b.span - a.span);
+      if(atomicColumnMoves && normalized.some((group, index) => index > 0
+        && normalized[index - 1].endCol >= group.startCol)) return [];
       return normalized;
     };
+
+    const isColumnPermutationAllowed = permutation => (!overrides?.lockSummaryStructure
+      || permutation.every((oldIndex, newIndex) => oldIndex === newIndex)) && hotNS.isColumnPermutationAllowed(
+      permutation, colCount, atomicColumnMoves ? resolveColumnGroups() : null);
 
     const resolveColumnGroupForColumn = (colIndex)=>{
       const col = Number(colIndex);
@@ -8564,6 +9627,19 @@
           };
         });
 
+      dataColumnDefs.forEach(definition => {
+        definition.editable = params => {
+          if(instance?.__dataViewsReadOnly === true) return false;
+          const projection = global.Main?.session?.getLinkedSourceProjection?.(instance);
+          if(!projection && !summaryEditor) return true;
+          const row = params?.data?.__rowIndex ?? params?.node?.data?.__rowIndex;
+          const col = Number(String(params?.column?.getColId?.() || '').slice(1));
+          return Number.isInteger(row) && Number.isInteger(col)
+            && (!summaryEditor || summaryEditor.roleAt(row, col) !== null)
+            && (!projection || global.Main.session.canEditLinkedSourceCell(instance, row, col));
+        };
+      });
+
       class HotAgColumnHeader{
         init(params){
           this.params = params;
@@ -8582,7 +9658,7 @@
 
           const handle = doc.createElement('span');
           handle.className = 'hot-col-drag-handle';
-          if(groupedColumn && !groupAnchor){
+          if(overrides?.lockSummaryStructure || (atomicColumnMoves && !columnGroup) || (groupedColumn && !groupAnchor)){
             handle.classList.add('hot-col-drag-handle--hidden');
             handle.setAttribute('aria-hidden', 'true');
           }else{
@@ -8598,17 +9674,22 @@
           }
           handle.tabIndex = -1;
 
-          const label = doc.createElement('span');
-          label.className = 'hot-ag-header-label';
-          label.textContent = params?.displayName ?? params?.column?.getColDef?.()?.headerName ?? '';
+          const statisticRole = summaryEditor?.statisticHeaderRole('column', colIndex);
+          this.statisticRole = statisticRole?.key ?? null;
+          this.statisticLabel = statisticRole?.label ?? null;
+          const label = statisticRole ? createStatisticHeaderButton(statisticRole) : doc.createElement('span');
+          label.classList.add('hot-ag-header-label');
+          if(!statisticRole) label.textContent = params?.displayName ?? params?.column?.getColDef?.()?.headerName ?? '';
 
           const actionButton = doc.createElement('button');
           actionButton.type = 'button';
           actionButton.className = 'hot-header-action hot-filter-indicator';
+          if(statisticRole) actionButton.classList.add('hot-statistic-filter');
           actionButton.setAttribute('aria-label', 'Open column filter');
           actionButton.setAttribute('aria-haspopup', 'dialog');
           actionButton.setAttribute('aria-expanded', 'false');
           actionButton.setAttribute('title', 'Open column filter');
+          if(summaryEditor?.rowLabels) actionButton.hidden = true;
           const sortBadge = doc.createElement('span');
           sortBadge.className = 'hot-header-action__sort-badge';
           sortBadge.setAttribute('aria-hidden', 'true');
@@ -8693,7 +9774,15 @@
         getGui(){
           return this.eGui;
         }
+        refresh(params){
+          const colId = params?.column?.getColId?.();
+          const role = summaryEditor?.statisticHeaderRole('column', Number(String(colId || '').slice(1)));
+          if(!this.statisticRole || role?.key !== this.statisticRole || role?.label !== this.statisticLabel || params.column !== this.params?.column) return false;
+          this.updateActionState();
+          return true;
+        }
         destroy(){
+          if(this.eGui?.contains(customContextMenu?.__hotMenuAnchor || null)) closeCustomMenu({ reason: 'header-disposed' });
           if(this.params?.api?.removeEventListener && this.headerStateListener){
             this.params.api.removeEventListener('sortChanged', this.headerStateListener);
           }
@@ -8720,6 +9809,19 @@
         const colId = colDef.colId ?? null;
         const isDataColumn = typeof colId === 'string' && colId.startsWith('c');
         if(isDataColumn){
+          if(summaryEditor){
+            colDef.colSpan = params => {
+              const row = params?.data?.__rowIndex;
+              const group = resolveColumnGroupForColumn(colIndex);
+              return row === 0 && group?.isAnchor ? group.span : 1;
+            };
+            const previousStyle = colDef.cellStyle;
+            colDef.cellStyle = params => {
+              const style = typeof previousStyle === 'function' ? previousStyle(params) : previousStyle;
+              return params?.data?.__rowIndex === 0 && resolveColumnGroupForColumn(colIndex)?.isAnchor
+                ? { ...style, textAlign:'center', justifyContent:'center', fontWeight:'600' } : style;
+            };
+          }
           if(colDef.colSpan){
             colDef.cellClassRules = Object.assign({}, colDef.cellClassRules, {
               'hot-spanned-cell': params => Number(typeof colDef.colSpan === 'function'
@@ -8732,6 +9834,10 @@
             const classes = [];
             appendClassResult(classes, existingCellClass, params);
             classes.push(resolveSpreadsheetAlignmentClass(params));
+            if(summaryEditor && isHeaderRow(params?.data?.__rowIndex)){
+              classes.push('hot-summary-title-cell');
+              if(!summaryEditor.rowLabels && resolveColumnGroupForColumn(colIndex)?.isAnchor) classes.push('hot-summary-dataset-title');
+            }
             return classes.length ? classes.join(' ') : null;
           };
           const existingValueFormatter = colDef.valueFormatter;
@@ -8739,13 +9845,21 @@
             const value = typeof existingValueFormatter === 'function'
               ? existingValueFormatter(params)
               : params?.value;
-            return formatSpreadsheetDisplayValue(value, params);
+            if(!params?.node?.rowPinned && colIndex < 2){
+              const format = getTableDurationColumns(instance)?.[colIndex];
+              if(format) return Shared.columnFormats.display(value, format);
+            }
+            const displayed = summaryEditor ? summaryEditor.displayTitle(params?.data?.__rowIndex, colIndex, value) : value;
+            return formatSpreadsheetDisplayValue(displayed, params);
           };
           const existingValueSetter = colDef.valueSetter;
           if(typeof existingValueSetter === 'function'){
             colDef.valueSetter = params=>{
               if(params && Object.prototype.hasOwnProperty.call(params, 'newValue')){
-                params.newValue = normalizeSpreadsheetEditValue(params.newValue);
+                if(summaryEditor){
+                  const row = params?.data?.__rowIndex ?? params?.node?.data?.__rowIndex;
+                  if(!acceptsSourceCell(row, colIndex, params.newValue)) return false;
+                }else params.newValue = normalizeSpreadsheetEditValue(params.newValue);
               }
               return existingValueSetter(params);
             };
@@ -8792,14 +9906,13 @@
             && colIndex !== columnGroup.endCol){
             colDef.resizable = false;
           }
-          if(pinFirstDataColumn && colId === 'c0'){
-            colDef.pinned = 'left';
-            colDef.lockPinned = true;
+          if(managesFirstColumnPinning && colId === 'c0'){
+            colDef.pinned = pinFirstDataColumn ? 'left' : null;
+            colDef.lockPinned = pinFirstDataColumn;
           }
           colDef.suppressMovable = true;
-          if(typeof colDef.sortable === 'undefined'){
-            colDef.sortable = true;
-          }
+          if(summaryEditor?.rowLabels) colDef.sortable = false;
+          else if(typeof colDef.sortable === 'undefined') colDef.sortable = true;
           if(!colDef.headerComponent){
             colDef.headerComponent = HotAgColumnHeader;
           }
@@ -8818,7 +9931,7 @@
                     }
                     const rowValues = Array.isArray(dataHandle.current?.[physicalRow]) ? dataHandle.current[physicalRow] : [];
                     const value = rowValues[formulaColIndex];
-                    return typeof value === 'undefined' ? '' : value;
+                    return typeof value === 'undefined' ? '' : readCell(value);
                   })();
                 const physicalRow = Number(params?.data?.__rowIndex ?? params?.node?.data?.__rowIndex ?? params?.node?.rowIndex);
                 if(!Number.isInteger(physicalRow) || physicalRow < 0){
@@ -8837,8 +9950,9 @@
                     wrote = false;
                   }else{
                     ensureDims(matrix, Math.max(physicalRow + 1, rowCount), Math.max(formulaColIndex + 1, colCount));
-                    matrix[physicalRow][formulaColIndex] = params?.newValue;
+                    matrix[physicalRow][formulaColIndex] = ownCell(params?.newValue);
                     dataHandle.current = matrix;
+                    markDataRevision('formula:value-setter');
                     wrote = true;
                   }
                 }
@@ -9465,7 +10579,31 @@
       }
     });
 
+    const setSummaryEditor = (schema, matrix) => {
+      summaryEditor = Shared.summaryData.createEditorModel(schema,matrix);
+      colHeadersSetting = summaryEditor.colHeaders.slice();
+      nestedHeadersSetting = summaryEditor.nestedHeaders;
+      columnGroupsSetting = summaryEditor.columnGroups;
+      summaryHeaderRevision = -1;
+      if(summaryEditor.rowLabels) rowHeaderWidth = estimateStatisticRowHeaderWidth();
+    };
+    const growSummaryColumns = targetWidth => {
+      if(!summaryEditor || targetWidth <= colCount) return false;
+      const capacity = Shared.summaryData.editorCapacity(summaryEditor.schema, getPublicMatrix(), targetWidth);
+      setSummaryEditor(capacity.schema, capacity.matrix);
+      colCount = capacity.matrix[0].length;
+      ensureDims(dataHandle.current, dataHandle.current.length, colCount);
+      markCapacityChange('summary-column-capacity');
+      colHeaders = resolveColHeaders(colCount);
+      rebuildColumns(instance.gridApi);
+      renderAg(instance.gridApi);
+      return true;
+    };
+
     const shouldGrowRows = ()=>{
+      if((summaryEditor && (['column','grouped'].includes(summaryEditor.schema.layout)
+        || Shared.linkedDatasets?.isSummaryProjection?.(global.Main?.session?.getLinkedSourceProjection?.(instance))))
+        || instance?.__dataViewsReadOnly === true) return false;
       if(!autoGrowthConfig.enabled){
         return false;
       }
@@ -9491,13 +10629,22 @@
       if(!container || typeof container.querySelector !== 'function'){
         return null;
       }
-      return container.querySelector('.ag-body-horizontal-scroll-viewport')
-        || container.querySelector('.ag-center-cols-viewport')
-        || null;
+      const scrollbar = getAgHorizontalScrollAuthority();
+      // AG Grid hides the scrollbar when the columns fit. The body viewport
+      // still has a measurable width and can request more spare columns.
+      return scrollbar?.clientWidth > 0
+        ? scrollbar
+        : container.querySelector('.ag-body-viewport .ag-center-cols-viewport');
     };
 
     const shouldGrowCols = ()=>{
+      if(instance?.__dataViewsReadOnly === true) return false;
       if(!autoGrowthConfig.enabled){
+        return false;
+      }
+      // A mapped source table has a fixed set of dataset columns. Merely
+      // selecting or scrolling the grid must not alter that source schema.
+      if(global.Main?.session?.getLinkedSourceProjection?.(instance)){
         return false;
       }
       if(colCount >= autoGrowthConfig.colCap){
@@ -9529,6 +10676,14 @@
       if(!shouldGrowRows()){
         return;
       }
+      const pasteTrace = getPasteTrace(instance);
+      if(pasteTrace){
+        markPasteTrace(pasteTrace, 'ag-row-growth-start', {
+          reason,
+          rowsBefore: dataHandle.current.length,
+          ...getPasteTraceGridSnapshot(instance)
+        });
+      }
       const prevScroll = captureViewportScroll();
       const totalRows = dataHandle.current.length;
       const amount = Math.min(autoGrowthConfig.rowBatchSize, autoGrowthConfig.rowCap - totalRows);
@@ -9539,11 +10694,26 @@
       if(prevScroll){
         pendingViewportRestore = prevScroll;
       }
+      if(pasteTrace){
+        markPasteTrace(pasteTrace, 'ag-row-growth-end', {
+          reason,
+          rowsAfter: dataHandle.current.length,
+          ...getPasteTraceGridSnapshot(instance)
+        });
+      }
     };
 
     const maybeGrowCols = (reason)=>{
       if(!shouldGrowCols()){
         return false;
+      }
+      const pasteTrace = getPasteTrace(instance);
+      if(pasteTrace){
+        markPasteTrace(pasteTrace, 'ag-column-growth-start', {
+          reason,
+          colsBefore: colCount,
+          ...getPasteTraceGridSnapshot(instance)
+        });
       }
       const insertAt = Math.max(0, colCount - 1);
       const amount = Math.min(autoGrowthConfig.colBatchSize, autoGrowthConfig.colCap - colCount);
@@ -9552,20 +10722,55 @@
       }
       // Appending leaves existing columns in place. Let AG Grid retain the
       // live horizontal position instead of restoring an older snapshot.
-      instance.alter('insert_col_end', insertAt, amount, 'autoGrow');
+      if(summaryEditor) growSummaryColumns(colCount + amount);
+      else instance.alter('insert_col_end', insertAt, amount, 'autoGrow');
+      if(pasteTrace){
+        markPasteTrace(pasteTrace, 'ag-column-growth-end', {
+          reason,
+          colsAfter: colCount,
+          amount,
+          ...getPasteTraceGridSnapshot(instance)
+        });
+      }
       return true;
     };
 
-    const scheduleColumnGrowthCheck = ()=>{
+    const scheduleColumnGrowthCheck = (reason = 'scroll')=>{
       if(autoGrowthState.columnGrowFrameId != null || !autoGrowthConfig.enabled || colCount >= autoGrowthConfig.colCap){
         return;
       }
+      const pasteTrace = getPasteTrace(instance);
+      if(pasteTrace){
+        markPasteTrace(pasteTrace, 'ag-column-growth-raf-requested', {
+          cols: colCount,
+          ...getPasteTraceGridSnapshot(instance)
+        });
+      }
       autoGrowthState.columnGrowFrameId = autoGrowthWindow.requestAnimationFrame(()=>{
         autoGrowthState.columnGrowFrameId = null;
-        if(maybeGrowCols('scroll') && autoGrowthConfig.colBufferSize > 0){
+        const ownerTabId = hotNS.resolveTableTabId({ hotInstance: instance, container, allowMissingOwner: true });
+        if(instance.__destroyed || !isConnectedNode(container)
+          || (ownerTabId && ownerTabId !== normalizeOwnerTabId(resolveActiveTabId()))
+          || !resolveHorizontalGrowthViewport()?.clientWidth){
+          return;
+        }
+        const rafTrace = getPasteTrace(instance);
+        if(rafTrace){
+          markPasteTrace(rafTrace, 'ag-column-growth-raf-start', {
+            cols: colCount,
+            ...getPasteTraceGridSnapshot(instance)
+          });
+        }
+        if(maybeGrowCols(reason) && autoGrowthConfig.colBufferSize > 0){
           // Recheck after layout so even a wide viewport starts with a full
           // buffer, without rebuilding columns repeatedly in one frame.
-          scheduleColumnGrowthCheck();
+          scheduleColumnGrowthCheck(reason);
+        }
+        if(rafTrace){
+          markPasteTrace(rafTrace, 'ag-column-growth-raf-end', {
+            cols: colCount,
+            ...getPasteTraceGridSnapshot(instance)
+          });
         }
       });
     };
@@ -9588,13 +10793,7 @@
       if(JSON.stringify(before) === JSON.stringify(after)){
         return;
       }
-      undoManager.record({
-        label: label || `table:${debugLabel}:exclusion`,
-        scope: undoScope,
-        tabId: resolveUndoTabId(),
-        undo: ()=>exclusionController.importState(before),
-        redo: ()=>exclusionController.importState(after)
-      });
+      recordEditorCommand(label || `table:${debugLabel}:exclusion`, { kind: 'exclusions', before, after });
     };
 
     const applyExclusionChange = (label, fn)=>{
@@ -9622,13 +10821,7 @@
       if(undoLockDepth > 0 || areFilterStatesEqual(before, after)){
         return false;
       }
-      undoManager.record({
-        label: label || `table:${debugLabel}:filter`,
-        scope: undoScope,
-        tabId: resolveUndoTabId(),
-        undo: ()=>withUndoLock('undo:filter', ()=>applyCapturedFilterState(before, 'UndoRedo.undo.filter', { schedule: true })),
-        redo: ()=>withUndoLock('redo:filter', ()=>applyCapturedFilterState(after, 'UndoRedo.redo.filter', { schedule: true }))
-      });
+      recordEditorCommand(label || `table:${debugLabel}:filter`, { kind: 'filters', before, after });
       return true;
     };
 
@@ -9638,8 +10831,21 @@
     let pendingSyncRowData = false;
     let pendingSchedulePayload = null;
     let pasteTransaction = null;
+    let pasteRenderSuppressed = false;
 
     const beginPasteTransaction = (source = 'paste')=>{
+      const normalizedSource = String(source || 'paste');
+      let pasteTrace = getPasteTrace(instance);
+      if(!pasteTrace && normalizedSource === 'paste'){
+        pasteTrace = beginPasteTrace(instance, { source: normalizedSource });
+      }
+      if(pasteTrace){
+        markPasteTrace(pasteTrace, 'paste-transaction-start', {
+          source: normalizedSource,
+          rowsBefore: Array.isArray(dataHandle.current) ? dataHandle.current.length : null,
+          colsBefore: colCount
+        });
+      }
       interruptOwnerProjectionTransactionForUserMutation({
         tabId: instance?.__workspaceTabId || instance?.__graphitixTabId || resolveUndoTabId()
       }, {
@@ -9647,12 +10853,14 @@
         source
       });
       pasteTransaction = {
-        source: String(source || 'paste'),
+        source: normalizedSource,
         visualChanges: [],
-        payloadChanges: [],
-        undoChanges: [],
-        affectsAnalysis: false
+        physicalChanges: [],
+        affectsAnalysis: false,
+        compactHistoryEligible: false,
+        compactPatch: null
       };
+      pasteRenderSuppressed = true;
       return pasteTransaction;
     };
 
@@ -9679,14 +10887,16 @@
         transaction.visualChanges.push([visualRow, visualCol, change[2], change[3]]);
         transaction.affectsAnalysis = transaction.affectsAnalysis || visualChangeAffectsAnalysis(change);
       });
+      if(transaction.compactPatch){
+        return transaction;
+      }
       physical.forEach(change=>{
         const physicalRow = Number(change?.row);
         const physicalCol = Number(change?.col);
         if(!Number.isInteger(physicalRow) || physicalRow < 0 || !Number.isInteger(physicalCol) || physicalCol < 0){
           return;
         }
-        transaction.payloadChanges.push({ row: physicalRow, col: physicalCol, value: change.next });
-        transaction.undoChanges.push({
+        transaction.physicalChanges.push({
           row: physicalRow,
           col: physicalCol,
           prev: change.prev,
@@ -9696,29 +10906,229 @@
       return transaction;
     };
 
+    const applyBulkPasteReplacement = (selection, block, transaction)=>{
+      if(summaryEditor || !transaction || !Array.isArray(block) || !block.length
+        || !Array.isArray(block[0]) || !block[0].length
+        || selection?.from?.row !== 0 || selection?.from?.col !== 0
+        || global.Main?.session?.getLinkedSourceProjection?.(instance)){
+        return false;
+      }
+      const dataRows = block.length;
+      const dataCols = block[0].length;
+      if(dataRows * dataCols < COMPACT_PASTE_HISTORY_CELL_THRESHOLD
+        || dataRows < dataHandle.current.length){
+        return false;
+      }
+      const physicalRows = Array.from({ length: dataRows }, (_, index)=>toPhysicalRowIndex(index));
+      const physicalCols = Array.from({ length: dataCols }, (_, index)=>toPhysicalColIndex(index));
+      if(!physicalRows.every((row, index)=>row === index)
+        || !physicalCols.every((col, index)=>col === index)){
+        return false;
+      }
+
+      const previousDataRows = dataHandle.current.length;
+      const previousColCount = colCount;
+      const targetRows = Math.max(previousDataRows, rowCount, dataRows);
+      const targetCols = Math.max(minimumInputColumns, previousColCount, dataCols);
+      const hasExistingDataOutsidePaste = dataHandle.current.some((sourceRow, rowIndex)=>{
+        if(rowIndex >= dataRows || !Array.isArray(sourceRow)){
+          return false;
+        }
+        for(let colIndex = dataCols; colIndex < sourceRow.length; colIndex += 1){
+          if(String(sourceRow[colIndex] ?? '').trim() !== ''){
+            return true;
+          }
+        }
+        return false;
+      });
+      const oldRows = block.map((row, rowIndex)=>{
+        const sourceRow = dataHandle.current[rowIndex] || [];
+        return row.map((_, colIndex)=>sourceRow[colIndex] ?? '');
+      });
+      const newRows = block.map(row=>row.slice());
+      let changedCells = 0;
+      transaction.payloadChanges = [];
+      for(let rowIndex = 0; rowIndex < dataRows; rowIndex += 1){
+        for(let colIndex = 0; colIndex < dataCols; colIndex += 1){
+          if(!valuesMatchForChange(oldRows[rowIndex][colIndex], newRows[rowIndex][colIndex])){
+            changedCells += 1;
+            transaction.payloadChanges.push({
+              row: rowIndex,
+              col: colIndex,
+              value: newRows[rowIndex][colIndex]
+            });
+          }
+        }
+      }
+
+      transaction.bulkReplace = true;
+      transaction.compactPatch = {
+        startRow: 0,
+        startCol: 0,
+        oldRows,
+        newRows,
+        previousDataRows,
+        nextDataRows: targetRows,
+        previousColCount,
+        nextColCount: targetCols,
+        previousRowSetting: rowCount,
+        nextRowSetting: targetRows,
+        selectionBefore: transaction.compactSelectionBefore || null,
+        selectionAfter: transaction.compactSelectionAfter || null,
+        changedCells
+      };
+      const canUseSharedImportPath = typeof Shared.tableImport?.processRows === 'function'
+        && !hasExistingDataOutsidePaste
+        && block.every(row => row.some(cell => String(cell ?? '').trim() !== ''));
+      if(canUseSharedImportPath){
+        const result = Shared.tableImport.processRows(block, instance, {
+          debugLabel: `${debugLabel}.clipboard`,
+          startRow: 0,
+          startCol: 0,
+          // This is part of an AG Grid paste transaction. Its compact history
+          // step and owner-payload publication happen at paste completion.
+          recordUndo: false,
+          scheduleDraw: () => {}
+        });
+        transaction.compactPatch.nextDataRows = Number.isInteger(result?.rows) ? result.rows : targetRows;
+        transaction.compactPatch.nextColCount = Number.isInteger(result?.cols) ? result.cols : targetCols;
+        transaction.compactPatch.nextRowSetting = transaction.compactPatch.nextDataRows;
+      }else{
+        const replacement = new Array(targetRows);
+        for(let rowIndex = 0; rowIndex < targetRows; rowIndex += 1){
+          const sourceRow = Array.isArray(dataHandle.current[rowIndex])
+            ? dataHandle.current[rowIndex]
+            : [];
+          const nextRow = new Array(targetCols).fill('');
+          for(let colIndex = 0; colIndex < Math.min(sourceRow.length, targetCols); colIndex += 1){
+            nextRow[colIndex] = sourceRow[colIndex] ?? '';
+          }
+          if(rowIndex < dataRows){
+            const pastedRow = Array.isArray(block[rowIndex]) ? block[rowIndex] : [];
+            for(let colIndex = 0; colIndex < Math.min(pastedRow.length, targetCols); colIndex += 1){
+              nextRow[colIndex] = pastedRow[colIndex] ?? '';
+            }
+          }
+          replacement[rowIndex] = nextRow;
+        }
+        instance.updateSettings({
+          data: replacement,
+          minRows: targetRows,
+          minCols: targetCols,
+          trimData: false,
+          suppressSchedule: true
+        });
+      }
+      return true;
+    };
+
     const completePasteTransaction = (event = null)=>{
       const transaction = pasteTransaction;
       pasteTransaction = null;
       if(!transaction){
         return [];
       }
+      const pasteTrace = getPasteTrace(instance);
       const changes = transaction.visualChanges;
-      if(transaction.payloadChanges.length){
-        syncActiveTabPayloadDataChanges(transaction.payloadChanges, 'table-paste', {
+      const physicalChanges = transaction.compactPatch && !transaction.bulkReplace
+        ? buildPhysicalChangeListFromVisualChanges(changes)
+        : transaction.physicalChanges;
+      const changedCellCount = physicalChanges.length
+        || Number(transaction.compactPatch?.changedCells)
+        || 0;
+      if(transaction.bulkReplace){
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'payload-sync-start', {
+            changedCells: changedCellCount,
+            affectsAnalysis: true,
+            mode: 'bulk-replace'
+          });
+        }
+        syncActiveTabPayloadDataChanges(transaction.payloadChanges || [], 'table-paste', {
+          source: transaction.source,
+          hotInstance: instance,
+          affectsAnalysis: true
+        });
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'payload-sync-end', {
+            changedCells: changedCellCount,
+            mode: 'bulk-replace'
+          });
+        }
+      }else if(physicalChanges.length){
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'payload-sync-start', {
+            changedCells: changedCellCount,
+            affectsAnalysis: transaction.affectsAnalysis,
+            mode: transaction.compactPatch ? 'compact-paste' : 'changed-cells'
+          });
+        }
+        syncActiveTabPayloadDataChanges(physicalChanges.map(change=>({
+          row: change.row,
+          col: change.col,
+          value: change.next
+        })), 'table-paste', {
           source: transaction.source,
           hotInstance: instance,
           affectsAnalysis: transaction.affectsAnalysis
         });
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'payload-sync-end', {
+            changedCells: changedCellCount,
+            mode: transaction.compactPatch ? 'compact-paste' : 'changed-cells'
+          });
+        }
       }
-      if(undoLockDepth === 0 && transaction.undoChanges.length){
-        pushUndoStep(`table:${debugLabel}:paste`, transaction.undoChanges);
+      if(undoLockDepth === 0 && changedCellCount > 0){
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'undo-record-start', {
+            changedCells: changedCellCount
+          });
+        }
+        if(transaction.compactPatch){
+          transaction.compactPatch.changedCells = changedCellCount;
+          recordCompactPasteHistory(transaction.compactPatch, `table:${debugLabel}:paste`);
+        }else{
+          pushUndoStep(`table:${debugLabel}:paste`, physicalChanges);
+        }
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'undo-record-end', {
+            changedCells: changedCellCount
+          });
+        }
       }
-      if(changes.length){
+      if(changes.length && !transaction.bulkReplace){
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'filter-refresh-start', {
+            changedCells: changes.length
+          });
+        }
         refreshColumnFiltersForDataMutation('ag-paste');
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'filter-refresh-end', {
+            changedCells: changes.length
+          });
+        }
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'after-change-hooks-start', {
+            changedCells: changes.length
+          });
+        }
         fireHook('afterChange', changes, transaction.source);
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'after-change-hooks-end', {
+            changedCells: changes.length
+          });
+        }
       }
-      if(formulaEvaluationState.enabled){
+      if(formulaEvaluationState.enabled && !transaction.bulkReplace){
         renderAg(event?.api || instance?.gridApi);
+      }
+      if(pasteTrace){
+        markPasteTrace(pasteTrace, 'paste-transaction-end', {
+          changedCells: changes.length,
+          physicalChangedCells: changedCellCount
+        });
       }
       return changes;
     };
@@ -9890,11 +11300,14 @@
       }
       const exported = {};
       widths.forEach((width, colId)=>{
-        if(typeof colId === 'string' && /^c\d+$/.test(colId) && Number.isFinite(width) && width > 0){
+        // Default-width spare columns are capacity, not user preferences.
+        // Persist only effective width overrides.
+        if(typeof colId === 'string' && /^c\d+$/.test(colId) && Number.isFinite(width)
+          && width > 0 && Math.round(width) !== fixedDataColWidth){
           exported[colId] = Math.round(width);
         }
       });
-      return Object.keys(exported).length ? exported : null;
+      return exported;
     };
 
     const importColumnWidths = (api, rawWidths)=>{
@@ -9909,10 +11322,15 @@
           widths.set(colId, Math.round(width));
         }
       });
-      if(!widths.size){
-        return false;
+      // A width snapshot is complete: omitted data columns use the default.
+      // Also accepts older dense snapshots without changing their widths.
+      columnWidthOverrides.clear();
+      for(let index = 0; index < colCount; index++){
+        const colId = `c${index}`;
+        const width = widths.get(colId) ?? fixedDataColWidth;
+        if(width !== fixedDataColWidth) columnWidthOverrides.set(colId, width);
+        widths.set(colId, width);
       }
-      widths.forEach((width, colId)=>columnWidthOverrides.set(colId, width));
       applyCapturedColumnWidths(api, widths);
       return true;
     };
@@ -9922,18 +11340,45 @@
         return;
       }
       const bodyRows = getBodyRowData(rows);
+      const pasteTrace = getPasteTrace(instance);
+      if(pasteTrace){
+        markPasteTrace(pasteTrace, 'ag-row-data-update-start', {
+          rows: rows.length,
+          bodyRows: bodyRows.length,
+          ...getPasteTraceGridSnapshot(instance)
+        });
+      }
       try{
         if(typeof api.setGridOption === 'function'){
           api.setGridOption('rowData', bodyRows);
           applyPinnedTopRowData(api);
+          if(pasteTrace){
+            markPasteTrace(pasteTrace, 'ag-row-data-update-end', {
+              rows: rows.length,
+              mode: 'setGridOption',
+              ...getPasteTraceGridSnapshot(instance)
+            });
+          }
           return;
         }
         if(typeof api.setRowData === 'function'){
           api.setRowData(bodyRows);
         }
         applyPinnedTopRowData(api);
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'ag-row-data-update-end', {
+            rows: rows.length,
+            mode: 'setRowData',
+            ...getPasteTraceGridSnapshot(instance)
+          });
+        }
       }catch(err){
         console.error('Shared.hot AG applyRowData error', err);
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'ag-row-data-update-error', {
+            message: err?.message || String(err)
+          });
+        }
       }
     };
 
@@ -9967,9 +11412,19 @@
         updates.suppressColumnVirtualisation = nextState.suppressColumnVirtualisation;
       }
       const hasUpdates = Object.keys(updates).length > 0;
+      const previousVirtualizationState = virtualizationState;
       virtualizationState = nextState;
       if(!api || !hasUpdates){
         return;
+      }
+      const pasteTrace = getPasteTrace(instance);
+      if(pasteTrace){
+        markPasteTrace(pasteTrace, 'ag-virtualization-update-start', {
+          reason,
+          updates,
+          previous: previousVirtualizationState,
+          next: nextState
+        });
       }
       try{
         if(typeof api.setGridOption === 'function'){
@@ -9982,8 +11437,21 @@
         if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
           hotDebug('Debug: Shared.hot virtualization updated', Object.assign({ debugLabel, reason }, updates));
         }
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'ag-virtualization-update-end', {
+            reason,
+            updates,
+            ...getPasteTraceGridSnapshot(instance)
+          });
+        }
       }catch(err){
         console.error('Shared.hot AG virtualization update error', err);
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'ag-virtualization-update-error', {
+            reason,
+            message: err?.message || String(err)
+          });
+        }
       }
     };
 
@@ -10202,6 +11670,9 @@
     };
 
     const changesAffectAnalysis = payload => {
+      if(typeof payload?.affectsAnalysis === 'boolean'){
+        return payload.affectsAnalysis;
+      }
       if(Array.isArray(payload?.changes)){
         return payload.changes.some(visualChangeAffectsAnalysis);
       }
@@ -10286,18 +11757,111 @@
       }
     };
 
+    // AG Grid must get one browser paint before the component starts its
+    // analysis/render pass. Keep the delayed callback tied to this table's
+    // owner so a tab switch cannot redirect the paste into another tab.
+    const scheduleAfterTablePaint = (reason, meta = {})=>{
+      const ownerTabId = normalizeOwnerTabId(
+        instance?.__workspaceTabId
+        || instance?.__graphitixTabId
+        || instance?.__hotWorkspaceTabId
+        || container?.dataset?.workspaceTabId
+      );
+      const doc = container?.ownerDocument || global.document;
+      const win = doc?.defaultView || global;
+      const rafLocal = typeof win?.requestAnimationFrame === 'function'
+        ? win.requestAnimationFrame.bind(win)
+        : (fn)=>win.setTimeout(fn, 16);
+      const run = ()=>{
+        if(instance?.__destroyed){
+          return;
+        }
+        const activeTabId = normalizeOwnerTabId(resolveActiveTabId());
+        if(ownerTabId && activeTabId && ownerTabId !== activeTabId){
+          return;
+        }
+        const pasteTrace = getPasteTrace(instance);
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'post-paste-paint-raf-2', {
+            reason,
+            activeTabId,
+            ...getPasteTraceGridSnapshot(instance)
+          });
+          if(!pasteTrace.inputTableReadyAt){
+            pasteTrace.inputTableReadyAt = pasteTraceNow();
+            pasteTrace.tableReadyMs = pasteTraceNumber(pasteTrace.inputTableReadyAt - pasteTrace.startedAt);
+            markPasteTrace(pasteTrace, 'input-table-ready', {
+              reason,
+              tableReadyMs: pasteTrace.tableReadyMs
+            });
+          }
+          markPasteTrace(pasteTrace, 'chart-schedule-start', {
+            reason,
+            source: meta?.source || null
+          });
+        }
+        triggerSchedule(reason, {
+          ...(meta || {}),
+          ...(ownerTabId ? { tabId: ownerTabId } : {})
+        });
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'chart-schedule-end', {
+            reason,
+            source: meta?.source || null
+          });
+        }
+      };
+      const pasteTrace = getPasteTrace(instance);
+      if(pasteTrace){
+        markPasteTrace(pasteTrace, 'post-paste-paint-raf-1-requested', {
+          reason,
+          ...getPasteTraceGridSnapshot(instance)
+        });
+      }
+      rafLocal(()=>{
+        const pasteTrace = getPasteTrace(instance);
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'post-paste-paint-raf-1', {
+            reason,
+            ...getPasteTraceGridSnapshot(instance)
+          });
+          markPasteTrace(pasteTrace, 'post-paste-paint-raf-2-requested', {
+            reason,
+            ...getPasteTraceGridSnapshot(instance)
+          });
+        }
+        rafLocal(run);
+      });
+    };
+
     const renderAg = (api)=>{
       if(instance?.__destroyed){
+        return;
+      }
+      if(pasteRenderSuppressed){
         return;
       }
       if(batchDepth > 0){
         pendingRender = true;
         return;
       }
+      if(refreshSummaryHeaderProjection()) rebuildColumns(api);
       if(formulaEvaluationState.enabled && formulaEvaluationState.active){
         ensureFormulaModelCurrent('render');
       }
-      if(api && typeof api.refreshHeader === 'function'){
+      const pasteTrace = getPasteTrace(instance);
+      if(pasteTrace && !pasteTrace.gridRefreshStarted){
+        pasteTrace.gridRefreshStarted = true;
+        markPasteTrace(pasteTrace, 'grid-refresh-start', {
+          rows: dataHandle.current.length,
+          cols: colCount
+        });
+      }
+      // Typed header geometry is projected above and rebuilt only when its
+      // titles change. Sort/filter badges have their own state listeners.
+      // AG Grid refreshHeader destroys header components, so a routine
+      // selection or value repaint must not request a structural rebuild.
+      if(!summaryEditor && api && typeof api.refreshHeader === 'function'){
         try{
           api.refreshHeader();
         }catch(err){
@@ -10314,6 +11878,12 @@
       renderSelectionDecorations();
       if(formulaReferenceOverlayState.ranges.length){
         scheduleFormulaReferenceOverlayRender('render');
+      }
+      if(pasteTrace){
+        markPasteTrace(pasteTrace, 'grid-refresh-end', {
+          rows: dataHandle.current.length,
+          cols: colCount
+        });
       }
     };
 
@@ -10332,13 +11902,14 @@
       });
     };
 
-    const rebuildColumns = (api)=>{
+    const rebuildColumns = (api, widths = undefined)=>{
       if(batchDepth > 0){
         pendingRebuildColumns = true;
         return;
       }
+      refreshSummaryHeaderProjection();
       updateVirtualizationState('rebuildColumns');
-      const preservedWidths = captureColumnWidths(api);
+      const preservedWidths = widths === undefined ? captureColumnWidths(api) : widths;
       if(preservedWidths?.size){
         preservedWidths.forEach((width, colId)=>{
           if(typeof colId === 'string' && colId.startsWith('c') && Number.isFinite(width) && width > 0){
@@ -10366,36 +11937,98 @@
       }
     };
 
+    // A paste that only grows the table must not discard every existing AG
+    // Grid row node. The physical __rowIndex stays stable for all old rows.
+    // The existing appendRows path and clipboard paste share this one fast path.
+    const syncAppendedRowData = (api, previousRowCount)=>{
+      const currentCount = dataHandle.current.length;
+      const pasteTrace = getPasteTrace(instance);
+      if(!Number.isInteger(previousRowCount) || previousRowCount < 0
+        || rowData.length !== previousRowCount || currentCount < previousRowCount
+        || batchDepth > 0 || (usePinnedRows && previousRowCount < pinRowCount)){
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'ag-row-growth-fallback-start', {
+            rowsBefore: previousRowCount,
+            rowsAfter: currentCount,
+            reason: 'transaction-not-applicable'
+          });
+        }
+        syncRowData(api);
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'ag-row-growth-fallback-end', {
+            rowsAfter: currentCount
+          });
+        }
+        return;
+      }
+      if(currentCount === previousRowCount){
+        return;
+      }
+      const added = Array.from({ length: currentCount - previousRowCount }, (_, index)=>({
+        __rowIndex: previousRowCount + index
+      }));
+      for(const entry of added){
+        rowData.push(entry);
+      }
+      updateVirtualizationState('append-row-data');
+      if(api && typeof api.applyTransaction === 'function'){
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'ag-row-transaction-start', {
+            rowsBefore: previousRowCount,
+            rowsAfter: currentCount,
+            addedRows: added.length
+          });
+        }
+        try{
+          const transaction = api.applyTransaction({ add: added });
+          // A rejected or incomplete transaction must not leave the visual
+          // row model behind the authoritative matrix.
+          if(transaction && Array.isArray(transaction.add) && transaction.add.length === added.length){
+            if(pasteTrace){
+              markPasteTrace(pasteTrace, 'ag-row-transaction-end', {
+                addedRows: added.length,
+                acceptedRows: transaction.add.length,
+                mode: 'applyTransaction'
+              });
+            }
+            return;
+          }
+        }catch(err){
+          hotDebug('Debug: AG append transaction failed; rebuilding row data', { debugLabel, err });
+        }
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'ag-row-transaction-rejected', {
+            addedRows: added.length,
+            mode: 'setRowData-fallback'
+          });
+        }
+      }
+      applyRowData(api, rowData);
+      restoreViewportScroll();
+      if(pasteTrace){
+        markPasteTrace(pasteTrace, 'ag-row-growth-fallback-end', {
+          rowsAfter: currentCount,
+          addedRows: added.length
+        });
+      }
+    };
+
     const appendRows = (count)=>{
       const amount = Math.max(0, Number(count) || 0);
       if(amount <= 0){
         return;
       }
       const startIndex = dataHandle.current.length;
-      const cols = Math.max(colCount, MIN_INPUT_COLS);
+      const cols = Math.max(colCount, minimumInputColumns);
       for(let i = 0; i < amount; i++){
         const row = Array.from({ length: cols }, ()=>'');
         dataHandle.current.push(row);
       }
       rowCount = dataHandle.current.length;
       colCount = cols;
-      const newRowData = Array.from({ length: amount }, (_, idx)=>({ __rowIndex: startIndex + idx }));
-      rowData.push(...newRowData);
+      markCapacityChange('append-rows');
       markFormulaModelDirty('append-rows');
-
-      const api = instance.gridApi;
-      let usedTransaction = false;
-      if(api && typeof api.applyTransaction === 'function'){
-        try{
-          api.applyTransaction({ add: newRowData });
-          usedTransaction = true;
-        }catch(err){
-          hotDebug('Debug: ag appendRows transaction failed, falling back', { debugLabel, err });
-        }
-      }
-      if(!usedTransaction){
-        applyRowData(api, rowData);
-      }
+      syncAppendedRowData(instance.gridApi, startIndex);
       refreshColumnFiltersForDataMutation('append-rows');
     };
 
@@ -10441,7 +12074,13 @@
       return colHeaders.slice();
     };
 
+    let summaryProjectionCache = null;
+    let dataViewReadOnly = false;
     instance = {
+      get __dataViewsReadOnly() {
+        return dataViewReadOnly || !!resolveTabById(hotNS.resolveTableTabId({hotInstance: instance}))?.dataBindings?.[0]?.computed;
+      },
+      set __dataViewsReadOnly(value) { dataViewReadOnly = value === true; },
       rootElement: container,
       __hotInstanceId: hotInstanceId,
       __hotDebugLabel: debugLabel,
@@ -10449,8 +12088,8 @@
       __hotSetClipboardOutlineState(payload, reason, options){
         return setClipboardOutlineState(payload, reason, options);
       },
-      __hotClearClipboardOutline(reason){
-        setClipboardOutlineState(null, reason || 'instance-clear-clipboard-outline');
+      __hotClearClipboardOutline(reason, options){
+        setClipboardOutlineState(null, reason || 'instance-clear-clipboard-outline', options || {});
       },
       __hotClearCopyHighlight(reason){
         return this.__hotClearClipboardOutline(reason);
@@ -10499,7 +12138,26 @@
         let pinConfigChanged = false;
         let formulaSettingsChanged = false;
         const hasIncomingData = Object.prototype.hasOwnProperty.call(opts, 'data') && Array.isArray(opts.data);
+        if(summaryEditor){
+          if(hasIncomingData) Shared.summaryData.projectEditorSource(declaredSummarySchema, opts.data);
+          const fixed = {
+            atomicColumnMoves: true, columnGroups: summaryEditor.columnGroups,
+            nestedHeaders: summaryEditor.projectHeaders(dataHandle.current), colHeaders: summaryEditor.colHeaders,
+            headerRowIndex: 0, headerRowCount: summaryEditor.headerRowCount, pinFirstRow: summaryEditor.headerRowCount
+          };
+          if(Object.entries(fixed).some(([key, value]) => Object.hasOwn(opts, key)
+            && JSON.stringify(opts[key]) !== JSON.stringify(value))
+            || opts.trimData === true || opts.allowShrink === true
+            || Number.isFinite(opts.minRows) && opts.minRows < summaryEditor.headerRowCount + 1
+            || Number.isFinite(opts.minCols) && opts.minCols < summaryEditor.colHeaders.length
+            || summaryEditor.rowLabels && (Object.hasOwn(opts, 'rowHeaders')
+              || Number.isFinite(opts.minRows) && opts.minRows !== summaryEditor.headerRowCount + summaryEditor.rowLabels.length
+              || Number.isFinite(opts.minCols) && opts.minCols !== summaryEditor.colHeaders.length)){
+            throw new Error('Summary source structure requires an owner transaction.');
+          }
+        }
         const existingExclusions = hasIncomingData && preserveExclusionsOnLoad ? exclusionController.exportState() : null;
+        if(summaryEditor?.rowLabels && hasIncomingData) opts = { ...opts, data: Shared.summaryData.projectEditorSource(declaredSummarySchema,opts.data).matrix };
         const hasMinRows = Number.isFinite(opts.minRows);
         const hasMinCols = Number.isFinite(opts.minCols);
         const trimIncoming = hasIncomingData && (opts.trimData === true || opts.allowShrink === true);
@@ -10538,20 +12196,28 @@
           }
         }
 
+        if(Object.hasOwn(opts,'pinFirstColumn')){
+          const next = opts.pinFirstColumn === true;
+          if(!managesFirstColumnPinning || next !== pinFirstDataColumn){
+            managesFirstColumnPinning = true;
+            pinFirstDataColumn = next;
+            needsRebuild = true;
+          }
+        }
         if(Object.prototype.hasOwnProperty.call(opts, 'rowHeaders')){
           rowHeadersSetting = opts.rowHeaders;
           rowHeadersEnabled = rowHeadersSetting !== false;
           needsRebuild = true;
         }
         if(Object.prototype.hasOwnProperty.call(opts, 'colHeaders')){
-          colHeadersSetting = opts.colHeaders;
+          colHeadersSetting = ownColumnHeaders(opts.colHeaders);
           colHeadersEnabled = colHeadersSetting !== false;
           needsRebuild = true;
         }
         if(hasIncomingData){
           let incomingData = opts.data;
           let nextRows = trimIncoming ? 0 : rowCount;
-          let nextCols = trimIncoming ? MIN_INPUT_COLS : colCount;
+          let nextCols = trimIncoming ? minimumInputColumns : colCount;
           if(trimIncoming){
             const shape = getMatrixShape(incomingData);
             const filledShape = getMatrixFilledShape(incomingData);
@@ -10572,16 +12238,16 @@
               }
             }
             nextRows = trimmedShape.rows;
-            nextCols = Math.max(trimmedShape.cols, MIN_INPUT_COLS);
+            nextCols = Math.max(trimmedShape.cols, minimumInputColumns);
           }
           if(hasMinRows){
             nextRows = Math.max(nextRows, Math.max(0, Number(opts.minRows)));
           }
           if(hasMinCols){
-            nextCols = Math.max(nextCols, Math.max(MIN_INPUT_COLS, Number(opts.minCols)));
+            nextCols = Math.max(nextCols, Math.max(minimumInputColumns, Number(opts.minCols)));
           }
           rowCount = Number.isFinite(nextRows) ? Math.max(0, nextRows) : rowCount;
-          colCount = Number.isFinite(nextCols) ? Math.max(MIN_INPUT_COLS, nextCols) : colCount;
+          colCount = Number.isFinite(nextCols) ? Math.max(minimumInputColumns, nextCols) : colCount;
           if(incomingData){
             rowCount = Math.max(rowCount, incomingData.length);
           }
@@ -10605,16 +12271,20 @@
           pendingViewportRestore = null;
         }
         if(!hasIncomingData && hasMinRows){
+          const previousRows = data.length;
           rowCount = Math.max(0, Number(opts.minRows));
           ensureDims(data, rowCount, colCount);
           dataHandle.current = data;
+          if(data.length !== previousRows) markCapacityChange('updateSettings:minRows');
           needsSync = true;
           needsSchedule = true;
         }
         if(!hasIncomingData && hasMinCols){
-          colCount = Math.max(MIN_INPUT_COLS, Number(opts.minCols));
+          const previousCols = colCount;
+          colCount = Math.max(minimumInputColumns, Number(opts.minCols));
           ensureDims(data, rowCount, colCount);
           dataHandle.current = data;
+          if(colCount !== previousCols) markCapacityChange('updateSettings:minCols');
           needsSync = true;
           needsRebuild = true;
           needsSchedule = true;
@@ -10626,6 +12296,10 @@
         }
         if(Object.prototype.hasOwnProperty.call(opts, 'columnGroups')){
           columnGroupsSetting = opts.columnGroups;
+          needsRebuild = true;
+        }
+        if(Object.prototype.hasOwnProperty.call(opts, 'atomicColumnMoves')){
+          atomicColumnMoves = opts.atomicColumnMoves === true;
           needsRebuild = true;
         }
 
@@ -10669,10 +12343,93 @@
       },
       countSourceRows(){ return dataHandle.current.length; },
       countSourceCols(){ return colCount; },
-      getSourceData(){ return dataHandle.current; },
+      getSourceData(){ return getPublicMatrix(); },
+      hasEnteredInput(){
+        const matrix = instance.getSummarySourcePayload()?.matrix || getPublicMatrix();
+        // Header labels describe the layout, not observations. All physical
+        // body cells count, including excluded cells, labels, X, zero and formulas.
+        return matrix.some((row,index) => !isHeaderRow(index) && row.some(value =>
+          value != null && (typeof value !== 'string' || value.trim() !== '')));
+      },
+      getSummarySourceSchema(){
+        if(!summaryEditor) return null;
+        const binding = global.Main?.session?.getLinkedSourceProjection?.(instance);
+        // Fixed native roles are declared independently of the current grid
+        // matrix, which may await hydration after a sibling's row transaction.
+        return Shared.linkedDatasets?.isSummaryProjection?.(binding)
+          ? declaredSummarySchema : instance.getSummarySourcePayload().schema;
+      },
+      getSummarySourcePayload(){
+        if(!summaryEditor) return null;
+        const matrix = getPublicMatrix();
+        const binding = global.Main?.session?.getLinkedSourceProjection?.(instance);
+        const fixed = Shared.linkedDatasets?.isSummaryProjection?.(binding) ? binding.cells.length : null;
+        if(summaryProjectionCache?.matrix !== matrix || summaryProjectionCache?.declared !== declaredSummarySchema
+          || summaryProjectionCache?.fixed !== fixed){
+          const source = fixed === null ? Shared.summaryData.projectEditorSource(declaredSummarySchema,matrix)
+            : { schema: declaredSummarySchema, matrix: Shared.summaryData.sourceMatrix(declaredSummarySchema, matrix, { fixedRows: fixed }) };
+          summaryProjectionCache = { matrix, declared:declaredSummarySchema, fixed, source };
+        }
+        return summaryProjectionCache.source;
+      },
+      getSummaryCapacity(){ return summaryEditor ? {cols:colCount, rows:rowCount, declaredDatasets:declaredSummarySchema.datasets} : null; },
+      restoreSummaryCapacity(capacity){
+        if(!summaryEditor || !capacity) return false;
+        if(Number.isSafeInteger(capacity.cols) && capacity.cols > colCount) growSummaryColumns(capacity.cols);
+        if(!Shared.linkedDatasets?.isSummaryProjection?.(global.Main?.session?.getLinkedSourceProjection?.(instance))
+          && Number.isSafeInteger(capacity.declaredDatasets) && capacity.declaredDatasets > 0 && capacity.declaredDatasets <= declaredSummarySchema.datasets
+          && capacity.declaredDatasets % (declaredSummarySchema.conditionsPerGroup || 1) === 0){
+          const floor = Shared.summaryData.createSourceReader({...declaredSummarySchema,datasets:capacity.declaredDatasets}).schema;
+          if(Shared.summaryData.projectEditorSource(floor,getPublicMatrix()).schema.datasets === instance.getSummarySourceSchema().datasets) declaredSummarySchema = floor;
+        }
+        if(!['column','grouped'].includes(summaryEditor.schema.layout) && Number.isSafeInteger(capacity.rows) && capacity.rows > rowCount) appendRows(capacity.rows-rowCount);
+        return true;
+      },
+      replaceSummarySourceProjection(source, matrix, {replaceDimensions=false}={}){
+        if(!summaryEditor) return false;
+        const session = global.Main?.session;
+        const binding = session?.getLinkedSourceProjection?.(instance);
+        const linked = Shared.linkedDatasets?.isSummaryProjection?.(binding);
+        // The linked grid may only project the already committed owner/source
+        // contract. This API never grants a grid authority to change it.
+        if(linked){
+          const owner = resolveTabById(hotNS.resolveTableTabId({hotInstance:instance}));
+          const record = owner && session.linkedDatasetStore.get(owner.datasetId);
+          if(!record || JSON.stringify(owner.payload.config.inputData) !== JSON.stringify(source)
+            || !Shared.linkedDatasets.matchesProjectedData(record.cells,binding,matrix,owner.dataBindings[0].computed,source)) return false;
+        }
+        const canonical = Shared.summaryData.sourceMatrix(source,matrix);
+        const schema = Shared.summaryData.createSourceReader(source).schema;
+        if(schema.layout !== declaredSummarySchema.layout || schema.orientation !== declaredSummarySchema.orientation) return false;
+        declaredSummarySchema = linked || replaceDimensions ? schema : Shared.summaryData.createSourceReader({...schema,datasets:Math.min(declaredSummarySchema.datasets,schema.datasets)}).schema;
+        const capacity = Shared.summaryData.editorCapacity(schema,canonical,Math.max(colCount,MIN_INPUT_COLS));
+        setSummaryEditor(capacity.schema, capacity.matrix);
+        return withTablePayloadSyncSuppressed(instance, () => applyLoadDataMatrix(canonical, {
+          source:'summary-schema-projection', forceRowCount:canonical.length, forceColCount:capacity.matrix[0].length,
+          suppressSchedule:true, structureOperation:'projection'
+        }));
+      },
+      getSummarySourceSnapshot(){
+        const input = instance.getSummarySourcePayload();
+        if(!input) return null;
+        const { schema, matrix } = input;
+        const reader = Shared.summaryData.createSourceReader(schema);
+        const rowOrder = reader.rowOriented ? [reader.headerRows] : Array.from({length: getVisualRowCount()}, (_, row) => toPhysicalRowIndex(row))
+          .filter(row => Number.isInteger(row) && row >= reader.headerRows && row < matrix.length);
+        const xFormat = reader.xColumn === undefined ? null : getTableDurationColumns(instance)?.[reader.xColumn];
+        // Positional IDs are owner-local. Fixed linked projections retain this
+        // geometry; schema-changing edits require a coordinated remapping.
+        return { schema, matrix, rowOrder,
+          rowIds: matrix.map((_row, index) => index),
+          columnIds: matrix[0].map((_value, index) => index),
+          isExcluded: (row, col) => exclusionController.isRowExcluded(row)
+            || exclusionController.isColumnExcluded(col) || exclusionController.isCellExcluded(row, col),
+          ...(xFormat ? { parseX: value => Shared.dataTransforms.toFiniteNumber(Shared.columnFormats.project(value, xFormat)) } : {})
+        };
+      },
       getData(rowStart, colStart, rowEnd, colEnd){
         if([rowStart, colStart, rowEnd, colEnd].every(v => typeof v === 'undefined')){
-          return dataHandle.current;
+          return getPublicMatrix();
         }
         const rs = Math.max(0, rowStart || 0);
         const cs = Math.max(0, colStart || 0);
@@ -10684,7 +12441,7 @@
         for(let visualRow = rs; visualRow <= re; visualRow++){
           const physicalRow = toPhysicalRowIndex(visualRow);
           const row = Number.isInteger(physicalRow) ? (matrix[physicalRow] || []) : [];
-          slice.push(row.slice(cs, ce + 1));
+          slice.push(row.slice(cs, ce + 1).map(readCell));
         }
         return slice;
       },
@@ -10738,7 +12495,7 @@
         if(exclusionController.isCellExcluded(physicalRow, physicalCol)){
           return null;
         }
-        return matrix[physicalRow]?.[physicalCol];
+        return readCell(matrix[physicalRow]?.[physicalCol]);
       },
       __hotGetDisplayDataAtCell(row, col){
         const matrix = dataHandle.current;
@@ -10756,7 +12513,7 @@
           return null;
         }
         const rawValue = matrix[physicalRow]?.[physicalCol];
-        return resolveFormulaDisplayValue(physicalRow, physicalCol, rawValue);
+        return readCell(resolveFormulaDisplayValue(physicalRow, physicalCol, rawValue));
       },
       getDataAtRow(row){
         const matrix = dataHandle.current;
@@ -10776,7 +12533,7 @@
             continue;
           }
           const excluded = exclusionController.isCellExcluded(physicalRow, physicalCol);
-          values.push(excluded ? null : matrix[physicalRow][physicalCol]);
+          values.push(excluded ? null : readCell(matrix[physicalRow][physicalCol]));
         }
         return values;
       },
@@ -10799,12 +12556,17 @@
             continue;
           }
           const excluded = exclusionController.isCellExcluded(physicalRow, physicalCol);
-          values.push(excluded ? null : matrix[physicalRow]?.[physicalCol]);
+          values.push(excluded ? null : readCell(matrix[physicalRow]?.[physicalCol]));
         }
         return values;
       },
       setDataAtCell(rowOrChanges, colOrSource, value, source){
+        if(instance.__dataViewsReadOnly === true) return false;
         data = dataHandle.current;
+        const projection = global.Main?.session?.getLinkedSourceProjection?.(instance);
+        const acceptsProjectedEdit = projection
+          ? Shared.linkedDatasets.createProjectionEditValidator(projection, (row, col) => global.Main.session.canEditLinkedSourceCell(instance, row, col))
+          : () => true;
         if(Array.isArray(rowOrChanges)){
           const entries = rowOrChanges;
           const changeSource = typeof colOrSource === 'string'
@@ -10830,6 +12592,8 @@
             if(!Number.isInteger(physicalRow) || !Number.isInteger(physicalCol) || physicalRow < 0 || physicalCol < 0){
               continue;
             }
+            const requested = entry.length >= 4 ? entry[3] : entry[2];
+            if(!acceptsProjectedEdit(physicalRow, physicalCol, requested) || !acceptsSourceCell(physicalRow, physicalCol, requested)) return false;
             maxPhysicalRow = Math.max(maxPhysicalRow, physicalRow);
             maxPhysicalCol = Math.max(maxPhysicalCol, physicalCol);
           }
@@ -10863,7 +12627,7 @@
             if(prev === next){
               continue;
             }
-            data[physicalRow][physicalCol] = next;
+            data[physicalRow][physicalCol] = ownCell(next);
             changesForHook.push([r, c, prev, next]);
             payloadChanges.push({ row: physicalRow, col: physicalCol, value: next });
             physicalChanges.push({ row: physicalRow, col: physicalCol, prev, next });
@@ -10881,13 +12645,13 @@
             colHeaders = resolveColHeaders(colCount);
             rebuildColumns(instance.gridApi);
           }
-          captureLockedMutationChanges(changesForHook);
+          captureLockedMutationChanges(physicalChanges);
           const isPasteMutation = pasteTransaction !== null || changeSource === 'paste';
           if(isPasteMutation){
             appendPasteChanges(changesForHook, physicalChanges, changeSource);
           }else{
             refreshColumnFiltersForDataMutation('set-data-at-cell:batch');
-            recordUndoFromVisualChanges(changeSource, changesForHook, changeSource);
+            recordUndoFromPhysicalChanges(changeSource, physicalChanges, changeSource);
             const affectsAnalysis = changesForHook.some(visualChangeAffectsAnalysis);
             syncActiveTabPayloadDataChanges(payloadChanges, 'table-data-change', {
               source: changeSource,
@@ -10911,13 +12675,14 @@
         if(!Number.isInteger(physicalRow) || !Number.isInteger(physicalCol) || physicalRow < 0 || physicalCol < 0){
           return;
         }
+        if(!acceptsProjectedEdit(physicalRow, physicalCol, value) || !acceptsSourceCell(physicalRow, physicalCol, value)) return false;
         const prevCols = colCount;
         ensureDims(data, Math.max(physicalRow + 1, rowCount), Math.max(physicalCol + 1, colCount));
         const prev = data[physicalRow][physicalCol];
         if(prev === value){
           return;
         }
-        data[physicalRow][physicalCol] = value;
+        data[physicalRow][physicalCol] = ownCell(value);
         dataHandle.current = data;
         markDataRevision('setDataAtCell:single');
         const synchronized = setFormulaModelRawCell(physicalRow, physicalCol, value, 'set-data-at-cell:single');
@@ -10929,13 +12694,14 @@
           rebuildColumns(instance.gridApi);
         }
         const visualChanges = [[r, c, prev, value]];
-        captureLockedMutationChanges(visualChanges);
+        const physicalChanges = [{ row: physicalRow, col: physicalCol, prev, next: value }];
+        captureLockedMutationChanges(physicalChanges);
         const isPasteMutation = pasteTransaction !== null || changeSource === 'paste';
         if(isPasteMutation){
-          appendPasteChanges(visualChanges, [{ row: physicalRow, col: physicalCol, prev, next: value }], changeSource);
+          appendPasteChanges(visualChanges, physicalChanges, changeSource);
         }else{
           refreshColumnFiltersForDataMutation('set-data-at-cell:single');
-          recordUndoFromVisualChanges(changeSource, visualChanges, changeSource);
+          recordUndoFromPhysicalChanges(changeSource, physicalChanges, changeSource);
           const affectsAnalysis = visualChanges.some(visualChangeAffectsAnalysis);
           syncActiveTabPayloadDataChanges([{ row: physicalRow, col: physicalCol, value }], 'table-data-change', {
             source: changeSource,
@@ -10955,6 +12721,7 @@
           && !options.skipUndo
           && !isUndoSource
           && undoLockDepth === 0
+          && !global.Main?.session?.isLinkedTableSource?.(instance)
         );
         let beforeSnapshot = null;
         if(shouldRecordUndo){
@@ -10970,10 +12737,42 @@
           }
         }
 
-        applyLoadDataMatrix(nextData, {
+        const sourceStateBefore = shouldRecordUndo ? captureTableSourceState() : null;
+        // recordUndo is an explicit user replacement. Internal hydration,
+        // imports and derived view projections normally call loadData without it.
+        const publishReplacement = options.recordUndo && !options.skipUndo && !isUndoSource
+          && !isSessionPayloadSyncSuppressedSource(options.source)
+          && !isSessionPayloadSyncSuppressedInstance({ hotInstance: instance });
+        if(publishReplacement && Shared.linkedDatasets?.isSummaryProjection?.(global.Main?.session?.getLinkedSourceProjection?.(instance))) {
+          return false; // Fixed native summary owners accept cell edits, not whole-table replacement.
+        }
+        const deferScheduleUntilCommitted = publishReplacement && !options.suppressSchedule;
+        const linkedSession = global.Main?.session;
+        const linkedSourceCommitted = publishReplacement && linkedSession?.isLinkedTableSource?.(instance);
+        const linkedMutation = linkedSourceCommitted
+          ? linkedSession.commitLinkedSourceMutation(instance, { replace: true, source: options.source,
+            matrix: Array.isArray(nextData) ? nextData : [] }) : null;
+        if(linkedMutation?.blocked) return false;
+        // A structural transaction has already projected the canonical data
+        // and remapped table metadata. Do not overwrite it with the candidate.
+        if(!linkedMutation?.reprojected) applyLoadDataMatrix(nextData, {
           source: options.source,
-          suppressSchedule: options.suppressSchedule
+          structureOperation: options.structureOperation,
+          forceRowCount: options.forceRowCount,
+          forceColCount: options.forceColCount,
+          suppressSchedule: options.suppressSchedule || deferScheduleUntilCommitted
         });
+        // Payload restore uses loadData directly rather than activating an AG Grid
+        // DataView. Restore the computed/read-only contract from its owner view;
+        // otherwise a reopened derived table becomes editable until first switch.
+        const viewManager = attachedDataViewsManager(instance);
+        const restoredActiveView = viewManager?.getActiveView?.();
+        if(restoredActiveView){
+          instance.__dataViewsReadOnly = restoredActiveView.kind === 'derived' || restoredActiveView.readOnly === true;
+        }
+        if(publishReplacement){
+          completeLoadDataMutation(options.source, 'table-data-replace', deferScheduleUntilCommitted, linkedSourceCommitted);
+        }
 
         if(!shouldRecordUndo || !beforeSnapshot || beforeSnapshot.kind !== 'full'){
           return;
@@ -10992,7 +12791,8 @@
           }
           return;
         }
-        if(areLoadDataSnapshotsEqual(beforeSnapshot, afterSnapshot)){
+        if(areLoadDataSnapshotsEqual(beforeSnapshot, afterSnapshot)
+          && JSON.stringify(sourceStateBefore) === JSON.stringify(captureTableSourceState())){
           if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
             hotDebug('Debug: Shared.hot loadData undo skipped (no changes)', {
               debugLabel,
@@ -11002,12 +12802,9 @@
           return;
         }
 
-        undoManager.record({
-          label: options.undoLabel || `table:${debugLabel}:${options.source || 'loadData'}`,
-          scope: undoScope,
-          tabId: resolveUndoTabId(),
-          undo: ()=>applyLoadDataUndoSnapshot(beforeSnapshot, 'UndoRedo.undo.loadData'),
-          redo: ()=>applyLoadDataUndoSnapshot(afterSnapshot, 'UndoRedo.redo.loadData')
+        recordEditorCommand(options.undoLabel || `table:${debugLabel}:${options.source || 'loadData'}`, {
+          kind: 'load', before: beforeSnapshot, after: afterSnapshot,
+          sourceBefore: sourceStateBefore, sourceAfter: captureTableSourceState()
         });
 
         if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
@@ -11019,7 +12816,37 @@
           });
         }
       },
+      spliceSourceColumns(at, count, inserting){
+        if(!Number.isInteger(at) || !Number.isInteger(count) || count <= 0 || at < 0
+          || (inserting ? at > colCount : at+count > colCount) || summaryEditor || instance.__dataViewsReadOnly) return false;
+        const sourceBefore = captureTableSourceState();
+        const before = exclusionController.exportState();
+        const headers = !inserting && Array.isArray(colHeadersSetting) ? colHeadersSetting.slice(at,at+count) : null;
+        const removed = inserting ? null : dataHandle.current.map(row =>
+          Array.from({length:count},(_,offset)=>row?.[at+offset] ?? ''));
+        if(instance.alter(inserting ? 'insert_col_left' : 'remove_col',at,count,'header-menu') === false) return false;
+        recordSpliceHistory('column',at,count,inserting,before,exclusionController.exportState(),removed,headers,sourceBefore);
+        return true;
+      },
       alter(action, index, amount, source){
+        if(instance.__dataViewsReadOnly === true) return false;
+        const linkedSession = global.Main?.session;
+        if(summaryEditor && !linkedSession?.canAlterLinkedSummaryRows?.(instance)) return false;
+        if(linkedSession?.getLinkedSourceProjection?.(instance)){
+          if(linkedSession.alterLinkedSourceRows(instance, action, Number(index), Number(amount), source)) return true;
+          global.alert('This operation changes source columns or replicate roles and needs a source-schema adapter.');
+          return false;
+        }
+        if(linkedSession?.isLinkedTableSource?.(instance) && /^(insert_row(?:_above|_below)?|remove_row)$/.test(action)
+          && !isAutomaticCapacityGrowth(source)){
+          return linkedSession.alterLinkedSourceRows(instance, action, Number(index), Number(amount), source);
+        }
+        if(linkedSession?.isLinkedTableSource?.(instance) && /^(insert_col(?:_right|_left|_start|_end)?|remove_col)$/.test(action)
+          && !isAutomaticCapacityGrowth(source)){
+          if(linkedSession.alterLinkedSourceColumns(instance, action, Number(index), Number(amount), source)) return true;
+          global.alert?.('This linked table layout or column selection does not support coordinated column editing.');
+          return false;
+        }
         data = dataHandle.current;
         const safeAmount = Math.max(0, Number(amount) || 0);
         const at = Math.max(0, Number(index) || 0);
@@ -11028,19 +12855,22 @@
           return;
         }
         if(action === 'insert_row_above' || action === 'insert_row_below' || action === 'insert_row'){
-          const insertAt = action === 'insert_row_above' ? at : at + (action === 'insert_row_below' ? 1 : 0);
+          const previousRowCount = data.length;
+          const insertAt = Math.min(previousRowCount, action === 'insert_row_above' ? at : at + (action === 'insert_row_below' ? 1 : 0));
           const affectsAnalysis = blankRowInsertionAffectsAnalysis(insertAt);
           exclusionController.shiftRowsForInsert(insertAt, safeAmount);
           const rows = Array.from({ length: safeAmount }, ()=>Array.from({ length: colCount }, ()=>''));
           data.splice(insertAt, 0, ...rows);
           ensureDims(data, data.length, colCount);
           dataHandle.current = data;
+          markDataRevision('alter:insert-row');
           markFormulaModelDirty('alter:insert-row');
           syncRowData(instance.gridApi);
           refreshColumnFiltersForDataMutation('alter:insert-row');
           if(!isAutomaticCapacityGrowth(changeSource)){
             fireHook('afterCreateRow', insertAt, safeAmount, changeSource);
             syncOwnerTabPayloadFullData(dataHandle.current, 'table-row-insert', {
+              sourceStructure: { axis: 'row', kind: 'splice', beforeSize: previousRowCount, index: insertAt, remove: 0, insert: safeAmount },
               source: changeSource,
               hotInstance: instance,
               affectsAnalysis
@@ -11048,51 +12878,67 @@
             triggerSchedule('afterCreateRow', { source: changeSource, affectsAnalysis });
           }
         }else if(action === 'remove_row'){
+          const previousRowCount = data.length;
           const removed = data.splice(at, safeAmount);
           exclusionController.shiftRowsForRemoval(Array.from({ length: safeAmount }, (_, idx)=>at + idx));
           ensureDims(data, rowCount, colCount);
           dataHandle.current = data;
+          markDataRevision('alter:remove-row');
           markFormulaModelDirty('alter:remove-row');
           syncRowData(instance.gridApi);
           refreshColumnFiltersForDataMutation('alter:remove-row');
           fireHook('afterRemoveRow', at, safeAmount, Array.isArray(removed) ? removed.map((_, idx)=>at + idx) : null, changeSource);
           syncOwnerTabPayloadFullData(dataHandle.current, 'table-row-remove', {
+            sourceStructure: { axis: 'row', kind: 'splice', beforeSize: previousRowCount, index: Math.min(at, previousRowCount), remove: removed.length, insert: 0 },
             source: changeSource,
             hotInstance: instance,
             affectsAnalysis: true
           });
           triggerSchedule('afterRemoveRow', { source: changeSource });
         }else if(action === 'insert_col' || action === 'insert_col_right' || action === 'insert_col_left' || action === 'insert_col_start' || action === 'insert_col_end'){
-          const insertAt = action === 'insert_col_start'
+          const previousColumnCount = colCount;
+          const insertAt = Math.min(previousColumnCount, action === 'insert_col_start'
             ? 0
             : (action === 'insert_col_left'
               ? at
-              : at + (action === 'insert_col_right' || action === 'insert_col_end' ? 1 : 0));
-          const affectsAnalysis = blankColumnInsertionAffectsAnalysis(insertAt);
-          exclusionController.shiftColsForInsert(insertAt, safeAmount);
-          for(let r = 0; r < data.length; r++){
-            const row = data[r] || [];
+              : at + (action === 'insert_col_right' || action === 'insert_col_end' ? 1 : 0)));
+          const capacityOnly = isAutomaticCapacityGrowth(changeSource);
+          // Editor growth appends available columns, not source columns.
+          // It must not materialize cells, shift identities or alter headers.
+          if(capacityOnly && insertAt !== previousColumnCount) return false;
+          const affectsAnalysis = !capacityOnly && blankColumnInsertionAffectsAnalysis(insertAt);
+          if(!capacityOnly){
+            exclusionController.shiftColsForInsert(insertAt, safeAmount);
             const emptyCols = Array.from({ length: safeAmount }, ()=>'');
-            row.splice(insertAt, 0, ...emptyCols);
-            data[r] = row;
+            for(let r = 0; r < data.length; r++){
+              // Loaded rows are borrowed from the owning DataView. Structural
+              // edits must materialize a private row before shifting cells.
+              ensureMutableRowAt(data, r).splice(insertAt, 0, ...emptyCols);
+            }
+            dataHandle.current = data;
+            if(Array.isArray(colHeadersSetting)){
+              colHeadersSetting.splice(insertAt, 0, ...Array.from({ length: safeAmount }, ()=>''));
+            }
           }
-          dataHandle.current = data;
+          colCount = Math.max(colCount + safeAmount, minimumInputColumns);
+          if(capacityOnly){
+            markCapacityChange('alter:auto-grow-col');
+          }else{
+            ensureDims(data, data.length, colCount);
+            markDataRevision('alter:insert-col');
+          }
           markFormulaModelDirty('alter:insert-col');
-          if(Array.isArray(colHeadersSetting)){
-            colHeadersSetting.splice(insertAt, 0, ...Array.from({ length: safeAmount }, ()=>''));
-          }
-          colCount = Math.max(colCount + safeAmount, MIN_INPUT_COLS);
-          ensureDims(data, data.length, colCount);
           colHeaders = resolveColHeaders(colCount);
           rebuildColumns(instance.gridApi);
-          if(isAutomaticCapacityGrowth(changeSource)){
+          if(capacityOnly){
             fireHook('afterAutoGrowCol', insertAt, safeAmount, changeSource);
           }
           refreshColumnFiltersForDataMutation('alter:insert-col');
           renderAg(instance.gridApi);
-          if(!isAutomaticCapacityGrowth(changeSource)){
+          if(!capacityOnly){
             fireHook('afterCreateCol', insertAt, safeAmount, changeSource);
             syncOwnerTabPayloadFullData(dataHandle.current, 'table-column-insert', {
+              sourceStructure: { axis: 'column', kind: 'splice', beforeSize: previousColumnCount, index: insertAt, remove: 0, insert: safeAmount },
               source: changeSource,
               hotInstance: instance,
               affectsAnalysis
@@ -11100,9 +12946,10 @@
             triggerSchedule('afterCreateCol', { source: changeSource, affectsAnalysis });
           }
         }else if(action === 'remove_col'){
+          const previousColumnCount = colCount;
           const removedCols = [];
           for(let r = 0; r < data.length; r++){
-            const row = data[r] || [];
+            const row = ensureMutableRowAt(data, r);
             for(let k = 0; k < safeAmount; k++){
               row.splice(at, 1);
             }
@@ -11116,14 +12963,16 @@
           exclusionController.shiftColsForRemoval(removedCols);
           dataHandle.current = data;
           markFormulaModelDirty('alter:remove-col');
-          colCount = Math.max(MIN_INPUT_COLS, colCount - safeAmount);
+          colCount = Math.max(minimumInputColumns, colCount - safeAmount);
           ensureDims(data, data.length, colCount);
+          markDataRevision('alter:remove-col');
           colHeaders = resolveColHeaders(colCount);
           rebuildColumns(instance.gridApi);
           refreshColumnFiltersForDataMutation('alter:remove-col');
           renderAg(instance.gridApi);
           fireHook('afterRemoveCol', at, safeAmount, removedCols, changeSource);
           syncOwnerTabPayloadFullData(dataHandle.current, 'table-column-remove', {
+            sourceStructure: { axis: 'column', kind: 'splice', beforeSize: previousColumnCount, index: Math.min(at, previousColumnCount), remove: Math.min(safeAmount, Math.max(0, previousColumnCount - at)), insert: 0 },
             source: changeSource,
             hotInstance: instance,
             affectsAnalysis: true
@@ -11132,9 +12981,20 @@
         }
       },
       populateFromArray(startRow, startCol, block, endRow, endCol, _method, source){
+        if(instance.__dataViewsReadOnly === true) return false;
         data = dataHandle.current;
         if(!Array.isArray(block)){
           return;
+        }
+        const pasteTrace = getPasteTrace(instance);
+        if(pasteTrace && !pasteTrace.matrixWriteStarted){
+          pasteTrace.matrixWriteStarted = true;
+          markPasteTrace(pasteTrace, 'matrix-write-start', {
+            rowsBefore: data.length,
+            colsBefore: colCount,
+            blockRows: block.length,
+            blockCols: Array.isArray(block[0]) ? block[0].length : 0
+          });
         }
         const sr = Math.max(0, Number(startRow) || 0);
         const sc = Math.max(0, Number(startCol) || 0);
@@ -11150,10 +13010,49 @@
           const physical = toPhysicalColIndex(sc + idx);
           return Number.isInteger(physical) && physical >= 0 ? physical : null;
         });
+        const projection = global.Main?.session?.getLinkedSourceProjection?.(instance);
+        if(projection){
+          const acceptsProjectedEdit = Shared.linkedDatasets.createProjectionEditValidator(projection,
+            (row, col) => global.Main.session.canEditLinkedSourceCell(instance, row, col));
+          if(physicalRows.some((row, r) => row !== null && physicalCols.some((col, c) => col !== null
+            && !acceptsProjectedEdit(row, col, block[r]?.[c])))) return false;
+        }
+        if(summaryEditor){
+          const lastColumn = Math.max(...physicalCols.filter(Number.isInteger));
+          if(!projection && lastColumn >= colCount) growSummaryColumns(lastColumn + 1);
+          if(physicalRows.some((row, r) => row === null || physicalCols.some((col, c) => col === null
+            || !acceptsSourceCell(row, col, block[r]?.[c])))) return false;
+        }
         const maxPhysicalRow = physicalRows.reduce((acc, value)=>value == null ? acc : Math.max(acc, value), -1);
         const maxPhysicalCol = physicalCols.reduce((acc, value)=>value == null ? acc : Math.max(acc, value), -1);
         const previousRowCount = data.length;
         const previousColCount = colCount;
+        const compactHistoryEligible = pasteTransaction?.compactHistoryEligible === true
+          && dataRows > 0
+          && dataCols > 0
+          && dataRows * dataCols >= COMPACT_PASTE_HISTORY_CELL_THRESHOLD
+          && physicalRows.every((row, index)=>row === sr + index)
+          && physicalCols.every((col, index)=>col === sc + index);
+        if(compactHistoryEligible){
+          pasteTransaction.compactPatch = {
+            startRow: sr,
+            startCol: sc,
+            oldRows: block.map((row, rowOffset)=>{
+              const sourceRow = data[physicalRows[rowOffset]] || [];
+              return row.map((_, colOffset)=>sourceRow[physicalCols[colOffset]] ?? '');
+            }),
+            newRows: block.map(row=>Array.isArray(row) ? row.slice() : []),
+            previousDataRows: previousRowCount,
+            nextDataRows: previousRowCount,
+            previousColCount,
+            nextColCount: previousColCount,
+            previousRowSetting: rowCount,
+            nextRowSetting: rowCount,
+            selectionBefore: pasteTransaction.compactSelectionBefore || null,
+            selectionAfter: pasteTransaction.compactSelectionAfter || null,
+            changedCells: 0
+          };
+        }
         if(maxPhysicalRow >= 0 && maxPhysicalCol >= 0){
           if(maxPhysicalRow >= data.length || maxPhysicalCol >= colCount){
             ensureDims(data, Math.max(maxPhysicalRow + 1, rowCount), Math.max(maxPhysicalCol + 1, colCount));
@@ -11164,6 +13063,11 @@
               }
             });
           }
+        }
+        if(pasteTransaction?.compactPatch){
+          pasteTransaction.compactPatch.nextDataRows = data.length;
+          pasteTransaction.compactPatch.nextColCount = colCount;
+          pasteTransaction.compactPatch.nextRowSetting = rowCount;
         }
         const changes = [];
         const physicalChanges = [];
@@ -11184,9 +13088,11 @@
             if(prev === next){
               continue;
             }
-            data[physicalRow][physicalCol] = next;
+            data[physicalRow][physicalCol] = ownCell(next);
             changes.push([targetRow, targetCol, prev, next]);
-            physicalChanges.push({ row: physicalRow, col: physicalCol, prev, next });
+            if(!pasteTransaction?.compactPatch){
+              physicalChanges.push({ row: physicalRow, col: physicalCol, prev, next });
+            }
           }
         }
         dataHandle.current = data;
@@ -11195,31 +13101,36 @@
         }
         syncFormulaModelForVisualChanges(changes, 'populate-from-array');
         if(data.length !== previousRowCount){
-          syncRowData(instance.gridApi);
+          syncAppendedRowData(instance.gridApi, previousRowCount);
         }
         if(colCount !== previousColCount){
           colHeaders = resolveColHeaders(colCount);
           rebuildColumns(instance.gridApi);
         }
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'matrix-write-end', {
+            changedCells: changes.length,
+            rowsBefore: previousRowCount,
+            rowsAfter: data.length,
+            colsBefore: previousColCount,
+            colsAfter: colCount
+          });
+        }
         const sourceLabel = typeof source === 'string' ? source : 'populateFromArray';
         const isPasteMutation = pasteTransaction !== null || sourceLabel === 'paste';
         if(changes.length){
-          captureLockedMutationChanges(changes);
+          captureLockedMutationChanges(physicalChanges);
           if(isPasteMutation){
             appendPasteChanges(changes, physicalChanges, sourceLabel);
           }else{
-            const payloadChanges = changes.map(change=>({
-              row: toPhysicalRowIndex(change[0]),
-              col: toPhysicalColIndex(change[1]),
-              value: change[3]
-            })).filter(change=>Number.isInteger(change.row) && change.row >= 0 && Number.isInteger(change.col) && change.col >= 0);
+            const payloadChanges = physicalChanges.map(({row,col,next})=>({row,col,value:next}));
             const affectsAnalysis = changes.some(visualChangeAffectsAnalysis);
             syncActiveTabPayloadDataChanges(payloadChanges, 'table-data-change', {
               source: sourceLabel,
               hotInstance: instance,
               affectsAnalysis
             });
-            recordUndoFromVisualChanges(sourceLabel, changes, sourceLabel);
+            recordUndoFromPhysicalChanges(sourceLabel, physicalChanges, sourceLabel);
             refreshColumnFiltersForDataMutation('populate-from-array');
             fireHook('afterChange', changes, sourceLabel);
           }
@@ -11246,15 +13157,18 @@
         return !!undoManager.canRedo();
       },
       undo(){
+        if(instance.__dataViewsReadOnly === true) return false;
         flushPendingStructuralTransactions('instance.undo');
         return !!undoManager.undo();
       },
       redo(){
+        if(instance.__dataViewsReadOnly === true) return false;
         flushPendingStructuralTransactions('instance.redo');
         return !!undoManager.redo();
       },
       destroy(){
         instance.__destroyed = true;
+        tableHistoryExecutors.delete(instance);
         closeCustomMenu({ reason: 'owner-destroyed' });
         invalidatePendingClipboardMove('destroy', pending => pending?.sourceInstance === instance);
         if(hotNS.__activeClipboardSelectionOwner === instance){
@@ -11290,17 +13204,46 @@
         }
       }
     };
+    tableHistoryExecutors.set(instance, (command, direction) => {
+      const state = direction === 'undo' ? command.before : command.after;
+      return withUndoLock(direction, () => {
+        switch(command.kind){
+          case 'cells': return applyRecordedUndoStep(command.step, direction);
+          case 'compact-paste': return applyCompactPasteHistory(command.patch, direction, `UndoRedo.${direction}.paste`);
+          case 'exclusions': exclusionController.importState(state); return true;
+          case 'filters': applyCapturedFilterState(state, `UndoRedo.${direction}.filter`, { schedule: true }); return true;
+          case 'splice': return applySpliceHistory(command,direction);
+          case 'permutation': {
+            if(!applyColumnPermutation(state,{reason:`${direction}:reorder-columns`,skipSelection:true})) return false;
+            const onReplay = direction === 'undo' ? command.onUndo : command.onRedo;
+            onReplay?.(state.slice());
+            hotOptions.restoreSourceStructureState?.(direction === 'undo' ? command.sourceBefore : command.sourceAfter);
+            publishColumnPermutation(`${direction}:reorder-columns`,state,command.updatePayload);
+            return true;
+          }
+          case 'load':
+            if(!applyLoadDataUndoSnapshot(state, `UndoRedo.${direction}.loadData`)) return false;
+            hotOptions.restoreSourceStructureState?.(direction === 'undo' ? command.sourceBefore : command.sourceAfter);
+            completeLoadDataMutation(`UndoRedo.${direction}.loadData`, `table-history-${direction}`);
+            return true;
+          default: throw new Error('Unsupported table history command.');
+        }
+      });
+    });
     stampTableOwner(instance, inferTableOwnerFromNodes({
       container,
       wrapper: container?.parentElement || null,
       instance
     }));
     Object.defineProperty(instance, '_data', {
-      get(){ return dataHandle.current; },
+      get(){ return getPublicMatrix(); },
       set(value){
         if(Array.isArray(value)){
-          data = ensureDims(value, rowCount, colCount);
+          // Preserve the same borrowed-input contract as loadData and
+          // updateSettings; never resize or edit a caller-owned matrix.
+          data = ensureDims(adoptMatrixForLoad(value, rowCount, colCount), rowCount, colCount);
           dataHandle.current = data;
+          markDataRevision('_data-setter');
           markFormulaModelDirty('_data-setter');
           syncRowData(instance.gridApi);
           rebuildColumns(instance.gridApi);
@@ -11318,11 +13261,12 @@
           rowCount = Math.max(0, Number(value.minRows));
         }
         if(Number.isFinite(value.minCols)){
-          colCount = Math.max(MIN_INPUT_COLS, Number(value.minCols));
+          colCount = Math.max(minimumInputColumns, Number(value.minCols));
         }
         data = dataHandle.current;
         ensureDims(data, rowCount, colCount);
         dataHandle.current = data;
+        markDataRevision('_settings-setter');
         markFormulaModelDirty('_settings-setter');
         syncRowData(instance.gridApi);
         rebuildColumns(instance.gridApi);
@@ -11447,7 +13391,7 @@
       const handleKeyDown = (event)=>{
         if((event?.key || '') === 'Escape'){
           event.preventDefault?.();
-          closeCustomMenu({ reason: 'escape' });
+          closeCustomMenu({ reason: 'escape', restoreFocus: !!popup.__hotMenuAnchor });
         }
       };
       const handleViewportChange = (event)=>{
@@ -11493,14 +13437,14 @@
         win?.removeEventListener?.('scroll', handleViewportChange, true);
       };
     };
-    const openCustomMenu = (event, items, preferredFocusTarget = null)=>{
+    const openCustomMenu = (event, items, preferredFocusTarget = null, options = {})=>{
       closeCustomMenu();
       const doc = container?.ownerDocument || document;
       const focusWindow = doc?.defaultView || global;
       const menu = doc.createElement('div');
       menu.className = 'ag-hot-menu';
       menu.setAttribute('role', 'menu');
-      menu.setAttribute('aria-label', 'Table actions');
+      menu.setAttribute('aria-label', options.label || 'Table actions');
       menu.style.position = 'fixed';
       menu.style.zIndex = '9999';
       menu.style.background = '#fff';
@@ -11520,24 +13464,36 @@
         const entry = doc.createElement('button');
         entry.type = 'button';
         entry.className = 'ag-hot-menu__item';
-        entry.setAttribute('role', 'menuitem');
+        entry.setAttribute('role', typeof item.checked === 'boolean' ? 'menuitemradio' : 'menuitem');
+        if(typeof item.checked === 'boolean'){
+          entry.setAttribute('aria-checked', String(item.checked));
+          entry.setAttribute('aria-label', item.label);
+        }
         entry.tabIndex = -1;
         entry.textContent = item.label;
         entry.disabled = item.disabled === true;
         entry.addEventListener('click', ()=>{
           if(item.disabled){ return; }
+          // Anchored statistic menus open a modal. Close the menu first so
+          // deferred focus restoration cannot steal focus from the dialog.
+          if(options.anchor) closeCustomMenu({ reason: 'before-action', restoreFocus: item.checked === true });
           item.action?.();
-          closeCustomMenu({ reason: 'action', restoreFocus: true });
+          if(!options.anchor) closeCustomMenu({ reason: 'action', restoreFocus: true });
         });
         menu.appendChild(entry);
       });
       doc.body.appendChild(menu);
-      const x = event?.clientX ?? 0;
-      const y = event?.clientY ?? 0;
+      const anchorRect = options.anchor?.getBoundingClientRect();
+      const x = anchorRect?.left ?? event?.clientX ?? 0;
+      const y = anchorRect?.bottom ?? event?.clientY ?? 0;
       menu.style.left = `${x}px`;
       menu.style.top = `${y}px`;
-      positionCustomPopup(menu, { left: x, top: y });
+      positionCustomPopup(menu, { left: x, top: y, anchorRect });
       customContextMenu = menu;
+      if(options.anchor){
+        menu.__hotMenuAnchor = options.anchor;
+        options.anchor.setAttribute('aria-expanded', 'true');
+      }
       const eventTarget = event?.target?.nodeType === 1 ? event.target : null;
       const resolvePreferredFocusTarget = ()=>typeof preferredFocusTarget === 'function'
         ? preferredFocusTarget()
@@ -11580,11 +13536,14 @@
         });
       }
       customContextMenuKeyboard = keyboard;
-      const handleAutoClose = ()=>closeCustomMenu();
-      doc.addEventListener('click', handleAutoClose, { once: true });
-      customContextMenuCleanup = ()=>{
-        doc.removeEventListener('click', handleAutoClose);
-      };
+      if(options.anchor){
+        const detach = attachPopupDismissHandlers(menu, { anchor: options.anchor });
+        customContextMenuCleanup = () => { detach(); options.anchor.setAttribute('aria-expanded', 'false'); };
+      }else{
+        const handleAutoClose = ()=>closeCustomMenu();
+        doc.addEventListener('click', handleAutoClose, { once: true });
+        customContextMenuCleanup = ()=>doc.removeEventListener('click', handleAutoClose);
+      }
       if(focusTarget?.isConnected){
         focusTarget.focus?.({ preventScroll: true });
       }
@@ -11688,6 +13647,7 @@
         button.addEventListener('click', ()=>{
           armSortSelectionSnapshot();
           if(applyColumnSortState(colId, sortValue, false)){
+            syncOwnerTabTableUiState(instance, 'table-sort-changed');
             closeCustomMenu();
           }
         });
@@ -12173,6 +14133,25 @@
     const hasVisualRowTransforms = ()=>compiledColumnFilters.size > 0 || hasActiveSorts();
 
     const getMoveColumnState = (colIdx)=>{
+      if(overrides?.lockSummaryStructure) return { canMoveLeft: false, canMoveRight: false };
+      if(atomicColumnMoves){
+        const groups = resolveColumnGroups();
+        const index = groups.findIndex(group => colIdx >= group.startCol && colIdx <= group.endCol);
+        const group = groups[index];
+        const swap = neighbor => {
+          if(!group || !neighbor || neighbor.span !== group.span) return null;
+          const order = Array.from({ length: colCount }, (_, col) => col);
+          for(let offset = 0; offset < group.span; offset++){
+            order[group.startCol + offset] = neighbor.startCol + offset;
+            order[neighbor.startCol + offset] = group.startCol + offset;
+          }
+          return order;
+        };
+        const leftOrder = swap(groups[index - 1]);
+        const rightOrder = swap(groups[index + 1]);
+        return { canMoveLeft: !!leftOrder, canMoveRight: !!rightOrder, leftOrder, rightOrder,
+          movedColIds: group?.colIds };
+      }
       const positions = getDisplayedDataColumnPositions();
       const colId = `c${colIdx}`;
       if(!positions){
@@ -12406,32 +14385,32 @@
       return normalized;
     };
 
-    const dispatchPasteWithText = (text)=>{
-      if(typeof text !== 'string' || !text){
+    // Menu paste and the keyboard shortcut must enter the same transaction.
+    // This bridge is assigned when the table-local paste handler is created.
+    // The clipboard has already been read as plain text at this point.
+    let pasteTextTransaction = null;
+    const dispatchPasteWithText = (text, options = {})=>{
+      if(typeof text !== 'string' || !text || typeof pasteTextTransaction !== 'function'){
         return false;
       }
-      const doc = container?.ownerDocument || document;
-      const view = doc?.defaultView || global;
-      let pasteEvent = null;
-      try{
-        pasteEvent = new view.Event('paste', { bubbles: true, cancelable: true });
-        Object.defineProperty(pasteEvent, 'clipboardData', {
-          value: {
-            getData: (type)=>{
-              if(type === 'text/plain' || type === 'text' || type == null){
-                return text;
-              }
-              return '';
-            }
-          }
-        });
-      }catch(err){
-        pasteEvent = null;
+      pasteTextTransaction(text, options);
+      return true;
+    };
+
+    const linkedSummaryAxisMenuItems = col => {
+      if(!summaryEditor) return [];
+      const session = global.Main?.session, items = [];
+      for(const axis of ['condition','dataset']){
+        if(!session?.canAlterLinkedSummaryAxis?.(instance,col,axis)) continue;
+        const alter = action => () => {
+          if(!session.alterLinkedSummaryAxis(instance,col,axis,action)) global.alert?.(`This linked ${axis} edit is not available.`);
+        };
+        const scope = axis === 'condition' ? 'all linked graphs' : 'select in this graph';
+        items.push({label:`Insert ${axis} before (${scope})`,action:alter('before')},
+          {label:`Insert ${axis} after (${scope})`,action:alter('after')},
+          {label:`Delete ${axis} from linked source`,disabled:!session.canAlterLinkedSummaryAxis(instance,col,axis,'delete'),action:alter('delete')}, 'separator');
       }
-      if(!pasteEvent){
-        return false;
-      }
-      return !!container.dispatchEvent(pasteEvent);
+      return items;
     };
 
     const openColumnHeaderMenu = (event, colIdx)=>{
@@ -12454,92 +14433,44 @@
       const items = [
         {
           label: `Insert ${insertLabelCount} column(s) before`,
-          disabled: selectionSpan.count <= 0,
+          disabled: !!summaryEditor || selectionSpan.count <= 0,
           action: ()=>{
-            const prevExclusions = exclusionController.exportState();
-            instance.alter('insert_col_left', selectionStart, insertLabelCount, 'header-menu');
-            const nextExclusions = exclusionController.exportState();
-            undoManager.record({
-              label: `table:${debugLabel}:insert-cols`,
-              scope: undoScope,
-              tabId: resolveUndoTabId(),
-              undo: ()=>{ exclusionController.importState(prevExclusions); instance.alter('remove_col', selectionStart, insertLabelCount, 'undo:insert-cols'); exclusionController.importState(prevExclusions); },
-              redo: ()=>{ instance.alter('insert_col_left', selectionStart, insertLabelCount, 'redo:insert-cols'); exclusionController.importState(nextExclusions); }
-            });
+            instance.spliceSourceColumns(selectionStart,insertLabelCount,true);
           }
         },
         {
           label: `Insert ${insertLabelCount} column(s) after`,
-          disabled: selectionSpan.count <= 0,
+          disabled: !!summaryEditor || selectionSpan.count <= 0,
           action: ()=>{
-            const prevExclusions = exclusionController.exportState();
-            instance.alter('insert_col_right', selectionEnd, insertLabelCount, 'header-menu');
-            const nextExclusions = exclusionController.exportState();
-            const insertAt = selectionEnd + 1;
-            undoManager.record({
-              label: `table:${debugLabel}:insert-cols`,
-              scope: undoScope,
-              tabId: resolveUndoTabId(),
-              undo: ()=>{ exclusionController.importState(prevExclusions); instance.alter('remove_col', insertAt, insertLabelCount, 'undo:insert-cols'); exclusionController.importState(prevExclusions); },
-              redo: ()=>{ instance.alter('insert_col_right', selectionEnd, insertLabelCount, 'redo:insert-cols'); exclusionController.importState(nextExclusions); }
-            });
+            instance.spliceSourceColumns(selectionEnd+1,insertLabelCount,true);
           }
         },
         {
           label: `Delete ${selectionSpan.count || 1} column(s)`,
-          disabled: !canDelete,
+          disabled: !!summaryEditor || !canDelete,
           action: ()=>{
-            const at = selectionStart;
-            const count = selectionSpan.count || 1;
-            const beforeExclusions = exclusionController.exportState();
-            const beforeHeaders = Array.isArray(colHeadersSetting) ? colHeadersSetting.slice(at, at + count) : null;
-            const beforeData = dataHandle.current.map(row => (Array.isArray(row) ? row.slice(at, at + count) : Array.from({ length: count }, ()=>'')));
-            instance.alter('remove_col', at, count, 'header-menu');
-            const afterExclusions = exclusionController.exportState();
-            undoManager.record({
-              label: `table:${debugLabel}:delete-cols`,
-              scope: undoScope,
-              tabId: resolveUndoTabId(),
-              undo: ()=>{
-                instance.alter('insert_col_left', at, count, 'undo:delete-cols');
-                const matrix = dataHandle.current;
-                for(let r = 0; r < matrix.length; r++){
-                  const row = matrix[r] || [];
-                  for(let c = 0; c < count; c++){
-                    row[at + c] = beforeData[r]?.[c] ?? '';
-                  }
-                }
-                if(Array.isArray(colHeadersSetting) && Array.isArray(beforeHeaders)){
-                  colHeadersSetting.splice(at, count, ...beforeHeaders);
-                  colHeaders = resolveColHeaders(colCount);
-                }
-                exclusionController.importState(beforeExclusions);
-                rebuildColumns(instance.gridApi);
-                renderAg(instance.gridApi);
-              },
-              redo: ()=>{
-                instance.alter('remove_col', at, count, 'redo:delete-cols');
-                exclusionController.importState(afterExclusions);
-                renderAg(instance.gridApi);
-              }
-            });
+            instance.spliceSourceColumns(selectionStart,selectionSpan.count || 1,false);
           }
         },
         'separator',
         {
-          label: 'Move column left',
+          label: atomicColumnMoves ? 'Move column group left' : 'Move column left',
           disabled: !moveState.canMoveLeft,
           action: ()=>{
-            if(moveDisplayedColumnTo(moveState.colId, moveState.targetIndexLeft)){
+            if(atomicColumnMoves){
+              if(moveState.leftOrder) applyDataColumnOrder(moveState.leftOrder, { reason: 'columnMenuMove', movedColIds: moveState.movedColIds });
+            }else if(moveDisplayedColumnTo(moveState.colId, moveState.targetIndexLeft)){
               commitDisplayedColumnOrderToData('columnMenuMove', [moveState.colId]);
             }
           }
         },
         {
-          label: 'Move column right',
+          label: atomicColumnMoves ? 'Move column group right' : 'Move column right',
           disabled: !moveState.canMoveRight,
           action: ()=>{
-            if(moveDisplayedColumnTo(moveState.colId, moveState.targetIndexRight)){
+            if(atomicColumnMoves){
+              if(moveState.rightOrder) applyDataColumnOrder(moveState.rightOrder, { reason: 'columnMenuMove', movedColIds: moveState.movedColIds });
+            }else if(moveDisplayedColumnTo(moveState.colId, moveState.targetIndexRight)){
               commitDisplayedColumnOrderToData('columnMenuMove', [moveState.colId]);
             }
           }
@@ -12569,6 +14500,8 @@
             if(!colsToUse.length){
               return;
             }
+            const ownership = captureClipboardOwner(instance, container);
+            const selectionSnapshot = normalizeRange(getEffectiveSelectionRange());
             let text = '';
             try{
               text = await navigator.clipboard.readText();
@@ -12576,7 +14509,21 @@
               console.error('Shared.hot AG header menu paste read failed', err);
               return;
             }
-            dispatchPasteWithText(text);
+            if(!text || !isCurrentClipboardOwner(instance, container, ownership,
+              { requireActiveTab: false, allowDisconnectedOwner: true, allowGenerationAdvance: true })){
+              return;
+            }
+            dispatchPasteWithText(text, {
+              asyncClipboard: true,
+              clipboardText: text,
+              clipboardSource: 'navigator.clipboard.readText',
+              selectionSnapshot,
+              selectedColumnsSnapshot: colsToUse,
+              pasteOwner: ownership,
+              requireActiveTab: false,
+              allowGenerationAdvance: true,
+              source: 'clipboard'
+            });
           }
         },
         'separator',
@@ -12590,6 +14537,7 @@
           }
         }
       ];
+      items.unshift(...linkedSummaryAxisMenuItems(idx));
       if(canInclude){
         items.push({
           label: `Include column${pluralSuffix} in analysis`,
@@ -12607,6 +14555,7 @@
     };
 
     const startColumnHandleDrag = (colIds)=>{
+      if(overrides?.lockSummaryStructure) return;
       const list = Array.isArray(colIds) ? colIds.filter(id => typeof id === 'string' && id.startsWith('c')) : [];
       if(!list.length){
         return;
@@ -12653,6 +14602,15 @@
       const toIndex = Number(targetIndex);
       if(!Number.isInteger(toIndex) || toIndex < 0){
         return false;
+      }
+      if(atomicColumnMoves){
+        const displayed = getAllDisplayedColumnIds();
+        if(!Array.isArray(displayed)) return false;
+        const moving = new Set(ids);
+        const remaining = displayed.filter(colId => !moving.has(colId));
+        const next = remaining.slice(0, toIndex).concat(ids, remaining.slice(toIndex));
+        const order = next.filter(colId => /^c\d+$/.test(colId)).map(colId => Number(colId.slice(1)));
+        if(order.length !== colCount || !isColumnPermutationAllowed(order)) return false;
       }
       try{
         const moved = (()=>{
@@ -12901,10 +14859,7 @@
             orderReady
           });
         }
-        if(!committed){
-          fireHook('afterColumnMove');
-          triggerSchedule('afterColumnMove', { source: reason || 'columnMove' });
-        }
+        // A rejected or identity permutation has no data change to publish.
       };
       pendingDeferredColumnMoveCommitRunner = run;
       if(typeof winLocal?.requestAnimationFrame === 'function'){
@@ -12929,15 +14884,12 @@
       if(permutationLength > colCount){
         return false;
       }
-      const permutation = permutationOldByNew.map(idx => Number(idx));
-      if(!permutation.every(idx => Number.isInteger(idx) && idx >= 0 && idx < permutationLength)){
-        return false;
-      }
-      const seen = new Set(permutation);
-      if(seen.size !== permutationLength){
-        return false;
-      }
+      const permutation = Array.from(permutationOldByNew, Number);
+      if(!isColumnPermutationAllowed(permutation)) return false;
 
+      const columnStateApi = resolveColumnStateApi(instance.gridApi);
+      const columnState = columnStateApi?.getColumnState?.() || [];
+      const preservedWidths = captureColumnWidths(instance.gridApi);
       const matrix = dataHandle.current;
       for(let r = 0; r < matrix.length; r++){
         const row = Array.isArray(matrix[r]) ? matrix[r] : [];
@@ -12949,6 +14901,7 @@
         matrix[r] = nextRow;
       }
       dataHandle.current = matrix;
+      markDataRevision('column-permutation');
       markFormulaModelDirty('column-permutation');
 
       if(Array.isArray(colHeadersSetting)){
@@ -12973,6 +14926,19 @@
       for(let idx = permutationLength; idx < colCount; idx++){
         oldToNew.set(idx, idx);
       }
+      // Physical cN IDs are regenerated after the matrix moves. Metadata
+      // belonging to a column must follow the same old-to-new mapping.
+      const remapColId = colId => {
+        if(!/^c\d+$/.test(colId)) return colId;
+        const newIndex = oldToNew.get(Number(colId.slice(1)));
+        return Number.isInteger(newIndex) ? `c${newIndex}` : colId;
+      };
+      const remapColumnMap = map => new Map(Array.from(map, ([id, value]) => [remapColId(id), value]));
+      const nextWidths = preservedWidths ? remapColumnMap(preservedWidths) : null;
+      const nextSort = columnState.filter(entry => /^c\d+$/.test(entry.colId))
+        .map(entry => ({ colId: remapColId(entry.colId), sort: entry.sort ?? null, sortIndex: entry.sortIndex ?? null }));
+      const hasSort = nextSort.some(entry => entry.sort != null);
+      activeColumnFilters = remapColumnMap(activeColumnFilters);
       const nextExcludedCols = (Array.isArray(exclusionState?.cols) ? exclusionState.cols : [])
         .map(oldIdx => oldToNew.get(oldIdx))
         .filter(idx => Number.isInteger(idx) && idx >= 0);
@@ -12992,7 +14958,9 @@
       // Guard against recursive reorder commits from AG Grid move events fired by internal updates.
       suppressColumnMoveCommitDepth += 1;
       try{
-        rebuildColumns(instance.gridApi);
+        rebuildColumns(instance.gridApi, nextWidths);
+        if(hasSort) columnStateApi.applyColumnState({ state: nextSort, applyOrder: false });
+        refreshColumnFiltersForDataMutation('column-permutation');
         renderAg(instance.gridApi);
       }finally{
         suppressColumnMoveCommitDepth = Math.max(0, suppressColumnMoveCommitDepth - 1);
@@ -13030,24 +14998,22 @@
       }
 
       fireHook('afterColumnMove', null, null, null, true, true, permutationOldByNew.slice(), reason || 'columnPermutation');
-      triggerSchedule('afterColumnMove', { source: reason || 'columnPermutation' });
       if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
         hotDebug('Debug: Shared.hot applied column permutation', { debugLabel, reason: reason || null });
       }
       return true;
     };
 
+    const publishColumnPermutation = (source, permutation, updatePayload) => {
+      syncOwnerTabPayloadFullData(dataHandle.current, 'table-column-reorder', {
+        source, hotInstance: instance, affectsAnalysis: true, captureTableUi: true,
+        sourceStructure: { axis: 'column', kind: 'permutation', beforeSize: permutation.length, oldByNew: permutation },
+        updatePayload
+      });
+      triggerSchedule('afterColumnMove', { source });
+    };
+
     const commitDisplayedColumnOrderToData = (reason, movedColIds, transactionOptions = {})=>{
-      const syncReorderedPayload = source => syncOwnerTabPayloadFullData(
-        dataHandle.current,
-        'table-column-reorder',
-        {
-          source: source || reason || 'column-order',
-          hotInstance: instance,
-          affectsAnalysis: true,
-          updatePayload: transactionOptions.updatePayload
-        }
-      );
       const currentOrder = getDisplayedDataColumnOrder();
       if(!currentOrder || currentOrder.length !== colCount){
         if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
@@ -13062,7 +15028,15 @@
         return false;
       }
       const permutationOldByNew = currentOrder.map(id => Number(id.slice(1)));
-      if(!permutationOldByNew.every(idx => Number.isInteger(idx) && idx >= 0)){
+      if(!isColumnPermutationAllowed(permutationOldByNew)){
+        // A drag may have already moved the vendor's display columns. Reject
+        // before touching the source or history, and restore its projection.
+        suppressColumnMoveCommitDepth += 1;
+        try{
+          applyDisplayedColumnOrder(Array.from({ length: colCount }, (_, col) => `c${col}`));
+        }finally{
+          suppressColumnMoveCommitDepth -= 1;
+        }
         if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
           hotDebug('Debug: Shared.hot column order commit skipped (invalid permutation)', {
             debugLabel,
@@ -13085,11 +15059,30 @@
         return false;
       }
 
+      const session = global.Main?.session;
+      if(session?.isLinkedTableSource?.(instance)){
+        // The AG Grid move was a preview. Put physical IDs back before the
+        // session captures its owner-local metadata and commits the source.
+        suppressColumnMoveCommitDepth += 1;
+        try{
+          applyDisplayedColumnOrder(Array.from({length: colCount}, (_, col) => `c${col}`));
+        }finally{
+          suppressColumnMoveCommitDepth -= 1;
+        }
+        if(!session.reorderLinkedSourceColumns(instance, permutationOldByNew, reason || 'column-order')){
+          global.alert?.('This linked table layout does not yet support coordinated column reordering. Detach the table to reorder independently.');
+          return false;
+        }
+        triggerSchedule('afterColumnMove', { source: reason || 'column-order' });
+        return true;
+      }
+
       const inverse = new Array(permutationOldByNew.length);
       for(let newIdx = 0; newIdx < permutationOldByNew.length; newIdx++){
         inverse[permutationOldByNew[newIdx]] = newIdx;
       }
 
+      const sourceStateBefore = captureTableSourceState();
       const applied = applyColumnPermutation(permutationOldByNew, { reason: reason || 'columnOrderCommit', movedColIds });
       if(!applied){
         if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
@@ -13102,48 +15095,12 @@
         return false;
       }
       transactionOptions.onApplied?.(permutationOldByNew.slice());
-      syncReorderedPayload(reason || 'column-order');
+      publishColumnPermutation(reason || 'column-order',permutationOldByNew,transactionOptions.updatePayload);
 
       const undoLabel = `table:${debugLabel}:reorder-columns`;
-      undoManager.record({
-        label: undoLabel,
-        scope: undoScope,
-        tabId: resolveUndoTabId(),
-        undo: ()=>{
-          const ok = applyColumnPermutation(inverse, { reason: 'undo:reorder-columns', skipSelection: true });
-          if(ok){
-            transactionOptions.onUndo?.(inverse.slice());
-            syncReorderedPayload('undo:reorder-columns');
-          }
-          if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
-            hotDebug('Debug: Shared.hot reorder undo closure executed', {
-              debugLabel,
-              label: undoLabel,
-              ok,
-              inverseLength: inverse.length,
-              currentColCount: colCount
-            });
-          }
-          return ok;
-        },
-        redo: ()=>{
-          const ok = applyColumnPermutation(permutationOldByNew, { reason: 'redo:reorder-columns', skipSelection: true });
-          if(ok){
-            transactionOptions.onRedo?.(permutationOldByNew.slice());
-            syncReorderedPayload('redo:reorder-columns');
-          }
-          if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
-            hotDebug('Debug: Shared.hot reorder redo closure executed', {
-              debugLabel,
-              label: undoLabel,
-              ok,
-              permutationLength: permutationOldByNew.length,
-              currentColCount: colCount
-            });
-          }
-          return ok;
-        }
-      });
+      recordEditorCommand(undoLabel, { kind: 'permutation', before: inverse, after: permutationOldByNew,
+        sourceBefore: sourceStateBefore, sourceAfter: captureTableSourceState(),
+        updatePayload: transactionOptions.updatePayload, onUndo: transactionOptions.onUndo, onRedo: transactionOptions.onRedo });
       if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
         hotDebug('Debug: Shared.hot reorder undo record created', {
           debugLabel,
@@ -13167,13 +15124,9 @@
 
     const applyDataColumnOrder = (permutationOldByNew, options = {})=>{
       const permutation = Array.isArray(permutationOldByNew)
-        ? permutationOldByNew.map(value => Number(value))
+        ? Array.from(permutationOldByNew, Number)
         : [];
-      if(permutation.length !== colCount
-        || !permutation.every(value => Number.isInteger(value) && value >= 0 && value < colCount)
-        || new Set(permutation).size !== colCount){
-        return false;
-      }
+      if(permutation.length !== colCount || !isColumnPermutationAllowed(permutation)) return false;
       if(permutation.every((oldIndex, newIndex)=>oldIndex === newIndex)){
         return false;
       }
@@ -13241,6 +15194,83 @@
         colId
       };
     };
+    const captureClipboardOwner = (tableInstance, tableContainer)=>{
+      const ownerTabId = normalizeOwnerTabId(
+        tableInstance?.__workspaceTabId
+        || tableInstance?.__graphitixTabId
+        || tableContainer?.dataset?.workspaceTabId
+        || tableContainer?.__workspaceTabId
+        || resolveTabIdFromNode(tableContainer)
+      );
+      const componentType = String(
+        tableInstance?.__componentType
+        || tableInstance?.__graphitixComponentType
+        || tableContainer?.dataset?.componentType
+        || tableContainer?.__componentType
+        || ''
+      ).trim() || null;
+      let ownerGeneration = 0;
+      if(ownerTabId && componentType && typeof Shared.workspaceTabs?.getSessionRecord === 'function'){
+        try{
+          ownerGeneration = Number(Shared.workspaceTabs.getSessionRecord(ownerTabId, componentType, {
+            strictTabOwnership: false,
+            allowMissingTabId: true,
+            reason: 'clipboard-owner-capture'
+          })?.generation) || 0;
+        }catch(err){
+          ownerGeneration = 0;
+        }
+      }
+      const ownerTab = ownerTabId ? resolveTabById(ownerTabId) : null;
+      return {
+        instance: tableInstance,
+        ownerTabId,
+        ownerTab,
+        ownerGeneration,
+        gridGeneration: tableInstance?.__hotInstanceId || null,
+        dataRevision,
+        datasetId: ownerTab?.datasetId || null,
+        datasetRevision: ownerTab?.linkedDatasetRevision ?? null
+      };
+    };
+
+    const isCurrentClipboardOwner = (tableInstance, tableContainer, token, options = {}) => {
+      if(!token || token.instance !== tableInstance){
+        return false;
+      }
+      if(tableInstance?.__destroyed === true || tableInstance?.destroyed === true
+        || (options.allowDisconnectedOwner !== true && !isConnectedNode(tableContainer))){
+        return false;
+      }
+      const current = captureClipboardOwner(tableInstance, tableContainer);
+      if(token.ownerTabId){
+        if(current.ownerTabId !== token.ownerTabId
+          || (options.requireActiveTab !== false
+            && normalizeOwnerTabId(resolveActiveTabId()) !== token.ownerTabId)){
+          return false;
+        }
+      }else if(current.ownerTabId){
+        return false;
+      }
+      if(token.ownerTab && current.ownerTab !== token.ownerTab){
+        return false;
+      }
+      // A delayed read targets the captured source revision, not just its grid.
+      // Shared-source edits may advance while this owner's projection is lazy.
+      if(options.allowSourceChange !== true && (current.dataRevision !== token.dataRevision
+        || current.datasetId !== token.datasetId
+        || current.datasetRevision !== token.datasetRevision)){
+        return false;
+      }
+      if(token.ownerGeneration > 0
+        && current.ownerGeneration !== token.ownerGeneration
+        && !(options.allowGenerationAdvance === true
+          && current.ownerGeneration > token.ownerGeneration)){
+        return false;
+      }
+      return !token.gridGeneration || token.gridGeneration === current.gridGeneration;
+    };
+
     const gridOptions = {
       rowData: getBodyRowData(),
       pinnedTopRowData: usePinnedRows ? getPinnedTopRowData() : null,
@@ -13256,6 +15286,13 @@
         width: fixedDataColWidth,
         suppressHeaderMenuButton: true,
         comparator: valueComparator
+      },
+      // Row identity is stable because the source matrix owns the physical
+      // row index. AG Grid can therefore resolve transaction rows directly,
+      // without falling back to object identity or positional matching.
+      getRowId(params){
+        const rowIndex = params?.data?.__rowIndex;
+        return Number.isInteger(rowIndex) && rowIndex >= 0 ? String(rowIndex) : '';
       },
       singleClickEdit,
       rowSelection: rowSelectionConfig || undefined,
@@ -13290,11 +15327,23 @@
           if(!Array.isArray(nodes) || nodes.length < 2){
             return;
           }
+          if(summaryEditor?.rowLabels){
+            nodes.sort((a,b) => a.data.__rowIndex - b.data.__rowIndex);
+            return;
+          }
           const sortModel = params?.api?.getSortModel?.();
           let hasSort = Array.isArray(sortModel) && sortModel.length > 0;
           if(!hasSort){
             const columnState = params?.columnApi?.getColumnState?.();
             hasSort = Array.isArray(columnState) && columnState.some(state => state?.sort === 'asc' || state?.sort === 'desc');
+          }
+          if(!hasSort){
+            const bodyContainsSpecialRows = !usePinnedRows
+              || headerRowIndex === null
+              || headerRowIndex + headerRowCount > pinRowCount;
+            if(!bodyContainsSpecialRows){
+              return;
+            }
           }
           const pinnedNodes = [];
           const headerNodes = [];
@@ -13442,6 +15491,9 @@
         updateVisibleRowHeaderWidth('firstDataRendered');
         scheduleColumnGrowthCheck();
       },
+      onGridSizeChanged(){
+        scheduleColumnGrowthCheck('gridSizeChanged');
+      },
       onBodyScroll(event){
         // Refill horizontal capacity during scrolling, after AG Grid has
         // synchronized its header, body and pinned row positions.
@@ -13453,6 +15505,9 @@
         // Selection decorations move natively with their content panes.
       },
       onSortChanged(params){
+        if(params?.source === 'uiColumnSorted' && suppressColumnMoveCommitDepth === 0){
+          syncOwnerTabTableUiState(instance, 'table-sort-changed');
+        }
         const apiRef = params?.api || instance?.gridApi;
         const docLocal = container?.ownerDocument || document;
         const winLocal = docLocal?.defaultView || global;
@@ -13490,6 +15545,7 @@
           }
         },
       onCellValueChanged(event){
+        if(instance.__dataViewsReadOnly === true) return;
         const context = resolveEventFormulaCellContext(event);
         const visualRow = context?.visualRow ?? (resolveVisualRowIndex(event) ?? 0);
         const colIndex = context?.col ?? (() => {
@@ -13648,21 +15704,36 @@
       },
       onPasteStart(event){
         beginPasteTransaction(event?.source || 'paste');
+        const pasteTrace = getPasteTrace(instance);
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'ag-grid-paste-start', {
+            source: event?.source || 'paste'
+          });
+        }
       },
       onPasteEnd(event){
         try{
           const changes = completePasteTransaction(event);
+          const pasteTrace = getPasteTrace(instance);
+          if(pasteTrace){
+            markPasteTrace(pasteTrace, 'ag-grid-paste-end', {
+              changedCells: changes.length
+            });
+          }
           const dataBlocks = event?.data || [];
           const selection = event?.source === 'clipboard' ? instance.getSelectedLast() : null;
           const ranges = Array.isArray(selection) && selection.length === 4
             ? [{ startRow: selection[0], startCol: selection[1], endRow: selection[2], endCol: selection[3] }]
             : [];
           fireHook('afterPaste', dataBlocks, ranges);
-          triggerSchedule('afterPaste', { source: 'paste', changes });
           maybeGrowRows('paste');
           maybeGrowCols('paste');
+          pasteRenderSuppressed = false;
+          renderAg(event?.api || instance?.gridApi);
+          scheduleAfterTablePaint('afterPaste', { source: 'paste', changes });
         }catch(err){
           pasteTransaction = null;
+          pasteRenderSuppressed = false;
           console.error('Shared.hot AG paste handler error', err);
         }
       },
@@ -13758,8 +15829,9 @@
           scheduleDeferredColumnMoveCommit('ag-column-moved', movedColIds);
           return;
         }
-        fireHook('afterColumnMove');
-        triggerSchedule('afterColumnMove', { source: source || 'columnMove' });
+        // Vendor preview, rollback and internal projection events do not
+        // change the source. Only the committed matrix transaction publishes
+        // hooks and schedules analysis for both raw and atomic-column tables.
       },
       onColumnHeaderContextMenu(params){
         if(hasEnterprise){
@@ -13822,43 +15894,32 @@
           const canExcludeRow = uniqueRowList.some(row => !exclusionController.isRowExcluded(row));
           const canIncludeRow = uniqueRowList.some(row => exclusionController.isRowExcluded(row));
           const visualTransformLocked = hasVisualRowTransforms();
+          const summaryRowsLocked = !!summaryEditor && !global.Main?.session?.canAlterLinkedSummaryRows?.(instance);
           const items = [
             {
               label: `Insert ${rowCountToAct} row(s) above`,
-              disabled: rowCountToAct <= 0 || visualTransformLocked,
+              disabled: summaryRowsLocked || rowCountToAct <= 0 || visualTransformLocked,
               action: ()=>{
                 const beforeExclusions = exclusionController.exportState();
                 instance.alter('insert_row_above', rowStart, rowCountToAct, 'row-header-menu');
                 const afterExclusions = exclusionController.exportState();
-                undoManager.record({
-                  label: `table:${debugLabel}:insert-rows`,
-                  scope: undoScope,
-                  tabId: resolveUndoTabId(),
-                  undo: ()=>{ instance.alter('remove_row', rowStart, rowCountToAct, 'undo:insert-rows'); exclusionController.importState(beforeExclusions); },
-                  redo: ()=>{ instance.alter('insert_row_above', rowStart, rowCountToAct, 'redo:insert-rows'); exclusionController.importState(afterExclusions); }
-                });
+                recordSpliceHistory('row',rowStart,rowCountToAct,true,beforeExclusions,afterExclusions);
               }
             },
             {
               label: `Insert ${rowCountToAct} row(s) below`,
-              disabled: rowCountToAct <= 0 || visualTransformLocked,
+              disabled: summaryRowsLocked || rowCountToAct <= 0 || visualTransformLocked,
               action: ()=>{
                 const beforeExclusions = exclusionController.exportState();
                 instance.alter('insert_row_below', rowEnd, rowCountToAct, 'row-header-menu');
                 const afterExclusions = exclusionController.exportState();
                 const insertAt = rowEnd + 1;
-                undoManager.record({
-                  label: `table:${debugLabel}:insert-rows`,
-                  scope: undoScope,
-                  tabId: resolveUndoTabId(),
-                  undo: ()=>{ instance.alter('remove_row', insertAt, rowCountToAct, 'undo:insert-rows'); exclusionController.importState(beforeExclusions); },
-                  redo: ()=>{ instance.alter('insert_row_below', rowEnd, rowCountToAct, 'redo:insert-rows'); exclusionController.importState(afterExclusions); }
-                });
+                recordSpliceHistory('row',insertAt,rowCountToAct,true,beforeExclusions,afterExclusions);
               }
             },
             {
               label: `Delete ${rowCountToAct} row(s)`,
-              disabled: rowCountToAct <= 0 || visualTransformLocked,
+              disabled: summaryRowsLocked || rowCountToAct <= 0 || visualTransformLocked,
               action: ()=>{
                 const at = rowStart;
                 const count = rowCountToAct;
@@ -13866,29 +15927,7 @@
                 const beforeData = dataHandle.current.slice(at, at + count).map(row => Array.isArray(row) ? row.slice() : []);
                 instance.alter('remove_row', at, count, 'row-header-menu');
                 const afterExclusions = exclusionController.exportState();
-                undoManager.record({
-                  label: `table:${debugLabel}:delete-rows`,
-                  scope: undoScope,
-                  tabId: resolveUndoTabId(),
-                  undo: ()=>{
-                    instance.alter('insert_row_above', at, count, 'undo:delete-rows');
-                    const matrix = dataHandle.current;
-                    for(let r = 0; r < count; r++){
-                      matrix[at + r] = Array.isArray(beforeData[r]) ? beforeData[r].slice() : [];
-                    }
-                    ensureDims(matrix, matrix.length, colCount);
-                    dataHandle.current = matrix;
-                    markFormulaModelDirty('undo-delete-rows-restore');
-                    syncRowData(instance.gridApi);
-                    exclusionController.importState(beforeExclusions);
-                    renderAg(instance.gridApi);
-                  },
-                  redo: ()=>{
-                    instance.alter('remove_row', at, count, 'redo:delete-rows');
-                    exclusionController.importState(afterExclusions);
-                    renderAg(instance.gridApi);
-                  }
-                });
+                recordSpliceHistory('row',at,count,false,beforeExclusions,afterExclusions,beforeData);
               }
             },
             'separator',
@@ -13974,6 +16013,8 @@
             label: 'Paste',
             disabled: !canPaste,
             action: async ()=>{
+              const ownership = captureClipboardOwner(instance, container);
+              const selectionSnapshot = normalizeRange(sel);
               let text = '';
               try{
                 text = await navigator.clipboard.readText();
@@ -13981,13 +16022,23 @@
                 console.error('Shared.hot AG body menu paste read failed', err);
                 return;
               }
-              if(!text){
+              if(!text || !isCurrentClipboardOwner(instance, container, ownership,
+                { requireActiveTab: false, allowDisconnectedOwner: true, allowGenerationAdvance: true })){
                 return;
               }
               if(!primeCellSelectionForMenu(sel, clickedRange.from)){
                 return;
               }
-              dispatchPasteWithText(text);
+              dispatchPasteWithText(text, {
+                asyncClipboard: true,
+                clipboardText: text,
+                clipboardSource: 'navigator.clipboard.readText',
+                selectionSnapshot,
+                pasteOwner: ownership,
+                requireActiveTab: false,
+                allowGenerationAdvance: true,
+                source: 'clipboard'
+              });
             }
           },
           'separator',
@@ -13995,6 +16046,7 @@
             label: 'Paste -> Transposed',
             disabled: false,
             action: async ()=>{
+              const ownership = captureClipboardOwner(instance, container);
               let text = '';
               if(typeof navigator?.clipboard?.readText === 'function'){
                 try{
@@ -14004,6 +16056,10 @@
                 }
               }
               if(!text){
+                return;
+              }
+              if(!isCurrentClipboardOwner(instance, container, ownership,
+                { requireActiveTab: false, allowDisconnectedOwner: true, allowGenerationAdvance: true })){
                 return;
               }
               const rows = text.split(/\r?\n/).filter(line=>line.length).map(line=>line.split(/\t/));
@@ -14040,6 +16096,10 @@
             }
           }
         ];
+        // Categorical titles are pinned cells, not AG Grid header labels.
+        // Expose the same structural commands at their visible header surface.
+        const physicalRow = params?.node?.data?.__rowIndex ?? toPhysicalRowIndex(clickedRange.from.row);
+        if(isHeaderRow(physicalRow)) items.unshift(...linkedSummaryAxisMenuItems(colIdx));
         if(canIncludeCells){
           items.push({
             label: 'Include selection in analysis',
@@ -14154,6 +16214,12 @@
           }
         }
         return false;
+      };
+
+      const resolvePasteOwnership = ()=>captureClipboardOwner(instance, container);
+
+      const isCurrentPasteOwnership = (token, options = {}) => {
+        return isCurrentClipboardOwner(instance, container, token, options);
       };
 
       const handleClipboardShortcutKeyDown = (event, keyOverride, options = {})=>{
@@ -14979,6 +17045,7 @@
         if(!target || typeof target.closest !== 'function'){
           return;
         }
+        if(target.closest('.hot-statistic-header')) return;
         const cell = target.closest('.ag-cell[col-id="__rowHeader"]');
         if(!cell){
           return;
@@ -15029,7 +17096,7 @@
             headerDragStartPointer = null;
             const colIdx = Number(colId.slice(1));
             const dragGroup = resolveColumnGroupForColumn(colIdx);
-            if(dragGroup && !dragGroup.isAnchor){
+            if((atomicColumnMoves && !dragGroup) || (dragGroup && !dragGroup.isAnchor)){
               return;
             }
             const selectedCols = dragGroup
@@ -15040,8 +17107,8 @@
           }
           return;
         }
-        if(target.closest('.hot-header-action')){
-          // The right-side header action opens the filter popup; do not
+        if(target.closest('.hot-header-action, .hot-statistic-header')){
+          // A header action opens a menu; do not
           // rewrite selection on mousedown.
           isHeaderDragSelecting = false;
           headerDragScope = null;
@@ -15280,6 +17347,7 @@
           }
           return;
         }
+        if(target.closest('.hot-statistic-header')) return;
         const onSortIndicator = !!target.closest('.hot-header-action');
         const onDragHandle = !!target.closest('.hot-col-drag-handle');
         const onResizeHandle = !!target.closest('.ag-header-cell-resize');
@@ -16036,8 +18104,7 @@
               if(columnHandleLastTargetIndex === nextTarget){
                 return;
               }
-              columnHandleLastTargetIndex = nextTarget;
-              moveDisplayedColumnsTo(draggedColIdsOrdered, nextTarget);
+              if(moveDisplayedColumnsTo(draggedColIdsOrdered, nextTarget)) columnHandleLastTargetIndex = nextTarget;
             });
           }
           event.preventDefault?.();
@@ -16240,6 +18307,7 @@
         if(!event){
           return;
         }
+        if(event.target?.closest?.('.hot-statistic-header')) return;
         fireHook('beforeKeyDown', event);
         const key = event.key || '';
         const keyCode = typeof event.keyCode === 'number' ? event.keyCode : null;
@@ -16468,16 +18536,31 @@
       };
 
       const handlePaste = async (event, options = {})=>{
-        if(!event || event.defaultPrevented){
+        const isAsyncClipboardPaste = options.asyncClipboard === true;
+        const isAuthorizedNativeCatcher = options.nativePasteCatcher === true
+          && event?.target === nativeClipboardPasteCatcher
+          && nativeClipboardPasteToken?.instance === instance;
+        if((!event && !isAsyncClipboardPaste) || (event && event.defaultPrevented)){
           return;
         }
-        if(isEditableTarget(event.target) || isInlineEditorActive()){
+        if(!isAsyncClipboardPaste && !isAuthorizedNativeCatcher
+          && (isEditableTarget(event.target) || isInlineEditorActive())){
           if(typeof Shared?.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
             hotDebug('Debug: hot.handlePaste ignored (inline editing active)', {
               debugLabel,
               targetTag: resolveTargetElement(event.target)?.tagName || null
             });
           }
+          return;
+        }
+        const ownership = options.pasteOwner || resolvePasteOwnership();
+        // Native events and menu commands have already targeted a table and
+        // may finish on that unchanged owner after a tab switch. A pending
+        // shortcut read retains its existing active-owner requirement.
+        const ownershipPolicy = options.pasteOwner && options.requireActiveTab !== false
+          ? {}
+          : { requireActiveTab: false, allowDisconnectedOwner: true, allowGenerationAdvance: true };
+        if(!isCurrentPasteOwnership(ownership, ownershipPolicy)){
           return;
         }
         const targetNode = event?.target && event.target.nodeType === 1 ? event.target : null;
@@ -16494,7 +18577,7 @@
             return;
           }
         }
-        let selection = getEffectiveSelectionRange();
+        let selection = normalizeRange(options.selectionSnapshot) || getEffectiveSelectionRange();
         if(!selection){
           const coords = resolveCellCoords(event);
           if(coords){
@@ -16502,7 +18585,9 @@
             selection = normalizeRange({ from: coords, to: coords });
           }
         }
-        const selectedColumns = getSelectedHeaderColumnsSorted();
+        const selectedColumns = Array.isArray(options.selectedColumnsSnapshot)
+          ? options.selectedColumnsSnapshot.slice()
+          : getSelectedHeaderColumnsSorted();
         const useSelectedColumns = selectedColumns.length > 0;
         if(!selection && useSelectedColumns){
           const lastRow = Math.max(0, getVisualRowCount() - 1);
@@ -16514,39 +18599,67 @@
         if(!selection){
           return;
         }
+        const pasteTrace = beginPasteTrace(instance, {
+          source: options.source || 'clipboard',
+          selection: {
+            from: { row: selection.from.row, col: selection.from.col },
+            to: { row: selection.to.row, col: selection.to.col }
+          }
+        });
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'clipboard-read-start');
+        }
         const clipboardOutlineToken = hotNS.captureClipboardOutlineToken();
         let plain = '';
         let clipboardDelimiter = null;
-        try{
-          plain = event.clipboardData?.getData?.('text/plain') || event.clipboardData?.getData?.('text') || '';
-        }catch(e){ plain = '' }
-        // prevent default immediately so async clipboard reads don't allow the
-        // browser to perform its native paste before we handle it (Firefox)
-        try{ event.preventDefault?.(); event.stopImmediatePropagation?.(); event.stopPropagation?.(); }catch(e){}
+        let clipboardSource = null;
+        // Native event handling must prevent the browser's default insertion
+        // before any clipboard item read can yield.
+        if(event){
+          try{ event.preventDefault?.(); event.stopImmediatePropagation?.(); event.stopPropagation?.(); }catch(e){}
+        }
 
         // Try shared tableImport helper first (centralized, robust logic)
-        try{
-          if(typeof Shared?.tableImport?.getClipboardPayloadFromEvent === 'function'){
-            hotDebug('Debug: hot.handlePaste calling Shared.tableImport.getClipboardPayloadFromEvent');
-            const clipboardPayload = await Shared.tableImport.getClipboardPayloadFromEvent(event);
-            plain = clipboardPayload?.text || '';
-            clipboardDelimiter = clipboardPayload?.delimiter || null;
-            hotDebug('Debug: hot.handlePaste helper returned', {
-              length: (plain || '').length,
-              source: clipboardPayload?.source || null,
+        if(isAsyncClipboardPaste){
+          plain = typeof options.clipboardText === 'string' ? options.clipboardText : '';
+          clipboardDelimiter = typeof options.clipboardDelimiter === 'string'
+            ? options.clipboardDelimiter
+            : null;
+          clipboardSource = options.clipboardSource || 'navigator.clipboard.readText';
+          if(pasteTrace){
+            markPasteTrace(pasteTrace, 'clipboard-read-end', {
+              textLength: plain.length,
+              clipboardSource,
               delimiter: clipboardDelimiter
             });
+          }
+        }else try{
+          if(typeof Shared?.tableImport?.getClipboardPayloadFromEvent === 'function'){
+            const clipboardRead = Shared.tableImport.getClipboardPayloadFromEvent(event);
+            const clipboardPayload = await clipboardRead;
+            markPasteTrace(pasteTrace, 'clipboard-snapshot-end');
+            plain = clipboardPayload?.text || '';
+            clipboardDelimiter = clipboardPayload?.delimiter || null;
+            clipboardSource = clipboardPayload?.source || null;
           }else if(typeof Shared?.tableImport?.getClipboardTextFromEvent === 'function'){
-            hotDebug('Debug: hot.handlePaste calling Shared.tableImport.getClipboardTextFromEvent');
             plain = await Shared.tableImport.getClipboardTextFromEvent(event);
-            hotDebug('Debug: hot.handlePaste helper returned', { length: (plain || '').length });
+            clipboardSource = 'text-helper';
+          }else{
+            // The shared reader owns native format access. Reading text here
+            // as well repeats the native read before any table update.
+            plain = event.clipboardData?.getData?.('text/plain') || event.clipboardData?.getData?.('text') || '';
+            clipboardSource = 'event-clipboardData';
           }
         }catch(e){
-          hotDebug('Debug: hot.handlePaste helper threw', { message: e?.message || String(e) });
+          if(pasteTrace){
+            markPasteTrace(pasteTrace, 'clipboard-read-error', {
+              message: e?.message || String(e)
+            });
+          }
         }
 
         // Fallback: if helper didn't return anything, keep the previous local fallbacks
-        if(!plain){
+        if(!isAsyncClipboardPaste && !plain){
           try{
             const items = event.clipboardData?.items;
             if(items && items.length){
@@ -16557,7 +18670,10 @@
                     plain = await new Promise(resolve => {
                       item.getAsString(resolve);
                     });
-                    if(plain) break;
+                    if(plain){
+                      clipboardSource = item.type || 'clipboard-item';
+                      break;
+                    }
                   }
                   if(item && item.kind === 'file' && typeof item.getAsFile === 'function'){
                     const file = item.getAsFile();
@@ -16568,7 +18684,10 @@
                         reader.onerror = () => res('');
                         reader.readAsText(file);
                       });
-                      if(plain) break;
+                      if(plain){
+                        clipboardSource = file.type || 'clipboard-file';
+                        break;
+                      }
                     }
                   }
                 }catch(e){/* ignore item errors */}
@@ -16576,26 +18695,52 @@
             }
           }catch(e){/* ignore */}
         }
-        if(!plain){
+        if(!isAsyncClipboardPaste && !plain){
           try{
             const nav = globalThis.navigator?.clipboard;
             if(nav && typeof nav.readText === 'function'){
               plain = await nav.readText();
+              clipboardSource = 'navigator.clipboard.readText';
             }
           }catch(e){/* ignore */}
+        }
+        if(!isAsyncClipboardPaste && pasteTrace){
+          markPasteTrace(pasteTrace, 'clipboard-read-end', {
+            textLength: (plain || '').length,
+            clipboardSource: clipboardSource || (plain ? 'event-clipboardData' : null),
+            delimiter: clipboardDelimiter || null
+          });
+        }
+        if(!isCurrentPasteOwnership(ownership, ownershipPolicy)){
+          if(pasteTrace){
+            finishPasteTrace(pasteTrace, 'trace-aborted', { reason: 'stale-paste-owner' });
+          }
+          return;
         }
         const normalizedClipboardText = normalizeClipboardText(plain);
         const pendingClipboardMove = getPendingClipboardMoveForPaste(normalizedClipboardText);
         if(hotNS.__pendingClipboardMove && !pendingClipboardMove){
           invalidatePendingClipboardMove('paste-mismatch');
         }
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'text-parse-start', {
+            textLength: plain.length,
+            delimiter: clipboardDelimiter || null
+          });
+        }
         const rows = parsePastedText(plain, clipboardDelimiter);
+        if(pasteTrace){
+          markPasteTrace(pasteTrace, 'text-parse-end', {
+            rows: rows.length,
+            cols: rows.reduce((max, row) => Math.max(max, Array.isArray(row) ? row.length : 0), 0)
+          });
+        }
         if(!rows.length){
+          if(pasteTrace){
+            finishPasteTrace(pasteTrace, 'trace-aborted', { reason: 'empty-clipboard' });
+          }
           return;
         }
-        event.preventDefault?.();
-        event.stopImmediatePropagation?.();
-        event.stopPropagation?.();
         const selRowCount = selection.to.row - selection.from.row + 1;
         const selColCount = useSelectedColumns
           ? selectedColumns.length
@@ -16609,7 +18754,21 @@
         const endCol = useSelectedColumns
           ? selectedColumns[selectedColumns.length - 1]
           : (selection.from.col + (block[0]?.length || 1) - 1);
-        beginPasteTransaction('paste');
+        const pasteState = beginPasteTransaction('paste');
+        pasteState.compactSelectionBefore = normalizeRange(selection);
+        pasteState.compactSelectionAfter = normalizeRange({
+          from: {
+            row: selection.from.row,
+            col: useSelectedColumns ? selectedColumns[0] : selection.from.col
+          },
+          to: { row: endRow, col: endCol }
+        });
+        pasteState.compactHistoryEligible = !pendingClipboardMove
+          && !useSelectedColumns
+          && !global.Main?.session?.getLinkedSourceProjection?.(instance)
+          && block.length > 0
+          && Array.isArray(block[0])
+          && block.length * block[0].length >= COMPACT_PASTE_HISTORY_CELL_THRESHOLD;
         try{
           let capturedPasteChanges = [];
           const applyPasteMutation = ()=>{
@@ -16637,31 +18796,76 @@
               }
               return;
             }
+            if(pasteState.compactHistoryEligible
+              && applyBulkPasteReplacement(selection, block, pasteState)){
+              return;
+            }
             instance.populateFromArray(selection.from.row, selection.from.col, block, endRow, endCol, 'clipboard', 'paste');
           };
 
           if(pendingClipboardMove){
-            capturedPasteChanges = withUndoLock('clipboard-move-paste', ()=>captureLockedMutationChangesDuring(()=>{
-              applyPasteMutation();
-            })) || [];
-            const pastePhysicalChanges = buildPhysicalChangeListFromVisualChanges(capturedPasteChanges);
+            const mutationStartedAt = pasteTrace ? pasteTraceNow() : 0;
+            if(pasteTrace){
+              markPasteTrace(pasteTrace, 'grid-mutation-start', {
+                mode: 'clipboard-move'
+              });
+            }
+            try{
+              capturedPasteChanges = withUndoLock('clipboard-move-paste', ()=>captureLockedMutationChangesDuring(()=>{
+                applyPasteMutation();
+              })) || [];
+            }finally{
+              if(pasteTrace){
+                markPasteTrace(pasteTrace, 'grid-mutation-end', {
+                  mode: 'clipboard-move',
+                  durationMs: pasteTraceNumber(pasteTraceNow() - mutationStartedAt),
+                  changedCells: capturedPasteChanges.length
+                });
+              }
+            }
             upgradePendingClipboardMoveForPaste(
               pendingClipboardMove,
-              pastePhysicalChanges,
-              applyPhysicalChanges,
-              debugLabel
+              capturedPasteChanges
             );
           }else{
-            applyPasteMutation();
+            const mutationStartedAt = pasteTrace ? pasteTraceNow() : 0;
+            if(pasteTrace){
+              markPasteTrace(pasteTrace, 'grid-mutation-start', {
+                mode: useSelectedColumns
+                  ? 'selected-columns'
+                  : (pasteState.bulkReplace ? 'bulk-replace' : 'matrix')
+              });
+            }
+            try{
+              applyPasteMutation();
+            }finally{
+              if(pasteTrace){
+                markPasteTrace(pasteTrace, 'grid-mutation-end', {
+                  mode: useSelectedColumns
+                    ? 'selected-columns'
+                    : (pasteState.bulkReplace ? 'bulk-replace' : 'matrix'),
+                  durationMs: pasteTraceNumber(pasteTraceNow() - mutationStartedAt)
+                });
+              }
+            }
           }
           const committedChanges = completePasteTransaction({ api: instance.gridApi });
+          if(pasteTrace){
+            markPasteTrace(pasteTrace, 'after-paste-hook-start', {
+              changedCells: committedChanges.length
+            });
+          }
           fireHook('afterPaste', block, [{
             startRow: selection.from.row,
             startCol: useSelectedColumns ? selectedColumns[0] : selection.from.col,
             endRow,
             endCol
           }]);
-          triggerSchedule('afterPaste', { source: 'paste', changes: committedChanges });
+          if(pasteTrace){
+            markPasteTrace(pasteTrace, 'after-paste-hook-end', {
+              changedCells: committedChanges.length
+            });
+          }
           const pastedSelectionRange = {
             from: { row: selection.from.row, col: useSelectedColumns ? selectedColumns[0] : selection.from.col },
             to: { row: endRow, col: endCol }
@@ -16670,18 +18874,314 @@
           setSelectionRangeOverride(pastedSelectionRange);
           applyProgrammaticSelectionRange(pastedSelectionRange, {
             api: instance.gridApi,
-            render: true,
+            render: false,
             syncGridApi: true,
             fireHook: false,
             preservePasteSelectionLock: true
           });
-          hotNS.clearClipboardOutline(instance, 'paste', clipboardOutlineToken);
+          hotNS.clearClipboardOutline(instance, 'paste', clipboardOutlineToken, { render: 'decorations' });
+          pasteRenderSuppressed = false;
+          if(!pasteState.bulkReplace){
+            renderAg(instance.gridApi);
+          }
+          if(pasteTrace){
+            markPasteTrace(pasteTrace, 'after-selection-hook-start');
+          }
           fireHook('afterSelectionEnd', pastedSelectionRange.from.row, pastedSelectionRange.from.col, pastedSelectionRange.to.row, pastedSelectionRange.to.col);
-          scheduleSelectionReassert(pastedSelectionRange, 'paste');
+          if(pasteTrace){
+            markPasteTrace(pasteTrace, 'after-selection-hook-end');
+          }
+          if(!pasteState.bulkReplace){
+            scheduleSelectionReassert(pastedSelectionRange, 'paste');
+            scheduleAfterTablePaint('afterPaste', { source: 'paste', changes: committedChanges });
+          }else{
+            scheduleAfterTablePaint('import-load', {
+              source: 'table-import',
+              changes: [],
+              affectsAnalysis: true,
+              forceOverlay: false,
+              heavy: false,
+              importTransactionFinal: true
+            });
+          }
         }catch(err){
           pasteTransaction = null;
+          pasteRenderSuppressed = false;
+          if(pasteTrace){
+            finishPasteTrace(pasteTrace, 'trace-error', {
+              message: err?.message || String(err)
+            });
+          }
           console.error('Shared.hot AG paste handler failed', { debugLabel, err });
         }
+      };
+
+      pasteTextTransaction = (text, options = {}) => handlePaste(null, {
+        ...options,
+        asyncClipboard: true,
+        clipboardText: text
+      });
+
+      const ASYNC_CLIPBOARD_NATIVE_SUPPRESSION_MS = 10000;
+      const primeClipboardReadPermission = ()=>{
+        const permissions = global.navigator?.permissions;
+        if(!permissions || typeof permissions.query !== 'function'){
+          return;
+        }
+        const generation = ++clipboardPermissionGeneration;
+        try{
+          Promise.resolve(permissions.query({ name: 'clipboard-read' }))
+            .then(status => {
+              if(generation !== clipboardPermissionGeneration || instance?.__destroyed){
+                return;
+              }
+              if(status?.state === 'denied'){
+                instance.__asyncClipboardPastePermission = 'denied';
+              }else if(status?.state === 'granted'){
+                instance.__asyncClipboardPastePermission = 'granted';
+              }
+              clipboardPermissionStatus = status || null;
+              clipboardPermissionChangeHandler = ()=>{
+                instance.__asyncClipboardPastePermission = status.state || 'unknown';
+              };
+              status?.addEventListener?.('change', clipboardPermissionChangeHandler);
+            })
+            .catch(()=>{});
+        }catch(err){}
+      };
+      const releaseClipboardReadPermission = ()=>{
+        clipboardPermissionGeneration += 1;
+        if(clipboardPermissionStatus && clipboardPermissionChangeHandler){
+          try{
+            clipboardPermissionStatus.removeEventListener?.('change', clipboardPermissionChangeHandler);
+          }catch(err){}
+        }
+        clipboardPermissionStatus = null;
+        clipboardPermissionChangeHandler = null;
+      };
+
+      const resolvePasteShortcutIntent = ()=>{
+        const ownership = resolvePasteOwnership();
+        const selection = normalizeRange(getEffectiveSelectionRange());
+        const selectedColumns = getSelectedHeaderColumnsSorted();
+        if(!ownership.ownerTabId || (!selection && !selectedColumns.length)){
+          return null;
+        }
+        return {
+          ...ownership,
+          selection,
+          selectedColumns: selectedColumns.slice()
+        };
+      };
+
+      const restoreNativeClipboardFocus = token => {
+        const previous = token?.previousActiveElement;
+        const activeTabId = normalizeOwnerTabId(resolveActiveTabId());
+        if(token?.ownerTabId && activeTabId && activeTabId !== token.ownerTabId){
+          return;
+        }
+        if(!previous || previous === nativeClipboardPasteCatcher || !isConnectedNode(previous)){
+          return;
+        }
+        try{
+          previous.focus?.({ preventScroll: true });
+        }catch(err){
+          try{ previous.focus?.(); }catch(focusError){}
+        }
+      };
+
+      const ensureNativeClipboardPasteCatcher = ()=>{
+        if(nativeClipboardPasteCatcher && isConnectedNode(nativeClipboardPasteCatcher)){
+          return nativeClipboardPasteCatcher;
+        }
+        const ownerDocument = container?.ownerDocument || global.document || null;
+        const body = ownerDocument?.body;
+        if(!body || typeof ownerDocument.createElement !== 'function'){
+          return null;
+        }
+        const catcher = ownerDocument.createElement('textarea');
+        catcher.className = 'graphitix-clipboard-paste-catcher';
+        catcher.setAttribute('aria-hidden', 'true');
+        catcher.setAttribute('autocomplete', 'off');
+        catcher.setAttribute('spellcheck', 'false');
+        catcher.tabIndex = -1;
+        catcher.style.cssText = 'position:fixed;left:-10000px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;border:0;padding:0;';
+        catcher.addEventListener('paste', event => {
+          const token = nativeClipboardPasteToken;
+          if(!token || token.catcher !== catcher){
+            event.preventDefault?.();
+            return;
+          }
+          if(!isCurrentPasteOwnership(token)){
+            nativeClipboardPasteToken = null;
+            event.preventDefault?.();
+            restoreNativeClipboardFocus(token);
+            return;
+          }
+          token.status = 'committed';
+          event.stopImmediatePropagation?.();
+          event.stopPropagation?.();
+          const pasteResult = handlePaste(event, {
+            documentRouted: true,
+            nativePasteCatcher: true,
+            selectionSnapshot: token.selection,
+            selectedColumnsSnapshot: token.selectedColumns,
+            pasteOwner: token,
+            requireActiveTab: false,
+            source: 'native-clipboard-catcher'
+          });
+          Promise.resolve(pasteResult).catch(err=>{
+            console.error('Shared.hot native clipboard catcher failed', {
+              debugLabel,
+              message: err?.message || String(err)
+            });
+          }).finally(()=>{
+            if(nativeClipboardPasteToken === token){
+              nativeClipboardPasteToken = null;
+            }
+            restoreNativeClipboardFocus(token);
+          });
+        }, true);
+        body.appendChild(catcher);
+        nativeClipboardPasteCatcher = catcher;
+        return catcher;
+      };
+
+      const armNativeClipboardPasteFallback = ()=>{
+        const intent = resolvePasteShortcutIntent();
+        if(!intent){
+          return false;
+        }
+        const catcher = ensureNativeClipboardPasteCatcher();
+        if(!catcher){
+          return false;
+        }
+        const previousActiveElement = doc?.activeElement && doc.activeElement.nodeType === 1
+          ? doc.activeElement
+          : null;
+        nativeClipboardPasteToken = {
+          catcher,
+          ...intent,
+          previousActiveElement,
+          status: 'pending'
+        };
+        catcher.value = '';
+        try{
+          catcher.focus({ preventScroll: true });
+          catcher.select();
+        }catch(err){
+          nativeClipboardPasteToken = null;
+          restoreNativeClipboardFocus({ previousActiveElement });
+          return false;
+        }
+        return true;
+      };
+
+      const handleAsyncClipboardPasteShortcutKeyDown = (event, keyOverride)=>{
+        if(!event || event.defaultPrevented || event.altKey || event.shiftKey || event.isComposing
+          || !(event.ctrlKey || event.metaKey)){
+          return false;
+        }
+        const key = String(keyOverride || event.key || '').toLowerCase();
+        if(key !== 'v' || isEditableTarget(event.target) || isInlineEditorActive()){
+          return false;
+        }
+        if(instance.__asyncClipboardPastePermission === 'denied'){
+          return armNativeClipboardPasteFallback();
+        }
+        const clipboard = global.navigator?.clipboard;
+        if(!clipboard || typeof clipboard.readText !== 'function'){
+          return armNativeClipboardPasteFallback();
+        }
+        fireHook('beforeKeyDown', event);
+        if(event.defaultPrevented){
+          return false;
+        }
+        const intent = resolvePasteShortcutIntent();
+        if(!intent){
+          return false;
+        }
+        let readResult;
+        try{
+          // Start the read in the trusted keydown turn. Do not use a later
+          // task: Chromium may reject clipboard access after user activation
+          // has expired.
+          readResult = clipboard.readText();
+        }catch(err){
+          instance.__asyncClipboardPastePermission = 'denied';
+          return armNativeClipboardPasteFallback();
+        }
+        const token = {
+          ...intent,
+          status: 'pending',
+          expiryId: null
+        };
+        asyncClipboardPasteToken = token;
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        Promise.resolve(readResult).then(text => {
+          if(asyncClipboardPasteToken !== token || token.status !== 'pending'){
+            return;
+          }
+          if(!isCurrentPasteOwnership(token)){
+            asyncClipboardPasteToken = null;
+            return;
+          }
+          if(typeof text !== 'string' || !text){
+            asyncClipboardPasteToken = null;
+            return;
+          }
+          token.status = 'committed';
+          const pasteResult = pasteTextTransaction(text, {
+            asyncClipboard: true,
+            clipboardText: text,
+            clipboardSource: 'navigator.clipboard.readText',
+            selectionSnapshot: token.selection,
+            selectedColumnsSnapshot: token.selectedColumns,
+            pasteOwner: token,
+            source: 'clipboard'
+          });
+          Promise.resolve(pasteResult).catch(err=>{
+            console.error('Shared.hot async clipboard paste transaction failed', {
+              debugLabel,
+              message: err?.message || String(err)
+            });
+          });
+          token.expiryId = win?.setTimeout?.(()=>{
+            if(asyncClipboardPasteToken === token){
+              asyncClipboardPasteToken = null;
+            }
+          }, ASYNC_CLIPBOARD_NATIVE_SUPPRESSION_MS) || null;
+        }).catch(err => {
+          if(asyncClipboardPasteToken !== token){
+            return;
+          }
+          asyncClipboardPasteToken = null;
+          instance.__asyncClipboardPastePermission = 'denied';
+          console.warn('Shared.hot async clipboard paste unavailable; native clipboard catcher will be used next', {
+            debugLabel,
+            message: err?.message || String(err)
+          });
+        });
+        return true;
+      };
+
+      const handleContainerPaste = event => {
+        const token = asyncClipboardPasteToken;
+        if(token && isCurrentPasteOwnership(token, { allowSourceChange: token.status === 'committed' })){
+          if(token.status === 'committed'){
+            asyncClipboardPasteToken = null;
+            event.preventDefault?.();
+            event.stopImmediatePropagation?.();
+            event.stopPropagation?.();
+            return;
+          }
+          if(token.status === 'pending'){
+            asyncClipboardPasteToken = null;
+          }
+        }
+        return handlePaste(event, { documentRouted: true });
       };
 
       container.__undoManagerHandleKeydown = (event)=>{
@@ -16855,10 +19355,12 @@
         handleShortcut: (event, key)=>handleClipboardShortcutKeyDown(event, key, {
           fireBeforeKeyDown: true
         }),
+        handlePasteShortcut: (event, key)=>handleAsyncClipboardPasteShortcutKeyDown(event, key),
         handlePaste: event=>handlePaste(event, { documentRouted: true }),
         canHandlePaste: event=>!isEditableTarget(event?.target) && !isInlineEditorActive(),
         hasSelection: hasClipboardSelection
       });
+      primeClipboardReadPermission();
 
       container.addEventListener('mousedown', handleRowHeaderMouseDown, true);
       container.addEventListener('mousedown', handleColumnHeaderMouseDown, true);
@@ -16882,7 +19384,7 @@
       container.addEventListener('contextmenu', handleContextMenu, true);
       container.addEventListener('contextmenu', handleHeaderContextMenuProxy, true);
       if(!disableBuiltInPaste){
-        container.addEventListener('paste', handlePaste, true);
+        container.addEventListener('paste', handleContainerPaste, true);
       }else{
         const handleDocumentPasteRelay = (event)=>{
           if(!event || event.defaultPrevented){
@@ -16970,8 +19472,24 @@
           }
         }
         if(!disableBuiltInPaste){
-          container.removeEventListener('paste', handlePaste, true);
+          container.removeEventListener('paste', handleContainerPaste, true);
         }
+        if(asyncClipboardPasteToken?.expiryId){
+          try{ win?.clearTimeout?.(asyncClipboardPasteToken.expiryId); }catch(err){}
+        }
+        asyncClipboardPasteToken = null;
+        const pendingNativeClipboardPaste = nativeClipboardPasteToken;
+        nativeClipboardPasteToken = null;
+        if(pendingNativeClipboardPaste){
+          restoreNativeClipboardFocus(pendingNativeClipboardPaste);
+        }
+        releaseClipboardReadPermission();
+        if(nativeClipboardPasteCatcher){
+          try{ nativeClipboardPasteCatcher.remove(); }catch(err){
+            try{ nativeClipboardPasteCatcher.parentNode?.removeChild(nativeClipboardPasteCatcher); }catch(removeError){}
+          }
+        }
+        nativeClipboardPasteCatcher = null;
       });
     }
 
@@ -16980,6 +19498,7 @@
     };
     instance.__hotApplyFilters = function(payload, options = {}){
       const normalized = cloneFilterState(payload);
+      if(summaryEditor?.rowLabels && Object.keys(normalized.columns).length) throw new Error('Statistic rows cannot be filtered.');
       const previous = exportActiveFilterState();
       if(areFilterStatesEqual(previous, normalized)){
         return previous;
@@ -17029,6 +19548,9 @@
     };
     instance.getIncludedDataMatrix = function(options){
       return hotNS.getIncludedDataMatrix(instance, options);
+    };
+    instance.getIncludedDataSnapshot = function(options){
+      return hotNS.getIncludedDataSnapshot(instance, options);
     };
     if(overrides?.exclusions){
       exclusionController.importState(overrides.exclusions, { silent: true, source: 'table-create' });
@@ -17226,6 +19748,25 @@
     return typeof value !== 'string' || value.trim() !== '';
   }
 
+  function getColumnFormatTableOwner(instance){
+    if(!instance || instance.__dataViewsReadOnly) return null;
+    const tabId = instance.__workspaceTabId;
+    if(!tabId) return null;
+    const root = instance.rootElement;
+    if(root?.isConnected){
+      const workspaceRoot = root.closest('.workspace-page');
+      if(workspaceRoot?.dataset.workspaceTabId !== tabId) return null;
+    }
+    return tabId;
+  }
+
+  function getTableDurationColumns(instance){
+    const component = global.Components?.[instance?.__componentType];
+    if(!component?.getDurationColumns) return null;
+    const tabId = getColumnFormatTableOwner(instance);
+    return tabId ? component.getDurationColumns(tabId) : null;
+  }
+
   function getAnalysisData(instance, options){
     const inst = resolveInstance(instance);
     if(!inst){
@@ -17251,6 +19792,7 @@
     const sourceData = typeof inst.getSourceData === 'function' ? inst.getSourceData() : null;
     const canReadSourceDirectly = Array.isArray(sourceData);
     const pinnedRowCount = Math.min(rowCount, resolveAnalysisPinnedRowCount(inst, options));
+    const durationColumns = getTableDurationColumns(inst);
     const readDisplayCellValue = (visualRow, visualCol, physicalRow, physicalCol)=>{
       if(!Number.isInteger(physicalRow) || physicalRow < 0 || !Number.isInteger(physicalCol) || physicalCol < 0){
         return null;
@@ -17267,11 +19809,26 @@
       }
       return inst.getDataAtCell(visualRow, visualCol);
     };
+    const analysis = projectAnalysisData({
+      visualToPhysicalRow, visualToPhysicalCol, pinnedRowCount, durationColumns,
+      exclusions: controller, readDisplayCellValue
+    });
+    hotDebug('Debug: Shared.hot getAnalysisData complete', { debugLabel: getInstanceDebugLabel(inst), rowCount, colCount });
+    return analysis;
+  }
+
+  function projectAnalysisData({
+    visualToPhysicalRow, visualToPhysicalCol, pinnedRowCount, durationColumns, exclusions, readDisplayCellValue
+  }){
+    const rowCount = visualToPhysicalRow.length;
+    const colCount = visualToPhysicalCol.length;
     const readAnalysisCellValue = (visualRow, visualCol, physicalRow, physicalCol)=>{
-      if(controller?.isCellExcluded(physicalRow, physicalCol)){
+      if(exclusions?.isCellExcluded(physicalRow, physicalCol)){
         return null;
       }
-      return readDisplayCellValue(visualRow, visualCol, physicalRow, physicalCol);
+      const value = readDisplayCellValue(visualRow, visualCol, physicalRow, physicalCol);
+      const format = visualRow >= pinnedRowCount ? durationColumns?.[physicalCol] : null;
+      return format ? Shared.columnFormats.project(value, format) : value;
     };
     const analysisColumnHasBodyData = Array.from({ length: colCount }, (_, visualCol)=>{
       const physicalCol = visualToPhysicalCol[visualCol];
@@ -17333,7 +19890,7 @@
       rowCount,
       colCount,
       pinnedRowCount,
-      excluded: controller ? controller.exportState() : EMPTY_EXCLUSION_STATE,
+      excluded: exclusions?.exportState() ?? EMPTY_EXCLUSION_STATE,
       ignoredEmptyColumns: analysisColumnHasBodyData
         .map((hasData, index)=>hasData ? null : index)
         .filter(index => index !== null),
@@ -17342,14 +19899,14 @@
         .filter(index => index !== null),
       isRowExcluded(visualRow){
         const physicalRow = visualToPhysicalRow[visualRow];
-        return physicalRow != null && controller ? controller.isRowExcluded(physicalRow) : false;
+        return physicalRow != null && exclusions ? exclusions.isRowExcluded(physicalRow) : false;
       },
       isColumnExcluded(visualCol){
         if(analysisColumnHasIncludedData[visualCol] === false){
           return true;
         }
         const physicalCol = visualToPhysicalCol[visualCol];
-        return physicalCol != null && controller ? controller.isColumnExcluded(physicalCol) : false;
+        return physicalCol != null && exclusions ? exclusions.isColumnExcluded(physicalCol) : false;
       },
       isCellExcluded(visualRow, visualCol){
         if(analysisColumnHasIncludedData[visualCol] === false){
@@ -17357,10 +19914,10 @@
         }
         const physicalRow = visualToPhysicalRow[visualRow];
         const physicalCol = visualToPhysicalCol[visualCol];
-        if(physicalRow == null || physicalCol == null || !controller){
+        if(physicalRow == null || physicalCol == null || !exclusions){
           return false;
         }
-        return controller.isCellExcluded(physicalRow, physicalCol);
+        return exclusions.isCellExcluded(physicalRow, physicalCol);
       },
       getColumnValues(visualCol, opts){
         const optionsLocal = opts || {};
@@ -17380,7 +19937,6 @@
           }
           values.push(value);
         }
-        hotDebug('Debug: Shared.hot getColumnValues', { debugLabel: getInstanceDebugLabel(inst), visualCol, count: values.length });
         return values;
       },
       getRowValues(visualRow, opts){
@@ -17401,7 +19957,6 @@
           }
           values.push(value);
         }
-        hotDebug('Debug: Shared.hot getRowValues', { debugLabel: getInstanceDebugLabel(inst), visualRow, count: values.length });
         return values;
       },
       toPhysicalRow(visualRow){
@@ -17411,12 +19966,10 @@
         return visualToPhysicalCol[visualCol] ?? null;
       }
     };
-    hotDebug('Debug: Shared.hot getAnalysisData complete', { debugLabel: getInstanceDebugLabel(inst), rowCount, colCount });
     return analysis;
   }
 
-  function applyExclusionsToMatrix(matrix, exclusions){
-    const sourceMatrix = Array.isArray(matrix) ? matrix : [];
+  function projectExclusionState(exclusions){
     const rowSet = new Set(Array.isArray(exclusions?.rows) ? exclusions.rows.map(normalizeSelectionIndex).filter(idx => idx !== null) : []);
     const colSet = new Set(Array.isArray(exclusions?.cols) ? exclusions.cols.map(normalizeSelectionIndex).filter(idx => idx !== null) : []);
     const cellSet = new Set(
@@ -17438,10 +19991,21 @@
             .filter(Boolean)
         : []
     );
+    return {
+      exportState: () => exclusions ?? EMPTY_EXCLUSION_STATE,
+      isRowExcluded: row => rowSet.has(row),
+      isColumnExcluded: col => colSet.has(col),
+      isCellExcluded: (row, col) => rowSet.has(row) || colSet.has(col) || cellSet.has(`${row}:${col}`)
+    };
+  }
+
+  function applyExclusionsToMatrix(matrix, exclusions){
+    const sourceMatrix = Array.isArray(matrix) ? matrix : [];
+    const projected = projectExclusionState(exclusions);
     return sourceMatrix.map((row, rowIndex)=>{
       const sourceRow = Array.isArray(row) ? row : [];
       return sourceRow.map((value, colIndex)=>{
-        if(rowSet.has(rowIndex) || colSet.has(colIndex) || cellSet.has(`${rowIndex}:${colIndex}`)){
+        if(projected.isCellExcluded(rowIndex, colIndex)){
           return null;
         }
         return value;
@@ -17449,7 +20013,20 @@
     });
   }
 
-  function getIncludedDataMatrix(instance, options){
+  // The caller supplies the saved physical mappings and duration formats.
+  // Formulas require their ordinary evaluator before analysis can be replayed.
+  function projectSavedAnalysisData(matrix, { exclusions, ...projection }){
+    if(!Array.isArray(matrix)
+      || matrix.some(row => !Array.isArray(row)
+        || row.some(cell => typeof cell === 'string' && cell.trimStart().startsWith('=')))) return null;
+    return projectAnalysisData({
+      ...projection,
+      exclusions: projectExclusionState(exclusions),
+      readDisplayCellValue: (_row, _col, physicalRow, physicalCol) => matrix[physicalRow]?.[physicalCol]
+    });
+  }
+
+  function getIncludedDataSnapshot(instance, options){
     const analysis = getAnalysisData(instance, options);
     const rowCount = Number(analysis?.rowCount) || (Array.isArray(analysis?.data) ? analysis.data.length : 0);
     const colCount = Number(analysis?.colCount) || (Array.isArray(analysis?.data?.[0]) ? analysis.data[0].length : 0);
@@ -17475,7 +20052,13 @@
       ignoredEmptyColumnCount: Array.isArray(analysis?.ignoredEmptyColumns) ? analysis.ignoredEmptyColumns.length : 0,
       inactiveColumnCount: Array.isArray(analysis?.inactiveAnalysisColumns) ? analysis.inactiveAnalysisColumns.length : 0
     });
-    return matrix;
+    return { matrix,
+      rowIds: Array.from({ length: rowCount }, (_, index) => analysis.toPhysicalRow(index)),
+      columnIds: Array.from({ length: colCount }, (_, index) => analysis.toPhysicalColumn(index)) };
+  }
+
+  function getIncludedDataMatrix(instance, options){
+    return getIncludedDataSnapshot(instance, options).matrix;
   }
 
   function getIncludedColumn(instance, visualCol, options){
@@ -17538,7 +20121,7 @@
       revision: hotNS.__clipboardOutlineRevision
     };
   };
-  hotNS.clearClipboardOutline = function(instance, reason, expectedToken){
+  hotNS.clearClipboardOutline = function(instance, reason, expectedToken, options = {}){
     const inst = resolveInstance(instance);
     const label = reason || 'Shared.hot.clearClipboardOutline';
     if(expectedToken && typeof expectedToken === 'object'){
@@ -17552,7 +20135,7 @@
       }
       const target = expectedToken.owner || inst;
       if(target && typeof target.__hotClearClipboardOutline === 'function'){
-        target.__hotClearClipboardOutline(label);
+        target.__hotClearClipboardOutline(label, options);
         hotDebug('Debug: Shared.hot.clearClipboardOutline invoked for captured selection', {
           debugLabel: getInstanceDebugLabel(target),
           reason: label
@@ -17567,7 +20150,7 @@
       : inst;
     const debugLabel = getInstanceDebugLabel(target);
     if(target && typeof target.__hotClearClipboardOutline === 'function'){
-      target.__hotClearClipboardOutline(label);
+      target.__hotClearClipboardOutline(label, options);
       hotDebug('Debug: Shared.hot.clearClipboardOutline invoked', { debugLabel, reason: label });
       return true;
     }
@@ -17643,7 +20226,10 @@
 
   function applyHotUiState(instance, state, options = {}){
     if(!instance || !state || typeof state !== 'object'){ return false; }
-    const ownerTabId = resolveTableUiStateOwnerTabId(instance, options.tabId);
+    const actualOwner = resolveTableUiStateOwnerTabId(instance);
+    const requestedOwner = normalizeOwnerTabId(options.tabId);
+    if(actualOwner && requestedOwner && actualOwner !== requestedOwner) return false;
+    const ownerTabId = actualOwner || requestedOwner;
     const reason = options.reason || 'apply-hot-uiState';
     return hotUiStateAdapter.apply(instance, state, { ownerTabId, reason });
   }
@@ -17671,7 +20257,14 @@
   hotNS.isColumnExcluded = isColumnExcluded;
   hotNS.isCellExcluded = isCellExcluded;
   hotNS.getAnalysisData = getAnalysisData;
+  hotNS.projectSavedAnalysisData = projectSavedAnalysisData;
   hotNS.getIncludedDataMatrix = getIncludedDataMatrix;
+  hotNS.getIncludedDataSnapshot = getIncludedDataSnapshot;
+  hotNS.refreshColumnFormat = (instance, tabId) => {
+    if(tabId && getColumnFormatTableOwner(instance) === tabId){
+      instance.gridApi?.refreshCells?.({ force: true });
+    }
+  };
   hotNS.getIncludedColumn = getIncludedColumn;
   hotNS.getIncludedRow = getIncludedRow;
   hotNS.toExcelColumnLabel = toExcelColumnLabel;

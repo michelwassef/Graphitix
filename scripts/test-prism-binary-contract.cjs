@@ -8,6 +8,44 @@ const prismBinary = require('../js/shared/prismBinary.js');
 const fixture = file => fs.readFileSync(path.join(__dirname, '..', '__tests__', 'fixtures', 'prism-binary', file));
 const inflate = (payload, limit) => zlib.inflateSync(payload, { maxOutputLength: limit });
 const clone = value => Uint8Array.from(value);
+const pzfxTemplate = file => {
+  const xml = fs.readFileSync(path.join(__dirname, '..', '__tests__', 'fixtures', 'prism-binary', file), 'utf8');
+  const match = xml.match(/<Template[^>]*>([\s\S]*?)<\/Template>/i);
+  assert.ok(match, `PZFX template missing in ${file}`);
+  return zlib.inflateSync(Buffer.from(match[1].replace(/\s/g, ''), 'base64'));
+};
+const record = (type, payload) => {
+  const header = Buffer.alloc(6);
+  header.writeUInt16LE(type, 0);
+  header.writeUInt32LE(payload.length, 2);
+  return Buffer.concat([header, payload]);
+};
+const directoryFixture = (entries, graphReferences = []) => {
+  const children = entries.map(entry => {
+    const size = entry.size ?? (12 + 12 * entry.repeatCount);
+    const payload = Buffer.alloc(size);
+    payload.writeUInt32LE(entry.index >>> 0, 0);
+    payload.writeUInt32LE(entry.id >>> 0, 4);
+    payload.writeUInt32LE(entry.repeatCount >>> 0, 8);
+    for(let offset = 12; offset + 12 <= size; offset += 12){
+      payload.writeUInt32LE(entry.id >>> 0, offset);
+    }
+    return record(0x000D, payload);
+  });
+  const section = Buffer.alloc(2);
+  section.writeUInt16LE(7, 0);
+  const graph = [];
+  if(graphReferences.length){
+    const inputs = Buffer.alloc(2 + graphReferences.length * 12);
+    inputs.writeUInt16LE(graphReferences.length, 0);
+    graphReferences.forEach((id, index) => inputs.writeUInt32LE(id >>> 0, 2 + index * 12));
+    graph.push(record(0x8012, Buffer.alloc(2)), record(0x0016, inputs), Buffer.from([0x12, 0x40]));
+  }
+  return Buffer.concat([
+    Buffer.from('PCFFGRA4', 'ascii'), record(0x8001, Buffer.alloc(0)), record(0x8008, section), ...children,
+    Buffer.from([0x08, 0x40]), ...graph, Buffer.from([0x01, 0x40])
+  ]);
+};
 let passed = 0;
 async function test(name, callback){
   try{
@@ -23,7 +61,7 @@ async function test(name, callback){
   const modern = fixture('prism10_graph_data.bin');
   const narrow = fixture('prism10_axis_thickness_graph_data.bin');
   const legacy = fixture('column_pzfx_pcf.bin');
-  await test('modern Prism 10 record framing 314', () => {
+  await test('modern Prism record framing 314', () => {
     const parsed = prismBinary.parseOuter(modern);
     assert.equal(parsed.records.length, 314);
     assert.equal(parsed.legacyUnclosed8003, false);
@@ -35,7 +73,95 @@ async function test(name, callback){
     assert.equal(parsed.records.length, 375);
     assert.equal(parsed.legacyUnclosed8003, true);
   });
-  await test('Prism 10 exact duplicated axis limits', () => {
+  await test('variable PZFX directory records resolve their native source table', async () => {
+    for(const [file, expectedGraphs] of [
+      ['v10/controlled/grouped-individual-2-bar-upper.pzfx', 1],
+      ['v10/controlled/C&RwKingFisher_Fig2-individual.pzfx', 2]
+    ]){
+      const graphs = await prismBinary.inspectAll(pzfxTemplate(file), inflate);
+      assert.equal(graphs.length, expectedGraphs, file);
+      assert.ok(graphs.every(graph => graph.sourceAssociation?.status === 'matched'), file);
+    }
+  });
+  await test('bounded variable PZFX directory grammar rejects malformed records', () => {
+    const valid = prismBinary.tableDirectory(prismBinary.parseOuter(directoryFixture([
+      { index: 0, id: 101, repeatCount: 1 },
+      { index: 1, id: 102, repeatCount: 2 },
+      { index: 2, id: 103, repeatCount: 3 },
+      { index: 3, id: 104, repeatCount: 4 }
+    ])))[0];
+    assert.equal(valid.directoryStatus, 'valid');
+    assert.deepEqual(valid.dataSets, [101, 102, 103, 104]);
+    assert.deepEqual(valid.dataSetSlots, [0, 1, 2, 3]);
+    assert.deepEqual(valid.directoryColumns.map(column => column.repeatCount), [1, 2, 3, 4]);
+    for(const entry of [
+      { index: 0, id: 101, repeatCount: 0 },
+      { index: 0, id: 101, repeatCount: 2, size: 35 },
+      { index: 0, id: 101, repeatCount: 2, size: 48 },
+      { index: 1, id: 101, repeatCount: 1 }
+    ]){
+      const table = prismBinary.tableDirectory(prismBinary.parseOuter(directoryFixture([
+        { index: 0, id: 101, repeatCount: 1 }, entry
+      ])))[0];
+      assert.equal(table.directoryStatus, 'invalid');
+      assert.deepEqual(table.dataSets, []);
+      assert.deepEqual(table.dataSetSlots, []);
+    }
+    assert.throws(() => prismBinary.parseOuter(directoryFixture([
+      { index: 0, id: 101, repeatCount: 1 }
+    ]).subarray(0, -1)), /Truncated|Unclosed/);
+  });
+  await test('vacant Prism directory slots do not mask live source associations', () => {
+    const vacant = 0xFFFFFFFF;
+    const oneLive = prismBinary.tableDirectory(prismBinary.parseOuter(directoryFixture([
+      { index: 0, id: vacant, repeatCount: 1 },
+      { index: 1, id: vacant, repeatCount: 1 },
+      { index: 2, id: 17, repeatCount: 1 }
+    ])))[0];
+    assert.equal(oneLive.directoryStatus, 'valid');
+    assert.deepEqual(oneLive.directoryColumns.map(column => column.id), [vacant, vacant, 17]);
+    assert.deepEqual(oneLive.dataSets, [17]);
+    assert.deepEqual(oneLive.dataSetSlots, [2]);
+    const interspersed = prismBinary.tableDirectory(prismBinary.parseOuter(directoryFixture([
+      { index: 0, id: 13, repeatCount: 1 },
+      { index: 1, id: vacant, repeatCount: 1 },
+      { index: 2, id: 14, repeatCount: 1 },
+      { index: 3, id: vacant, repeatCount: 1 },
+      { index: 4, id: 15, repeatCount: 1 }
+    ])))[0];
+    assert.equal(interspersed.directoryStatus, 'valid');
+    assert.deepEqual(interspersed.dataSets, [13, 14, 15]);
+    assert.deepEqual(interspersed.dataSetSlots, [0, 2, 4]);
+    for(const entries of [
+      [{ index: 0, id: vacant, repeatCount: 1 }, { index: 1, id: vacant, repeatCount: 1 }],
+      [{ index: 0, id: vacant, repeatCount: 1 }, { index: 1, id: 17, repeatCount: 1 },
+        { index: 2, id: vacant, repeatCount: 1 }, { index: 3, id: 17, repeatCount: 1 }],
+      [{ index: 0, id: vacant, repeatCount: 1 }, { index: 2, id: 17, repeatCount: 1 }]
+    ]){
+      const invalid = prismBinary.tableDirectory(prismBinary.parseOuter(directoryFixture(entries)))[0];
+      assert.equal(invalid.directoryStatus, 'invalid');
+      assert.deepEqual(invalid.dataSets, []);
+      assert.deepEqual(invalid.dataSetSlots, []);
+    }
+  });
+  await test('graph source associations address physical Y slots, not compact live-ID positions', async () => {
+    const vacant = 0xFFFFFFFF;
+    for(const [columns, references, expectedIndices] of [
+      [[{ index: 0, id: vacant, repeatCount: 1 }, { index: 1, id: vacant, repeatCount: 1 },
+        { index: 2, id: 17, repeatCount: 1 }], [17], [2]],
+      [[{ index: 0, id: 13, repeatCount: 1 }, { index: 1, id: vacant, repeatCount: 1 },
+        { index: 2, id: 14, repeatCount: 1 }, { index: 3, id: vacant, repeatCount: 1 },
+        { index: 4, id: 15, repeatCount: 1 }], [15, 13], [4, 0]],
+      [[{ index: 0, id: 13, repeatCount: 1 }, { index: 1, id: 14, repeatCount: 1 }],
+        [14, 13], [1, 0]]
+    ]){
+      const info = await prismBinary.inspect(directoryFixture(columns, references), null);
+      assert.equal(info.sourceAssociation.status, 'matched');
+      assert.equal(info.sourceAssociation.tableId, 'Table7');
+      assert.deepEqual(info.sourceAssociation.columnIndices, expectedIndices);
+    }
+  });
+  await test('Prism exact duplicated axis limits', () => {
     assert.deepEqual(prismBinary.extractAxes(prismBinary.parseOuter(modern)), {
       x: { min: 1, max: 3 }, primaryY: { min: 0, max: 10 }, secondaryY: { min: 0, max: 150 }
     });
@@ -202,6 +328,102 @@ async function test(name, callback){
     a[rec.start+rec.size-1] ^= 1; // break final 'Zend', leave outer length valid
     assert.ok(prismBinary.parseOuter(a));
     await assert.rejects(()=>prismBinary.inspect(a,inflate),/Invalid Prism Zval record/);
+  });
+  await test('range activation follows settings authority rather than a stale summary',async()=>{
+    for(const [summaryManual,settingsManual] of [[false,false],[true,false],[false,true],[true,true]]){
+      const raw=clone(modern),outer=prismBinary.parseOuter(raw),view=new DataView(raw.buffer);
+      const summaries=outer.records.filter(record=>record.type===0x0017&&record.size===60);
+      const settings=outer.records.filter(record=>record.type===0x00A5&&record.size===68);
+      view.setUint16(summaries[1].start+40,summaryManual?12:0,true);
+      view.setUint16(settings[1].start+4,settingsManual?12:0,true);
+      const info=await prismBinary.inspect(raw,inflate);
+      assert.equal(info.axisRanges.primaryY.manual,settingsManual);
+      assert.equal(info.axisSemantics.primaryY.rangeModeSource.controlBitsAgree,summaryManual===settingsManual);
+      assert.equal(info.fieldOrigins.axes.primaryY.range.mode.primary.recordType,'0x00a5');
+      assert.equal(info.fieldOrigins.axes.primaryY.range.mode.legacyMirror.recordType,'0x0017');
+    }
+  });
+  await test('font tables preserve native identifiers and resolve rich-text references',()=>{
+    const a=Buffer.from('Arial'),b=Buffer.from('Fønt');
+    const font=(id,offset,length)=>{const bytes=Buffer.alloc(44);bytes.writeUInt32LE(id,0);bytes.writeUInt32LE(offset,8);bytes.writeUInt32LE(length,12);return {descriptorBytes:bytes};};
+    const raw=prismBinary.serializeFontTable({profile:'pcff-font-table-32-44',stringBytes:Buffer.concat([a,b]),
+      fonts:[font(42,0,a.length),font(7,a.length,b.length)]});
+    const table=prismBinary.parseFontTable(raw);
+    assert.deepEqual(Buffer.from(prismBinary.serializeFontTable(table)),Buffer.from(raw));
+    assert.equal(table.fonts[1].name,'Fønt');
+    const refs=prismBinary.resolveTextFontReferences([{objectId:1,role:'title',runs:[
+      {start:0,properties:{0:42}},{start:3,properties:{}},{start:5,properties:{0:7}}
+    ]}],table.fonts);
+    assert.deepEqual(refs[0].runs.map(run=>run.family),['Arial','Arial','Fønt']);
+    assert.equal(refs[0].runs[1].referenceMode,'inherited-run');
+    const corrupt=Buffer.from(raw);corrupt.writeUInt32LE(99999,corrupt.readUInt32LE(24)+8);
+    assert.throws(()=>prismBinary.parseFontTable(corrupt),/font-name/);
+    const payload=Buffer.alloc(66);payload.writeUInt32LE(73);payload.write('Verdana',6,'ascii');
+    const template=Buffer.concat([Buffer.from('PCFFGRA4'),record(0x8006,Buffer.alloc(2)),record(7,payload),Buffer.from([6,0x40])]);
+    const fonts=prismBinary.templateFontDirectory(prismBinary.parseOuter(template));
+    assert.equal(fonts[0].id,73);assert.equal(fonts[0].name,'Verdana');
+    assert.equal(prismBinary.resolveTextFontReferences([{runs:[{start:0,properties:{}}]}],fonts)[0].runs[0].family,null);
+    const binary=prismBinary.parseOuter(modern),axisRefs=prismBinary.extractAxisFontReferences(binary,[]);
+    assert.equal(axisRefs.length,3);
+    for(const ref of axisRefs){
+      assert.equal(new DataView(modern.buffer,modern.byteOffset,modern.byteLength).getUint32(ref.payloadOffset,true),ref.fontId);
+      assert.equal(ref.family,null);
+      assert.equal(ref.status,'unresolved-font-reference');
+    }
+  });
+  await test('record inverse preserves modern, legacy and unknown record payloads',()=>{
+    for(const input of [modern,legacy])assert.deepEqual(Buffer.from(prismBinary.serializeOuter(prismBinary.parseOuter(input))),input);
+    const unknown=Buffer.concat([Buffer.from('PCFFGRA4'),record(0x1fff,Buffer.from([3,4,5]))]);
+    assert.deepEqual(Buffer.from(prismBinary.serializeOuter(prismBinary.parseOuter(unknown))),unknown);
+    const invalid=prismBinary.parseOuter(unknown);invalid.records[0].size=99999;
+    assert.throws(()=>prismBinary.serializeOuter(invalid),/span/);
+  });
+  await test('named property inverse preserves arrays, unknown types and exact colors',()=>{
+    const original=new Map([
+      ['a/b~c',[new Map([['PCFF_Plot::fillcolor_p6',{type:1,bytes:Uint8Array.of(17,34,51,64)}]])]],
+      ['future',{type:77,bytes:Uint8Array.of(0,255,1)}]
+    ]);
+    const encoded=prismBinary.serializePropertyTree(original);
+    const decoded=prismBinary.parsePropertyTree(encoded);
+    assert.deepEqual(prismBinary.serializePropertyTree(decoded),encoded);
+    const fields=prismBinary.propertyTreeFields(decoded);
+    assert.equal(fields[0].path,'/a~1b~0c/0/PCFF_Plot::fillcolor_p6');
+    assert.equal(fields[0].storageType,'rgba8');
+    assert.equal(fields[0].storedValue.hex,'#11223340');
+    assert.equal(fields[0].storedValue.opacity,64/255);
+    assert.equal(fields[0].effectiveValue,null);
+    assert.equal(fields[1].storageType,'opaque');
+    assert.equal(fields[1].rawHex,'00ff01');
+    assert.equal(fields[1].storedValue,null);
+    assert.throws(()=>prismBinary.serializePropertyTree({type:5,bytes:new Uint8Array()}));
+    const cyclic=new Map();cyclic.set('self',cyclic);
+    assert.throws(()=>prismBinary.serializePropertyTree(cyclic),/bounds/);
+  });
+  await test('rich text style inverse preserves property order, unknown values and run boundaries',()=>{
+    for(const input of [modern,legacy]){
+      for(const record of prismBinary.parseOuter(input).records.filter(record=>[0x2d,0x102d].includes(record.type))){
+        const parsed=prismBinary.parseTextStyle(input,record);assert.ok(parsed);
+        assert.deepEqual(Buffer.from(prismBinary.serializeTextStyle(parsed)),input.subarray(record.start,record.start+record.size));
+      }
+    }
+    const style={runs:[{start:0,properties:new Map([[9,12500],[1,12],[65535,0xffffffff]])},
+      {start:3,properties:new Map([[2,3]])}]};
+    const bytes=prismBinary.serializeTextStyle(style),record={type:0x2d,start:0,size:bytes.length};
+    assert.deepEqual(prismBinary.parseTextStyle(bytes,record),style);
+    assert.equal(prismBinary.parseTextStyle(bytes,{...record,size:bytes.length+1}),null);
+    assert.equal(prismBinary.parseTextStyle(bytes,{...record,size:bytes.length-1}),null);
+    assert.throws(()=>prismBinary.serializeTextStyle({runs:[style.runs[1]]}));
+    assert.throws(()=>prismBinary.serializeTextStyle({runs:[style.runs[0],style.runs[0]]}));
+  });
+  await test('native named-property tree has a byte-identical inverse',()=>{
+    const frame=prismBinary.extractZvalFrame(prismBinary.parseOuter(modern));
+    const bytes=inflate(frame.payload,frame.expanded);
+    const tree=prismBinary.parsePropertyTree(bytes);
+    assert.deepEqual(Buffer.from(prismBinary.serializePropertyTree(tree)),bytes);
+    const fields=prismBinary.propertyTreeFields(tree);
+    assert.ok(fields.some(field=>field.storageType==='rgba8'));
+    assert.ok(fields.every(field=>field.nativeType===1&&field.byteLength===4));
+    assert.equal(fields.find(field=>field.path==='/PCFF_GridLine_Array/0').storageType,'rgba8');
   });
   console.log(`Prism binary contract: ${passed} tests passed.`);
 })().catch(error=>{console.error(error);process.exitCode=1});

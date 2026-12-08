@@ -69,33 +69,6 @@ function statsRichnessInPage(containerIds) {
       .replace(/\s+/g, ' ')
       .trim();
   };
-  const normalizePValueToken = value => {
-    const numeric = Number(value);
-    return Number.isFinite(numeric) ? String(Number(numeric.toPrecision(8))) : null;
-  };
-  const collectStatsPValues = el => {
-    if (!el) { return []; }
-    const values = [];
-    el.querySelectorAll('[data-stats-pvalue-raw]').forEach(node => {
-      const token = normalizePValueToken(node.dataset?.statsPvalueRaw);
-      if (token) { values.push(token); }
-    });
-    el.querySelectorAll('.stats-assumption__pvalue, .assumption-variance-detail').forEach(node => {
-      const text = normalizeStatsText(node.textContent);
-      const match = text.match(/(?:p\s*=\s*)?([0-9]*\.?[0-9]+(?:e[-+]?\d+)?)/i);
-      const token = match ? normalizePValueToken(match[1]) : null;
-      if (token) { values.push(token); }
-    });
-    const text = normalizeStatsText(el.textContent);
-    const regex = /\bp(?:-?value)?\s*(?:[=<]\s*)?([0-9]*\.?[0-9]+(?:e[-+]?\d+)?)/gi;
-    let match = regex.exec(text);
-    while (match) {
-      const token = normalizePValueToken(match[1]);
-      if (token) { values.push(token); }
-      match = regex.exec(text);
-    }
-    return Array.from(new Set(values)).sort();
-  };
   let svgs = 0, rows = 0, vectors = 0, textLen = 0, exportControls = 0;
   const pValues = [];
   const containerTexts = [];
@@ -108,7 +81,12 @@ function statsRichnessInPage(containerIds) {
     const text = normalizeStatsText(el.textContent);
     textLen += text.length;
     containerTexts.push(text);
-    pValues.push(...collectStatsPValues(el));
+    // Read the numeric source, not rounded or thresholded display text.
+    el.querySelectorAll('[data-stats-pvalue-raw]').forEach(node => {
+      const raw = node.dataset.statsPvalueRaw;
+      const value = raw == null || raw.trim() === '' ? NaN : Number(raw);
+      if(Number.isFinite(value)){ pValues.push(value); }
+    });
     exportControls += el.querySelectorAll('.stats-table-actions select.export-select').length;
   }
   return {
@@ -117,7 +95,7 @@ function statsRichnessInPage(containerIds) {
     vectors,
     textLen,
     exportControls,
-    pValues: Array.from(new Set(pValues)).sort(),
+    pValues: Array.from(new Set(pValues)).sort((a, b) => a - b),
     textSignature: containerTexts.join('\n---stats-container---\n')
   };
 }
@@ -159,15 +137,14 @@ function pValueFormatStateInPage(containerIds) {
 }
 
 function survivalPValueFormatPlacementInPage() {
-  const stats = document.getElementById('survivalStats');
   const host = document.getElementById('survivalStatsPValueFormat');
   const logRank = document.getElementById('survivalStatsLogRank');
   const summary = document.getElementById('survivalStatsSummary');
-  const fieldset = stats?.querySelector('fieldset');
-  const children = fieldset ? Array.from(fieldset.children) : [];
+  const beforeLogRank = !!host && !!logRank
+    && !!(host.compareDocumentPosition(logRank) & Node.DOCUMENT_POSITION_FOLLOWING);
   return {
     hostVisible: !!host && !host.hidden,
-    beforeLogRank: children.indexOf(host) >= 0 && children.indexOf(logRank) >= 0 && children.indexOf(host) < children.indexOf(logRank),
+    beforeLogRank,
     nestedControls: summary?.querySelectorAll?.('.stats-pvalue-format-select').length || 0,
     topLevelControls: host?.querySelectorAll?.('.stats-pvalue-format-select').length || 0
   };
@@ -265,23 +242,10 @@ function expectNoStatsLoss(before, after, label, requiredText) {
     expect(after.textSignature, `${label}: restored stats lost required semantic facts`).toMatch(requiredText);
   }
   expect(after.exportControls, `${label}: stats export controls dropped (${after.exportControls} < ${before.exportControls})`).toBeGreaterThanOrEqual(before.exportControls);
-  if (before.pValues.length) {
-    const missing = before.pValues.filter(value => {
-      const expected = Number(value);
-      return !after.pValues.some(candidate => {
-        const actual = Number(candidate);
-        if (!Number.isFinite(expected) || !Number.isFinite(actual)) {
-          return candidate === value;
-        }
-        const tolerance = Math.max(Number.MIN_VALUE, Math.abs(expected) * 1e-5);
-        return Math.abs(actual - expected) <= tolerance;
-      });
-    });
-    expect(
-      missing,
-      `${label}: restored stats lost p-value facts; before=${JSON.stringify(before.pValues)} after=${JSON.stringify(after.pValues)}`
-    ).toEqual([]);
-  }
+  const missing = before.pValues.filter(expected => !after.pValues.some(actual =>
+    Math.abs(actual - expected) <= Math.max(Number.MIN_VALUE, Math.abs(expected) * 1e-5)
+  ));
+  expect(missing, `${label}: restored statistics lost numeric p-values`).toEqual([]);
 }
 
 // Exercise a restored native export select through the real CSV download route.
@@ -401,3 +365,35 @@ for (const c of CASES) {
     });
   }
 }
+
+
+test('Survival descriptive single-cohort summary survives reopen without optional inference', async ({ page }, testInfo) => {
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'survival', pageId: 'survivalPage' }, { first: true });
+  await page.evaluate(() => {
+    const survival = Components.survival;
+    const payload = survival.createEmptyPayload();
+    payload.data = [['Cohort', 2, 1], ['Cohort', 3, 0], ['Cohort', 4, 1], ['Cohort', 5, 0],
+      ['Cohort', 7, 1], ['Cohort', 9, 0], ['Cohort', 10, 1], ['Cohort', 12, 0]];
+    survival.loadFromPayload(payload);
+  });
+  await waitForComponentOwnerReady(page, { type: 'survival', pageId: 'survivalPage' }, { requireMountedRoot: true });
+  const summary = page.locator('#survivalStatsSummary');
+  await expect(summary).toContainText('Group Summary');
+  const row = summary.locator('tbody tr').first();
+  const before = await row.locator('th, td').allTextContents();
+  expect(before.slice(0, 5)).toEqual(['Cohort', '8', '4', '4', '10']);
+  const inferentialResults = () => page.evaluate(() => {
+    const tab = Main.session.getActiveTab();
+    return Components.survival.getPayload({ tabId: tab.id }).stats || null;
+  });
+  expect(await inferentialResults()).toBeNull();
+  const archivePath = await captureArchive(page, 'single-cohort-survival', testInfo.outputPath('single-cohort-survival.graph'));
+  await openWorkspaceArchive(page, archivePath, { componentType: 'survival' });
+  await waitForDocumentOpenComplete(page);
+  await waitForComponentOwnerReady(page, { type: 'survival', pageId: 'survivalPage' }, { requireMountedRoot: true });
+  await expect(summary).toContainText('Group Summary');
+  expect(await row.locator('th, td').allTextContents()).toEqual(before);
+  expect(await inferentialResults()).toBeNull();
+});

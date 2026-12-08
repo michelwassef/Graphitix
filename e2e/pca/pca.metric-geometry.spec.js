@@ -677,7 +677,7 @@ test('PCA metric geometry survives crash-recovery restore', async ({ page }) => 
       request.onsuccess = () => {
         const db = request.result;
         const tx = db.transaction('snapshots', 'readonly');
-        const get = tx.objectStore('snapshots').get('active-recovery');
+        const get = tx.objectStore('snapshots').get(window.Main.documentState.getRecoveryStorageKeys().snapshot);
         get.onsuccess = () => { db.close(); resolve(get.result || null); };
         get.onerror = () => { db.close(); reject(get.error); };
       };

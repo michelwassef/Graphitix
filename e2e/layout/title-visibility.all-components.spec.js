@@ -92,10 +92,11 @@ for (const component of COMPONENT_MATRIX) {
       loadExample: true
     });
 
-    const svgBox = page.locator(`#${component.pageId}:not([hidden]) .svgbox`).first();
-    const graphToggle = svgBox.locator('.resizer-graph-title-checkbox');
-    const axesToggle = svgBox.locator('.resizer-axes-title-checkbox');
-    const axesControl = svgBox.locator('.resizer-axes-title-control');
+    const workspace = page.locator(`#${component.pageId}:not([hidden])`);
+    const svgBox = workspace.locator('.svgbox').first();
+    const graphToggle = workspace.locator('.resizer-graph-title-checkbox');
+    const axesToggle = workspace.locator('.resizer-axes-title-checkbox');
+    const axesControl = workspace.locator('.resizer-axes-title-control');
     await expect(graphToggle).toBeAttached({ timeout: 20_000 });
     await expect(graphToggle).toBeChecked();
     const graphTitle = svgBox.locator('text[data-font-role="graphTitle"]').first();
@@ -118,10 +119,10 @@ for (const component of COMPONENT_MATRIX) {
       hidden: true
     });
 
-    const optionsSummary = svgBox.locator('.resizer-options-summary');
+    const optionsSummary = workspace.locator('.resizer-options-summary');
     await expectTargetsAtLeast24(optionsSummary, `${component.type} graph options trigger`);
     await optionsSummary.click();
-    const optionTargets = svgBox.locator([
+    const optionTargets = workspace.locator([
       '.resizer-options-menu .resizer-aspect-control:visible',
       '.resizer-options-menu .resizer-fontresize-control:visible',
       '.resizer-options-menu .resizer-title-control:visible',
@@ -191,7 +192,7 @@ for (const component of COMPONENT_MATRIX) {
     await graphToggle.check();
     await expect.poll(() => graphTitle.evaluate(node => getComputedStyle(node).visibility)).not.toBe('hidden');
     if(expectsAxes) await axesToggle.check();
-    await svgBox.locator('.resizer-options-summary').click();
+    await optionsSummary.click();
     expect(await assertExactTitleLineAdvance(page, svgBox, 'text[data-font-role="graphTitle"]')).toBe(true);
     if(expectsAxes){
       const titleRoles = [
@@ -221,14 +222,15 @@ test('Pie exposes axis-title visibility only for Stacked Bar and preserves its p
     loadExample: true
   });
 
-  const svgBox = page.locator('#piePage:not([hidden]) .svgbox').first();
-  const axesToggle = svgBox.locator('.resizer-axes-title-checkbox');
-  const axesControl = svgBox.locator('.resizer-axes-title-control');
+  const workspace = page.locator('#piePage:not([hidden])');
+  const svgBox = workspace.locator('.svgbox').first();
+  const axesToggle = workspace.locator('.resizer-axes-title-checkbox');
+  const axesControl = workspace.locator('.resizer-axes-title-control');
   await expect(axesToggle).toBeAttached();
-  const optionsSummary = svgBox.locator('.resizer-options-summary');
+  const optionsSummary = workspace.locator('.resizer-options-summary');
   await expectTargetsAtLeast24(optionsSummary, 'Pie graph options trigger');
   await optionsSummary.click();
-  const optionTargets = svgBox.locator([
+  const optionTargets = workspace.locator([
     '.resizer-options-menu .resizer-aspect-control:visible',
     '.resizer-options-menu .resizer-fontresize-control:visible',
     '.resizer-options-menu .resizer-title-control:visible',
@@ -261,6 +263,6 @@ test('Pie exposes axis-title visibility only for Stacked Bar and preserves its p
   await expect(axesToggle).not.toBeChecked();
   await expect.poll(() => yTitle.evaluate(node => getComputedStyle(node).visibility)).toBe('hidden');
   await axesToggle.check();
-  await svgBox.locator('.resizer-options-summary').click();
+  await optionsSummary.click();
   expect(await assertExactTitleLineAdvance(page, svgBox, 'text[data-font-role="yTitle"]')).toBe(true);
 });

@@ -49,7 +49,7 @@ async function clearRecoverySnapshot(page) {
         try {
           const db = request.result;
           const transaction = db.transaction('snapshots', 'readwrite');
-          transaction.objectStore('snapshots').delete('active-recovery');
+          transaction.objectStore('snapshots').delete(window.Main?.documentState?.getRecoveryStorageKeys().snapshot || 'active-recovery');
           transaction.oncomplete = () => {
             db.close();
             resolve();
@@ -148,7 +148,7 @@ async function seedRecoverySnapshot(page) {
           fileScope: 'workspace'
         },
         blob
-      }, 'active-recovery');
+      }, window.Main?.documentState?.getRecoveryStorageKeys().snapshot || 'active-recovery');
       tx.oncomplete = () => {
         db.close();
         resolve();

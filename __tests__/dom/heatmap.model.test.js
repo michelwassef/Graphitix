@@ -93,6 +93,32 @@ describe('Heatmap model and layout helpers', () => {
       .toBeLessThanOrEqual(layout.totalHeight);
   });
 
+  test('locked correlation reserves the displayed label extent without a width-boundary collapse', () => {
+    let previousWidth = null;
+    for(let labelWidth = 80; labelWidth <= 400; labelWidth += 16){
+      const layout = hooks.resolveLogicalSceneLayout({
+        rowCount: 3, columnCount: 3, cellSize: 60,
+        scaledFontSize: 16, titleFontSize: 16, scaleFontSize: 14,
+        maxRowLabelFontSize: 16, maxColumnLabelFontSize: 16,
+        maxRowLabelWidth: labelWidth, maxColumnLabelWidth: labelWidth,
+        showRowDendrogram: true, showColumnDendrogram: true,
+        rendererAspectLocked: true,
+        drawableFrame: { width: 330, height: 344 }
+      });
+      const scale = Math.min(330 / layout.totalWidth, 344 / layout.totalHeight);
+      const displayedLabelWidth = labelWidth * layout.rowLabelDisplayScale;
+      expect(layout.labelRowHeight * scale).toBeGreaterThanOrEqual(displayedLabelWidth);
+      expect(layout.labelColumnWidth * scale).toBeGreaterThanOrEqual(displayedLabelWidth);
+      expect(Math.abs(layout.scalePadding * scale - layout.scaleGapDisplayPx)).toBeLessThan(.1);
+      expect(layout.matrixTop * scale).toBeGreaterThanOrEqual(51.99);
+      const matrixWidth = layout.heatmapWidth * scale;
+      if(previousWidth !== null){
+        expect(matrixWidth).toBeLessThanOrEqual(previousWidth + .1);
+      }
+      previousWidth = matrixWidth;
+    }
+  });
+
   test('correlation legend title reflects the plotted metric', () => {
     const resolveTitle = hooks.resolveCorrelationLegendTitle;
     expect(resolveTitle).toBeTruthy();
@@ -125,4 +151,28 @@ describe('Heatmap model and layout helpers', () => {
     const retained = hooks.createRenderRuntime({ lastRenderModel: model }, { retainModel: true });
     expect(retained.lastRenderModel).toBe(model);
   });
+
+  test.each([1e-200,1e200])('Heatmap coefficients and SD transforms preserve measurement scale %s',scale=>{
+    const x=[1,2,3,4].map(v=>v*scale);
+    for(const method of ['pearson','uncentered']){
+      const entry=hooks.calculateCorrelationEntry(x,x,method);
+      expect(entry.count).toBe(4);
+      expect(entry.corr).toBe(1);
+    }
+    const data=[['Gene','A','B','C','D'],['keep',...x],['constant',scale,scale,scale,scale]];
+    const raw=hooks.parseHeatmapInputData(data);
+    const processed=hooks.prepareProcessedDataFromRaw(raw,{filters:{sdEnabled:true,sdThreshold:scale},adjust:{normalizeRows:true}});
+    expect(processed.ok).toBe(true);
+    expect(processed.matrix).toHaveLength(1);
+    expect(processed.rowLabels).toEqual(['keep']);
+    const expected=[-1.5,-0.5,0.5,1.5].map(v=>v/Math.sqrt(5/3));
+    processed.matrix[0].forEach((v,i)=>expect(v).toBeCloseTo(expected[i],12));
+    expect(raw.matrix[0]).toEqual(x);
+  });
+  test('Spearman coefficient uses only pairwise complete observations',()=>{
+    const entry=hooks.calculateCorrelationEntry([1,2,3,4,NaN],[1,NaN,2,3,4],'spearman');
+    expect(entry.count).toBe(3);
+    expect(entry.corr).toBe(1);
+  });
+
 });

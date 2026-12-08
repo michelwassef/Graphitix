@@ -17,6 +17,7 @@
   let tabPreviewMeasureRaf = null;
   let tabPreviewLastAnchorRect = null;
   const tabPreviewPngRequests = new Map();
+  const previewChangeListeners = new Set();
 
   function getElementTabToken(node) {
     let current = node || null;
@@ -413,6 +414,7 @@
     };
     const existing = tabPreviewPngRequests.get(tab.id);
     if (existing
+      && existing.tab === tab
       && existing.payloadSignature === request.payloadSignature
       && existing.layoutSignature === request.layoutSignature
       && existing.payloadVersion === request.payloadVersion
@@ -451,9 +453,7 @@
         if (!markup) {
           return false;
         }
-        tab.previewMarkup = markup;
-        tab.previewSignature = request.payloadSignature;
-        tab.previewMeta = {
+        commitPreview(tab, markup, request.payloadSignature, {
           width: sizing.targetWidth,
           height: sizing.targetHeight,
           size: markup.length,
@@ -469,8 +469,7 @@
           sizingVersion: TAB_PREVIEW_SIZING_VERSION,
           updatedAt: Date.now(),
           reason: request.reason
-        };
-        syncTabPreviewIndicator(tab);
+        });
         updateVisiblePreviewTooltip(tab, markup);
         console.debug('Debug: PNG preview stored', {
           tabId: tab.id,
@@ -495,6 +494,7 @@
       .finally(() => {
         if (tabPreviewPngRequests.get(tab.id)?.id === request.id) {
           tabPreviewPngRequests.delete(tab.id);
+          if (resolveCurrentPreviewOwner(tab) === tab) syncTabPreviewIndicator(tab);
         }
       });
     tabPreviewPngRequests.set(tab.id, request);
@@ -665,6 +665,11 @@
       }
       svg = cacheSvg;
     }
+    return capturePreviewFromSvg(svg, tab, config.type);
+  }
+
+  function capturePreviewFromSvg(svg, tab, type) {
+    if (!previewSvgHasRenderableContent(svg)) return null;
     const sizing = resolvePreviewSizing(svg);
     const clone = svg.cloneNode(true);
     const appearance = resolvePreviewAppearance(tab);
@@ -677,7 +682,7 @@
     const serializer = new XMLSerializer();
     const markup = serializer.serializeToString(clone);
     if (!markup) {
-      console.debug('Debug: preview capture skipped', { reason: 'serialize-empty', type: config.type, tabId: tab?.id || null });
+      console.debug('Debug: preview capture skipped', { reason: 'serialize-empty', type, tabId: tab?.id || null });
       return null;
     }
     const hasCanvas = !!svg.querySelector?.('canvas, foreignObject[data-point-renderer], foreignobject[data-point-renderer]');
@@ -703,7 +708,7 @@
       if (placeholder) {
         console.debug('Debug: PNG preview scheduled', {
           tabId: tab?.id || null,
-          type: config.type,
+          type,
           sourceLength: markup.length,
           scheduled,
           reason
@@ -720,7 +725,7 @@
     }
     console.debug('Debug: preview capture success', {
       tabId: tab?.id || null,
-      type: config.type,
+      type,
       length: markup.length,
       width: sizing.targetWidth,
       height: sizing.targetHeight
@@ -735,10 +740,7 @@
   }
 
   function resolvePreviewSvgFromTabRenderCache(tab, type) {
-    const cache = tab?.archiveRenderCache?.cache
-      || tab?.archiveRenderCache
-      || tab?.renderCache?.cache
-      || null;
+    const cache = Main.session?.getCurrentRenderCacheCheckpoint?.(tab);
     if (!cache) {
       return null;
     }
@@ -865,11 +867,12 @@
     return null;
   }
 
-  function syncTabPreviewIndicator(tab) {
+  function syncTabPreviewIndicator(tab, change = {}) {
     const session = Main.session;
     if (!tab || !document || !session) {
       return;
     }
+    previewChangeListeners.forEach(listener => listener(tab, change));
     const domList = document.getElementById('workspaceTabsList');
     if (!domList) {
       return;
@@ -1076,7 +1079,7 @@
       && Number(tab.previewMeta?.rasterScale || 0) !== expectedRasterScale;
     const needsPlaceholderRefresh = isPreviewPlaceholderMarkup(tab.previewMarkup)
       && hasLivePreviewSource
-      && !tabPreviewPngRequests.has(tab.id);
+      && tabPreviewPngRequests.get(tab.id)?.tab !== tab;
     const needsLegacyMixedPreviewRefresh = !!tab.previewMarkup
       && tab.previewMeta?.format !== 'png'
       && (
@@ -1116,34 +1119,7 @@
       return false;
     }
     const preview = captureWorkspacePreview(config, tab, meta);
-    if (preview && preview.markup) {
-      tab.previewMarkup = preview.markup;
-      tab.previewSignature = payloadSignature;
-      tab.previewMeta = {
-        width: preview.width,
-        height: preview.height,
-        size: preview.size,
-        format: preview.format || (preview.pendingPng ? 'pending-png' : 'svg'),
-        pendingPng: !!preview.pendingPng,
-        renderCacheSequence,
-        layoutSignature,
-        payloadVersion,
-        layoutVersion,
-        sizingVersion: TAB_PREVIEW_SIZING_VERSION,
-        updatedAt: Date.now(),
-        reason: meta.reason || 'capture'
-      };
-      syncTabPreviewIndicator(tab);
-      console.debug('Debug: preview stored', {
-        tabId: tab.id,
-        signature: payloadSignature,
-        width: preview.width,
-        height: preview.height,
-        size: preview.size,
-        meta
-      });
-      return true;
-    }
+    if (publishCapturedPreview(tab, preview, meta)) return true;
     const preserveExistingPreview = !!tab.previewMarkup && meta?.allowPreviewClear !== true;
     if (preserveExistingPreview) {
       console.debug('Debug: preview capture failed, preserving existing preview', {
@@ -1166,6 +1142,40 @@
     return false;
   }
 
+  function commitPreview(tab, markup, signature, meta) {
+    const changed = !hasUsableStoredPreview(tab) || tab.previewMarkup !== markup
+      || tab.previewSignature !== signature
+      || tab.previewMeta?.layoutSignature !== meta.layoutSignature
+      || tab.previewMeta?.payloadVersion !== meta.payloadVersion
+      || tab.previewMeta?.layoutVersion !== meta.layoutVersion;
+    tab.previewMarkup = markup;
+    tab.previewSignature = signature;
+    tab.previewMeta = meta;
+    // Publication is not a user mutation. Consumers may persist the completed
+    // artifact without changing the document revision or triggering another draw.
+    syncTabPreviewIndicator(tab, { changed: changed && hasUsableStoredPreview(tab) });
+  }
+
+  function publishCapturedPreview(tab, preview, meta = {}) {
+    if (!preview?.markup || resolveCurrentPreviewOwner(tab) !== tab) return false;
+    commitPreview(tab, preview.markup, tab.payloadSignature || null, {
+      width: preview.width,
+      height: preview.height,
+      size: preview.size,
+      format: preview.format || (preview.pendingPng ? 'pending-png' : 'svg'),
+      pendingPng: !!preview.pendingPng,
+      renderCacheSequence: getRenderCacheSequence(tab),
+      layoutSignature: tab.layoutSignature || null,
+      payloadVersion: Number(tab.payloadVersion || 0),
+      layoutVersion: Number(tab.layoutVersion || 0),
+      sizingVersion: TAB_PREVIEW_SIZING_VERSION,
+      updatedAt: Date.now(),
+      reason: meta.reason || 'capture'
+    });
+    console.debug('Debug: preview stored', { tabId: tab.id, size: preview.size, meta });
+    return true;
+  }
+
   function clearTabPreview(tab, meta = {}) {
     const owner = resolveCurrentPreviewOwner(tab);
     if (!owner || owner !== tab) {
@@ -1176,7 +1186,7 @@
     owner.previewMarkup = null;
     owner.previewSignature = null;
     owner.previewMeta = null;
-    syncTabPreviewIndicator(owner);
+    syncTabPreviewIndicator(owner, { changed });
     if (tabPreviewActiveId === owner.id) {
       hideTabPreviewTooltip(meta.reason || 'preview-cleared');
     }
@@ -1432,6 +1442,99 @@
   function handleTabPreviewLeave(reason = 'leave') {
     hideTabPreviewTooltip(reason);
   }
+
+  function storedPreviewMatchesState(tab) {
+    const meta = tab.previewMeta || {};
+    return !!tab.payloadSignature && !!tab.layoutSignature
+      && tab.previewSignature === tab.payloadSignature
+      && meta.layoutSignature === tab.layoutSignature
+      && (!tab.userModified || (Number(meta.payloadVersion || 0) === Number(tab.payloadVersion || 0)
+        && Number(meta.layoutVersion || 0) === Number(tab.layoutVersion || 0)));
+  }
+
+  // Capture only an already completed, current owner artifact. No DOM access,
+  // render-cache hydration, or waiting for asynchronous work is needed.
+  function captureCurrentPreview(tab) {
+    if (!tab || resolveCurrentPreviewOwner(tab) !== tab
+      || tab.payloadDirty === true || tab.layoutDirty === true
+      || (tab.previewSuppressedSignature && tab.previewSuppressedSignature === tab.payloadSignature)
+      || !hasUsableStoredPreview(tab) || !storedPreviewMatchesState(tab)) return null;
+    return {
+      previewMarkup: tab.previewMarkup,
+      previewSignature: tab.previewSignature,
+      previewMeta: { ...tab.previewMeta }
+    };
+  }
+
+  // Consumers receive read-only presentation data. The image is decoded as an
+  // image document, not inserted as live SVG/HTML into the workspace DOM.
+  function getGalleryPreview(tab) {
+    if (!tab || resolveCurrentPreviewOwner(tab) !== tab) return { status: 'unavailable' };
+    const request = tabPreviewPngRequests.get(tab.id);
+    if (request?.tab === tab && previewRequestStillMatches(tab, request)) return { status: 'pending' };
+    if (tab.previewSuppressedSignature && tab.previewSuppressedSignature === tab.payloadSignature) {
+      return { status: 'unavailable' };
+    }
+    if (!hasUsableStoredPreview(tab)) return { status: 'unavailable' };
+    if (!storedPreviewMatchesState(tab)) {
+      // Old archives can contain an image whose legacy fingerprint no longer
+      // proves equivalence. Retain the historical image, not its authority.
+      if (tab.loadedFromArchive && !tab.userModified) {
+        return { status: 'saved', markup: tab.previewMarkup.trim() };
+      }
+      return { status: 'stale' };
+    }
+    return { status: 'ready', markup: tab.previewMarkup.trim() };
+  }
+
+  function galleryImageSource(markup) {
+    if (markup.startsWith('<svg')) {
+      const root = new DOMParser().parseFromString(markup, 'image/svg+xml').documentElement;
+      if (root.namespaceURI === TAB_PREVIEW_NS && root.localName === 'svg'
+        && !root.querySelector('parsererror')) {
+        return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup);
+      }
+    } else {
+      // PNG preview markup is emitted by buildPngPreviewMarkup; extract its
+      // local data URI without ever parsing untrusted HTML or loading resources.
+      const match = /^<img\s+src="(data:image\/png;base64,[A-Za-z0-9+/=]+)"[^>]*>$/i.exec(markup);
+      if (match) return match[1];
+    }
+    return null;
+  }
+
+  function refreshGalleryPreview(tab) {
+    if (!tab?.type || resolveCurrentPreviewOwner(tab) !== tab
+      || (tab.previewSuppressedSignature && tab.previewSuppressedSignature === tab.payloadSignature)) return false;
+    const { status } = getGalleryPreview(tab);
+    if (status === 'ready' || status === 'pending') return false;
+    // Inactive owners are read exclusively through their validated checkpoint.
+    // No component getter, live root lookup or activation is needed.
+    const svg = resolvePreviewSvgFromTabRenderCache(tab, tab.type);
+    if (svg) {
+      return publishCapturedPreview(tab, capturePreviewFromSvg(svg, tab, tab.type), { reason: 'gallery-cache' });
+    }
+    if (getActiveWorkspaceTabId() !== tab.id) return false;
+    const config = Main.components?.registry?.[tab.type];
+    const root = window.Shared?.workspaceTabs?.getMountedRoot?.(tab, tab.type);
+    const meta = { tab, tabId: tab.id, type: tab.type, root, payload: tab.payload };
+    if (root && config
+      && window.Shared?.componentLifecycle?.isPublicationSettled?.(config, meta)?.ok === true
+      && config.hasRenderedGraph?.(meta) === true
+      && Number(tab.renderCommitVersion || 0) >= Math.max(Number(tab.payloadVersion || 0), Number(tab.layoutVersion || 0))) {
+      return updateTabPreviewFromWorkspace(tab, config, { reason: 'gallery-open', forceCapture: true });
+    }
+    return false;
+  }
+
+  namespace.captureCurrentPreview = captureCurrentPreview;
+  namespace.getGalleryPreview = getGalleryPreview;
+  namespace.galleryImageSource = galleryImageSource;
+  namespace.refreshGalleryPreview = refreshGalleryPreview;
+  namespace.subscribePreviewChanges = listener => {
+    previewChangeListeners.add(listener);
+    return () => previewChangeListeners.delete(listener);
+  };
 
   namespace.captureWorkspacePreview = captureWorkspacePreview;
   namespace.syncTabPreviewIndicator = syncTabPreviewIndicator;

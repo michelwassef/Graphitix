@@ -55,6 +55,7 @@ describe('heavy canvas reopen/recovery regression guards', () => {
         complete: true,
         type: 'scatter',
         tabId,
+        numericalVersion: 1,
         symbolGeometryVersion: window.Shared.symbolGeometry.RENDER_GEOMETRY_VERSION
       }
     };
@@ -95,6 +96,7 @@ describe('heavy canvas reopen/recovery regression guards', () => {
           complete: true,
           type: 'box',
           tabId,
+          renderGeometryVersion: window.Components.box.__testHooks.getBoxRenderGeometryVersion(),
           symbolGeometryVersion: window.Shared.symbolGeometry.RENDER_GEOMETRY_VERSION
         }
       },
@@ -133,6 +135,8 @@ describe('heavy canvas reopen/recovery regression guards', () => {
     expect(scatter).toBeTruthy();
 
     const cache = makeScatterCacheWithBitmapImage('workspace-scatter-a');
+    const legacy = { ...cache, __graphitixRenderCache: { ...cache.__graphitixRenderCache, numericalVersion: undefined } };
+    expect(scatter.restoreRenderCache(legacy, { tabId: 'workspace-scatter-a', type: 'scatter' })).toBe(false);
     const restored = scatter.restoreRenderCache(cache, {
       tabId: 'workspace-scatter-a',
       type: 'scatter',

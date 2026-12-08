@@ -86,7 +86,7 @@ describe('session.assignTabPayload: canonical UI events', () => {
       }
     };
     window.Main.documentState = {
-      persistCanonicalJournalNow: jest.fn(() => true)
+      persistCommittedRecoveryState: jest.fn(() => true)
     };
     select.value = 'strip';
     input.value = '2d';
@@ -95,13 +95,13 @@ describe('session.assignTabPayload: canonical UI events', () => {
     button.addEventListener('click', () => { canonicalValue = 'violin'; });
     try {
       select.dispatchEvent(makeTrustedEvent('change', select));
-      expect(window.Main.documentState.persistCanonicalJournalNow).toHaveBeenCalledWith(
+      expect(window.Main.documentState.persistCommittedRecoveryState).toHaveBeenCalledWith(
         expect.objectContaining({ tabId: tab.id, reason: 'control-change' })
       );
       expect(tab.payload.config.graphType).toBe('box');
       await session.flushCanonicalUserMutationState();
       await new Promise(resolve => setTimeout(resolve, 0));
-      expect(window.Main.documentState.persistCanonicalJournalNow).toHaveBeenCalledWith(
+      expect(window.Main.documentState.persistCommittedRecoveryState).toHaveBeenCalledWith(
         expect.objectContaining({ tabId: tab.id, reason: 'control-change' })
       );
       expect(tab.payload.config.graphType).toBe('box');
@@ -111,7 +111,7 @@ describe('session.assignTabPayload: canonical UI events', () => {
       expect(tab.payload.config.graphType).toBe('3d');
 
       button.dispatchEvent(makeTrustedEvent('click', button));
-      expect(window.Main.documentState.persistCanonicalJournalNow).toHaveBeenLastCalledWith(
+      expect(window.Main.documentState.persistCommittedRecoveryState).toHaveBeenLastCalledWith(
         expect.objectContaining({ tabId: tab.id, reason: 'control-click' })
       );
       expect(tab.payload.config.graphType).toBe('violin');
@@ -172,7 +172,9 @@ describe('session.assignTabPayload: canonical UI events', () => {
       // The target handler and owner-session projection have completed, but the
       // queued capture timer and IndexedDB write have not run.
       expect(tab.payload.config.graphType).toBe('violin');
-      const rawCheckpoint = window.localStorage.getItem('graphitix.canonical-journal.v1');
+      const keys = window.Main.documentState.getRecoveryStorageKeys();
+      expect(keys.prefix).not.toBe('');
+      const rawCheckpoint = window.localStorage.getItem(keys.local);
       expect(rawCheckpoint).not.toBeNull();
       const checkpoint = JSON.parse(rawCheckpoint);
       expect(checkpoint.tabs).toEqual(expect.arrayContaining([

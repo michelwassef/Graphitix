@@ -12,6 +12,65 @@ describe('domControls render-cache and activation isolation', () => {
     }
   });
 
+  test('a pristine imported tab never reuses decorative SVG as a published graph', () => {
+    const root = document.createElement('div');
+    root.id = 'scatterPage';
+    root.innerHTML = '<svg class="decorative"><path d="M0 0 L10 10"/></svg>';
+    document.body.appendChild(root);
+    const tab = { id: 'import-graph-4', type: 'scatter',
+      payloadSignature: 'source-p', layoutSignature: 'source-l',
+      payload: { type: 'scatter', data: [['X', 'Y'], [1, 2]], config: {} } };
+    const config = { type: 'scatter', element: root, perTabDomInstances: true,
+      ensure: jest.fn(), loadFromPayload: jest.fn(),
+      hasRenderedGraph: jest.fn(() => false),
+      createEmptyPayload: () => ({ type: 'scatter', data: [], config: {} }) };
+    const session = { fastClonePayload: deepClone, tabHasTableData: () => true };
+    const workspaceState = { activeTabId: tab.id, tabs: [tab],
+      loadedWorkspaces: { [tab.id]: { tabId: tab.id, type: tab.type,
+        payloadSignature: tab.payloadSignature, layoutSignature: tab.layoutSignature } },
+      renderedWorkspaceByType: { scatter: 'import-graph-3' } };
+    ensureWorkspaceTabs().setMountedRoot(tab, 'scatter', root);
+    window.Shared.componentLifecycle = {
+      ...(window.Shared.componentLifecycle || {}),
+      canReuseLiveDom: jest.fn(() => true)
+    };
+    window.Main.domControls.markWorkspaceInitialized('scatter');
+    window.Main.domControls.showWorkspaceForTab({ tab, workspaces: { scatter: config },
+      session, workspaceState, dom: {} });
+    expect(window.Shared.componentLifecycle.canReuseLiveDom).not.toHaveBeenCalled();
+    expect(config.ensure).toHaveBeenCalled();
+    expect(config.loadFromPayload).toHaveBeenCalled();
+  });
+
+  test('a genuinely published tab retains the live DOM fast path', () => {
+    const root = document.createElement('div');
+    root.id = 'scatterPage';
+    root.innerHTML = '<svg><circle cx="5" cy="5" r="4"/></svg>';
+    document.body.appendChild(root);
+    const tab = { id: 'published-owner', type: 'scatter',
+      payloadSignature: 'p', layoutSignature: 'l',
+      payload: { type: 'scatter', data: [['X', 'Y'], [1, 2]] } };
+    const config = { type: 'scatter', element: root, perTabDomInstances: true,
+      ensure: jest.fn(), loadFromPayload: jest.fn(), activateTab: jest.fn(),
+      hasRenderedGraph: jest.fn(() => true) };
+    const workspaceState = { activeTabId: tab.id, tabs: [tab],
+      loadedWorkspaces: { [tab.id]: { tabId: tab.id, type: tab.type,
+        payloadSignature: 'p', layoutSignature: 'l' } },
+      renderedWorkspaceByType: { scatter: tab.id } };
+    ensureWorkspaceTabs().setMountedRoot(tab, 'scatter', root);
+    window.Shared.componentLifecycle = {
+      ...(window.Shared.componentLifecycle || {}),
+      canReuseLiveDom: jest.fn(() => true)
+    };
+    window.Main.domControls.markWorkspaceInitialized('scatter');
+    window.Main.domControls.showWorkspaceForTab({ tab, workspaces: { scatter: config },
+      session: { fastClonePayload: deepClone, tabHasTableData: () => true },
+      workspaceState, dom: {} });
+    expect(window.Shared.componentLifecycle.canReuseLiveDom).toHaveBeenCalled();
+    expect(config.ensure).not.toHaveBeenCalled();
+    expect(config.loadFromPayload).not.toHaveBeenCalled();
+  });
+
   test('a cold reopened tab is published only after its owning asynchronous graph is complete', async () => {
     document.body.innerHTML = '<div id="welcomeScreen"></div><main><div id="heatmapPage" hidden></div></main>';
     const root = document.getElementById('heatmapPage');
@@ -835,6 +894,7 @@ describe('domControls render-cache and activation isolation', () => {
   });
 
   test('session payload signature compacts live table matrix revisions', () => {
+    require('../../js/shared/hot.js');
     const session = window.Main?.session;
     expect(session?.serializePayloadSignature).toBeTruthy();
 
@@ -851,7 +911,7 @@ describe('domControls render-cache and activation isolation', () => {
     });
 
     expect(signature.length).toBeLessThan(300);
-    expect(signature).toContain('hot-matrix:test:r1:rows50000:cols3');
+    expect(signature).toMatch(/matrix-exact-v1:50000x3:[0-9a-f]{32}/);
     expect(signature).not.toContain('g49999');
 
     Object.defineProperty(data, '__graphitixMatrixSignature', {
@@ -864,7 +924,7 @@ describe('domControls render-cache and activation isolation', () => {
       data,
       config: { title: 'Large scatter' }
     });
-    expect(changedSignature).not.toBe(signature);
+    expect(changedSignature).toBe(signature);
   });
 });
 

@@ -2,6 +2,7 @@ const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
+const { buildWorkspaceArchive, openWorkspaceArchiveBuffer } = require('../helpers/archiveDriver');
 
 async function loadScatterExample(page) {
   await expect(page.locator('#scatterLoadExample')).toBeVisible({ timeout: 20_000 });
@@ -21,7 +22,12 @@ async function computeScatterStatsWithTrendline(page) {
   await expect(page.locator('#scatterStatsStatus')).toContainText('Statistics up to date.', { timeout: 35_000 });
   await expect(page.locator('#scatterShowLine')).toBeEnabled({ timeout: 20_000 });
   if (!(await page.locator('#scatterShowLine').isChecked())) {
+    const menu = page.locator('#scatterRegressionOverlayMenu');
+    const trigger = page.locator('#scatterRegressionOverlayButton');
+    if (!(await menu.isVisible())) await trigger.click();
+    await expect(menu).toBeVisible();
     await page.locator('#scatterShowLine').check();
+    if (await menu.isVisible()) await trigger.click();
   }
 }
 
@@ -88,4 +94,51 @@ test('scatter duplicate reuse keeps data, trendline state, and stats-ready state
   await expect(page.locator('#scatterStatsStatus')).toContainText('Statistics up to date.', { timeout: 20_000 });
 
   expect(issues.critical).toEqual([]);
+});
+
+
+test('constrained 5PL preserves estimated parameter count and residual df across archive reopen', async ({ page }) => {
+  test.setTimeout(120_000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'scatter', pageId: 'scatterPage' }, { first: true });
+  await page.evaluate(() => {
+    const rows = [['Label','X','Y']];
+    for(let i=0;i<27;i++){
+      const x=-3+i*0.25;
+      rows.push(['P'+i,x,2+8/Math.pow(1+Math.pow(10,(0.2-x)*1.3),1.4)+0.02*Math.sin(i)]);
+    }
+    window.Components.scatter.__ensureHotForActiveTab().loadData(rows);
+  });
+  await page.locator('#scatterRegressionMode').selectOption('doseResponse5pl');
+  await page.locator('#scatterParameterConstraintsJson').evaluate(node => {
+    for(let parent=node.parentElement;parent;parent=parent.parentElement){
+      if(parent.tagName==='DETAILS') parent.open=true;
+    }
+  });
+  await page.locator('#scatterRegressionMode').selectOption('doseResponse4pl');
+  await page.locator('#scatterParameterConstraintsJson').fill(JSON.stringify({Bottom:{value:0,fixed:true}}));
+  await expect(page.locator('#scatterFitSpecStatus')).toContainText('Parameter constraints are not supported');
+  await page.locator('#scatterComputeStats').click();
+  await expect(page.locator('#scatterStatsStatus')).not.toContainText('Statistics up to date.');
+  expect(await page.evaluate(() => window.Components.scatter.getPayload().config.stats.precomputedStats?.regression || null)).toBeNull();
+  await page.locator('#scatterRegressionMode').selectOption('doseResponse5pl');
+  await page.locator('#scatterParameterConstraintsJson').fill(JSON.stringify({LogLocation:{value:0.2,fixed:true}}));
+  await expect(page.locator('#scatterComputeStats')).toBeEnabled();
+  await page.locator('#scatterComputeStats').click();
+  await expect(page.locator('#scatterStatsStatus')).toContainText('Statistics up to date.', { timeout: 35_000 });
+  const readModel = () => page.evaluate(() => {
+    const model = window.Components.scatter.getPayload().config.stats.precomputedStats?.regression;
+    return model && {k:model.metrics.parameterCount,n:model.metrics.sampleSize,df:model.metrics.residualDf,
+      intervalDf:model.intervals.degreesOfFreedom, coefficients:model.coefficients,
+      aic:model.metrics.aic,aicc:model.metrics.aicc,bic:model.metrics.bic};
+  });
+  const first = await readModel();
+  expect(first).toMatchObject({k:4,n:27,df:23,intervalDf:23});
+  expect(first.coefficients).toHaveLength(5);
+  for(const key of ['aic','aicc','bic']) expect(Number.isFinite(first[key])).toBe(true);
+  const archive = await buildWorkspaceArchive(page);
+  await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64,'base64'), {componentType:'scatter'});
+  await expect(page.locator('#scatterStatsStatus')).toContainText('Statistics up to date.', {timeout:45_000});
+  expect(await readModel()).toEqual(first);
 });

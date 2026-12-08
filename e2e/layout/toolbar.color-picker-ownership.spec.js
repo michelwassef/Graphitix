@@ -56,6 +56,47 @@ async function showSharedSymbolFixture(page) {
   });
 }
 
+for (const component of [
+  { type: 'box', pageId: 'boxPage', trace: '#boxSvg [data-box-shape="body"][data-trace="1"]:not([data-summary-line])', toolbar: '.box-shape-controls' },
+  { type: 'hist', pageId: 'histPage', trace: '[data-hist-bar="1"]', toolbar: '.hist-bar-controls' }
+]) {
+  test(`${component.type} pattern ink swatch appears only for patterned fills`, async ({ page }) => {
+    await installLocalCdnOverrides(page);
+    await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+    await openComponentFromWelcome(page, component, { first: true, loadExample: true });
+    const root = page.locator(`#${component.pageId}:not([hidden])`);
+    const trace = root.locator(component.trace).first();
+    await trace.dispatchEvent('click');
+    const toolbar = root.locator(component.toolbar);
+    const ink = toolbar.getByLabel('Pattern ink color', { exact: true });
+    const pattern = toolbar.locator('.shared-fill-pattern-picker');
+    const choices = page.getByRole('listbox', { name: 'Fill pattern choices' });
+    const palette = page.getByRole('dialog', { name: 'Color picker' });
+    const originalFill = await trace.getAttribute('fill');
+    await expect(pattern).toHaveAttribute('aria-label', 'Fill pattern: No pattern');
+    await expect(ink).toHaveCount(1);
+    await expect(ink).toBeHidden();
+    await pattern.click();
+    await choices.getByRole('option', { name: '1. Fine dots', exact: true }).click();
+    await expect(ink).toBeVisible();
+    await ink.click();
+    await expect(palette).toBeVisible();
+    await palette.getByRole('button', { name: 'Standard colors color #FFFF00', exact: true }).click();
+    await page.keyboard.press('Escape');
+    await expect(palette).toBeHidden();
+    await expect(ink).toHaveValue('#ffff00');
+    await expect(trace).toHaveAttribute('fill', originalFill);
+    await expect(root.locator('pattern[data-graphitix-fill-pattern="prism-01"][data-graphitix-pattern-color="#ffff00"]').first()).toBeAttached();
+    await pattern.click();
+    await choices.getByRole('option', { name: 'No pattern', exact: true }).click();
+    await expect(ink).toBeHidden();
+    await pattern.click();
+    await choices.getByRole('option', { name: '1. Fine dots', exact: true }).click();
+    await expect(ink).toBeVisible();
+    await expect(ink).toHaveValue('#ffff00');
+  });
+}
+
 test('color picker Escape returns focus without closing its Format toolbar', async ({ page }) => {
   await installLocalCdnOverrides(page);
   await openBoxWorkspace(page);

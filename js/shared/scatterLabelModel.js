@@ -28,15 +28,15 @@
       counts.set(label, (counts.get(label) || 0) + 1);
     });
     summary.labelCount = counts.size;
-    if(!summary.labelCount || !summary.labeledPointCount){
-      return summary;
-    }
     summary.pureUnique = summary.labeledPointCount === summary.totalPoints
       && summary.labelCount === summary.totalPoints
       && Array.from(counts.values()).every(count => count === 1);
-    summary.averageFrequency = (summary.labeledPointCount / summary.labelCount) / summary.totalPoints;
+    summary.averageFrequency = summary.labelCount
+      ? (summary.labeledPointCount / summary.labelCount) / summary.totalPoints
+      : 0;
     const hasUnlabeledPoints = summary.labeledPointCount < summary.totalPoints;
     summary.pointFormatCount = summary.labelCount + (hasUnlabeledPoints ? 1 : 0);
+    // Keep sparse label categories uniform so the legend stays compact.
     summary.rareLabels = summary.averageFrequency < 0.05;
     summary.singlePointFormat = summary.pureUnique || summary.pointFormatCount <= 1 || summary.rareLabels;
     summary.shouldUseUniform = summary.singlePointFormat;

@@ -1,6 +1,10 @@
 (function(global){
   'use strict';
   const Shared = global.Shared = global.Shared || {};
+  if(!Shared.numericMoments){
+    if(typeof require === 'function') Shared.numericMoments = require('../shared/numericMoments.js');
+    else if(typeof global.importScripts === 'function') global.importScripts('../shared/numericMoments.js');
+  }
   const boxPointSizing = Shared.boxPointSizing = Shared.boxPointSizing || {};
   if(typeof boxPointSizing.resolveBoxSemanticPointResizeProfile !== 'function' && typeof require === 'function'){
     try{
@@ -145,7 +149,8 @@
   const DEFAULT_BOX_COLORS=['#0072B2','#D55E00','#009E73','#CC79A7','#E69F00','#56B4E9','#F0E442','#000000'];
   const DEFAULT_BOX_COLOR_SCHEME_ID = 'grayscale';
   const DEFAULT_BOX_BORDER_COLOR = '#000000';
-  const DEFAULT_GRAYSCALE_UNIFIED_FILL = '#7A7A7A';
+  const DEFAULT_BOX_BORDER_WIDTH = '1';
+  const DEFAULT_GRAYSCALE_UNIFIED_FILL = '#D1D1D1';
   const DEFAULT_BOX_GRAYSCALE_BORDER = DEFAULT_BOX_BORDER_COLOR;
   const DEFAULT_BOX_GRAYSCALE_COLORS=[DEFAULT_GRAYSCALE_UNIFIED_FILL,'#4d4d4d','#a6a6a6','#000000','#c9c9c9','#e0e0e0'];
   const DEFAULT_ROWS=100, DEFAULT_COLS=10;
@@ -164,7 +169,8 @@
   const BOX_BODY_BAND_FRACTION = BOX_CATEGORY_EDGE_PITCH_FRACTION;
   const BOX_SIDE_BODY_BAND_FRACTION = 0.40;
   const BOX_WHISKER_CAP_BODY_FRACTION = 0.5;
-  const BOX_RENDER_GEOMETRY_VERSION = 2;
+  const BOX_RENDER_GEOMETRY_VERSION = 12;
+  const BOX_VIEWPORT_RESERVE_KEYS = Object.freeze(['xLabelPx', 'significancePx', 'leftPx', 'rightPx']);
   const BOX_VIOLIN_HALF_BAND_FRACTION = BOX_BODY_BAND_FRACTION / 2;
   const BOX_SIDE_SUMMARY_GAP_MIN_PX = 2;
   const BOX_SIDE_PLOT_EDGE_GAP_PX = 2;
@@ -197,7 +203,7 @@
     if(!hot || typeof hot.getData !== 'function' || typeof hot.setDataAtCell !== 'function'){
       return false;
     }
-    if(normalizeBoxTableFormat(hot.__boxTableFormat || state.tableFormat) === 'grouped'){
+    if(hot.getSummarySourceSchema?.() || normalizeBoxTableFormat(hot.__boxTableFormat || state.tableFormat) === 'grouped'){
       return false;
     }
     const data = hot.getData() || [];
@@ -801,7 +807,9 @@
     const payloadScheme = resolveBoxPayloadColorSchemeForCache(payload);
     const liveScheme = normalizeBoxCacheColorSchemeId(getBoxSelectedColorSchemeId(), state.tableFormat);
     const ownerTabId = getBoxProjectionTabId() || getActiveBoxSessionForState()?.tabId || tab?.id || null;
+    const owner = getActiveBoxSessionForState();
     const extra = {
+      summaryNotice: owner?.tabId === ownerTabId ? (owner.cache?.summaryNotice || '') : '',
       renderGeometryVersion: BOX_RENDER_GEOMETRY_VERSION,
       symbolGeometryVersion: symbolGeometry.RENDER_GEOMETRY_VERSION,
       colorScheme: payloadScheme || liveScheme,
@@ -892,6 +900,7 @@
       return false;
     }
     const cacheMeta = getBoxRenderCacheMetadata(cache);
+    if(!readBoxPublishedViewportReserves(cache.plot.fragment.querySelector('svg'))){ return false; }
     if(cacheMeta?.tabId && meta?.tabId && String(cacheMeta.tabId) !== String(meta.tabId)){
       boxLog('Debug: box render cache restore rejected', {
         reason: 'cache-tab-mismatch',
@@ -994,7 +1003,8 @@
 	  const DEFAULT_SIGNIFICANCE_WHISKER_MODE = 'adaptive'; // 'fixed' | 'adaptive'
 	  const DEFAULT_SIGNIFICANCE_LABEL_MODE = 'p';
 	  const DEFAULT_SIGNIFICANCE_P_SCIENTIFIC = false;
-	  const DEFAULT_SIGNIFICANCE_P_DECIMALS = 2;
+	  // Graph labels use the same presentation as the statistics tables.
+	  const DEFAULT_SIGNIFICANCE_P_DECIMALS = 3;
 	  const ASSUMPTION_QQ_SAMPLE_LIMIT=4000;
     const BOX_DATA_VIEW_MAX = 12;
   const BOX_TRANSFORM_SCOPE_DEFAULT = Object.freeze({
@@ -1099,7 +1109,8 @@
         state.borderColors[colorIndex] = themed.borderColor;
       }
     }
-    state.traceShapeGlobalStyle = normalizeTraceStyleColorOverridesForScheme(state.traceShapeGlobalStyle, { schemeId });
+    state.traceShapeGlobalStyle = normalizeTraceStyleColorOverridesForScheme(
+      owner?.state?.styles?.traceShapeGlobalStyle || null, { schemeId });
     if(state.traceShapeStyles && typeof state.traceShapeStyles === 'object'){
       Object.keys(state.traceShapeStyles).forEach(key => {
         const normalizedStyle = normalizeTraceStyleColorOverridesForScheme(state.traceShapeStyles[key], { schemeId });
@@ -1111,6 +1122,8 @@
       });
     }
     if(owner?.tabId){
+      owner.state.styles.traceShapeGlobalStyle = cloneSimple(state.traceShapeGlobalStyle) || null;
+      owner.state.visual.traceShapeGlobalStyle = cloneSimple(state.traceShapeGlobalStyle) || null;
       const normalized = getBoxIndexedDatasetStateBundle(owner);
       normalized.fillColors = Array.isArray(state.fillColors) ? state.fillColors.slice() : [];
       normalized.borderColors = Array.isArray(state.borderColors) ? state.borderColors.slice() : [];
@@ -1269,8 +1282,6 @@
     }
     return computeSwarmOffsets(points, options);
   }
-  const BROKEN_AXIS_GAP_SIZE_PX = 20;
-  const BROKEN_AXIS_DEFAULT_SEGMENT = { start: 0, end: 1 };
   const DEFAULT_AXIS_ADDITIONAL_TICK = Object.freeze({
     value: 0,
     showTick: false,
@@ -1292,6 +1303,27 @@
   const BOX_POINT_AUTO_OVERLAY_BASE_RADIUS = BOX_POINT_AUTO_BASE_RADIUS / 1.5;
   const BOX_POINT_SIZE_MODE_AUTO = 'auto';
   const BOX_POINT_SIZE_MODE_MANUAL = 'manual';
+  // Point symbols that overlap the plot rail are drawn whole instead of being
+  // sliced in half by the axis frame. Each point group publishes the clip
+  // padding its symbols need: a symbol centred up to one half-extent outside the
+  // rail still overlaps it, so the clip must clear twice the half-extent.
+  const BOX_SYMBOL_CLIP_PAD_ATTR = 'data-box-symbol-clip-pad';
+  const BOX_MARK_CLIP_MAX_PADDING = 48;
+  function recordBoxSymbolClipPadding(group, radius, strokeWidth){
+    if(!group || typeof group.setAttribute !== 'function'){
+      return null;
+    }
+    const halfExtent = Math.max(0, Number(radius) || 0) + Math.max(0, Number(strokeWidth) || 0) * 0.5;
+    if(!(halfExtent > 0)){
+      group.removeAttribute(BOX_SYMBOL_CLIP_PAD_ATTR);
+      return null;
+    }
+    // Round up so antialiased edges never land exactly on the rail, and cap the
+    // pad so a degenerate marker size cannot carve a hole in the frame.
+    const padding = Math.min(BOX_MARK_CLIP_MAX_PADDING, Math.ceil((halfExtent * 2 + 0.5) * 10) / 10);
+    group.setAttribute(BOX_SYMBOL_CLIP_PAD_ATTR, String(padding));
+    return padding;
+  }
   const BOX_POINT_CANVAS_RESOLUTION_SCALE = 2;
   const BOX_POINT_CANVAS_PATH_CHUNK_SIZE = 20000;
   const BOX_POINT_CANVAS_SYNC_SOURCE_LIMIT = 20000;
@@ -1306,7 +1338,8 @@
         { value: 'diamond', label: 'Diamond' },
         { value: 'cross', label: 'Cross' },
         { value: 'plus', label: 'Plus' },
-        { value: 'star', label: 'Star' }
+        { value: 'star', label: 'Star' },
+        { value: 'asterisk', label: 'Asterisk' }
       ];
   const BOX_POINT_SHAPE_OPTIONS = Object.freeze([
     ...BOX_POINT_SHAPE_BASE_OPTIONS,
@@ -1316,8 +1349,10 @@
     ...(Shared.getShapePickerValues ? Shared.getShapePickerValues() : BOX_POINT_SHAPE_BASE_OPTIONS.map(option => option.value)),
     'triangle-down'
   ]);
-  const BATCHABLE_POINT_SHAPES = new Set(['circle','square','triangle','triangle-down','diamond','cross','plus','star']);
+  const BATCHABLE_POINT_SHAPES = new Set(['circle','square','triangle','triangle-down','diamond','cross','plus','star','asterisk']);
   const WHISKER_RULE_META=Object.freeze({
+    range:{ key:'range', mode:'range', multiplier:null, label:'Minimum to maximum' },
+    'percentile10-90':{ key:'percentile10-90', mode:'percentile', multiplier:null, label:'10th to 90th percentile' },
     iqr15:{ key:'iqr15', mode:'iqr', multiplier:1.5, label:'1.5×IQR (Tukey)' },
     iqr3:{ key:'iqr3', mode:'iqr', multiplier:3, label:'3×IQR' },
     sd:{ key:'sd', mode:'sd', multiplier:1, label:'Mean ± SD' },
@@ -1328,13 +1363,13 @@
     { value:'mean-point', label:'Mean' },
     { value:'mean-sd', label:'Mean with SD' },
     { value:'mean-sem', label:'Mean with SEM' },
-    { value:'mean-ci', label:'Mean with 95% CI' },
+    { value:'mean-ci', label:'Mean with selected CI level' },
     { value:'mean-range', label:'Mean with range' },
     { value:'geo-mean', label:'Geometric mean' },
-    { value:'geo-mean-ci', label:'Geometric mean with 95% CI' },
+    { value:'geo-mean-ci', label:'Geometric mean with selected CI level' },
     { value:'geo-mean-gsd', label:'Geometric mean with geometric SD' },
     { value:'median-point', label:'Median' },
-    { value:'median-ci', label:'Median with 95% CI' },
+    { value:'median-ci', label:'Median with selected CI level' },
     { value:'median-range', label:'Median with range' },
     { value:'median-iqr', label:'Median with interquartile range' },
     { value:'none', label:'No line or error bar' }
@@ -1344,6 +1379,7 @@
   const INDIVIDUAL_SUMMARY_SET = new Set(INDIVIDUAL_SUMMARY_OPTIONS.map(opt=>opt.value));
   const BOX_GRAPH_DEFAULT_TITLES = Object.freeze({
     strip: 'Individual values',
+    point: 'Point plot',
     box: 'Box plot',
     notched: 'Notched box plot',
     bar: 'Bar plot',
@@ -1355,7 +1391,7 @@
 
   function normalizeBoxGraphType(value){
     const raw = typeof value === 'string' ? value.trim().toLowerCase() : '';
-    if(raw === 'notched' || raw === 'bar' || raw === 'strip' || raw === 'violin'){
+    if(raw === 'notched' || raw === 'bar' || raw === 'strip' || raw === 'point' || raw === 'violin'){
       return raw;
     }
     return 'box';
@@ -1368,9 +1404,9 @@
 
   function shouldAutoSyncBoxGraphTitle(titleText){
     const trimmed = titleText == null ? '' : String(titleText).trim();
-    if(!trimmed){
-      return true;
-    }
+    // An explicitly empty title is a valid presentation setting, not a
+    // request for a default title. Only recognized default titles follow
+    // graph-type changes.
     return BOX_GRAPH_ALL_DEFAULT_TITLES.has(trimmed);
   }
 
@@ -1400,25 +1436,86 @@
     return normalizeBoxGraphType(graphType) === 'bar' ? BAR_SUMMARY_DEFAULT : INDIVIDUAL_SUMMARY_DEFAULT;
   }
 
-  function getBoxSummaryForGraphType(graphType){
-    const key = getBoxSummaryStateKeyForGraphType(graphType);
-    const fallback = getBoxSummaryDefaultForGraphType(graphType);
-    const summaryValue = normalizeIndividualSummaryValue(state[key] || fallback);
-    state[key] = summaryValue;
-    return summaryValue;
+  // Point and Individual values share a renderer, but each has its own
+  // presentation preferences in the owning session.
+  function normalizeBoxPointPlot(value){
+    const summary = normalizeIndividualSummaryValue(value?.summary ?? BAR_SUMMARY_DEFAULT);
+    return {
+      summary: summary === 'none' ? BAR_SUMMARY_DEFAULT : summary,
+      center: ['line','symbol','both'].includes(value?.center) ? value.center : 'symbol',
+      observations: value?.observations === true,
+      errorMode: ['upper','lower'].includes(value?.errorMode) ? value.errorMode : 'both'
+    };
   }
 
-  function setBoxSummaryForGraphType(graphType, rawValue){
+  function boxUsesStripRenderer(graphType){
+    return graphType === 'strip' || graphType === 'point';
+  }
+
+  function resolveBoxCategoricalPresentation(owner, graphType, summaryMode){
+    const controls = owner?.state?.controls || {};
+    if(graphType === 'point') return normalizeBoxPointPlot(controls.pointPlot);
+    return {
+      center: normalizeBoxSummaryCenter(controls.summaryCenter),
+      observations: summaryMode === 'none' || controls.stripObservations !== false,
+      errorMode: 'both'
+    };
+  }
+
+  function getBoxSummaryForGraphType(graphType, owner = getActiveBoxSessionForState()){
+    if(graphType === 'point') return normalizeBoxPointPlot(owner?.state?.controls?.pointPlot).summary;
     const key = getBoxSummaryStateKeyForGraphType(graphType);
-    const summaryValue = normalizeIndividualSummaryValue(rawValue || getBoxSummaryDefaultForGraphType(graphType));
-    state[key] = summaryValue;
-    return summaryValue;
+    const fallback = getBoxSummaryDefaultForGraphType(graphType);
+    return normalizeIndividualSummaryValue(owner?.state?.controls?.[key] || owner?.state?.visual?.[key] || fallback);
+  }
+
+  function normalizeBoxSummaryCenter(value){
+    return value === 'symbol' || value === 'both' ? value : 'line';
+  }
+
+  function normalizeBoxSummaryScope(value,legacyPresentation){
+    if(value === 'category' || value === 'series') return value;
+    return legacyPresentation?.kind === 'grouped-category-summary' && legacyPresentation.summaryScope === 'category'
+      ? 'category' : 'series';
+  }
+
+  function projectBoxSummaryCenterControls(owner, graphType, summaryMode){
+    if(!owner || !isBoxSessionActiveForModuleState(owner)) return;
+    const entered = isBoxEnteredSummaryOwner(owner);
+    const presentation = resolveBoxCategoricalPresentation(owner,graphType,summaryMode);
+    const isPoint = graphType === 'point';
+    const enabled = boxUsesStripRenderer(graphType) && (entered || summaryMode !== 'none');
+    if(els.boxSummaryCenterCtl) els.boxSummaryCenterCtl.hidden = !enabled;
+    if(els.boxSummaryCenter) els.boxSummaryCenter.value = presentation.center;
+    if(els.boxSummaryScopeCtl) els.boxSummaryScopeCtl.hidden = !enabled || entered || normalizeBoxTableFormat(owner.state.controls.tableFormat) !== 'grouped';
+    if(els.boxSummaryScope) els.boxSummaryScope.value = normalizeBoxSummaryScope(owner.state.controls.summaryScope);
+    if(els.boxStripObservationsCtl) els.boxStripObservationsCtl.hidden = !enabled || entered;
+    if(els.boxStripObservations) els.boxStripObservations.checked = presentation.observations;
+    if(els.boxPointErrorModeCtl){
+      const metric = owner.state.summaryDisplay?.metric;
+      const hasInterval = entered ? metric !== 'none' : !['mean-point','geo-mean','median-point','none'].includes(summaryMode);
+      els.boxPointErrorModeCtl.hidden = !isPoint || !hasInterval;
+    }
+    if(els.boxPointErrorMode) els.boxPointErrorMode.value = presentation.errorMode;
+    if(els.boxIndividualSummary){
+      const none = els.boxIndividualSummary.querySelector('option[value="none"]');
+      if(none) none.disabled = none.hidden = isPoint;
+      els.boxIndividualSummary.toggleAttribute('data-undo-ignore',isPoint);
+      if(isPoint) els.boxIndividualSummary.dataset.undoIgnore = '1';
+      const label = els.boxIndividualSummaryCtl?.querySelector('label');
+      if(label) label.textContent = isPoint ? 'Summary' : 'Summary overlay';
+    }
+    syncBoxPointConnectionControlState({graphType});
   }
 
   function syncBoxSummaryControlForGraphType(graphType, options = {}){
-    const summaryValue = getBoxSummaryForGraphType(graphType);
-    if(options.updateControl !== false && els?.boxIndividualSummary && els.boxIndividualSummary.value !== summaryValue){
+    const owner = options.owner || getActiveBoxSessionForState();
+    const summaryValue = getBoxSummaryForGraphType(graphType,owner);
+    if(options.updateControl !== false && owner && isBoxSessionActiveForModuleState(owner) && els?.boxIndividualSummary && els.boxIndividualSummary.value !== summaryValue){
       els.boxIndividualSummary.value = summaryValue;
+    }
+    if(options.updateControl !== false){
+      projectBoxSummaryCenterControls(owner,graphType,summaryValue);
     }
     return summaryValue;
   }
@@ -1827,10 +1924,9 @@
     };
     if(traceIndex != null){
       const group = plot.querySelector(`g[data-export-layer="box-points"][data-trace="${traceIndex}"]`);
-      const node = resolveFromGroup(group);
-      if(node){
-        return node;
-      }
+      const node = resolveFromGroup(group) || plot.querySelector(`g[data-summary][data-trace="${traceIndex}"] [data-box-summary-symbol="1"]`);
+      if(node){ return node; }
+      return fallbackNode || null;
     }
     if(fallbackNode && fallbackNode.getAttribute && fallbackNode.getAttribute('data-box-export-geometry') !== '1' && fallbackNode.getAttribute('data-export-ignore') !== '1'){
       return fallbackNode;
@@ -1856,7 +1952,9 @@
         return scoped;
       }
     }
-    return fallbackNode || plot.querySelector('[data-summary-line="1"]') || null;
+    const fallbackLine = fallbackNode?.matches?.('[data-summary-line="1"]') ? fallbackNode
+      : fallbackNode?.querySelector?.('[data-summary-line="1"]');
+    return fallbackLine || (traceIndex == null && !fallbackNode ? plot.querySelector('[data-summary-line="1"]') : null) || null;
   }
 
   function findBoxBodyNodeForTrace(traceIndex, fallbackNode){
@@ -1879,7 +1977,9 @@
     const sourceSummary = opts.summaryTarget || null;
     const sourceTrace = resolveBoxTraceIndexFromNode(sourcePoint) || resolveBoxTraceIndexFromNode(sourceSummary);
     const sourceStyleTrace = resolveBoxStyleTraceIndexFromNode(sourcePoint) || resolveBoxStyleTraceIndexFromNode(sourceSummary) || sourceTrace;
-    const pointTarget = findBoxPointNodeForTrace(sourceTrace, sourcePoint);
+    const pointTarget = sourceSummary?.matches?.('[data-summary-scope="category"]')
+      ? sourceSummary.querySelector('[data-box-summary-symbol="1"]')
+      : findBoxPointNodeForTrace(sourceTrace, sourcePoint);
     const summaryTarget = findBoxSummaryNodeForTrace(sourceTrace, sourceSummary);
     if(!pointTarget && !summaryTarget){
       return;
@@ -1987,7 +2087,13 @@
     try{
       node.style.cursor = 'pointer';
       const tagName = String(node.tagName || '').toLowerCase();
-      if(tagName === 'line' || tagName === 'path' || tagName === 'polyline'){
+      const overlayKind = String(node.getAttribute?.('data-box-overlay-kind') || '').toLowerCase();
+      if(overlayKind === 'box-median' || overlayKind === 'notched-median'){
+        // The median is painted inside the body. It is a summary decoration,
+        // not a separate hit target; letting it capture clicks makes the body
+        // trace impossible to select when the two overlap.
+        node.style.pointerEvents = 'none';
+      }else if(tagName === 'line' || tagName === 'path' || tagName === 'polyline'){
         node.style.pointerEvents = 'stroke';
       }
     }catch(e){}
@@ -2035,7 +2141,7 @@
     const fillColor = options.fillColor;
     const borderColor = options.borderColor;
     const fallbackOpacity = clampSummaryOpacity(options.fallbackOpacity);
-    const summaryStyle = getSummaryStyle(styleTraceIndex);
+    const summaryStyle = getSummaryStyle(styleTraceIndex, options.trace || null, options.ownerSession || null);
     const preferredDefaultColor = typeof options.defaultColor === 'string' && options.defaultColor.trim() && options.defaultColor !== 'none'
       ? options.defaultColor.trim()
       : null;
@@ -2109,7 +2215,7 @@
   }
 
   function resolveBoxBodyStrokeStyle(requestedWidth, fallbackWidth, borderColor){
-    const requested = Number(requestedWidth);
+    const requested = requestedWidth == null ? NaN : Number(requestedWidth);
     const fallback = Number(fallbackWidth);
     const resolvedWidth = Number.isFinite(requested)
       ? requested
@@ -2382,7 +2488,7 @@
   }
 
   function createDefaultBoxPointGlobalStyle(){
-    return { size: BOX_POINT_AUTO_BASE_RADIUS, sizeMode: BOX_POINT_SIZE_MODE_AUTO };
+    return { size: 3, sizeMode: BOX_POINT_SIZE_MODE_MANUAL, fill: '#000000', borderColor: '#000000', borderWidth: 0 };
   }
 
   function resolveBoxPointSizeSpec(globalStyle, localStyle = null){
@@ -2432,6 +2538,8 @@
     return { mode: BOX_POINT_SIZE_MODE_AUTO, size: null, source: 'default' };
   }
 
+  const resolveBoxPointPaint = symbolGeometry.resolveBoxPointPaint;
+
   function mergeBoxPointStyleLayers(globalStyle, localStyle){
     const globalNormalized = normalizeStyleObject(globalStyle);
     const specific = normalizeStyleObject(localStyle);
@@ -2441,9 +2549,7 @@
     return Object.assign({}, globalNormalized || {}, specific || {});
   }
 
-  function mergePointStyles(localStyle){
-    return mergeBoxPointStyleLayers(state.pointGlobalStyle, localStyle);
-  }
+
 
   function resolveBoxPointPalettePaint(globalStyle, localStyle, fallbackFill, fallbackBorder){
     const merged = mergeBoxPointStyleLayers(globalStyle, localStyle) || {};
@@ -2453,26 +2559,68 @@
     };
   }
 
-  function getTraceShapeStyle(index){
-    if(index == null){ return state.traceShapeGlobalStyle || null; }
-    const specific = state.traceShapeStyles && state.traceShapeStyles[index] ? state.traceShapeStyles[index] : null;
-    return normalizeStyleObject(specific) || state.traceShapeGlobalStyle || null;
+  function resolveBoxStyleOwnerSession(ownerSession = null){
+    if(ownerSession != null){
+      return ownerSession?.tabId && ownerSession?.state ? ownerSession : null;
+    }
+    return getBoxProjectionSession({ reason: 'box-style-owner-resolution' }, { create: false });
   }
-  function getPointStyle(index){
-    if(index == null){ return state.pointGlobalStyle || null; }
-    const specific = state.pointStyles && state.pointStyles[index] ? state.pointStyles[index] : null;
-    return mergePointStyles(specific);
+
+  function getTraceShapeStyle(index, trace = null, ownerSession = null){
+    const owner = resolveBoxStyleOwnerSession(ownerSession);
+    const styles = owner?.state?.styles || {};
+    const visual = owner?.state?.visual || {};
+    const globalStyle = styles.traceShapeGlobalStyle ?? visual.traceShapeGlobalStyle ?? null;
+    const indexed = styles.traceShapeStyles || {};
+    if(index == null){ return globalStyle; }
+    const specific = indexed[index] || null;
+    const plotRecord = resolveBoxPlotStyleRecord(owner, trace);
+    const plotStyle = plotRecord?.traceShapeStyle || plotRecord?.trace || null;
+    return mergeBoxStyleObjects(globalStyle, specific, plotStyle);
+  }
+  function getPointStyle(index, trace = null, ownerSession = null){
+    const owner = resolveBoxStyleOwnerSession(ownerSession);
+    const styles = owner?.state?.styles || {};
+    const globalStyle = styles.pointGlobalStyle ?? owner?.state?.visual?.pointGlobalStyle ?? null;
+    if(index == null){ return globalStyle; }
+    const specific = styles.pointStyles?.[index] || null;
+    const plotRecord = resolveBoxPlotStyleRecord(owner, trace);
+    const plotStyle = plotRecord?.pointStyle || plotRecord?.point || null;
+    return mergeBoxPointStyleLayers(globalStyle, mergeBoxStyleObjects(specific, plotStyle));
   }
 
   function resolveBoxTraceStyleIndex(trace, renderIndex){
-    if(trace?.groupName != null || trace?.groupIndex != null || trace?.replicateIndex != null){
-      return renderIndex;
-    }
     const columnIndex = Number(trace?.columnIndex);
     if(Number.isInteger(columnIndex) && columnIndex >= 0){
       return columnIndex;
     }
     return renderIndex;
+  }
+
+  function resolveBoxTracePointMode(trace, traceIndex, graphPointMode, ownerSession = null){
+    const styleIndex = resolveBoxTraceStyleIndex(trace, traceIndex);
+    return getPointStyle(styleIndex, trace, ownerSession)?.visible === false ? 'none' : graphPointMode;
+  }
+
+  function setImportedBoxPointVisibilityForMode(session, mode){
+    if(!['overlay', 'none'].includes(String(mode || '').toLowerCase())) return false;
+    const owner = session || getBoxProjectionSession({ reason: 'box-point-visibility-mode' });
+    if(!owner?.tabId || !owner.state) return false;
+    const pointStyles = getBoxIndexedDatasetStateBundle(owner).pointStyles;
+    const indices = Object.keys(pointStyles).filter(key => typeof pointStyles[key]?.visible === 'boolean');
+    if(!indices.length) return false;
+    const visible = mode === 'overlay';
+    let changed = false;
+    indices.forEach(key => {
+      if(pointStyles[key].visible !== visible){
+        pointStyles[key] = { ...pointStyles[key], visible };
+        changed = true;
+      }
+    });
+    if(changed){
+      updateBoxIndexedStyleMap(owner, 'pointStyles', pointStyles, 'box-point-mode-visibility');
+    }
+    return changed;
   }
 
   function getBoxIndexedDatasetStateBundle(session = null){
@@ -2488,7 +2636,10 @@
         : [],
       traceShapeStyles: cloneSimple(styles.traceShapeStyles) || {},
       pointStyles: cloneSimple(styles.pointStyles) || {},
-      summaryStyles: cloneSimple(styles.summaryStyles) || {}
+      summaryStyles: cloneSimple(styles.summaryStyles) || {},
+      plotStyles: cloneSimple(styles.plotStyles) || {},
+      traceShapeStylesByType: cloneSimple(styles.traceShapeStylesByType) || {},
+      summaryStylesByType: cloneSimple(styles.summaryStylesByType) || {}
     };
   }
 
@@ -2506,6 +2657,9 @@
     owner.state.styles.traceShapeStyles = cloneSimple(next.traceShapeStyles) || {};
     owner.state.styles.pointStyles = cloneSimple(next.pointStyles) || {};
     owner.state.styles.summaryStyles = cloneSimple(next.summaryStyles) || {};
+    owner.state.styles.plotStyles = cloneSimple(next.plotStyles) || {};
+    if(Object.prototype.hasOwnProperty.call(next, 'traceShapeStylesByType')) owner.state.styles.traceShapeStylesByType = cloneSimple(next.traceShapeStylesByType) || {};
+    if(Object.prototype.hasOwnProperty.call(next, 'summaryStylesByType')) owner.state.styles.summaryStylesByType = cloneSimple(next.summaryStylesByType) || {};
     const updateColumnOrder = options.updateColumnOrder !== false;
     if(updateColumnOrder){
       const colCount = Math.max(0, Number(hotInstance?.countCols?.()) || 0);
@@ -2519,11 +2673,11 @@
       state.traceShapeStyles = cloneSimple(next.traceShapeStyles) || {};
       state.pointStyles = cloneSimple(next.pointStyles) || {};
       state.summaryStyles = cloneSimple(next.summaryStyles) || {};
+      state.plotStyles = cloneSimple(next.plotStyles) || {};
       if(updateColumnOrder){
         state.colOrder = owner.state.selection.colOrder.slice();
       }
     }
-    captureBoxSessionState(owner, { reason }, { readActiveGlobals: isBoxSessionActiveForModuleState(owner) });
     if(options.persistUserState !== false){
       Shared.componentLifecycle?.persistOwnedUserState?.('box', owner, {
         tabId: owner.tabId,
@@ -2539,7 +2693,7 @@
   function updateBoxIndexedStyleField(session, fieldKey, value, reason, options = {}){
     const owner = session;
     const isPalette = fieldKey === 'fillColors' || fieldKey === 'borderColors';
-    const isStyleMap = ['traceShapeStyles', 'pointStyles', 'summaryStyles'].includes(fieldKey);
+    const isStyleMap = ['traceShapeStyles', 'pointStyles', 'summaryStyles', 'plotStyles'].includes(fieldKey);
     if(!owner?.tabId || (!isPalette && !isStyleMap)){
       return null;
     }
@@ -2558,104 +2712,54 @@
     return updateBoxIndexedStyleField(session, mapKey, value, reason, options);
   }
 
-  function getBoxColumnStyleHistory(hotInstance){
-    if(!hotInstance || typeof hotInstance !== 'object'){
-      return null;
+  function preserveBoxGroupPalette(next, before, hotInstance){
+    if(isBoxGroupedModeActive(hotInstance)){
+      next.fillColors = before.fillColors;
+      next.borderColors = before.borderColors;
     }
-    if(!hotInstance.__boxColumnStyleHistory || typeof hotInstance.__boxColumnStyleHistory !== 'object'){
-      hotInstance.__boxColumnStyleHistory = { deletions: [] };
-    }
-    if(!Array.isArray(hotInstance.__boxColumnStyleHistory.deletions)){
-      hotInstance.__boxColumnStyleHistory.deletions = [];
-    }
-    return hotInstance.__boxColumnStyleHistory;
+    return next;
   }
 
-  function findBoxColumnDeletionHistoryEntry(hotInstance, startIndex, count, status, direction = 'backward'){
-    const history = getBoxColumnStyleHistory(hotInstance);
-    if(!history){
-      return null;
-    }
-    const start = Math.max(0, Math.floor(Number(startIndex) || 0));
-    const length = Math.max(0, Math.floor(Number(count) || 0));
-    const entries = history.deletions;
-    if(direction === 'forward'){
-      for(let index = 0; index < entries.length; index += 1){
-        const entry = entries[index];
-        if(entry?.status === status && entry.start === start && entry.count === length){
-          return entry;
-        }
-      }
-      return null;
-    }
-    for(let index = entries.length - 1; index >= 0; index -= 1){
-      const entry = entries[index];
-      if(entry?.status === status && entry.start === start && entry.count === length){
-        return entry;
-      }
-    }
-    return null;
-  }
-
-  function remapBoxSingleDatasetStylesForColumnInsert(hotInstance, startIndex, count, source){
-    if(state.applyingPayload || isBoxGroupedModeActive(hotInstance)){
+  function remapBoxDatasetStylesForColumnInsert(hotInstance, startIndex, count, source){
+    if(state.applyingPayload){
       return false;
     }
     const owner = getBoxSessionForHot(hotInstance, { reason: 'box-column-insert-style-remap' }, { create: false, fallbackActive: false });
     if(!owner?.tabId){
       return false;
     }
+    if(isBoxCategoricalSeparatorSource(owner)) setBoxCategoricalSeparators(owner,axisExtras.categoricalSeparators.remap(getBoxCategoricalSeparators(owner),
+      col => col < startIndex ? col : col+count),{persist:false,redraw:false});
     const before = getBoxIndexedDatasetStateBundle(owner);
-    let next = boxIndexedStylesModel.splice(before, startIndex, 0, count);
-    if(source === 'undo:delete-cols'){
-      const entry = findBoxColumnDeletionHistoryEntry(hotInstance, startIndex, count, 'applied', 'backward');
-      if(entry){
-        next = boxIndexedStylesModel.restoreSlice(next, startIndex, entry.snapshot);
-        entry.status = 'undone';
-      }
-    }
+    const next = boxIndexedStylesModel.splice(before, startIndex, 0, count);
+    preserveBoxGroupPalette(next, before, hotInstance);
     writeBoxIndexedDatasetStateBundle(next, owner, hotInstance, source === 'undo:delete-cols'
       ? 'dataset-column-delete-undo'
       : 'dataset-column-insert');
     return true;
   }
 
-  function remapBoxSingleDatasetStylesForColumnRemoval(hotInstance, startIndex, count, source){
-    if(state.applyingPayload || isBoxGroupedModeActive(hotInstance)){
+  function remapBoxDatasetStylesForColumnRemoval(hotInstance, startIndex, count, source){
+    if(state.applyingPayload){
       return false;
     }
     const owner = getBoxSessionForHot(hotInstance, { reason: 'box-column-remove-style-remap' }, { create: false, fallbackActive: false });
     if(!owner?.tabId){
       return false;
     }
+    if(isBoxCategoricalSeparatorSource(owner)) setBoxCategoricalSeparators(owner,axisExtras.categoricalSeparators.remap(getBoxCategoricalSeparators(owner),
+      col => col < startIndex ? col : col >= startIndex+count ? col-count : null),{persist:false,redraw:false});
     const before = getBoxIndexedDatasetStateBundle(owner);
-    if(source === 'header-menu'){
-      const history = getBoxColumnStyleHistory(hotInstance);
-      if(history){
-        history.deletions = history.deletions.filter(entry => entry?.status !== 'undone');
-        history.deletions.push({
-          start: Math.max(0, Math.floor(Number(startIndex) || 0)),
-          count: Math.max(0, Math.floor(Number(count) || 0)),
-          snapshot: boxIndexedStylesModel.captureSlice(before, startIndex, count),
-          status: 'applied'
-        });
-      }
-    }
     const next = boxIndexedStylesModel.splice(before, startIndex, count, 0);
+    preserveBoxGroupPalette(next, before, hotInstance);
     writeBoxIndexedDatasetStateBundle(next, owner, hotInstance, source === 'undo:insert-cols'
       ? 'dataset-column-insert-undo'
       : 'dataset-column-remove');
-    if(source === 'redo:delete-cols'){
-      const entry = findBoxColumnDeletionHistoryEntry(hotInstance, startIndex, count, 'undone', 'forward');
-      if(entry){
-        entry.status = 'applied';
-      }
-    }
     return true;
   }
 
-  function remapBoxSingleDatasetStylesForColumnPermutation(hotInstance, permutationOldByNew, source){
-    if(state.applyingPayload || isBoxGroupedModeActive(hotInstance)){
+  function remapBoxDatasetStylesForColumnPermutation(hotInstance, permutationOldByNew, source){
+    if(state.applyingPayload){
       return false;
     }
     const permutation = Array.isArray(permutationOldByNew)
@@ -2668,9 +2772,321 @@
     if(!owner?.tabId){
       return false;
     }
+    const newByOld = new Map(permutation.map((old,index) => [old,index]));
+    if(isBoxCategoricalSeparatorSource(owner)) setBoxCategoricalSeparators(owner,axisExtras.categoricalSeparators.remap(getBoxCategoricalSeparators(owner),
+      col => newByOld.get(col)),{persist:false,redraw:false});
     const before = getBoxIndexedDatasetStateBundle(owner);
     const next = boxIndexedStylesModel.reorder(before, permutation);
+    preserveBoxGroupPalette(next, before, hotInstance);
     writeBoxIndexedDatasetStateBundle(next, owner, hotInstance, source || 'dataset-column-reorder');
+    return true;
+  }
+
+  box.prepareLinkedColumnSplice = function(payload, record, plan){
+    const c = payload.config;
+    if(c?.tableFormat !== 'grouped' || !plan.structure.insert) return plan;
+    const span = Number(c.grouped?.replicatesPerGroup);
+    if(!Number.isSafeInteger(span) || span < 1 || record.columnIds.length % span) return null;
+    const options = { replicates: span, dataMatrix: record.cells, colCount: record.columnIds.length };
+    const labels = getBoxGroupedHeaderEntries(null, options).map(entry => entry.label);
+    const conditions = getBoxGroupedConditionLabels(null, options);
+    return Shared.linkedDatasets.initializeInsertedBlockHeaders(plan, { span, labels, conditions });
+  };
+
+  // Plan on plain payloads. Group palettes use group indices, while trace
+  // styles and observation exclusions use physical source columns.
+  function supportsBoxLinkedColumnTransform(payload){
+    return payload?.type === 'box' && !payload.config?.prismDatasetPresentation
+      && !payload.config?.prismAnalysisBridge && !Object.keys(payload.config?.plotStyles || {}).length
+      && !payload.config?.connectionGroups?.length;
+  }
+
+  box.supportsLinkedSummaryAxisTransform = function(payload){
+    return supportsBoxLinkedColumnTransform(payload) && !!payload.config?.inputData
+      && !payload.config.prismAnalysisSource && !payload.config.prismAnalyses?.length;
+  };
+
+  box.planLinkedColumnTransform = function(payload, permutation, nextData, nextExclusions, categorical = null){
+    if(!supportsBoxLinkedColumnTransform(payload) || (payload.config?.inputData
+      && (!categorical || !box.supportsLinkedSummaryAxisTransform(payload)))) return null;
+    const c = payload.config || {};
+    const grouped = c.tableFormat === 'grouped';
+    const span = Number(c.grouped?.replicatesPerGroup);
+    const groups = categorical ? categorical.groups : grouped ? permutation.blocks(span) : null;
+    // Raw grouped hydration has a two-group minimum. Typed summary geometry
+    // is declared by its own source contract and permits one group.
+    if(grouped && (!groups || groups.oldByNew.length < (categorical ? 1 : 2))) return null;
+    const groupedState = categorical && grouped ? boxSummaryHeaderState(categorical.payload.config.inputData, nextData) : grouped ? {
+      ...c.grouped,
+      groups: getBoxGroupedHeaderEntries(null, { replicates: span, dataMatrix: nextData,
+        colCount: permutation.oldByNew.length }).map(entry => entry.label)
+    } : c.grouped;
+    const styles = {};
+    for (const field of ['colors', 'borderColors', 'shapeStyles', 'pointStyles', 'summaryStyles']) {
+      const palette = field === 'colors' || field === 'borderColors';
+      const transform = palette && grouped ? groups : permutation;
+      styles[field] = transform.indexed(c[field] || (palette ? [] : {}), `box.${field}`);
+    }
+    for (const field of ['traceShapeStylesByType', 'summaryStylesByType']) {
+      styles[field] = Object.fromEntries(Object.entries(c[field] || {}).map(([type, values]) =>
+        [type, permutation.indexed(values, `box.${field}.${type}`)]));
+    }
+    // Resolve newly admitted palette slots from this owner's scheme, before
+    // any grid mounts. Activation must not materialize different saved state.
+    if(c.colorMode === 'individual'){
+      const palette = grouped ? groups : permutation;
+      for(let index = 0; index < palette.oldByNew.length; index++){
+        if(palette.oldByNew[index] !== null) continue;
+        const defaults = resolveThemeAwareDefaultTraceColors({
+          schemeId: c.colorScheme || getBoxDefaultColorSchemeId(c.tableFormat),
+          tableFormat: grouped ? 'grouped' : 'single', colorIndex: index,
+          fillColor: styles.colors[index], borderColor: styles.borderColors[index]
+        });
+        if(!styles.colors[index]) styles.colors[index] = defaults.fillColor;
+        if(!styles.borderColors[index]) styles.borderColors[index] = defaults.borderColor;
+      }
+    }
+    const stats = c.stats || {};
+    const selectedColumns = permutation.references(normalizeBoxOwnedSetArray(stats.selectedColumns),
+      'box.selectedColumns', col => [col], (_col, [mapped]) => mapped);
+    const reference = permutation.references(Number.isSafeInteger(stats.referenceIndex) ? [stats.referenceIndex] : [],
+      'box.reference', col => [col], (_col, [mapped]) => mapped,
+      { single: true })[0] ?? -1;
+    const customPairs = permutation.references(normalizeBoxStatsCustomPairs(stats.customPairs),
+      'box.customPairs', pair => [pair.ai, pair.bi], (_pair, [ai, bi]) => ({ ai, bi }));
+    const contrastColumns = permutation.references([normalizeBoxContrastColumns(stats.contrastColumns)].filter(pair=>pair.length),
+      'box.contrastColumns', pair => pair, (_pair, mapped) => mapped)[0] || [];
+    const pairsText = customPairs.map(({ai, bi}) => {
+      const a = nextData[0]?.[ai], b = nextData[0]?.[bi];
+      return a != null && a !== '' && b != null && b !== '' ? `${a}-${b}` : '';
+    }).filter(Boolean).join('\n');
+    const categoricalSeparators = permutation.references(axisExtras.categoricalSeparators.normalize(c.axis?.categoricalSeparators),
+      'box.categoricalSeparators', entry => [...entry.before,...entry.after], (entry,mapped) => ({
+        ...entry,before:mapped.slice(0,entry.before.length),after:mapped.slice(entry.before.length)
+      }));
+    return { ...payload, config: { ...c, ...styles, grouped: groupedState,
+      axis: {...c.axis,categoricalSeparators},
+      ...(categorical ? { inputData: categorical.payload.config.inputData } : {}),
+      stats: { ...stats, selectedColumns, customPairs, contrastColumns, pairsText: grouped ? stats.pairsText : pairsText,
+        referenceIndex: reference,
+        // Results have physical-column provenance. Recompute through the normal engine.
+        assumptions: null, resultsModel: null, reportModel: null, tableModel: null,
+        deferredModel: null, deferredContextSignature: null, deferredContextVersion: 0,
+        deferredAutoShowSignificance: false, lastRunVersion: 0, contextSignature: null,
+        annotationModel: null, panelModel: null, report: null, rowRandomMethodStale: false }
+    } };
+  };
+
+  // Apply the already planned fields to the owning live session. A sibling
+  // that has never mounted will hydrate from its remapped payload on activation.
+  box.applyLinkedColumnTransform = function(tab, payload){
+    const owner = getBoxSession(tab.id, { reason: 'linked-column-transform' }, { create: false });
+    if(!owner) return;
+    const c = payload.config;
+    const stats = c.stats;
+    setBoxCategoricalSeparators(owner,c.axis?.categoricalSeparators,{persist:false,redraw:false});
+    if(c.tableFormat === 'grouped'){
+      const grouped = normalizeBoxGroupedHeaderState(c.grouped);
+      owner.state.visual.grouped = cloneSimple(grouped);
+      owner.state.visual.groupedHeaders = cloneSimple(grouped);
+      if(c.inputData) owner.state.controls.groupedReplicates = grouped.replicatesPerGroup;
+      if(isBoxSessionActiveForModuleState(owner)) state.grouped = cloneSimple(grouped);
+    }
+    writeBoxIndexedDatasetStateBundle({ fillColors: c.colors, borderColors: c.borderColors,
+      traceShapeStyles: c.shapeStyles, pointStyles: c.pointStyles, summaryStyles: c.summaryStyles,
+      plotStyles: c.plotStyles, traceShapeStylesByType: c.traceShapeStylesByType || {},
+      summaryStylesByType: c.summaryStylesByType || {} }, owner, null, 'linked-column-transform', {
+      updateColumnOrder: false, persistUserState: false
+    });
+    commitBoxSelectionStateToSession({ selectedCols: stats.selectedColumns,
+      selectionInitialized: stats.selectionInitialized === true || stats.selectedColumns.length > 0,
+      colOrder: Array.from({length: payload.data[0]?.length || 0}, (_, i) => i) }, owner, { origin: 'import' });
+    commitBoxStatsStateToSession({ statsRef: stats.referenceIndex, statsCustomPairs: stats.customPairs,
+      statsPairsText: stats.pairsText, statsContrastColumns: normalizeBoxContrastColumns(stats.contrastColumns) }, owner, { origin:'import', markUserModified: false });
+    clearBoxStatsContextState(owner);
+    clearBoxStatsRuntimeState(owner, 'linked-column-transform');
+    clearBoxStatsResultsState('linked-column-transform', owner, { preserveSignificance: false });
+    markBoxDrawDataDirty('linked-column-transform', owner);
+    rememberBoxOwnedRuntimeRecord(tab.id, { reason: 'linked-column-transform' });
+    Shared.workspaceTabs?.captureRuntimeState?.(tab, 'box', null, { reason: 'linked-column-transform' });
+  };
+
+  function remapBoxStatsSourceColumnsForPermutation(owner, permutationOldByNew, hotInstance = null, source = ''){
+    const permutation = Array.isArray(permutationOldByNew)
+      ? permutationOldByNew.map(Number) : [];
+    if(!owner?.state || owner.state.controls?.tableFormat === 'grouped' || !permutation.length
+      || new Set(permutation).size !== permutation.length
+      || permutation.some(index => !Number.isInteger(index) || index < 0 || index >= permutation.length)) return false;
+    if(String(source).startsWith('undo:') || String(source).startsWith('redo:')){
+      return true;
+    }
+    const newIndexByOld = new Map(permutation.map((oldIndex, newIndex) => [oldIndex, newIndex]));
+    const remap = index => newIndexByOld.has(Number(index)) ? newIndexByOld.get(Number(index)) : null;
+    const selected = normalizeBoxOwnedSetArray(owner.state.selection?.selectedCols)
+      .map(remap).filter(Number.isInteger);
+    commitBoxSelectionStateToSession({ selectedCols: selected, selectionInitialized: owner.state.selection?.selectionInitialized === true }, owner, { origin: 'import' });
+    const currentStats = owner.state.stats || {};
+    const customPairs = normalizeBoxStatsCustomPairs(currentStats.statsCustomPairs)
+      .map(pair => ({ ai: remap(pair.ai), bi: remap(pair.bi) }))
+      .filter(pair => Number.isInteger(pair.ai) && Number.isInteger(pair.bi));
+    const reference = remap(currentStats.statsRef);
+    const traces = buildBoxStatsTracesFromMatrix(hotInstance?.getData?.() || [], { forceGrouped: false, startRow: 1 });
+    const pairsText = customPairs.map(pair => {
+      const left = traces.find((trace, index) => boxTraceSourceColumnIndex(trace, index) === pair.ai)?.name;
+      const right = traces.find((trace, index) => boxTraceSourceColumnIndex(trace, index) === pair.bi)?.name;
+      return left && right ? `${left}-${right}` : '';
+    }).filter(Boolean).join('\n');
+    commitBoxStatsStateToSession({
+      statsRef: reference === null ? -1 : reference,
+      statsContrastColumns: remapBoxContrastColumns(currentStats.statsContrastColumns, remap),
+      statsCustomPairs: customPairs,
+      statsPairsText: pairsText
+    }, owner, { origin:'import', markUserModified: false, reason: 'box-source-column-reorder' });
+    const tab = resolveBoxWorkspaceTabForSession(owner);
+    const binding = tab?.prismBinding;
+    if(binding && binding.retentionOnly !== true && !binding.sourceProjection?.summaryRoles){
+      const orderedSourceIds = binding.viewDatasetIds || binding.datasetIds;
+      if(Array.isArray(orderedSourceIds) && orderedSourceIds.length <= permutation.length){
+        // Keep physical holes when source columns move through padded grid columns.
+        const reorderedIds = permutation.map(index => orderedSourceIds[index] || '');
+        const lastSourceIndex = reorderedIds.reduce((last, id, index) => id ? index : last, -1);
+        tab.prismBinding = {
+          ...binding,
+          viewDatasetIds: reorderedIds.slice(0, lastSourceIndex + 1)
+        };
+        global.Main?.session?.markTabUserModified?.(owner.tabId, 'box-source-column-reorder', {
+          origin: 'user', type: 'box', source: 'box-source-column-reorder', affectsPayload: true
+        });
+      }
+    }
+    return true;
+  }
+
+  function captureBoxSourceStructureState(owner){
+    if(!owner?.state) return null;
+    const categoricalSeparators = getBoxCategoricalSeparators(owner);
+    const indexedStyles = getBoxIndexedDatasetStateBundle(owner);
+    if(owner.state.controls?.tableFormat === 'grouped') return {tabId:owner.tabId,categoricalSeparators,indexedStyles};
+    const binding = resolveBoxWorkspaceTabForSession(owner)?.prismBinding;
+    return {
+      tabId: owner.tabId,
+      categoricalSeparators,
+      indexedStyles,
+      selectedCols: normalizeBoxOwnedSetArray(owner.state.selection?.selectedCols),
+      selectionInitialized: owner.state.selection?.selectionInitialized === true,
+      statsRef: Number(owner.state.stats?.statsRef) || 0,
+      statsCustomPairs: normalizeBoxStatsCustomPairs(owner.state.stats?.statsCustomPairs),
+      statsContrastColumns: normalizeBoxContrastColumns(owner.state.stats?.statsContrastColumns),
+      statsPairsText: String(owner.state.stats?.statsPairsText || ''),
+      prismImportedAnalysisId: owner.state.prismImportedAnalysisId || null,
+      prismAnalysisBridge: cloneSimple(owner.state.prismAnalysisBridge) || null,
+      prismAnalysisEdit: cloneSimple(owner.state.prismAnalysisEdit) || null,
+      viewDatasetIds: binding && binding.retentionOnly !== true && !binding.sourceProjection?.summaryRoles ? (binding.viewDatasetIds || binding.datasetIds || []).slice() : null
+    };
+  }
+
+  function restoreBoxSourceStructureState(owner, snapshot){
+    if(!owner?.state || !snapshot || snapshot.tabId !== owner.tabId) return false;
+    if(snapshot.categoricalSeparators) setBoxCategoricalSeparators(owner,snapshot.categoricalSeparators,{persist:false,redraw:false});
+    if(snapshot.indexedStyles) writeBoxIndexedDatasetStateBundle(snapshot.indexedStyles,owner,getBoxActiveHotManager(owner),'box-source-structure-restore',{persistUserState:false});
+    if(owner.state.controls?.tableFormat === 'grouped') return true;
+    commitBoxSelectionStateToSession({ selectedCols: snapshot.selectedCols, selectionInitialized: snapshot.selectionInitialized }, owner, { origin: 'import' });
+    commitBoxStatsStateToSession({
+      statsRef: snapshot.statsRef,
+      statsCustomPairs: snapshot.statsCustomPairs,
+      statsContrastColumns: normalizeBoxContrastColumns(snapshot.statsContrastColumns),
+      statsPairsText: snapshot.statsPairsText
+    }, owner, { origin:'import', markUserModified: false, reason: 'box-source-structure-restore' });
+    owner.state.prismImportedAnalysisId = snapshot.prismImportedAnalysisId;
+    owner.state.prismAnalysisBridge = cloneSimple(snapshot.prismAnalysisBridge) || null;
+    owner.state.prismAnalysisEdit = Shared.prismAnalyses.normalizeAnalysisEditIntent(snapshot.prismAnalysisEdit,owner.state.prismAnalysisBridge);
+    const tab = resolveBoxWorkspaceTabForSession(owner);
+    if(tab?.prismBinding && Array.isArray(snapshot.viewDatasetIds)){
+      tab.prismBinding = { ...tab.prismBinding, viewDatasetIds: snapshot.viewDatasetIds.slice() };
+    }
+    requestStatsContextRefresh('box-source-structure-restore', owner);
+    projectBoxAnalysisRecipeControls(owner);
+    persistBoxStatsTabState('box-source-structure-restore', owner);
+    return true;
+  }
+
+  function transactBoxColumnSplice(hotInstance, index, deleteCount, insertCount, source){
+    const owner = getBoxSessionForHot(hotInstance, { reason: 'box-source-column-splice' }, { create: false, fallbackActive: false });
+    if(!owner?.state || owner.state.controls?.tableFormat === 'grouped') return false;
+    if(String(source || '').startsWith('undo:') || String(source || '').startsWith('redo:')){
+      return true;
+    }
+    const before = captureBoxSourceStructureState(owner);
+    const at = Math.max(0, Number(index) || 0);
+    const removed = Math.max(0, Number(deleteCount) || 0);
+    const added = Math.max(0, Number(insertCount) || 0);
+    const end = at + removed;
+    const mapIndex = value => {
+      const n = Number(value);
+      if(!Number.isInteger(n) || n < 0) return null;
+      if(n < at) return n;
+      if(n >= end) return n - removed + added;
+      return null;
+    };
+    const selected = before.selectedCols.map(mapIndex).filter(Number.isInteger);
+    const pairs = before.statsCustomPairs.map(pair => ({ ai: mapIndex(pair.ai), bi: mapIndex(pair.bi) }))
+      .filter(pair => Number.isInteger(pair.ai) && Number.isInteger(pair.bi));
+    const traces = buildBoxStatsTracesFromMatrix(hotInstance?.getData?.() || [], { forceGrouped: false, startRow: 1 });
+    const pairsText = pairs.map(pair => {
+      const left = traces.find((trace, i) => boxTraceSourceColumnIndex(trace, i) === pair.ai)?.name;
+      const right = traces.find((trace, i) => boxTraceSourceColumnIndex(trace, i) === pair.bi)?.name;
+      return left && right ? `${left}-${right}` : '';
+    }).filter(Boolean).join('\n');
+    const mappedReference = mapIndex(before.statsRef);
+    commitBoxSelectionStateToSession({ selectedCols: selected, selectionInitialized: before.selectionInitialized }, owner, { origin: 'import' });
+    commitBoxStatsStateToSession({
+      statsRef: mappedReference === null ? -1 : mappedReference,
+      statsContrastColumns: remapBoxContrastColumns(before.statsContrastColumns, mapIndex),
+      statsCustomPairs: pairs,
+      statsPairsText: pairsText
+    }, owner, { origin:'import', markUserModified: false, reason: 'box-source-column-splice' });
+    const tab = resolveBoxWorkspaceTabForSession(owner);
+    const binding = tab?.prismBinding;
+    if(binding && binding.retentionOnly !== true && !binding.sourceProjection?.summaryRoles){
+      const ids = (binding.viewDatasetIds || binding.datasetIds || []).map(String);
+      const nextIds = ids.slice();
+      if(removed) nextIds.splice(at, removed);
+      if(added) nextIds.splice(at, 0, ...Array(added).fill(''));
+      tab.prismBinding = { ...binding, viewDatasetIds: nextIds };
+      global.Main?.session?.markTabUserModified?.(owner.tabId, 'box-source-column-splice', {
+        origin: 'user', type: 'box', source: 'box-source-column-splice', affectsPayload: true
+      });
+    }
+    return true;
+  }
+
+  function transactBoxSourceReplacement(hotInstance, transaction = {}){
+    const owner = getBoxSessionForHot(hotInstance, { reason: 'box-source-replacement' }, { create: false, fallbackActive: false });
+    if(!owner?.state || transaction.structureOperation !== 'replace') return false;
+    if(isBoxCategoricalSeparatorSource(owner)) setBoxCategoricalSeparators(owner,[],{persist:false,redraw:false});
+    if(owner.state.controls?.tableFormat === 'grouped') return true;
+    const matrix = hotInstance?.getData?.() || [];
+    const traces = buildBoxStatsTracesFromMatrix(matrix, { forceGrouped: false, startRow: 1 });
+    const selectedCols = traces.map((trace, index) => boxTraceSourceColumnIndex(trace, index));
+    // A replacement is a new source, before any control projection can rebind
+    // the previous native analysis to the new table.
+    owner.state.prismImportedAnalysisId = null;
+    owner.state.prismAnalysisBridge = null;
+    owner.state.prismAnalysisEdit = null;
+    const tab = resolveBoxWorkspaceTabForSession(owner);
+    if(tab?.prismBinding && tab.prismBinding.retentionOnly !== true && !tab.prismBinding.sourceProjection?.summaryRoles) tab.prismBinding = { ...tab.prismBinding, viewDatasetIds: [] };
+    commitBoxSelectionStateToSession({ selectedCols, selectionInitialized: selectedCols.length > 0 }, owner, { origin: 'user' });
+    commitBoxStatsStateToSession({
+      statsRef: selectedCols[0] ?? 0,
+      statsContrastColumns: [],
+      statsCustomPairs: [],
+      statsPairsText: ''
+    }, owner, { markUserModified: false, reason: 'box-source-replacement' });
+    if(tab?.prismBinding){
+      global.Main?.session?.markTabUserModified?.(owner.tabId, 'box-source-replacement', {
+        origin: 'user', type: 'box', source: 'box-source-replacement', affectsPayload: true
+      });
+    }
     return true;
   }
 
@@ -2711,8 +3127,11 @@
         config.colors = indexedStyles.fillColors.slice();
         config.borderColors = indexedStyles.borderColors.slice();
         config.shapeStyles = cloneSimple(indexedStyles.traceShapeStyles) || {};
+        config.plotStyles = cloneSimple(indexedStyles.plotStyles) || {};
         config.pointStyles = cloneSimple(indexedStyles.pointStyles) || {};
         config.summaryStyles = cloneSimple(indexedStyles.summaryStyles) || {};
+        config.traceShapeStylesByType = cloneSimple(indexedStyles.traceShapeStylesByType) || {};
+        config.summaryStylesByType = cloneSimple(indexedStyles.summaryStylesByType) || {};
         return nextPayload;
       }
     });
@@ -2798,10 +3217,16 @@
     return normalized;
   }
 
-  function getSummaryStyle(index){
-    if(index == null){ return state.summaryGlobalStyle || null; }
-    const specific = state.summaryStyles && state.summaryStyles[index] ? state.summaryStyles[index] : null;
-    return normalizeStyleObject(specific) || state.summaryGlobalStyle || null;
+  function getSummaryStyle(index, trace = null, ownerSession = null){
+    const owner = resolveBoxStyleOwnerSession(ownerSession);
+    const styles = owner?.state?.styles || {};
+    const visual = owner?.state?.visual || {};
+    const globalStyle = styles.summaryGlobalStyle ?? visual.summaryGlobalStyle ?? null;
+    if(index == null){ return globalStyle; }
+    const specific = styles.summaryStyles?.[index] || null;
+    const plotRecord = resolveBoxPlotStyleRecord(owner, trace);
+    const plotStyle = plotRecord?.summaryStyle || plotRecord?.summary || null;
+    return mergeBoxStyleObjects(globalStyle, specific, plotStyle);
   }
 
   function normalizeBoxTraceScopeKey(value){
@@ -2833,9 +3258,7 @@
       if(Number.isInteger(numeric) && numeric >= 0){
         const contextTraces = Array.isArray(state.statsContext?.traces) ? state.statsContext.traces : null;
         if(contextTraces){
-          const contextTrace = normalizeBoxTableFormat(state.tableFormat) === 'single'
-            ? contextTraces.find((trace, renderIndex) => resolveBoxTraceStyleIndex(trace, renderIndex) === numeric)
-            : contextTraces[numeric];
+          const contextTrace = contextTraces.find((trace, renderIndex) => resolveBoxTraceStyleIndex(trace, renderIndex) === numeric);
           const fromContext = String(
             contextTrace?.name
             || contextTrace?.categoryName
@@ -2861,50 +3284,12 @@
     return formatBoxTraceFallbackLabel(traceKey);
   }
 
-  function getBoxGroupedTraceRecords(){
-    const traces = Array.isArray(state.cachedDrawInput?.traces) ? state.cachedDrawInput.traces : [];
-    return traces.reduce((records, trace, traceIndex) => {
-      const groupIndex = Number(trace?.groupIndex);
-      if(!Number.isInteger(groupIndex) || groupIndex < 0){
-        return records;
-      }
-      records.push({
-        traceIndex,
-        groupIndex,
-        groupName: String(trace?.groupName || '').trim()
-      });
-      return records;
-    }, []);
-  }
-
   function getBoxGroupedScopeEntries(){
-    const labels = Array.isArray(state.cachedDrawInput?.groupedGroups)
-      ? state.cachedDrawInput.groupedGroups
-      : [];
-    const entries = new Map();
-    const addEntry = (groupIndexValue, groupName = '') => {
-      const groupIndex = Number(groupIndexValue);
-      if(!Number.isInteger(groupIndex) || groupIndex < 0){
-        return;
-      }
-      const key = String(groupIndex);
-      if(entries.has(key)){
-        return;
-      }
-      const label = String(groupName || labels[groupIndex] || '').trim();
-      entries.set(key, {
-        groupIndex,
-        label: label || `Group ${groupIndex + 1}`
-      });
-    };
-    getBoxGroupedTraceRecords().forEach(record => addEntry(record.groupIndex, record.groupName));
-    const plot = getBoxNodeById('boxPlot');
-    if(plot?.querySelectorAll){
-      plot.querySelectorAll(`${getBoxBodyShapeSelector()}[data-group-index]`).forEach(node => {
-        addEntry(node.getAttribute('data-group-index'));
-      });
-    }
-    return Array.from(entries.values()).sort((a, b) => a.groupIndex - b.groupIndex);
+    const labels = Array.isArray(state.grouped?.groups) && state.grouped.groups.length
+      ? state.grouped.groups : (state.cachedDrawInput?.groupedGroups || []);
+    return labels.map((name, groupIndex) => ({
+      groupIndex, label: String(name || '').trim() || `Group ${groupIndex + 1}`
+    }));
   }
 
   function getBoxGroupedTraceIndices(groupIndexValue){
@@ -2912,33 +3297,17 @@
     if(!Number.isInteger(groupIndex) || groupIndex < 0){
       return [];
     }
-    const indices = new Set(
-      getBoxGroupedTraceRecords()
-        .filter(record => record.groupIndex === groupIndex)
-        .map(record => record.traceIndex)
-    );
-    const plot = getBoxNodeById('boxPlot');
-    if(plot?.querySelectorAll){
-      plot.querySelectorAll(`${getBoxBodyShapeSelector()}[data-group-index]`).forEach(node => {
-        if(Number(node.getAttribute('data-group-index')) !== groupIndex){
-          return;
-        }
-        const styleIndex = Number(node.getAttribute('data-style-trace') ?? node.getAttribute('data-trace'));
-        if(Number.isInteger(styleIndex) && styleIndex >= 0){
-          indices.add(styleIndex);
-        }
-      });
-    }
-    return Array.from(indices).sort((a, b) => a - b);
+    const count = Math.max(1, Number(state.grouped?.replicatesPerGroup) || 1);
+    return Array.from({ length: count }, (_, condition) => boxIndexedStylesModel.groupedColumnIndex(groupIndex, condition, count));
   }
 
   function resolveBoxGroupedGroupIndexForTrace(traceIndexValue){
-    const traceIndex = Number(traceIndexValue);
-    if(!Number.isInteger(traceIndex) || traceIndex < 0){
+    const column = Number(traceIndexValue);
+    if(!Number.isInteger(column) || column < 0){
       return null;
     }
-    const record = getBoxGroupedTraceRecords().find(entry => entry.traceIndex === traceIndex);
-    return record ? record.groupIndex : null;
+    const count = Math.max(1, Number(state.grouped?.replicatesPerGroup) || 1);
+    return Math.floor(column / count);
   }
 
   function persistBoxStyleMapPatch(mapKey, traceIndices, patch, options = {}){
@@ -2947,36 +3316,84 @@
         .map(value => Number(value))
         .filter(value => Number.isInteger(value) && value >= 0)
     ));
-    if(!indices.length || !patch || typeof patch !== 'object'){
+    if((!indices.length && options.global !== true && !options.plotObjectId) || !patch || typeof patch !== 'object'){
       return;
     }
     const owner = getBoxProjectionSession({ reason: `${mapKey}-change` });
     if(!owner?.tabId || !isBoxSessionActiveForModuleState(owner)){
       return;
     }
-    const current = getBoxIndexedDatasetStateBundle(owner)[mapKey] || {};
-    const previous = cloneSimple(current) || {};
-    const next = cloneSimple(current) || {};
-    indices.forEach(index => {
-      next[index] = Object.assign({}, next[index] || {}, patch);
+    const current = getBoxIndexedDatasetStateBundle(owner);
+    const previous = {
+      traceShapeStyles: current.traceShapeStyles,
+      summaryStyles: current.summaryStyles,
+      plotStyles: current.plotStyles,
+      traceShapeGlobalStyle: cloneSimple(owner.state.styles.traceShapeGlobalStyle) || null,
+      summaryGlobalStyle: cloneSimple(owner.state.styles.summaryGlobalStyle) || null
+    };
+    const styleIndices = indices;
+    if(options.plotObjectId){
+      const occurrence = resolveBoxPlotPresentationOccurrence(owner, { plotObjectId: options.plotObjectId });
+      const sourceId = String(occurrence?.sourceId ?? occurrence?.dataSetId ?? '');
+      const sourceOccurrences = owner.state.prismDatasetPresentation?.filter(record =>
+        String(record?.sourceId ?? record?.dataSetId ?? '') === sourceId) || [];
+      const selectedIndex = indices.length === 1 ? indices[0] : -1;
+      // Keep the established indexed Prism compiler path when the plot is a
+      // proven one-to-one source occurrence. Repeated native plots remain
+      // plot-scoped because collapsing them to one dataset index loses identity.
+      const occurrenceIndex = Number(occurrence?.order ?? occurrence?.index);
+      if(!sourceId || sourceOccurrences.length !== 1 || selectedIndex < 0
+        || occurrenceIndex !== selectedIndex){
+        styleIndices.length = 0;
+      }
+    }
+    const next = boxIndexedStylesModel.patchDistributionStyles(previous, mapKey, styleIndices, patch, {
+      graphType: owner.state.controls.graphType,
+      borderMode: owner.state.styles.distributionBorderMode,
+      global: options.global === true
     });
+    next.plotStyles = options.plotObjectId
+      ? patchBoxPlotStyleRecord(current.plotStyles, options.plotObjectId, mapKey, patch, {
+        ownerSession: owner,
+        graphType: owner.state.controls.graphType,
+        borderMode: owner.state.styles.distributionBorderMode
+      })
+      : patchBoxPlotStyles(current.plotStyles, indices, mapKey, patch, {
+        ownerSession: owner,
+        global: options.global === true
+      });
     const drawReason = options.drawReason || `${mapKey}-change`;
     const undoReason = options.undoReason || `${mapKey}-undo`;
-    updateBoxIndexedStyleMap(owner, mapKey, next, drawReason);
+    const apply = (value, reason) => {
+      owner.state.styles.traceShapeGlobalStyle = cloneSimple(value.traceShapeGlobalStyle) || null;
+      owner.state.styles.summaryGlobalStyle = cloneSimple(value.summaryGlobalStyle) || null;
+      owner.state.visual.traceShapeGlobalStyle = cloneSimple(value.traceShapeGlobalStyle) || null;
+      owner.state.visual.summaryGlobalStyle = cloneSimple(value.summaryGlobalStyle) || null;
+      if(isBoxSessionActiveForModuleState(owner)){
+        state.traceShapeGlobalStyle = cloneSimple(value.traceShapeGlobalStyle) || null;
+        state.summaryGlobalStyle = cloneSimple(value.summaryGlobalStyle) || null;
+      }
+      writeBoxIndexedDatasetStateBundle({ ...getBoxIndexedDatasetStateBundle(owner),
+        traceShapeStyles: value.traceShapeStyles, summaryStyles: value.summaryStyles,
+        plotStyles: value.plotStyles }, owner,
+      getBoxActiveHotManager(owner), reason, { updateColumnOrder: false, markDrawDataDirty: false });
+    };
+    apply(next, drawReason);
     try{ scheduleBoxViewRefresh(drawReason, { renderImpact: 'paint' }); }catch(err){ console.warn(`${mapKey} scheduleDraw error`, err); }
     try{
       recordBoxChange(options.label || `box:${mapKey}`, previous, next, value => {
-        updateBoxIndexedStyleMap(owner, mapKey, value, undoReason);
+        apply(value, undoReason);
         scheduleBoxDrawForSession(owner, { tabId: owner.tabId, reason: undoReason, renderImpact: 'paint' });
       }, { tabId: owner.tabId });
     }catch(err){ console.warn(`${mapKey} error`, err); }
   }
 
-  function persistBoxSummaryStyle(traceIndexValue, patch){
+  function persistBoxSummaryStyle(traceIndexValue, patch, options = {}){
     persistBoxStyleMapPatch('summaryStyles', traceIndexValue, patch, {
       label: `box:summary-style:${traceIndexValue}`,
       drawReason: 'summary-style-change',
-      undoReason: 'summary-style-undo'
+      undoReason: 'summary-style-undo',
+      plotObjectId: options.plotObjectId ?? null
     });
   }
 
@@ -2988,11 +3405,12 @@
     });
   }
 
-  function persistTraceShapeStyle(traceIndexValue, patch){
+  function persistTraceShapeStyle(traceIndexValue, patch, options = {}){
     persistBoxStyleMapPatch('traceShapeStyles', traceIndexValue, patch, {
       label: `box:shape-style:${traceIndexValue}`,
       drawReason: 'shape-style-change',
-      undoReason: 'shape-style-undo'
+      undoReason: 'shape-style-undo',
+      plotObjectId: options.plotObjectId ?? null
     });
   }
 
@@ -3005,38 +3423,18 @@
   }
 
   function applyTraceShapeGlobalStyle(patch){
-    const owner = getBoxProjectionSession({ reason: 'shape-style-global-change' });
-    if(!owner?.tabId || !isBoxSessionActiveForModuleState(owner)){
-      return;
-    }
-    const previous = {
-      styles: getBoxIndexedDatasetStateBundle(owner).traceShapeStyles,
-      globalStyle: cloneSimple(state.traceShapeGlobalStyle || {}) || {}
-    };
-    const nextStyles = cloneSimple(previous.styles) || {};
-    Object.keys(nextStyles).forEach(key => {
-      nextStyles[key] = Object.assign({}, nextStyles[key] || {}, patch);
+    persistBoxStyleMapPatch('traceShapeStyles', [], patch, {
+      global: true, label: 'box:shape-style:global',
+      drawReason: 'shape-style-global-change', undoReason: 'shape-style-global-undo'
     });
-    state.traceShapeGlobalStyle = Object.assign({}, state.traceShapeGlobalStyle || {}, patch);
-    updateBoxIndexedStyleMap(owner, 'traceShapeStyles', nextStyles, 'shape-style-global-change');
-    try{ scheduleBoxViewRefresh('shape-style-global-change', { renderImpact: 'paint' }); }catch(err){ console.warn('applyTraceShapeGlobalStyle scheduleDraw error', err); }
-    try{
-      recordBoxChange('box:shape-style:global', previous, {
-        styles: getBoxIndexedDatasetStateBundle(owner).traceShapeStyles,
-        globalStyle: cloneSimple(state.traceShapeGlobalStyle || {}) || {}
-      }, value => {
-        state.traceShapeGlobalStyle = cloneSimple(value?.globalStyle) || {};
-        updateBoxIndexedStyleMap(owner, 'traceShapeStyles', value?.styles, 'shape-style-global-undo');
-        scheduleBoxDrawForSession(owner, { tabId: owner.tabId, reason: 'shape-style-global-undo', renderImpact: 'paint' });
-      }, { tabId: owner.tabId });
-    }catch(err){ console.warn('applyTraceShapeGlobalStyle error', err); }
   }
 
-  function previewTracePointStyle(traceIndexValue, patch){
+  function previewTracePointStyle(traceIndexValue, patch, options = {}){
     if(traceIndexValue == null){ return false; }
     try{
       return !!tryApplyBoxStripPointStyleLive(normalizeBoxPointStylePatch(patch), {
         traceIndex: traceIndexValue,
+        plotObjectId: options.plotObjectId ?? null,
         persistState: false
       });
     }catch(err){
@@ -3063,12 +3461,41 @@
     if(!owner?.tabId || !isBoxSessionActiveForModuleState(owner)){
       return;
     }
-    const currentStyles = getBoxIndexedDatasetStateBundle(owner).pointStyles;
-    const previous = cloneSimple(currentStyles[traceIndexValue]) || {};
-    const next = Object.assign({}, previous, normalizedPatch);
-    const nextStyles = { ...currentStyles, [traceIndexValue]: next };
-    updateBoxIndexedStyleMap(owner, 'pointStyles', nextStyles, 'point-style-trace-change');
-    if(!tryApplyBoxStripPointStyleLive(normalizedPatch, { traceIndex: traceIndexValue, persistState: false })){
+    const current = getBoxIndexedDatasetStateBundle(owner);
+    const previous = {
+      pointStyles: cloneSimple(current.pointStyles) || {},
+      plotStyles: cloneSimple(current.plotStyles) || {}
+    };
+    const plotObjectId = String(opts.plotObjectId ?? '').trim();
+    const plotKey = plotObjectId
+      ? (Shared.datasetPresentation?.keyFor?.({ plotObjectId }) || `plot:${plotObjectId}`)
+      : null;
+    const plotOccurrence = plotObjectId
+      ? resolveBoxPlotPresentationOccurrence(owner, { plotObjectId }) : null;
+    if(plotObjectId && !plotOccurrence) return;
+    const nextStyles = cloneSimple(current.pointStyles) || {};
+    const nextPlotStyles = cloneSimple(current.plotStyles) || {};
+    if(plotKey){
+      const record = nextPlotStyles[plotKey] && typeof nextPlotStyles[plotKey] === 'object'
+        ? nextPlotStyles[plotKey]
+        : { plotObjectId, dataSetId: String(plotOccurrence.sourceId ?? plotOccurrence.dataSetId ?? '') };
+      const recordSource = String(record.sourceId ?? record.dataSetId ?? '');
+      const occurrenceSource = String(plotOccurrence.sourceId ?? plotOccurrence.dataSetId ?? '');
+      if(String(record.plotObjectId ?? plotObjectId) !== plotObjectId
+        || (recordSource && recordSource !== occurrenceSource)) return;
+      record.plotObjectId = plotObjectId;
+      record.dataSetId = occurrenceSource;
+      record.pointStyle = Object.assign({}, record.pointStyle || {}, normalizedPatch);
+      nextPlotStyles[plotKey] = record;
+    }else{
+      nextStyles[traceIndexValue] = Object.assign({}, nextStyles[traceIndexValue] || {}, normalizedPatch);
+      patchBoxPlotStylesInto(nextPlotStyles, [traceIndexValue], 'pointStyles', normalizedPatch, { ownerSession: owner });
+    }
+    const next = { pointStyles: nextStyles, plotStyles: nextPlotStyles };
+    writeBoxIndexedDatasetStateBundle({ ...current, pointStyles: nextStyles, plotStyles: nextPlotStyles }, owner,
+      getBoxActiveHotManager(owner), 'point-style-trace-change', { updateColumnOrder: false });
+    if(!tryApplyBoxStripPointStyleLive(normalizedPatch, { traceIndex: traceIndexValue, plotObjectId, persistState: false })
+      || (state.tableFormat === 'grouped' && els.boxShowLegend?.checked)){
       try{ scheduleBoxViewRefresh('point-style-trace-change', { renderImpact: 'paint' }); }catch(err){ console.warn('persistTracePointStyle scheduleDraw error', err); }
     }
     if(!shouldRecordUndo){
@@ -3076,16 +3503,47 @@
     }
     try{
       recordBoxChange(`box:point-style:${traceIndexValue}`, previous, next, value => {
-        const restored = getBoxIndexedDatasetStateBundle(owner).pointStyles;
-        if(value && typeof value === 'object' && Object.keys(value).length){
-          restored[traceIndexValue] = value;
-        }else{
-          delete restored[traceIndexValue];
-        }
-        updateBoxIndexedStyleMap(owner, 'pointStyles', restored, 'point-style-trace-undo');
+        const restored = getBoxIndexedDatasetStateBundle(owner);
+        restored.pointStyles = cloneSimple(value?.pointStyles) || {};
+        restored.plotStyles = cloneSimple(value?.plotStyles) || {};
+        writeBoxIndexedDatasetStateBundle(restored, owner, getBoxActiveHotManager(owner), 'point-style-trace-undo', { updateColumnOrder: false });
         scheduleBoxDrawForSession(owner, { tabId: owner.tabId, reason: 'point-style-trace-undo', renderImpact: 'paint' });
       }, { tabId: owner.tabId });
     }catch(err){ console.warn('persistTracePointStyle error', err); }
+  }
+
+  function persistTracePointStyles(traceIndexValues, patch, scopeLabel = 'group', options = {}){
+    const indices = Array.from(new Set((Array.isArray(traceIndexValues) ? traceIndexValues : [traceIndexValues])
+      .map(value => Number(value))
+      .filter(value => Number.isInteger(value) && value >= 0)));
+    if(!indices.length){ return; }
+    const owner = getBoxProjectionSession({ reason: 'point-style-group-change' });
+    if(!owner?.tabId || !isBoxSessionActiveForModuleState(owner)){ return; }
+    const normalizedPatch = normalizeBoxPointStylePatch(patch);
+    const current = getBoxIndexedDatasetStateBundle(owner);
+    const previous = {
+      pointStyles: cloneSimple(current.pointStyles) || {},
+      plotStyles: cloneSimple(current.plotStyles) || {}
+    };
+    const nextPointStyles = cloneSimple(previous.pointStyles) || {};
+    indices.forEach(index => {
+      nextPointStyles[index] = Object.assign({}, nextPointStyles[index] || {}, normalizedPatch);
+    });
+    const nextPlotStyles = patchBoxPlotStyles(previous.plotStyles, indices, 'pointStyles', normalizedPatch, { ownerSession: owner });
+    const next = { pointStyles: nextPointStyles, plotStyles: nextPlotStyles };
+    writeBoxIndexedDatasetStateBundle({ ...current, pointStyles: nextPointStyles, plotStyles: nextPlotStyles }, owner,
+      getBoxActiveHotManager(owner), 'point-style-group-change', { updateColumnOrder: false });
+    try{ scheduleBoxViewRefresh('point-style-group-change', { renderImpact: 'paint' }); }catch(err){ console.warn('persistTracePointStyles scheduleDraw error', err); }
+    if(options.recordUndo === false) return;
+    try{
+      recordBoxChange(`box:point-style:${scopeLabel}`, previous, next, value => {
+        const restored = getBoxIndexedDatasetStateBundle(owner);
+        restored.pointStyles = cloneSimple(value?.pointStyles) || {};
+        restored.plotStyles = cloneSimple(value?.plotStyles) || {};
+        writeBoxIndexedDatasetStateBundle(restored, owner, getBoxActiveHotManager(owner), 'point-style-group-undo', { updateColumnOrder: false });
+        scheduleBoxDrawForSession(owner, { tabId: owner.tabId, reason: 'point-style-group-undo', renderImpact: 'paint' });
+      }, { tabId: owner.tabId });
+    }catch(err){ console.warn('persistTracePointStyles error', err); }
   }
 
   function applyPointGlobalStyle(patch, options){
@@ -3096,17 +3554,25 @@
     if(!owner?.tabId || !isBoxSessionActiveForModuleState(owner)){
       return;
     }
+    const current = getBoxIndexedDatasetStateBundle(owner);
     const previous = {
-      pointStyles: getBoxIndexedDatasetStateBundle(owner).pointStyles,
-      pointGlobalStyle: cloneSimple(state.pointGlobalStyle || {}) || {}
+      pointStyles: cloneSimple(current.pointStyles) || {},
+      plotStyles: cloneSimple(current.plotStyles) || {},
+      pointGlobalStyle: cloneSimple(owner.state.styles?.pointGlobalStyle || {}) || {}
     };
-    const nextStyles = previous.pointStyles;
+    const nextStyles = cloneSimple(previous.pointStyles) || {};
     Object.keys(nextStyles).forEach(key => {
       nextStyles[key] = Object.assign({}, nextStyles[key] || {}, normalizedPatch);
     });
-    state.pointGlobalStyle = Object.assign({}, state.pointGlobalStyle || {}, normalizedPatch);
-    updateBoxIndexedStyleMap(owner, 'pointStyles', nextStyles, 'point-style-global-change');
-    if(!tryApplyBoxStripPointStyleLive(normalizedPatch, { persistState: false })){
+    const nextPlotStyles = patchBoxPlotStyles(previous.plotStyles, [], 'pointStyles', normalizedPatch, {
+      ownerSession: owner, global: true
+    });
+    owner.state.styles.pointGlobalStyle = Object.assign({}, previous.pointGlobalStyle, normalizedPatch);
+    state.pointGlobalStyle = cloneSimple(owner.state.styles.pointGlobalStyle);
+    writeBoxIndexedDatasetStateBundle({ ...getBoxIndexedDatasetStateBundle(owner), pointStyles: nextStyles, plotStyles: nextPlotStyles }, owner,
+      getBoxActiveHotManager(owner), 'point-style-global-change', { updateColumnOrder: false });
+    if(!tryApplyBoxStripPointStyleLive(normalizedPatch, { persistState: false })
+      || (state.tableFormat === 'grouped' && els.boxShowLegend?.checked)){
       try{ scheduleBoxViewRefresh('point-style-global-change', { renderImpact: 'paint' }); }catch(err){ console.warn('applyPointGlobalStyle scheduleDraw error', err); }
     }
     if(!shouldRecordUndo){
@@ -3115,10 +3581,15 @@
     try{
       recordBoxChange('box:point-style:global', previous, {
         pointStyles: getBoxIndexedDatasetStateBundle(owner).pointStyles,
+        plotStyles: getBoxIndexedDatasetStateBundle(owner).plotStyles,
         pointGlobalStyle: cloneSimple(state.pointGlobalStyle || {}) || {}
       }, value => {
-        state.pointGlobalStyle = cloneSimple(value?.pointGlobalStyle) || {};
-        updateBoxIndexedStyleMap(owner, 'pointStyles', value?.pointStyles, 'point-style-global-undo');
+        owner.state.styles.pointGlobalStyle = cloneSimple(value?.pointGlobalStyle) || {};
+        if(isBoxSessionActiveForModuleState(owner)) state.pointGlobalStyle = cloneSimple(owner.state.styles.pointGlobalStyle);
+        const restored = getBoxIndexedDatasetStateBundle(owner);
+        restored.pointStyles = value?.pointStyles || restored.pointStyles;
+        restored.plotStyles = value?.plotStyles || restored.plotStyles;
+        writeBoxIndexedDatasetStateBundle(restored, owner, getBoxActiveHotManager(owner), 'point-style-global-undo', { updateColumnOrder: false });
         scheduleBoxDrawForSession(owner, { tabId: owner.tabId, reason: 'point-style-global-undo', renderImpact: 'paint' });
       }, { tabId: owner.tabId });
     }catch(err){ console.warn('applyPointGlobalStyle error', err); }
@@ -3244,6 +3715,18 @@
     let traceIndex = parentGroup && parentGroup.dataset
       ? String(parentGroup.dataset.styleTrace ?? parentGroup.dataset.trace ?? '').trim() || null
       : null;
+    let pointPlotObjectId = String(el.getAttribute?.('data-plot-object-id') || '').trim() || null;
+    let pointScopeKey = pointPlotObjectId
+      ? (Shared.datasetPresentation?.keyFor?.({ plotObjectId: pointPlotObjectId }) || null)
+      : (traceIndex == null ? null : `trace:${traceIndex}`);
+    if(!pointPlotObjectId && normalizeBoxTableFormat(state.tableFormat) !== 'grouped' && traceIndex != null){
+      pointPlotObjectId = resolveBoxPlotObjectIdForStyleIndex(traceIndex, null, null, {
+        allowPresentationFallback: true
+      });
+      pointScopeKey = pointPlotObjectId
+        ? (Shared.datasetPresentation?.keyFor?.({ plotObjectId: pointPlotObjectId }) || null)
+        : `trace:${traceIndex}`;
+    }
     const knownTraceIndices = () => {
       const keys = new Set();
       const addKey = value => {
@@ -3274,15 +3757,47 @@
       if(fromData){ return fromData; }
       return resolveBoxTraceDisplayLabel(traceIndex);
     })();
+    const traceScopeRecords = (() => {
+      const plotRoot = getBoxNodeById('boxPlot');
+      const groups = Array.from(plotRoot?.querySelectorAll?.('g[data-export-layer="box-points"], g[data-trace]') || []);
+      const traces = Array.isArray(state.cachedDrawInput?.traces) ? state.cachedDrawInput.traces : [];
+      const resolvePlotObjectId = index => {
+        const group = groups.find(node => String(node.getAttribute('data-style-trace') ?? node.getAttribute('data-trace') ?? '').trim() === String(index));
+        const fromGroup = String(group?.getAttribute('data-plot-object-id') || '').trim();
+        if(fromGroup){ return fromGroup; }
+        const trace = traces.find((item, renderIndex) => String(resolveBoxTraceStyleIndex(item, renderIndex)) === String(index));
+        return resolveBoxPlotObjectIdForStyleIndex(index, trace, null, {
+          allowPresentationFallback: normalizeBoxTableFormat(state.tableFormat) !== 'grouped'
+        });
+      };
+      return orderedTraceIndices().map(index => {
+        const plotObjectId = resolvePlotObjectId(index);
+        return {
+          traceIndex: index,
+          plotObjectId,
+          scopeKey: plotObjectId
+            ? (Shared.datasetPresentation?.keyFor?.({ plotObjectId }) || `plot:${plotObjectId}`)
+            : `trace:${index}`
+        };
+      });
+    })();
+    const traceScopeByKey = new Map(traceScopeRecords.map(record => [record.scopeKey, record]));
     if(Shared.symbolToolbar && typeof Shared.symbolToolbar.show === 'function'){
+      const toolbarOwner = getBoxProjectionSession({reason:'box-point-toolbar'});
       const shapeValues = BOX_POINT_SHAPE_VALUES;
       const sanitizeShape = shape => shapeValues.has(shape) ? shape : 'circle';
+      let pointScope = 'trace';
+      const groupColumns = () => getBoxGroupedTraceIndices(resolveBoxGroupedGroupIndexForTrace(traceIndex));
       const previewTracePatch = patch => {
         if(traceIndex == null){ return; }
-        if(previewTracePointStyle(traceIndex, patch)){
+        if(pointScope === 'group'){
+          groupColumns().forEach(index => previewTracePointStyle(index, patch));
           return;
         }
-        persistTracePointStyle(traceIndex, patch, { recordUndo: false });
+        if(previewTracePointStyle(traceIndex, patch, { plotObjectId: pointPlotObjectId })){
+          return;
+        }
+        persistTracePointStyle(traceIndex, patch, { recordUndo: false, plotObjectId: pointPlotObjectId });
       };
       const previewGlobalPatch = patch => {
         if(previewGlobalPointStyle(patch)){
@@ -3292,14 +3807,18 @@
       };
       const applyTracePatch = patch => {
         if(traceIndex == null){ return; }
-        persistTracePointStyle(traceIndex, patch, { recordUndo: false });
+        if(pointScope === 'group'){
+          persistTracePointStyles(groupColumns(), patch, 'group', {recordUndo: !(Object.hasOwn(patch,'markerFillAlpha') || Object.hasOwn(patch,'markerOutlineAlpha'))});
+          return;
+        }
+        persistTracePointStyle(traceIndex, patch, { recordUndo: false, plotObjectId: pointPlotObjectId });
       };
       const applyGlobalPatch = patch => {
         applyPointGlobalStyle(patch, { recordUndo: false });
       };
       const resolvePointStyle = ctx => {
-        if(ctx.scope === 'trace' && traceIndex != null){
-          return getPointStyle(traceIndex) || {};
+        if(ctx.scope !== 'global' && traceIndex != null){
+          return getPointStyle(traceIndex, { plotObjectId: pointPlotObjectId }) || {};
         }
         return state.pointGlobalStyle || {};
       };
@@ -3309,6 +3828,32 @@
         target: el,
         anchorId: 'boxFontHost',
         scopeId: 'box',
+        ownerTabId: toolbarOwner?.tabId,
+        markerPaintTransaction: {
+          isActive: () => !!toolbarOwner && isBoxSessionActiveForModuleState(toolbarOwner),
+          capture(){
+            const bundle = getBoxIndexedDatasetStateBundle(toolbarOwner);
+            return cloneSimple({pointStyles:bundle.pointStyles,plotStyles:bundle.plotStyles,
+              pointGlobalStyle:toolbarOwner.state.styles.pointGlobalStyle});
+          },
+          restore(snapshot){
+            if(!toolbarOwner || getBoxSession(toolbarOwner.tabId,{}, {create:false}) !== toolbarOwner) return false;
+            toolbarOwner.state.styles.pointGlobalStyle = cloneSimple(snapshot.pointGlobalStyle) || {};
+            if(isBoxSessionActiveForModuleState(toolbarOwner)) state.pointGlobalStyle = cloneSimple(toolbarOwner.state.styles.pointGlobalStyle);
+            const bundle = getBoxIndexedDatasetStateBundle(toolbarOwner);
+            writeBoxIndexedDatasetStateBundle({...bundle,pointStyles:cloneSimple(snapshot.pointStyles),
+              plotStyles:cloneSimple(snapshot.plotStyles)},toolbarOwner,null,
+              'box-marker-paint-history',{updateColumnOrder:false,persistUserState:false});
+            Shared.componentLifecycle.persistOwnedUserState('box',toolbarOwner,{
+              reason:'box-marker-paint-history',payloadPatch:{config:{
+                pointStyles:snapshot.pointStyles || {},plotStyles:snapshot.plotStyles || {},
+                pointGlobalStyle:toolbarOwner.state.styles.pointGlobalStyle
+              }},replaceConfigFields:['pointStyles','plotStyles','pointGlobalStyle']
+            });
+            scheduleBoxDrawForSession(toolbarOwner,{tabId:toolbarOwner.tabId,reason:'box-marker-paint-history',renderImpact:'paint'});
+            return true;
+          }
+        },
         panelTitle: opts.panelTitle || 'Symbol',
         host: hostOverride || undefined,
         appendToHost: appendToHost === true,
@@ -3323,9 +3868,15 @@
           label: 'Scope',
           options: (() => {
             const options = [{ value: 'global', label: 'Global', disabled: false }];
-            const keys = orderedTraceIndices();
-            if(keys.length){
-              keys.forEach(name => {
+            if(state.tableFormat === 'grouped'){
+              getBoxGroupedScopeEntries().forEach(entry => options.push({
+                value: Shared.encodeScopeValue('group', String(entry.groupIndex)),
+                label: entry.label, scopeDataset: String(entry.groupIndex), scopeKind: 'group'
+              }));
+            }
+            if(traceScopeRecords.length){
+              traceScopeRecords.forEach(record => {
+                const name = record.traceIndex;
                 const displayLabel = resolveBoxTraceDisplayLabel(name);
                 options.push({
                   value: 'trace',
@@ -3333,6 +3884,7 @@
                   datasetLabel: displayLabel,
                   scopeDataset: name,
                   scopeKind: 'trace',
+                  scopeKey: record.scopeKey,
                   disabled: false
                 });
               });
@@ -3343,17 +3895,32 @@
                 datasetLabel: traceScopeLabel,
                 scopeDataset: traceIndex || '',
                 scopeKind: 'trace',
+                scopeKey: pointScopeKey || '',
                 disabled: traceIndex == null
               });
             }
             return options;
           })(),
           value: traceIndex != null ? 'trace' : 'global',
+          scopeKey: pointScopeKey,
           onChange(nextScope, ctx){
+            nextScope = ctx?.scope || nextScope;
+            pointScope = nextScope;
+            if(nextScope === 'group'){
+              pointPlotObjectId = null;
+              pointScopeKey = null;
+              const count = Math.max(1, Number(state.grouped?.replicatesPerGroup) || 1);
+              traceIndex = String(boxIndexedStylesModel.groupedColumnIndex(Number(ctx.scopeDataset), 0, count));
+            }
             if(nextScope === 'trace'){
               const scopedTrace = String(ctx?.scopeDataset || '').trim();
               if(scopedTrace){
-                traceIndex = scopedTrace;
+                const selected = traceScopeByKey.get(String(ctx?.scopeKey || '').trim()) || null;
+                traceIndex = selected?.traceIndex || scopedTrace;
+                pointPlotObjectId = selected?.plotObjectId ?? null;
+                pointScopeKey = String(ctx?.scopeKey || '').trim() || (pointPlotObjectId
+                  ? Shared.datasetPresentation?.keyFor?.({ plotObjectId: pointPlotObjectId })
+                  : `trace:${traceIndex}`);
               }
             }
           }
@@ -3376,14 +3943,14 @@
             );
           },
           onColorInput(value, ctx){
-            if(ctx.scope === 'trace'){
+            if(ctx.scope !== 'global'){
               previewTracePatch({ fill: value });
             }else{
               previewGlobalPatch({ fill: value });
             }
           },
           onColorChange(value, ctx){
-            if(ctx.scope === 'trace'){
+            if(ctx.scope !== 'global'){
               applyTracePatch({ fill: value });
             }else{
               applyGlobalPatch({ fill: value });
@@ -3391,7 +3958,7 @@
           },
           onShapeChange(value, ctx){
             const shape = sanitizeShape(value);
-            if(ctx.scope === 'trace'){
+            if(ctx.scope !== 'global'){
               applyTracePatch({ shape });
             }else{
               applyGlobalPatch({ shape });
@@ -3404,14 +3971,14 @@
             return resolveBoxToolbarPointBorderColorValue(resolvePointStyle(ctx), sourcePoint);
           },
           onColorInput(value, ctx){
-            if(ctx.scope === 'trace'){
+            if(ctx.scope !== 'global'){
               previewTracePatch({ stroke: value, borderColor: value });
             }else{
               previewGlobalPatch({ stroke: value, borderColor: value });
             }
           },
           onColorChange(value, ctx){
-            if(ctx.scope === 'trace'){
+            if(ctx.scope !== 'global'){
               applyTracePatch({ stroke: value, borderColor: value });
             }else{
               applyGlobalPatch({ stroke: value, borderColor: value });
@@ -3425,7 +3992,7 @@
           },
           onWidthChange(value, ctx){
             const patch = resolveBoxToolbarPointBorderWidthPatch(resolvePointStyle(ctx), sourcePoint, value);
-            if(ctx.scope === 'trace'){
+            if(ctx.scope !== 'global'){
               applyTracePatch(patch);
             }else{
               applyGlobalPatch(patch);
@@ -3435,7 +4002,7 @@
         size: {
           get(ctx){
             const style = resolvePointStyle(ctx);
-            const localStyle = ctx.scope === 'trace' && traceIndex != null
+            const localStyle = ctx.scope !== 'global' && traceIndex != null
               ? (state.pointStyles?.[traceIndex] || null)
               : null;
             const pointSizeSpec = resolveBoxPointSizeSpec(state.pointGlobalStyle, localStyle);
@@ -3445,7 +4012,7 @@
             const rounded = roundStripPointControlValue(value, 0.1);
             const next = Math.max(0, Number.isFinite(rounded) ? rounded : (Number(value) || 0));
             const patch = { size: next, sizeMode: BOX_POINT_SIZE_MODE_MANUAL };
-            if(ctx.scope === 'trace'){
+            if(ctx.scope !== 'global'){
               applyTracePatch(patch);
             }else{
               applyGlobalPatch(patch);
@@ -3453,25 +4020,27 @@
           }
         },
         transparency: {
-          label: 'Transparency',
+          label: 'Fill transparency',
           get(ctx){
             const style = resolvePointStyle(ctx);
-            if(Number.isFinite(Number(style.opacity))){
-              return 1 - Math.min(1, Math.max(0, Number(style.opacity)));
-            }
-            const proxyOpacity = readBoxPointSourceNumber(sourcePoint, ['data-point-fill-opacity']);
-            const attrOpacity = proxyOpacity == null ? readSvgOpacityAttr(sourcePoint, 'fill-opacity') : proxyOpacity;
-            const opacity = attrOpacity == null ? 1 : attrOpacity;
-            return 1 - opacity;
+            return 1 - resolveBoxPointPaint(style).fillOpacity;
           },
           onChange(value, ctx){
-            const transparency = Math.min(1, Math.max(0, Number(value) || 0));
-            const opacity = 1 - transparency;
-            if(ctx.scope === 'trace'){
-              applyTracePatch({ opacity });
-            }else{
-              applyGlobalPatch({ opacity });
-            }
+            const patch = { markerFillAlpha: symbolGeometry.normalizeAlpha(value) };
+            if(ctx.scope !== 'global') applyTracePatch(patch);
+            else applyGlobalPatch(patch);
+          }
+        },
+        outlineTransparency: {
+          label: 'Outline transparency',
+          get(ctx){
+            const style = resolvePointStyle(ctx);
+            return 1 - resolveBoxPointPaint(style).strokeOpacity;
+          },
+          onChange(value, ctx){
+            const patch = { markerOutlineAlpha: symbolGeometry.normalizeAlpha(value) };
+            if(ctx.scope !== 'global') applyTracePatch(patch);
+            else applyGlobalPatch(patch);
           }
         }
       });
@@ -3620,16 +4189,80 @@
           : (target?.getAttribute?.('data-trace') != null && target.getAttribute('data-trace') !== '' && target.getAttribute('data-trace') !== 'null'
             ? String(target.getAttribute('data-trace'))
             : (parentGroup?.dataset?.trace != null ? String(parentGroup.dataset.trace) : null))));
+    let summaryPlotObjectId = String(
+      opts.plotObjectId
+      || target?.getAttribute?.('data-plot-object-id')
+      || parentGroup?.getAttribute?.('data-plot-object-id')
+      || ''
+    ).trim() || null;
     const groupedMode = normalizeBoxTableFormat(state.tableFormat) === 'grouped';
-    let selectedGroupIndex = groupedMode
-      ? Number(target?.getAttribute?.('data-group-index'))
-      : null;
+    if(groupedMode){
+      summaryPlotObjectId = null;
+    }else if(!summaryPlotObjectId && traceIndex != null){
+      summaryPlotObjectId = resolveBoxPlotObjectIdForStyleIndex(traceIndex, null, null, {
+        allowPresentationFallback: true
+      });
+    }
+    const targetGroupIndex = target?.getAttribute?.('data-group-index');
+    let selectedGroupIndex = groupedMode && targetGroupIndex != null && targetGroupIndex !== ''
+      ? Number(targetGroupIndex) : null;
     if(groupedMode && (!Number.isInteger(selectedGroupIndex) || selectedGroupIndex < 0)){
       selectedGroupIndex = resolveBoxGroupedGroupIndexForTrace(traceIndex);
     }
     const groupedScopeEntries = groupedMode ? getBoxGroupedScopeEntries() : [];
     const selectedGroupEntry = () => groupedScopeEntries.find(entry => entry.groupIndex === selectedGroupIndex) || null;
     const summaryScopeLabel = resolveBoxTraceDisplayLabel(traceIndex);
+    const summaryScopeRecords = (() => {
+      const records = [];
+      const seen = new Set();
+      const add = (traceValue, plotObjectId, preferredLabel) => {
+        const normalizedTrace = String(traceValue == null ? '' : traceValue).trim();
+        const normalizedPlotId = String(plotObjectId ?? '').trim() || null;
+        if(!normalizedTrace && !normalizedPlotId){ return; }
+        const scopeKey = normalizedPlotId
+          ? (Shared.datasetPresentation?.keyFor?.({ plotObjectId: normalizedPlotId }) || `plot:${normalizedPlotId}`)
+          : `trace:${normalizedTrace}`;
+        if(seen.has(scopeKey)){ return; }
+        seen.add(scopeKey);
+        records.push({
+          traceIndex: normalizedTrace || null,
+          plotObjectId: normalizedPlotId,
+          scopeKey,
+          label: resolveBoxTraceDisplayLabel(normalizedTrace, {
+            preferredLabel,
+            fallbackLabel: normalizedPlotId || scopeKey
+          })
+        });
+      };
+      add(traceIndex, summaryPlotObjectId, summaryScopeLabel);
+      const plot = getBoxNodeById('boxPlot');
+      if(plot && plot.querySelectorAll){
+        plot.querySelectorAll('[data-summary-line="1"]').forEach(node => {
+          const group = node.closest && node.closest('g[data-trace]');
+          add(
+            node.getAttribute('data-style-trace')
+              ?? group?.getAttribute?.('data-style-trace')
+              ?? node.getAttribute('data-trace')
+              ?? group?.getAttribute?.('data-trace'),
+            node.getAttribute('data-plot-object-id') || group?.getAttribute?.('data-plot-object-id'),
+            node.getAttribute('data-legend-label') || group?.getAttribute?.('data-legend-label')
+          );
+        });
+      }
+      const cachedTraces = Array.isArray(state.cachedDrawInput?.traces) ? state.cachedDrawInput.traces : [];
+      cachedTraces.forEach((trace, renderIndex) => {
+        const styleIndex = resolveBoxTraceStyleIndex(trace, renderIndex);
+        add(
+          styleIndex,
+          resolveBoxPlotObjectIdForStyleIndex(styleIndex, trace, renderIndex, {
+            allowPresentationFallback: normalizeBoxTableFormat(state.tableFormat) !== 'grouped'
+          }),
+          trace?.name || trace?.categoryName
+        );
+      });
+      return records;
+    })();
+    const summaryScopeByKey = new Map(summaryScopeRecords.map(record => [record.scopeKey, record]));
     const knownSummaryTraceIndices = () => {
       const keys = new Set();
       const addKey = value => {
@@ -3671,7 +4304,11 @@
         return Array.from(plot.querySelectorAll('[data-summary-line="1"]')).filter(node => {
           const group = node.closest && node.closest('g[data-trace]');
           const styleTrace = node.getAttribute('data-style-trace') ?? group?.getAttribute?.('data-style-trace') ?? node.getAttribute('data-trace') ?? group?.getAttribute?.('data-trace');
-          return String(styleTrace ?? '') === String(traceIndex);
+          const nodePlotObjectId = String(
+            node.getAttribute('data-plot-object-id') || group?.getAttribute?.('data-plot-object-id') || ''
+          ).trim();
+          return String(styleTrace ?? '') === String(traceIndex)
+            && (!summaryPlotObjectId || nodePlotObjectId === summaryPlotObjectId);
         });
       }
       return Array.from(plot.querySelectorAll('[data-summary-line="1"]'));
@@ -3693,7 +4330,10 @@
     };
     const resolveStyle = scopeValue => {
       if((scopeValue === 'trace' || scopeValue === 'group') && traceIndex != null){
-        return getSummaryStyle(traceIndex) || null;
+        const plotTrace = scopeValue === 'trace' && summaryPlotObjectId
+          ? { plotObjectId: summaryPlotObjectId }
+          : null;
+        return getSummaryStyle(traceIndex, plotTrace) || null;
       }
       return state.summaryGlobalStyle || null;
     };
@@ -3707,34 +4347,13 @@
         return;
       }
       if(scopeValue === 'trace' && traceIndex != null){
-        persistBoxSummaryStyle(traceIndex, patch);
+        persistBoxSummaryStyle(traceIndex, patch, { plotObjectId: summaryPlotObjectId });
         return;
       }
-      const owner = getBoxProjectionSession({ reason: 'summary-style-global-change' });
-      if(!owner?.tabId || !isBoxSessionActiveForModuleState(owner)){
-        return;
-      }
-      const previous = {
-        styles: getBoxIndexedDatasetStateBundle(owner).summaryStyles,
-        globalStyle: cloneSimple(state.summaryGlobalStyle || {}) || {}
-      };
-      const summaryStyles = getBoxIndexedDatasetStateBundle(owner).summaryStyles;
-      Object.keys(summaryStyles).forEach(key => {
-        summaryStyles[key] = Object.assign({}, summaryStyles[key] || {}, patch);
+      persistBoxStyleMapPatch('summaryStyles', [], patch, {
+        global: true, label: 'box:summary-style:global',
+        drawReason: 'summary-style-global-change', undoReason: 'summary-style-global-undo'
       });
-      state.summaryGlobalStyle = Object.assign({}, state.summaryGlobalStyle || {}, patch);
-      updateBoxIndexedStyleMap(owner, 'summaryStyles', summaryStyles, 'summary-style-global-change');
-      try{ scheduleBoxViewRefresh('summary-style-global-change', { renderImpact: 'paint' }); }catch(err){ console.warn('summary global style schedule failed', err); }
-      try{
-        recordBoxChange('box:summary-style:global', previous, {
-          styles: getBoxIndexedDatasetStateBundle(owner).summaryStyles,
-          globalStyle: cloneSimple(state.summaryGlobalStyle || {}) || {}
-        }, value => {
-          state.summaryGlobalStyle = cloneSimple(value?.globalStyle) || {};
-          updateBoxIndexedStyleMap(owner, 'summaryStyles', value?.styles, 'summary-style-global-undo');
-          scheduleBoxDrawForSession(owner, { tabId: owner.tabId, reason: 'summary-style-global-undo', renderImpact: 'paint' });
-        }, { tabId: owner.tabId });
-      }catch(err){ console.warn('summary global style undo record failed', err); }
     };
     additionalLineControls.show({
       scopeId: 'box',
@@ -3780,14 +4399,22 @@
           }
           const keys = orderedSummaryTraceIndices();
           if(keys.length){
-            keys.forEach(name => {
-              const label = resolveBoxTraceDisplayLabel(name);
+            const records = summaryScopeRecords.length
+              ? summaryScopeRecords
+              : keys.map(name => ({
+                traceIndex: name,
+                plotObjectId: null,
+                scopeKey: `trace:${name}`,
+                label: resolveBoxTraceDisplayLabel(name)
+              }));
+            records.forEach(record => {
               options.push({
                 value: 'trace',
-                label,
-                datasetLabel: label,
-                scopeDataset: name,
+                label: record.label,
+                datasetLabel: record.label,
+                scopeDataset: record.traceIndex || '',
                 scopeKind: 'trace',
+                scopeKey: record.scopeKey,
                 disabled: false
               });
             });
@@ -3797,18 +4424,24 @@
               label: summaryScopeLabel,
               datasetLabel: summaryScopeLabel,
               scopeDataset: traceIndex || '',
+              scopeKey: summaryScopeRecords[0]?.scopeKey || (traceIndex != null ? `trace:${traceIndex}` : ''),
               scopeKind: 'trace',
               disabled: traceIndex == null
             });
           }
           return options;
         })(),
+        scopeKey: groupedMode ? null : (summaryScopeRecords.find(record => (
+          String(record.traceIndex || '') === String(traceIndex || '')
+            && String(record.plotObjectId ?? '') === String(summaryPlotObjectId ?? '')
+        ))?.scopeKey || null),
         value: groupedMode
           ? (selectedGroupIndex != null ? `group::${selectedGroupIndex}` : 'global')
           : (traceIndex != null ? 'trace' : 'global'),
         onChange(nextScope, ctx){
           const isGroupScope = ctx?.scope === 'group' || String(nextScope || '').startsWith('group::');
           if(isGroupScope){
+            summaryPlotObjectId = null;
             const scopedGroup = Number(String(ctx?.scopeDataset || '').trim());
             if(Number.isInteger(scopedGroup) && scopedGroup >= 0){
               selectedGroupIndex = scopedGroup;
@@ -3818,9 +4451,11 @@
               }
             }
           }else if(nextScope === 'trace'){
-            const scopedTrace = String(ctx?.scopeDataset || '').trim();
-            if(scopedTrace){
-              traceIndex = scopedTrace;
+            const selectedRecord = summaryScopeByKey.get(String(ctx?.scopeKey || '').trim()) || null;
+            const scopedTrace = String(selectedRecord?.traceIndex || ctx?.scopeDataset || '').trim();
+            if(scopedTrace || selectedRecord?.plotObjectId){
+              traceIndex = scopedTrace || traceIndex;
+              summaryPlotObjectId = selectedRecord?.plotObjectId ?? null;
             }
           }
         }
@@ -3925,9 +4560,9 @@
         ? Number(colorIndexAttrValue)
         : (selectedTraceIndex != null ? selectedTraceIndex : null);
       const groupedMode = normalizeBoxTableFormat(state.tableFormat) === 'grouped';
-      let selectedGroupIndex = groupedMode
-        ? Number(target.getAttribute('data-group-index'))
-        : null;
+      const targetGroupIndex = target.getAttribute('data-group-index');
+      let selectedGroupIndex = groupedMode && targetGroupIndex != null && targetGroupIndex !== ''
+        ? Number(targetGroupIndex) : null;
       if(groupedMode && (!Number.isInteger(selectedGroupIndex) || selectedGroupIndex < 0)){
         selectedGroupIndex = resolveBoxGroupedGroupIndexForTrace(selectedTraceIndex);
       }
@@ -3985,13 +4620,19 @@
         }
         return 'trace';
       };
+      const resolveTargetPlotObjectId = () => {
+        const plotNode = target?.closest?.('[data-plot-object-id]');
+        return String(target?.getAttribute?.('data-plot-object-id')
+          || plotNode?.getAttribute?.('data-plot-object-id') || '').trim() || null;
+      };
       const resolveStyleByScope = scopeValue => {
         if(scopeValue === 'global'){
           return (state.traceShapeGlobalStyle && typeof state.traceShapeGlobalStyle === 'object')
             ? state.traceShapeGlobalStyle
             : {};
         }
-        return getTraceShapeStyle(selectedTraceIndex);
+        const plotObjectId = resolveTargetPlotObjectId();
+        return getTraceShapeStyle(selectedTraceIndex, plotObjectId ? { plotObjectId } : null);
       };
       const applyScopePatch = (patch, scopeValue) => {
         if(scopeValue === 'global'){
@@ -4003,7 +4644,7 @@
             `group-${selectedGroupIndex}`
           );
         }else if(selectedTraceIndex != null){
-          persistTraceShapeStyle(selectedTraceIndex, patch);
+          persistTraceShapeStyle(selectedTraceIndex, patch, { plotObjectId: resolveTargetPlotObjectId() });
         }
       };
       const resolveStoredColor = (list, index) => {
@@ -4097,7 +4738,7 @@
             }
             return options;
           })(),
-          value: groupedMode
+        value: groupedMode
             ? (selectedGroupIndex != null ? `group::${selectedGroupIndex}` : 'global')
             : (selectedTraceIndex != null ? 'trace' : 'global'),
           onChange(nextScope, ctx){
@@ -4121,6 +4762,24 @@
             }
           }
         },
+        fillPattern: ['bar', 'box', 'notched'].includes(getCurrentBoxGraphTypeForStyle()) ? {
+          recordUndo: false, // persistBoxStyleMapPatch owns the complete transaction.
+          get(ctx){
+            return Shared.fillPatterns?.normalize(resolveStyleByScope(resolveScope(ctx))?.fillPattern) || 'solid';
+          },
+          getColor(ctx){
+            return resolveStyleByScope(resolveScope(ctx))?.fillPatternColor || '#000000';
+          },
+          onColorChange(value,ctx){
+            applyScopePatch({ fillPatternColor: value }, resolveScope(ctx));
+            scheduleBoxViewRefresh('shape-fill-pattern-color-change',{renderImpact:'paint'});
+          },
+          onChange(value, ctx){
+            const scopeValue = resolveScope(ctx);
+            applyScopePatch({ fillPattern: Shared.fillPatterns.normalize(value) }, scopeValue);
+            scheduleBoxViewRefresh('shape-fill-pattern-change', { renderImpact: 'paint' });
+          }
+        } : null,
         fillShape: {
           label: 'Fill',
           showShapePicker: false,
@@ -4263,6 +4922,12 @@
     if(!meta || meta.key===DEFAULT_WHISKER_RULE){
       return null;
     }
+    if(meta.mode==='range'){
+      return 'Whiskers extend from minimum to maximum.';
+    }
+    if(meta.mode==='percentile'){
+      return 'Whiskers extend to the 10th and 90th percentiles.';
+    }
     const resolvedMultiplier=Number.isFinite(multiplier)?multiplier:(meta.multiplier??DEFAULT_WHISKER_MULTIPLIER);
     if(meta.mode==='sd'){
       return `Whiskers use mean ± ${resolvedMultiplier.toLocaleString('en-US',{ maximumFractionDigits:2 })} SD.`;
@@ -4274,12 +4939,17 @@
   }
 
   function computeWhiskerFences(context){
-    const { q1, q3, iqr, mean, sd, rule, customMultiplier, debugEnabled, meta: metaInput } = context || {};
+    const { q1, q3, iqr, mean, sd, percentileWhiskers, rule, customMultiplier, debugEnabled, meta: metaInput } = context || {};
     const meta=metaInput || resolveWhiskerMeta(rule);
     let lowerFence=q1;
     let upperFence=q3;
     let multiplierUsed=meta.multiplier;
-    if(meta.mode==='sd'){
+    if(meta.mode==='range'){
+      lowerFence = -Infinity;
+      upperFence = Infinity;
+    }else if(meta.mode==='percentile'){
+      [lowerFence, upperFence] = percentileWhiskers;
+    }else if(meta.mode==='sd'){
       const deviation=(Number.isFinite(sd)?sd:0)*(meta.multiplier||1);
       multiplierUsed=meta.multiplier||1;
       lowerFence=(Number.isFinite(mean)?mean:0)-deviation;
@@ -4295,7 +4965,7 @@
       boxLog('Debug: box whisker fences resolved',{ rule: meta.key, lowerFence, upperFence, multiplierUsed });
     }
     const annotation=formatWhiskerAnnotation(meta,multiplierUsed);
-    return { lowerFence, upperFence, meta, multiplierUsed, annotation };
+    return { lowerFence, upperFence, meta, multiplierUsed, annotation, exactEndpoints: meta.mode === 'percentile' };
   }
 
   function resolveWhiskerExtents(sortedValues, fences, options){
@@ -4311,8 +4981,9 @@
     const outliers = [];
     // Whiskers start at the box edges and extend only toward eligible outer
     // observations. Interpolated quartiles can lie beyond every in-fence value.
-    let wMin = Number.isFinite(q1) ? q1 : Infinity;
-    let wMax = Number.isFinite(q3) ? q3 : -Infinity;
+    const exactEndpoints = fences?.exactEndpoints === true;
+    let wMin = exactEndpoints ? lowerFence : (Number.isFinite(q1) ? q1 : Infinity);
+    let wMax = exactEndpoints ? upperFence : (Number.isFinite(q3) ? q3 : -Infinity);
     let iterCount = 0;
     let observedMin = Infinity;
     let observedMax = -Infinity;
@@ -4325,7 +4996,7 @@
       observedMax = v > observedMax ? v : observedMax;
       if(v < lowerFence || v > upperFence){
         outliers.push(v);
-      }else{
+      }else if(!exactEndpoints){
         if(v < wMin) wMin = v;
         if(v > wMax) wMax = v;
       }
@@ -4435,6 +5106,8 @@
         const x = pt.x;
         const y = pt.y;
         parts.push(`M ${x - t} ${y - halfVal} H ${x + t} V ${y - t} H ${x + halfVal} V ${y + t} H ${x + t} V ${y + halfVal} H ${x - t} V ${y + t} H ${x - halfVal} V ${y - t} H ${x - t} Z`);
+      }else if(normalizedShape === 'asterisk'){
+        parts.push(symbolGeometry.asteriskPath(pt.x,pt.y,half));
       }else if(normalizedShape === 'star'){
         const r = half;
         const r2 = Math.max(r * 0.45, 1);
@@ -4465,6 +5138,7 @@
     path.setAttribute('d', buildBatchedPointPathD(points, size, shape));
     if(opts?.fill) path.setAttribute('fill', opts.fill);
     if(opts?.fillOpacity != null) path.setAttribute('fill-opacity', String(opts.fillOpacity));
+    if(opts?.strokeOpacity != null) path.setAttribute('stroke-opacity', String(opts.strokeOpacity));
     if(opts?.stroke) path.setAttribute('stroke', opts.stroke);
     if(opts?.strokeWidth) path.setAttribute('stroke-width', String(opts.strokeWidth));
     if(opts?.dataTrace != null) path.setAttribute('data-trace', String(opts.dataTrace));
@@ -4563,6 +5237,10 @@
       ctx.lineTo(x - half, y - hb);
       ctx.lineTo(x - hb, y - hb);
       ctx.closePath();
+      return;
+    }
+    if(shape === 'asterisk'){
+      symbolGeometry.appendAsteriskPath(ctx,x,y,safeRadius);
       return;
     }
     if(shape === 'star'){
@@ -4799,29 +5477,11 @@
     if(!coords || !coords.length || !Number.isFinite(maxHalfWidth) || maxHalfWidth <= 0){
       return null;
     }
-    let minCoord = Infinity;
-    let maxCoord = -Infinity;
-    let sum = 0;
-    let sumSq = 0;
-    let validCount = 0;
-    for(let idx = 0; idx < coords.length; idx += 1){
-      const coord = Number(coords[idx]);
-      if(!Number.isFinite(coord)){
-        continue;
-      }
-      if(coord < minCoord) minCoord = coord;
-      if(coord > maxCoord) maxCoord = coord;
-      sum += coord;
-      sumSq += coord * coord;
-      validCount += 1;
-    }
-    if(!validCount || !Number.isFinite(minCoord) || !Number.isFinite(maxCoord)){
-      return null;
-    }
+    const moments = Shared.numericMoments.collect(coords, Number);
+    const {min: minCoord, max: maxCoord, count: validCount} = moments;
+    if(!validCount || !Number.isFinite(minCoord) || !Number.isFinite(maxCoord)) return null;
     const range = Math.max(0, maxCoord - minCoord);
-    const mean = sum / validCount;
-    const variance = Math.max(0, (sumSq / validCount) - mean * mean);
-    const sd = Math.sqrt(variance);
+    const sd = Math.sqrt(Shared.numericMoments.variance(moments, 0));
     const maxProfileSamples = 1400;
     const baseBinWidth = range > 0
       ? Math.max(1, range / Math.max(1, maxProfileSamples - 1))
@@ -5743,6 +6403,10 @@
         changed = true;
       }
     }
+    for(const [key,channel] of [['markerFillAlpha','fillOpacity'],['markerOutlineAlpha','strokeOpacity']]){
+      const alpha = symbolGeometry.normalizeAlpha(patch[key]);
+      if(alpha != null){ style[channel] = 1-alpha; changed = true; }
+    }
     if(patch.borderWidth != null || patch.strokeWidth != null){
       const widthRaw = patch.borderWidth != null ? patch.borderWidth : patch.strokeWidth;
       const width = Number(widthRaw);
@@ -5840,56 +6504,8 @@
     }) || null;
   }
 
-  function partitionArray(arr, left, right, pivotIndex){
-    const pivotValue = arr[pivotIndex];
-    [arr[pivotIndex], arr[right]] = [arr[right], arr[pivotIndex]];
-    let storeIndex = left;
-    for(let i = left; i < right; i++){
-      if(arr[i] < pivotValue){
-        [arr[storeIndex], arr[i]] = [arr[i], arr[storeIndex]];
-        storeIndex += 1;
-      }
-    }
-    [arr[right], arr[storeIndex]] = [arr[storeIndex], arr[right]];
-    return storeIndex;
-  }
 
-  function nthValueInPlace(arr, n, left = 0, right = arr.length - 1){
-    let start = left;
-    let end = right;
-    while(start <= end){
-      if(start === end){
-        return arr[start];
-      }
-      const pivotIndex = Math.floor((start + end) / 2);
-      const newPivotIndex = partitionArray(arr, start, end, pivotIndex);
-      if(n === newPivotIndex){
-        return arr[n];
-      }
-      if(n < newPivotIndex){
-        end = newPivotIndex - 1;
-      }else{
-        start = newPivotIndex + 1;
-      }
-    }
-    return arr[start];
-  }
 
-  function quantileFromUnsorted(values, p){
-    if(!Array.isArray(values) || !values.length){
-      return NaN;
-    }
-    const pos = (values.length - 1) * Math.min(Math.max(p, 0), 1);
-    const lowerIndex = Math.floor(pos);
-    const upperIndex = Math.ceil(pos);
-    const working = values.slice();
-    const lowerValue = nthValueInPlace(working, lowerIndex);
-    if(upperIndex === lowerIndex){
-      return lowerValue;
-    }
-    const upperValue = nthValueInPlace(working, upperIndex);
-    return lowerValue + (upperValue - lowerValue) * (pos - lowerIndex);
-  }
 
   function computeTraceSummary(values, options){
     return callBoxStatsModel('computeTraceSummary', values, options);
@@ -5948,15 +6564,8 @@
       const labelRaw = headerRow[colIndex];
       const label = typeof labelRaw === 'string' && labelRaw.trim() ? labelRaw.trim() : `Col ${colIndex + 1}`;
       const values = [];
-      const moments = {
-        count: 0,
-        sum: 0,
-        sumSquares: 0,
-        sumCubes: 0,
-        sumFourth: 0,
-        min: Infinity,
-        max: -Infinity
-      };
+      const moments = Shared.numericMoments.create();
+      let sum = 0, sumSquares = 0;
       for(let rowIndex = 1; rowIndex < matrix.length; rowIndex++){
         const row = matrix[rowIndex];
         if(!row){ continue; }
@@ -5967,18 +6576,13 @@
         const numeric = Shared.dataTransforms.toFiniteNumber(rawValue);
         if(Number.isFinite(numeric)){
           values.push(numeric);
-          moments.count += 1;
-          moments.sum += numeric;
-          const square = numeric * numeric;
-          moments.sumSquares += square;
-          moments.sumCubes += square * numeric;
-          moments.sumFourth += square * square;
-          if(numeric < moments.min) moments.min = numeric;
-          if(numeric > moments.max) moments.max = numeric;
+          Shared.numericMoments.add(moments, numeric);
+          sum += numeric;
+          sumSquares += numeric * numeric;
         }
       }
       if(values.length){
-        traces.push({ name: label, rawY: values, __moments: moments });
+        traces.push({ name: label, rawY: values, __moments: { count: moments.count, moments, sum, sumSquares } });
       }
     });
     const collectEnd = now();
@@ -6381,30 +6985,124 @@
     return {
       strokeWidth: 1,
       color: DEFAULT_AXIS_COLOR,
-      x: { tickInterval: null, tickStart: null, autoRangeHint: null, majorTickLength: null, labelAngle: null, datasetSpacing: DEFAULT_X_DATASET_SPACING, minorTicks: false, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS, notation: 'auto', additionalTicks: [] },
-      y: { tickInterval: null, tickStart: null, autoRangeHint: null, majorTickLength: null, datasetSpacing: DEFAULT_X_DATASET_SPACING, minorTicks: false, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS, notation: 'auto', additionalTicks: [], brokenAxis: { enabled: false, segments: [] } }
+      categoricalSeparators: [],
+      x: { tickInterval: null, tickStart: null, autoRangeHint: null, majorTickLength: null, labelAngle: null, datasetSpacing: DEFAULT_X_DATASET_SPACING, minorTicks: false, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS, minorTickSpacing: 'auto', notation: 'auto', additionalTicks: [] },
+      y: { tickInterval: null, tickStart: null, autoRangeHint: null, majorTickLength: null, datasetSpacing: DEFAULT_X_DATASET_SPACING, minorTicks: false, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS, minorTickSpacing: 'auto', notation: 'auto', additionalTicks: [], brokenAxis: { enabled: false, segments: [] } }
     };
   }
 
+  function projectBoxPrismAxes(currentSettings, presentation){
+    const { axisStyle, flipAxes, categoriesBottomUp } = presentation;
+    const axis = cloneSimple(currentSettings) || createDefaultAxisSettings();
+    axis.categoriesBottomUp = categoriesBottomUp === true;
+    axis.categoricalSeparators = axisExtras.categoricalSeparators.normalize(axisStyle.categoricalSeparators);
+    const valueAxis = flipAxes ? 'x' : 'y';
+    const scale = axisStyle.scales?.[valueAxis === 'x' ? 'x' : 'primaryY'];
+    const logBase = scale?.type === 'log' ? normalizeBoxLogBase(scale.base) : null;
+    const controls = {};
+    if(scale?.type === 'log' || scale?.type === 'linear'){
+      controls.logScale = scale.type === 'log';
+      controls.logBase = String(logBase || 10);
+    }
+    if(axisStyle.color) axis.color = axisStyle.color;
+    if(axisStyle.strokeWidth !== null) axis.strokeWidth = axisStyle.strokeWidth;
+    for(const [display, nativeAxis] of [['x', 'x'], ['y', 'primaryY']]){
+      const target = axis[display];
+      const notation = axisStyle.numberFormats?.[nativeAxis]?.notation;
+      if(typeof notation === 'string' && chartStyle.normalizeAxisNotation(notation) === notation) target.notation = notation;
+      const minor=axisStyle.minorTicks?.[display];
+      if(display===valueAxis&&minor){
+        target.minorTicks=minor.enabled;
+        if(minor.enabled){
+          target.minorTickSubdivisions=minor.subdivisions;
+          target.minorTickSpacing=minor.spacing;
+        }
+      }
+      const length = axisStyle.tickLengths[display];
+      if(length !== undefined) target.majorTickLength = length;
+      const auto = axisStyle.autoRanges?.[display] || null;
+      const range = axisStyle.ranges?.[display] || null;
+      const interval = axisStyle.tickIntervals?.[display];
+      const valueAuto = display === valueAxis && auto;
+      if(interval !== undefined) target.tickInterval = valueAuto ? null : interval;
+      target.additionalTicks = sanitizeAxisAdditionalTicksList(axisStyle.additionalTicks[display]);
+      target.autoRangeHint = chartStyle.axisTicks?.normalizeAutoRangeHint?.(
+        valueAuto ? { ...auto, logBase: logBase || 0 } : auto) || null;
+      target.tickStart = range ? range.tickStart : normalizeBoxAxisTickStart((valueAuto ? null : auto)?.tickStart);
+      target.min = range?.min ?? null;
+      target.max = range?.max ?? null;
+    }
+    axis.y.brokenAxis=cloneSimple(axisStyle.brokenAxis?.[valueAxis])||{enabled:false,segments:[]};
+    const valueRange = axisStyle.ranges?.[valueAxis];
+    controls.yMin = valueRange ? String(valueRange.min) : '';
+    controls.yMax = valueRange ? String(valueRange.max) : '';
+    if(typeof presentation.legendVisible === 'boolean') controls.showLegend = presentation.legendVisible;
+    if(axisStyle.gridAxes?.x === false && typeof axisStyle.gridAxes.y === 'boolean') controls.showGrid = axisStyle.gridAxes.y;
+    Object.assign(controls, cloneSimple(axisStyle.presentationControls));
+    return { axis, controls };
+  }
+
+  function serializeBoxCartesianFrameSettings(geometry){
+    return {
+      importedMinimumPlotPx: cloneSimple(geometry?.plot?.importedMinimumPlotPx) || null,
+      prismAxisTargetPx: cloneSimple(geometry?.plot?.prismAxisTargetPx) || null,
+      cartesianFrameLayout: Shared.cartesianLayout.resolveEditableFrameLayout(
+        geometry?.plot?.cartesianFrameLayout
+      )
+    };
+  }
+
+  function serializeBoxPrismAxes(axis, geometry){
+    const result = { ...serializeBoxCartesianFrameSettings(geometry), strokeWidth: axis.strokeWidth, color: axis.color,
+      categoriesBottomUp: axis.categoriesBottomUp === true,
+      ...(axis.y?.brokenAxis?.enabled?{brokenAxis:{y:cloneSimple(axis.y.brokenAxis)}}:{}),
+      categoricalSeparators: axisExtras.categoricalSeparators.normalize(axis.categoricalSeparators) };
+    for(const field of ['tickInterval', 'tickStart', 'autoRangeHint', 'majorTickLength', 'minorTicks', 'minorTickSubdivisions', 'minorTickSpacing', 'notation', 'additionalTicks']){
+      result[field] = { x: axis.x?.[field] ?? null, y: axis.y?.[field] ?? null };
+    }
+    return cloneSimple(result);
+  }
+
   function normalizeBoxLogBase(value){
-    return Number(value) === 2 ? 2 : 10;
+    return chartStyle.normalizeLogBase(value);
   }
 
   function transformBoxLogValue(value, base, plusOne = false){
-    const numeric = Number(value) + (plusOne ? 1 : 0);
-    return numeric > 0 ? Math.log(numeric) / Math.log(normalizeBoxLogBase(base)) : NaN;
+    return chartStyle.transformLogValue(value, normalizeBoxLogBase(base), plusOne);
+  }
+
+  function getBoxLogDisplayPolicy(session = getActiveBoxSessionForState()){
+    return chartStyle.normalizeLogDisplayPolicy(session?.state?.visual?.logDisplayPolicy?.y);
+  }
+
+  function setBoxLogDisplayPolicy(policy, session = getBoxProjectionSession({ reason: 'box-log-policy' })){
+    const selected = chartStyle.normalizeLogDisplayPolicy(policy, false, null);
+    if(session?.state){
+      session.state.visual = session.state.visual || {};
+      session.state.visual.logDisplayPolicy = { y: selected };
+      delete session.state.visual.logPlusOne;
+      session.updatedAt = Date.now();
+    }
+    if(session && isBoxSessionActiveForModuleState(session)){
+      state.logPlusOne = selected === 'offset';
+      const button = els.boxLogDisplayPolicy;
+      if(button){
+        button.value = selected || 'hide';
+        const row = button.closest('[data-log-display-policy-row]');
+        if(row) row.hidden = !els.boxLogScale?.checked;
+      }
+    }
+    return selected;
   }
 
   function invertBoxLogValue(exponent, base){
-    return Math.pow(normalizeBoxLogBase(base), Number(exponent));
+    return chartStyle.invertLogValue(exponent, normalizeBoxLogBase(base));
   }
 
   function syncBoxLogBaseControl(enabled = !!els.boxLogScale?.checked, base = els.boxLogBase?.value){
     if(els.boxLogBase){
       els.boxLogBase.value = String(normalizeBoxLogBase(base));
-    }
-    if(els.boxLogBaseControl){
-      els.boxLogBaseControl.hidden = !enabled;
+      els.boxLogBase.disabled = !enabled;
     }
   }
 
@@ -6501,6 +7199,10 @@
       && Number(safeLeft.lineWidth) === Number(safeRight.lineWidth)
       && String(safeLeft.linePattern || '') === String(safeRight.linePattern || '')
       && Number(safeLeft.lineTransparency) === Number(safeRight.lineTransparency)
+      && safeLeft.shadeToNext === safeRight.shadeToNext
+      && safeLeft.shadeEnd === safeRight.shadeEnd
+      && safeLeft.shadeColor === safeRight.shadeColor
+      && Number(safeLeft.shadeOpacity) === Number(safeRight.shadeOpacity)
       && String(safeLeft.source || '') === String(safeRight.source || '');
   }
 
@@ -6970,13 +7672,16 @@
     return radiusBasedWidth;
   }
 
-  function resolveScientificOverlayPointColors(fillColor, borderColor){
+  function resolveBoxPointColors(fillColor, borderColor, useBlackFill){
+    if(!useBlackFill){
+      return { fill: fillColor, stroke: borderColor };
+    }
     const resolvedFill = typeof fillColor === 'string' && fillColor.trim() ? fillColor.trim() : '#666666';
     const stroke = (typeof borderColor === 'string' && borderColor.trim() && borderColor !== 'none')
       ? borderColor
       : (typeof shadeColor === 'function' ? shadeColor(resolvedFill, -35) : '#000000');
     return {
-      fill: '#FFFFFF',
+      fill: '#000000',
       stroke: stroke || '#000000'
     };
   }
@@ -7205,271 +7910,14 @@
     return filtered;
   }
 
-  function getStudentTCritical(df, alpha){
-    const fallback = 1.96;
-    const dof = Number(df);
-    if(!Number.isFinite(dof) || dof <= 0){
-      return fallback;
-    }
-    const targetAlpha = Number.isFinite(alpha) ? alpha : 0.05;
-    const jStatLib = global.jStat || global.jstat || global.window?.jStat;
-    const invFn = jStatLib?.studentt?.inv;
-    if(typeof invFn === 'function'){
-      try{
-        const critical = Math.abs(invFn(1 - targetAlpha / 2, dof));
-        if(Number.isFinite(critical)){
-          return critical;
-        }
-      }catch(err){
-        boxLog('Debug: box getStudentTCritical fallback',{ message: err?.message, df: dof });
-      }
-    }
-    return fallback;
+  function resolveBoxSummaryConfig(mode, summary, valueList, { confidenceLevel = 0.95, quartileMethod = 'linear' } = {}){
+    return callBoxStatsModel('resolveTraceSummary', valueList, {
+      mode: normalizeIndividualSummaryValue(mode), distribution: summary, confidenceLevel, quartileMethod
+    });
   }
 
-  function computeMeanCI95(summary){
-    const count = Number(summary?.count) || 0;
-    const mean = summary?.mean;
-    const sd = summary?.sd;
-    if(count < 2 || !Number.isFinite(mean) || !Number.isFinite(sd)){
-      return null;
-    }
-    const sem = sd / Math.sqrt(count);
-    if(!Number.isFinite(sem) || sem <= 0){
-      return null;
-    }
-    const multiplier = getStudentTCritical(count - 1, 0.05);
-    if(!Number.isFinite(multiplier)){
-      return null;
-    }
-    return { low: mean - multiplier * sem, high: mean + multiplier * sem };
-  }
-
-  function computeMedianCIApprox(sortedValues, confidence){
-    if(!Array.isArray(sortedValues) || !sortedValues.length){
-      return null;
-    }
-    const n = sortedValues.length;
-    if(n === 1){
-      const value = sortedValues[0];
-      return { low: value, high: value };
-    }
-    const targetConfidence = Number.isFinite(confidence) ? confidence : 0.95;
-    const z = targetConfidence >= 0.99 ? 2.576 : 1.96;
-    const center = (n + 1) / 2;
-    const halfWidth = z * Math.sqrt(n) / 2;
-    const lowerRank = Math.max(1, Math.floor(center - halfWidth));
-    const upperRank = Math.min(n, Math.ceil(center + halfWidth));
-    return {
-      low: sortedValues[lowerRank - 1],
-      high: sortedValues[upperRank - 1]
-    };
-  }
-
-  function computeGeometricSummary(values){
-    const filtered = Array.isArray(values)
-      ? values.filter(v => Number.isFinite(v) && v > 0)
-      : [];
-    if(!filtered.length){
-      return null;
-    }
-    const logValues = filtered.map(Math.log);
-    const n = logValues.length;
-    const meanLog = logValues.reduce((sum,val)=>sum+val,0)/n;
-    let varianceLog = 0;
-    for(const val of logValues){
-      varianceLog += Math.pow(val - meanLog, 2);
-    }
-    varianceLog = n > 1 ? varianceLog / (n - 1) : 0;
-    const sdLog = Math.sqrt(Math.max(varianceLog, 0));
-    const semLog = n > 0 ? sdLog / Math.sqrt(n) : NaN;
-    const multiplier = getStudentTCritical(n - 1, 0.05);
-    const geoMean = Math.exp(meanLog);
-    const ciLow = Number.isFinite(semLog) ? Math.exp(meanLog - multiplier * semLog) : NaN;
-    const ciHigh = Number.isFinite(semLog) ? Math.exp(meanLog + multiplier * semLog) : NaN;
-    const gsd = Math.exp(sdLog);
-    return {
-      sampleCount: n,
-      geoMean,
-      ciLow: Number.isFinite(ciLow) ? ciLow : NaN,
-      ciHigh: Number.isFinite(ciHigh) ? ciHigh : NaN,
-      gsdLow: Number.isFinite(gsd) ? geoMean / gsd : NaN,
-      gsdHigh: Number.isFinite(gsd) ? geoMean * gsd : NaN
-    };
-  }
-
-  function resolveBoxSummaryConfig(mode, summary, valueList){
-    const normalized = normalizeIndividualSummaryValue(mode);
-    const sampleCount = Number(summary?.count) || (Array.isArray(valueList) ? valueList.filter(v=>Number.isFinite(v)).length : 0);
-    const mean = summary?.mean;
-    const sd = summary?.sd;
-    const q1 = summary?.q1;
-    const q3 = summary?.q3;
-    const median = summary?.median;
-    const minVal = summary?.min;
-    const maxVal = summary?.max;
-    const sortedValues = Array.isArray(summary?.sortedValues) && summary.sortedValues.length
-      ? summary.sortedValues
-      : computeSortedNumericValues(valueList);
-    let centerValue = NaN;
-    let lowValue = NaN;
-    let highValue = NaN;
-    let hasInterval = false;
-    const getGeoStats = () => {
-      if(summary && typeof summary === 'object'){
-        if(!summary.__boxGeoSummary){
-          summary.__boxGeoSummary = computeGeometricSummary(valueList);
-        }
-        return summary.__boxGeoSummary;
-      }
-      return computeGeometricSummary(valueList);
-    };
-    switch(normalized){
-      case 'mean-point':
-        centerValue = mean;
-        break;
-      case 'mean-sd':
-        centerValue = mean;
-        if(sampleCount > 1 && Number.isFinite(sd)){
-          lowValue = mean - sd;
-          highValue = mean + sd;
-          hasInterval = true;
-        }
-        break;
-      case 'mean-sem':
-        centerValue = mean;
-        if(sampleCount > 1 && Number.isFinite(sd)){
-          const semValue = sd / Math.sqrt(sampleCount);
-          lowValue = mean - semValue;
-          highValue = mean + semValue;
-          hasInterval = true;
-        }
-        break;
-      case 'mean-ci':{
-        centerValue = mean;
-        const ci = computeMeanCI95(summary);
-        if(ci){
-          lowValue = ci.low;
-          highValue = ci.high;
-          hasInterval = true;
-        }
-        break;
-      }
-      case 'mean-range':
-        centerValue = mean;
-        lowValue = minVal;
-        highValue = maxVal;
-        hasInterval = Number.isFinite(lowValue) && Number.isFinite(highValue);
-        break;
-      case 'geo-mean':{
-        const geo = getGeoStats();
-        centerValue = geo?.geoMean;
-        break;
-      }
-      case 'geo-mean-ci':{
-        const geo = getGeoStats();
-        centerValue = geo?.geoMean;
-        lowValue = geo?.ciLow;
-        highValue = geo?.ciHigh;
-        hasInterval = Number.isFinite(lowValue) && Number.isFinite(highValue);
-        break;
-      }
-      case 'geo-mean-gsd':{
-        const geo = getGeoStats();
-        centerValue = geo?.geoMean;
-        lowValue = geo?.gsdLow;
-        highValue = geo?.gsdHigh;
-        hasInterval = Number.isFinite(lowValue) && Number.isFinite(highValue);
-        break;
-      }
-      case 'median-point':
-        centerValue = median;
-        break;
-      case 'median-ci':{
-        centerValue = median;
-        const ci = computeMedianCIApprox(sortedValues);
-        if(ci){
-          lowValue = ci.low;
-          highValue = ci.high;
-          hasInterval = true;
-        }
-        break;
-      }
-      case 'median-range':
-        centerValue = median;
-        lowValue = minVal;
-        highValue = maxVal;
-        hasInterval = Number.isFinite(lowValue) && Number.isFinite(highValue);
-        break;
-      case 'median-iqr':
-        centerValue = median;
-        lowValue = q1;
-        highValue = q3;
-        hasInterval = Number.isFinite(lowValue) && Number.isFinite(highValue);
-        break;
-      case 'none':
-        centerValue = Number.isFinite(mean) ? mean : median;
-        boxLog('Debug: box summary mode none mapped to center only',{
-          mode: normalized,
-          mean,
-          median,
-          resolved: centerValue
-        });
-        break;
-      default:
-        centerValue = mean;
-        break;
-    }
-    if(!Number.isFinite(centerValue)){
-      const fallbackCenter = [mean, median, minVal, maxVal, 0].find(v => Number.isFinite(v));
-      centerValue = Number.isFinite(fallbackCenter) ? fallbackCenter : 0;
-      boxLog('Debug: box summary fallback center',{
-        mode: normalized,
-        centerValue,
-        mean,
-        median,
-        minVal,
-        maxVal
-      });
-    }
-    if(hasInterval){
-      if(!Number.isFinite(lowValue) || !Number.isFinite(highValue)){
-        hasInterval = false;
-        lowValue = centerValue;
-        highValue = centerValue;
-        boxLog('Debug: box summary interval skipped',{
-          mode: normalized,
-          lowValue,
-          highValue,
-          centerValue
-        });
-      }else if(highValue < lowValue){
-        const temp = highValue;
-        highValue = lowValue;
-        lowValue = temp;
-        boxLog('Debug: box summary interval swapped',{
-          mode: normalized,
-          lowValue,
-          highValue,
-          centerValue
-        });
-      }
-    }else{
-      lowValue = centerValue;
-      highValue = centerValue;
-    }
-    const lowerError = hasInterval ? Math.max(0, centerValue - lowValue) : 0;
-    const upperError = hasInterval ? Math.max(0, highValue - centerValue) : 0;
-    return {
-      mode: normalized,
-      sampleCount,
-      centerValue,
-      lowValue,
-      highValue,
-      lowerError,
-      upperError,
-      hasInterval
-    };
+  function boxSummaryConfidence(owner){
+    return sanitizeStatsCiLevel(owner?.state?.stats?.statsCiLevel, 0.95);
   }
 
   function resolveBoxSummaryIntervalExtent(summarySpec, options = {}){
@@ -7477,7 +7925,8 @@
       return null;
     }
     const logScale = options.logScale === true;
-    const bounds = [summarySpec.lowValue, summarySpec.highValue]
+    const bounds = [options.errorMode === 'upper' ? summarySpec.centerValue : summarySpec.lowValue,
+      options.errorMode === 'lower' ? summarySpec.centerValue : summarySpec.highValue]
       .map(Number)
       .filter(value => Number.isFinite(value) && (!logScale || value > 0));
     if(!bounds.length){
@@ -7493,9 +7942,13 @@
     let min = Number(domain?.min);
     let max = Number(domain?.max);
     (Array.isArray(traces) ? traces : []).forEach(trace => {
-      const summarySpec = resolveBoxSummaryConfig(mode, trace?.__distribution, trace?.y);
+      const summarySpec = trace?.enteredSummary || resolveBoxSummaryConfig(mode, trace?.__distribution, trace?.y, options);
       if(trace && typeof trace === 'object'){
         trace.__summarySpec = summarySpec;
+      }
+      if(options.summaryOnly && Number.isFinite(summarySpec?.centerValue) && (!options.logScale || summarySpec.centerValue > 0)){
+        min = Number.isFinite(min) ? Math.min(min,summarySpec.centerValue) : summarySpec.centerValue;
+        max = Number.isFinite(max) ? Math.max(max,summarySpec.centerValue) : summarySpec.centerValue;
       }
       const extent = resolveBoxSummaryIntervalExtent(summarySpec, options);
       if(!extent){
@@ -7507,23 +7960,8 @@
     return { min, max };
   }
 
-  function resolveDisplayedBarErrorInterval(centerValue, lowValue, highValue, mode = 'upper'){
-    const center = Number(centerValue);
-    if(!Number.isFinite(center)){
-      return null;
-    }
-    const low = Number.isFinite(Number(lowValue)) ? Number(lowValue) : center;
-    const high = Number.isFinite(Number(highValue)) ? Number(highValue) : center;
-    if(mode === 'both'){
-      return {
-        startValue: Math.min(low, high),
-        endValue: Math.max(low, high),
-        showStartCap: true
-      };
-    }
-    return center < 0
-      ? { startValue: center, endValue: Math.min(center, low), showStartCap: false }
-      : { startValue: center, endValue: Math.max(center, high), showStartCap: false };
+  function resolveDisplayedBarErrorInterval(centerValue, lowValue, highValue, mode){
+    return callBoxStatsModel('resolveDisplayedBarErrorInterval', centerValue, lowValue, highValue, mode);
   }
 
   function shouldRenderBoxZeroReferenceLine(logScale, scale){
@@ -7658,7 +8096,7 @@
       return null;
     }
     if(graphType === 'bar'){
-      const summarySpec = options.summarySpec || resolveBoxSummaryConfig(options.summaryMode, summary, options.valueList);
+      const summarySpec = options.summarySpec || resolveBoxSummaryConfig(options.summaryMode, summary, options.valueList, options);
       const highValue = Number(summarySpec?.highValue);
       const centerValue = Number(summarySpec?.centerValue);
       if(Number.isFinite(highValue)){
@@ -7667,7 +8105,7 @@
       if(Number.isFinite(centerValue)){
         return centerValue;
       }
-      return Number.isFinite(Number(summary.max)) ? Number(summary.max) : null;
+      return null;
     }
     if(graphType === 'box' || graphType === 'notched'){
       const whiskerInfo = computeWhiskerFences({
@@ -7676,6 +8114,7 @@
         iqr: summary.iqr,
         mean: summary.mean,
         sd: options.whiskerNeedsSd ? summary.sd : 0,
+        percentileWhiskers: summary.percentileWhiskers,
         rule: options.whiskerRule,
         customMultiplier: options.whiskerCustomMultiplier,
         debugEnabled: options.debugEnabled,
@@ -7684,8 +8123,7 @@
       const whiskerExtents = resolveWhiskerExtents(
         Array.isArray(summary.sortedValues) && summary.sortedValues.length ? summary.sortedValues : options.valueList,
         {
-          lowerFence: whiskerInfo.lowerFence,
-          upperFence: whiskerInfo.upperFence,
+          ...whiskerInfo,
           q1: summary.q1,
           q3: summary.q3
         },
@@ -7705,136 +8143,91 @@
     return Number.isFinite(Number(summary.max)) ? Number(summary.max) : null;
   }
 
-  function applyIndividualSummaryOverlay(mode, summary, valueList, operations){
-    if(!operations){
-      return;
+  function applyIndividualSummaryOverlay(spec, operations){
+    if(!operations || !spec || spec.mode === 'none' || !Number.isFinite(spec.centerValue)) return;
+    if(spec.hasInterval) operations.drawInterval(spec.lowValue, spec.highValue);
+    operations.drawPoint(spec.centerValue);
+  }
+  function buildSwarmPointNode(doc, shape, pointX, pointY, effectiveRadius){
+    let node = null;
+    if(shape === 'circle'){
+      node = doc.createElementNS(NS, 'circle');
+      node.setAttribute('cx', pointX);
+      node.setAttribute('cy', pointY);
+      node.setAttribute('r', effectiveRadius);
+    }else if(shape === 'square'){
+      node = doc.createElementNS(NS, 'rect');
+      const size = effectiveRadius * 2;
+      node.setAttribute('x', String(pointX - effectiveRadius));
+      node.setAttribute('y', String(pointY - effectiveRadius));
+      node.setAttribute('width', String(size));
+      node.setAttribute('height', String(size));
+    }else if(shape === 'triangle' || shape === 'triangle-down'){
+      node = doc.createElementNS(NS, 'path');
+      const top = shape === 'triangle-down' ? pointY - effectiveRadius : pointY + effectiveRadius;
+      const apex = shape === 'triangle-down' ? pointY + effectiveRadius : pointY - effectiveRadius;
+      const d = `M ${pointX - effectiveRadius} ${top} L ${pointX + effectiveRadius} ${top} L ${pointX} ${apex} Z`;
+      node.setAttribute('d', d);
+    }else if(shape === 'diamond'){
+      node = doc.createElementNS(NS, 'path');
+      const d = `M ${pointX} ${pointY - effectiveRadius} L ${pointX + effectiveRadius} ${pointY} L ${pointX} ${pointY + effectiveRadius} L ${pointX - effectiveRadius} ${pointY} Z`;
+      node.setAttribute('d', d);
+    }else if(shape === 'cross'){
+      node = doc.createElementNS(NS, 'path');
+      const size = Math.max(effectiveRadius * 2, 2);
+      const half = size / 2;
+      const bar = Math.max(size / 3, 2);
+      const hb = bar / 2;
+      const top = pointY - half;
+      const bottom = pointY + half;
+      const left = pointX - half;
+      const right = pointX + half;
+      const d = [
+        `M ${left} ${top + hb}`,
+        `L ${left + hb} ${top}`,
+        `L ${pointX} ${pointY - hb}`,
+        `L ${right - hb} ${top}`,
+        `L ${right} ${top + hb}`,
+        `L ${pointX + hb} ${pointY}`,
+        `L ${right} ${bottom - hb}`,
+        `L ${right - hb} ${bottom}`,
+        `L ${pointX} ${pointY + hb}`,
+        `L ${left + hb} ${bottom}`,
+        `L ${left} ${bottom - hb}`,
+        `L ${pointX - hb} ${pointY}`,
+        'Z'
+      ].join(' ');
+      node.setAttribute('d', d);
+    }else if(shape === 'plus'){
+      node = doc.createElementNS(NS, 'path');
+      const size = Math.max(effectiveRadius * 2, 2);
+      const half = size / 2;
+      const bar = Math.max(size / 3, 2);
+      const hb = bar / 2;
+      const d = `M ${pointX - hb} ${pointY - half} H ${pointX + hb} V ${pointY - hb} H ${pointX + half} V ${pointY + hb} H ${pointX + hb} V ${pointY + half} H ${pointX - hb} V ${pointY + hb} H ${pointX - half} V ${pointY - hb} H ${pointX - hb} Z`;
+      node.setAttribute('d', d);
+    }else if(shape === 'asterisk'){
+      node = doc.createElementNS(NS,'path');
+      node.setAttribute('d',symbolGeometry.asteriskPath(pointX,pointY,effectiveRadius));
+    }else if(shape === 'star'){
+      node = doc.createElementNS(NS, 'path');
+      const innerRadius = Math.max(effectiveRadius * 0.45, 1);
+      const starPoints = [];
+      for(let k = 0; k < 5; k += 1){
+        const a = (Math.PI * 2 * k) / 5 - Math.PI / 2;
+        starPoints.push({ x: pointX + Math.cos(a) * effectiveRadius, y: pointY + Math.sin(a) * effectiveRadius });
+        const b = a + Math.PI / 5;
+        starPoints.push({ x: pointX + Math.cos(b) * innerRadius, y: pointY + Math.sin(b) * innerRadius });
+      }
+      const d = starPoints.map((ptVal, pointIndex) => `${pointIndex === 0 ? 'M' : 'L'} ${ptVal.x} ${ptVal.y}`).join(' ') + ' Z';
+      node.setAttribute('d', d);
+    }else{
+      node = doc.createElementNS(NS, 'circle');
+      node.setAttribute('cx', pointX);
+      node.setAttribute('cy', pointY);
+      node.setAttribute('r', effectiveRadius);
     }
-    const normalized = normalizeIndividualSummaryValue(mode);
-    if(normalized === 'none'){
-      return;
-    }
-    const sampleCount = Number(summary?.count) || (Array.isArray(valueList) ? valueList.filter(v=>Number.isFinite(v)).length : 0);
-    const mean = summary?.mean;
-    const sd = summary?.sd;
-    const median = summary?.median;
-    const summarySpec = operations.summarySpec || resolveBoxSummaryConfig(normalized, summary, valueList);
-    const debug = !!operations.debug;
-    const drawPoint = typeof operations.drawPoint === 'function' ? operations.drawPoint : null;
-    const drawInterval = typeof operations.drawInterval === 'function' ? operations.drawInterval : null;
-    const logSkip = (label, extra) => {
-      if(debug){
-        boxLog('Debug: box summary overlay skipped',{ mode: normalized, label, ...extra });
-      }
-    };
-    const ensurePoint = (value, label) => {
-      if(!drawPoint){ return false; }
-      if(!Number.isFinite(value)){
-        logSkip(label || 'point',{ value });
-        return false;
-      }
-      drawPoint(value);
-      return true;
-    };
-    const ensureInterval = (low, high, label, opts) => {
-      if(!drawInterval){ return false; }
-      if(!Number.isFinite(low) || !Number.isFinite(high)){
-        logSkip(label || 'interval',{ low, high });
-        return false;
-      }
-      drawInterval(low, high, opts);
-      return true;
-    };
-    const getGeoStats = () => {
-      if(!operations.__geoSummary){
-        operations.__geoSummary = computeGeometricSummary(valueList);
-      }
-      return operations.__geoSummary;
-    };
-    switch(normalized){
-      case 'mean-point':
-        ensurePoint(mean, 'mean-point');
-        break;
-      case 'mean-sd':
-        if(sampleCount > 1 && Number.isFinite(sd)){
-          ensureInterval(summarySpec.lowValue, summarySpec.highValue, 'mean-sd');
-        }else{
-          logSkip('mean-sd spread',{ sampleCount, sd });
-        }
-        ensurePoint(mean, 'mean-sd-center');
-        break;
-      case 'mean-sem':
-        if(sampleCount > 1 && Number.isFinite(sd)){
-          ensureInterval(summarySpec.lowValue, summarySpec.highValue, 'mean-sem');
-        }else{
-          logSkip('mean-sem spread',{ sampleCount, sd });
-        }
-        ensurePoint(mean, 'mean-sem-center');
-        break;
-      case 'mean-ci':{
-        if(summarySpec.hasInterval){
-          ensureInterval(summarySpec.lowValue, summarySpec.highValue, 'mean-ci');
-        }else{
-          logSkip('mean-ci',{ sampleCount, sd });
-        }
-        ensurePoint(mean, 'mean-ci-center');
-        break;
-      }
-      case 'mean-range':
-        ensureInterval(summarySpec.lowValue, summarySpec.highValue, 'mean-range');
-        ensurePoint(mean, 'mean-range-center');
-        break;
-      case 'geo-mean':{
-        const geo = getGeoStats();
-        if(geo){
-          ensurePoint(geo.geoMean, 'geo-mean');
-        }else{
-          logSkip('geo-mean',{ reason:'invalid-data' });
-        }
-        break;
-      }
-      case 'geo-mean-ci':{
-        const geo = getGeoStats();
-        if(geo){
-          ensureInterval(summarySpec.lowValue, summarySpec.highValue, 'geo-mean-ci');
-          ensurePoint(geo.geoMean, 'geo-mean-ci-center');
-        }else{
-          logSkip('geo-mean-ci',{ reason:'invalid-data' });
-        }
-        break;
-      }
-      case 'geo-mean-gsd':{
-        const geo = getGeoStats();
-        if(geo){
-          ensureInterval(summarySpec.lowValue, summarySpec.highValue, 'geo-mean-gsd');
-          ensurePoint(geo.geoMean, 'geo-mean-gsd-center');
-        }else{
-          logSkip('geo-mean-gsd',{ reason:'invalid-data' });
-        }
-        break;
-      }
-      case 'median-point':
-        ensurePoint(median, 'median-point');
-        break;
-      case 'median-ci':{
-        if(summarySpec.hasInterval){
-          ensureInterval(summarySpec.lowValue, summarySpec.highValue, 'median-ci');
-        }else{
-          logSkip('median-ci',{ reason:'ci-missing' });
-        }
-        ensurePoint(median, 'median-ci-point');
-        break;
-      }
-      case 'median-range':
-        ensureInterval(summarySpec.lowValue, summarySpec.highValue, 'median-range');
-        ensurePoint(median, 'median-range-point');
-        break;
-      case 'median-iqr':
-        ensureInterval(summarySpec.lowValue, summarySpec.highValue, 'median-iqr');
-        ensurePoint(median, 'median-iqr-point');
-        break;
-      default:
-        break;
-    }
+    return node;
   }
   function prepareStripIndividualSummaryOverlay(params = {}){
     const createGroup = typeof params.createGroup === 'function' ? params.createGroup : null;
@@ -7852,13 +8245,18 @@
     const summaryColor = resolveBoxSummaryOverlayColor(summaryStyle, params.fillColor, params.borderColor, {
       schemeId: typeof params.getSchemeId === 'function' ? params.getSchemeId() : getBoxSelectedColorSchemeId()
     });
+    const presentation = resolveBoxCategoricalPresentation(params.ownerSession,
+      params.ownerSession?.state?.controls?.graphType || 'strip');
+    const centerMode = presentation.center;
+    const pointStyle = params.pointStyle || {};
     const summaryOpacityRaw = summaryStyle ? clampSummaryOpacity(summaryStyle.opacity) : null;
     const summaryOpacity = summaryOpacityRaw == null ? 1 : summaryOpacityRaw;
     const summaryThicknessRaw = summaryStyle && Number.isFinite(Number(summaryStyle.thickness)) ? Number(summaryStyle.thickness) : null;
     const summaryPattern = sanitizeSummaryLinePattern(summaryStyle?.pattern ?? summaryStyle?.linePattern);
     const baseStroke = Math.max(params.errorBarWidthPx || 0, params.borderWidthPx || 0.8, 0.8);
     const summaryStrokeWidth = Math.max(0.2, summaryThicknessRaw != null ? summaryThicknessRaw : baseStroke * 1.5);
-    const summaryIntervalWidth = Math.max(0.2, summaryThicknessRaw != null ? summaryThicknessRaw : (params.errorBarWidthPx || params.borderWidthPx || summaryStrokeWidth));
+    const summaryIntervalWidth = Math.max(0.2, summaryThicknessRaw != null
+      ? summaryThicknessRaw : (params.errorBarWidthPx || params.borderWidthPx || summaryStrokeWidth));
     const summaryStrokeAttrs = width => {
       const effectiveWidth = Math.max(0.2, Number.isFinite(width) ? width : summaryStrokeWidth);
       const patternAttrs = getSummaryStrokePatternAttrs(effectiveWidth, summaryPattern);
@@ -7895,8 +8293,91 @@
       summaryStrokeWidth,
       summaryIntervalWidth,
       summaryStrokeAttrs,
-      summaryAdd
+      summaryAdd,
+      centerMode,
+      errorMode: presentation.errorMode,
+      drawCenterSymbol(x,y){
+        if(pointStyle.visible === false || !Number.isFinite(x) || !Number.isFinite(y)) return;
+        const shape = BOX_POINT_SHAPE_VALUES.has(pointStyle.shape) ? pointStyle.shape : 'circle';
+        const nominalRadius = Number(pointStyle.size) > 0 ? Number(pointStyle.size) : (Number(params.pointRadius) || 3);
+        const radius = symbolGeometry.resolveEqualAreaHalfExtent(shape, nominalRadius);
+        const node = buildSwarmPointNode(summaryGroup.ownerDocument,shape,x,y,radius);
+        const paint = resolveBoxPointPaint(pointStyle);
+        const width = Math.max(0,Number(pointStyle.borderWidth ?? pointStyle.strokeWidth ?? 0));
+        const attrs = {fill:pointStyle.fill || summaryColor,stroke:pointStyle.stroke || pointStyle.borderColor || summaryColor,
+          'stroke-width':width,'fill-opacity':paint.fillOpacity,'stroke-opacity':paint.strokeOpacity,
+          'data-box-summary-symbol':'1', 'data-point-shape':shape, 'data-point-radius':radius,
+          ...(summaryGroup.dataset.plotObjectId ? {'data-plot-object-id':summaryGroup.dataset.plotObjectId} : {})};
+        for(const [key,value] of Object.entries(attrs)) node.setAttribute(key,String(value));
+        recordBoxSymbolClipPadding(summaryGroup,radius,width);
+        summaryGroup.appendChild(node);
+      }
     };
+  }
+
+  // The original single-value Prism grouped table remains editable with its
+  // five distinct series. Only the summary overlay aggregates across series:
+  // each category has one (potentially missing) value from every dataset.
+  // Render using the same distribution engine and marker primitives as normal
+  // individual-value overlays. This is a view of the live, excluded-aware
+  // owner traces, not a cached or imported Prism statistical result.
+  function resolveBoxCategorySummaryTraces({ drawSession, graphTypeRaw, individualSummaryMode, isGroupedMode, traces, axisLabels }){
+    if(graphTypeRaw !== 'strip' || !isGroupedMode || individualSummaryMode === 'none'
+      || individualSummaryMode === 'entered'
+      || drawSession?.state?.controls?.summaryScope !== 'category'){
+      return null;
+    }
+    const categories = new Map();
+    for(const trace of traces){
+      const index = trace.categoryIndex;
+      if(!Number.isInteger(index) || index < 0 || index >= axisLabels.length) continue;
+      if(!categories.has(index)) categories.set(index, { categoryIndex: index, y: [] });
+      const values = categories.get(index).y;
+      for(const value of trace.y || []){
+        if(value !== '' && value != null && Number.isFinite(Number(value))) values.push(Number(value));
+      }
+    }
+    return [...categories.values()].filter(trace => trace.y.length);
+  }
+
+  function renderBoxCategorySummaries(params = {}){
+    const { drawSession, individualSummaryMode, traces, categorySummaryTraces,
+      categoricalLayout, orientation, valueToPixel, add, resolveTraceColor,
+      borderWidthPx, errorBarWidthPx, pointRadius, onClick } = params;
+    if(!categorySummaryTraces || !categoricalLayout?.tickCenters?.length) return false;
+    const firstColorInfo = typeof resolveTraceColor === 'function'
+      ? resolveTraceColor(traces[0], 0) : {};
+    const categoryBand = Number(categoricalLayout.bandSize);
+    for(const { categoryIndex, __summarySpec: summarySpec } of categorySummaryTraces){
+      const centerCoord = Number(categoricalLayout.tickCenters[categoryIndex]);
+      if(!Number.isFinite(centerCoord) || !summarySpec?.valid) continue;
+      const summaryContext = prepareStripIndividualSummaryOverlay({
+        createGroup: () => add('g', {
+          'data-category-summary': '1', 'data-category-index': categoryIndex,
+          'data-summary': individualSummaryMode, 'data-summary-scope': 'category',
+          'data-summary-value': summarySpec.centerValue,
+          'data-summary-count': summarySpec.sampleCount
+        }),
+        onClick,
+        localBand: categoryBand,
+        styleTraceIndex: 0,
+        getSummaryStyle: () => getSummaryStyle(0, traces[0], drawSession),
+        ownerSession: drawSession,
+        pointRadius,
+        pointStyle: getPointStyle(0,traces[0],drawSession),
+        fillColor: firstColorInfo?.fillColor,
+        borderColor: firstColorInfo?.borderColor,
+        errorBarWidthPx, borderWidthPx,
+        mergeStrokeAttrsOnShape: orientation !== 'horizontal'
+      });
+      if(!summaryContext){ continue; }
+      const operations = createStripIndividualSummaryOps({
+        orientation, centerCoord, valueToPixel,
+        ...summaryContext, summarySpec
+      });
+      applyIndividualSummaryOverlay(summarySpec, operations);
+    }
+    return true;
   }
 
   function createStripIndividualSummaryOps(params = {}){
@@ -7923,8 +8404,11 @@
         if(!Number.isFinite(low) || !Number.isFinite(high) || !valueToPixel){
           return false;
         }
-        let start = low;
-        let end = high;
+        const spec = params.summarySpec;
+        const center = spec?.centerValue;
+        const errorMode = params.errorMode || 'both';
+        let start = errorMode === 'upper' && Number.isFinite(center) ? center : low;
+        let end = errorMode === 'lower' && Number.isFinite(center) ? center : high;
         if(end < start){
           [start, end] = [end, start];
         }
@@ -7950,7 +8434,9 @@
         const capsEnabled = opts.caps !== false;
         const capSize = opts.capSize ?? summaryCap;
         if(capsEnabled && capSize > 0){
-          orientation === 'vertical'
+          const showStartCap = orientation === 'vertical' ? errorMode !== 'lower' : errorMode !== 'upper';
+          const showEndCap = orientation === 'vertical' ? errorMode !== 'upper' : errorMode !== 'lower';
+          if(showStartCap) orientation === 'vertical'
             ? createLine({
                 x1: centerCoord - capSize / 2,
                 y1: startPixel,
@@ -7965,7 +8451,7 @@
                 y2: centerCoord + capSize / 2,
                 ...summaryStrokeAttrs(summaryIntervalWidth)
               });
-          orientation === 'vertical'
+          if(showEndCap) orientation === 'vertical'
             ? createLine({
                 x1: centerCoord - capSize / 2,
                 y1: endPixel,
@@ -7989,7 +8475,7 @@
         }
         const valuePixel = valueToPixel(value);
         const halfSpan = summaryPointHalfSpan;
-        orientation === 'vertical'
+        if(params.centerMode !== 'symbol') orientation === 'vertical'
           ? createLine({
               x1: centerCoord - halfSpan,
               y1: valuePixel,
@@ -8004,10 +8490,25 @@
               y2: centerCoord + halfSpan,
               ...summaryStrokeAttrs(summaryStrokeWidth)
             });
+        if(params.centerMode === 'symbol' || params.centerMode === 'both'){
+          params.drawCenterSymbol?.(orientation === 'vertical' ? centerCoord : valuePixel,
+            orientation === 'vertical' ? valuePixel : centerCoord);
+        }
         return true;
       },
+      summarySpec: params.summarySpec,
       debug: !!params.debugEnabled
     };
+  }
+
+  // A raw Strip already draws its only observation at its mean. SD and
+  // SEM are undefined at n=1; do not draw a second center stroke over it.
+  // Entered summaries never have an observation marker to substitute.
+  function shouldDrawStripSummaryOverlay(mode, trace, categorySummaryDrawn, sampleCount, pointSampleCount){
+    if(mode === 'none') return false;
+    if(trace.enteredSummary) return true;
+    if(categorySummaryDrawn) return false;
+    return !(sampleCount === 1 && pointSampleCount === 1 && ['mean-sd','mean-sem'].includes(mode));
   }
 
   function computeBoxViolinDensityShared(sorted, minVal, maxVal, sampleCount){
@@ -8215,26 +8716,25 @@
       if(!callSwarm){
         return false;
       }
+      const overlayMode = pointMode === 'overlay';
+      const pointColors = resolveBoxPointColors(params.fillColor, params.borderColor, overlayMode || pointMode === 'outliers');
       if(pointMode === 'outliers'){
-        const outlierOverlayColors = graphTypeRaw === 'violin'
-          ? { fill: params.fillColor, stroke: params.borderColor }
-          : resolveScientificOverlayPointColors(params.fillColor, params.borderColor);
         const outlierPointRadius = hasExplicitPointSize ? null : params.overlayPointRadius;
         if(params.debugEnabled){
           boxLog('Debug: box outlier point defaults aligned to overlay', {
             orientation,
             traceIndex,
             graphType: graphTypeRaw,
-            fill: outlierOverlayColors.fill,
-            stroke: outlierOverlayColors.stroke,
+            fill: pointColors.fill,
+            stroke: pointColors.stroke,
             pointRadius: outlierPointRadius
           });
         }
         const outlierResult = await callSwarm({
           valueList: params.outliers,
           sampleCount: Array.isArray(params.outliers) ? params.outliers.length : 0,
-          fillColor: outlierOverlayColors.fill,
-          borderColor: outlierOverlayColors.stroke,
+          fillColor: pointColors.fill,
+          borderColor: pointColors.stroke,
           groupAttrs: { 'data-individual': 'true', 'data-outlier': 'true', 'data-color-index': params.colorIndex },
           opacityMultiplier: 1,
           debugLabel: 'outliers',
@@ -8247,16 +8747,16 @@
         }
         return true;
       }
-      if(graphTypeRaw === 'violin' && pointMode === 'overlay'){
+      if(graphTypeRaw === 'violin' && overlayMode){
         const overlayRadius = hasExplicitPointSize ? null : params.overlayPointRadius;
         const overlayResult = await callSwarm({
           valueList: params.pointValueList,
           sampleCount: params.pointSampleCount,
-          fillColor: params.fillColor,
-          borderColor: params.borderColor,
+          fillColor: pointColors.fill,
+          borderColor: pointColors.stroke,
           violinBounds: params.violinPointBounds,
           groupAttrs: { 'data-individual': 'true', 'data-color-index': params.colorIndex },
-          opacityMultiplier: 0.85,
+          opacityMultiplier: 1,
           debugLabel: 'violin-overlay',
           widthScaleMode: 'density',
           maxHalfSpan: params.violinPointMaxHalfSpan,
@@ -8272,16 +8772,12 @@
         }
         return true;
       }
-      const overlayMode = pointMode === 'overlay';
       const requestedHalfSpan = overlayMode
         ? Math.max(params.pointRadius * 1.1, params.boxSpan * 0.3)
         : Math.max(params.pointRadius * 1.1, params.boxSpan * 0.1);
       const resolvedPointRadius = !hasExplicitPointSize && Number.isFinite(params.displayedPointSharedRadius)
         ? params.displayedPointSharedRadius
         : (overlayMode && !hasExplicitPointSize ? params.overlayPointRadius : null);
-      const overlayPointColors = overlayMode
-        ? resolveScientificOverlayPointColors(params.fillColor, params.borderColor)
-        : null;
       const slotRadius = Number.isFinite(Number(resolvedPointRadius)) && Number(resolvedPointRadius) > 0
         ? Number(resolvedPointRadius)
         : params.pointRadius;
@@ -8295,8 +8791,8 @@
         valueList: params.pointValueList,
         centerCoord: overlayMode ? params.centerCoord : (sideSlot?.centerCoord ?? params.centerCoord),
         sampleCount: params.pointSampleCount,
-        fillColor: overlayMode ? overlayPointColors.fill : params.fillColor,
-        borderColor: overlayMode ? overlayPointColors.stroke : params.borderColor,
+        fillColor: pointColors.fill,
+        borderColor: pointColors.stroke,
         groupAttrs: { 'data-individual': 'true', 'data-color-index': params.colorIndex },
         opacityMultiplier: 1,
         debugLabel: overlayMode ? 'overlay' : 'side',
@@ -8327,37 +8823,6 @@
     console.warn('box component makeEditable fallback missing');
     return undefined;
   };
-  const ensureGraphViewport = Shared.graphViewport?.createEnsurer
-    ? Shared.graphViewport.createEnsurer('box')
-    : (svg, options = {}) => {
-      const fn = Shared.ensureGraphViewport || Shared.autoResizeSvg || global.ensureGraphViewport || global.autoResizeSvg;
-      if(typeof fn === 'function'){
-        fn(svg, { component: 'box', debugLabel: 'box-viewport-fallback', ...options });
-        return;
-      }
-      boxLog('Debug: box ensureGraphViewport helper missing', {
-        hasShared: !!Shared,
-        hasAutoResize: typeof Shared?.autoResizeSvg === 'function'
-      });
-    };
-  const BOX_VIEWPORT_EXCLUDE_SELECTOR = '[data-box-viewport-exclude="1"]';
-  function resolveBoxBaseViewportSize(svg){
-    const attrWidth = Number(svg?.getAttribute?.('data-box-base-width'));
-    const attrHeight = Number(svg?.getAttribute?.('data-box-base-height'));
-    const rawWidth = Number.isFinite(attrWidth) && attrWidth > 0
-      ? attrWidth
-      : Number(svg?.getAttribute?.('width'));
-    const rawHeight = Number.isFinite(attrHeight) && attrHeight > 0
-      ? attrHeight
-      : Number(svg?.getAttribute?.('height'));
-    const width = Number.isFinite(rawWidth) && rawWidth > 0
-      ? rawWidth
-      : Math.max(1, Number(svg?.clientWidth) || 1);
-    const height = Number.isFinite(rawHeight) && rawHeight > 0
-      ? rawHeight
-      : Math.max(1, Number(svg?.clientHeight) || 1);
-    return { width, height };
-  }
 
   function applyBoxCanvasViewport(svg, width, height, options = {}){
     const viewportWidth = Math.max(1, Number(width) || 1);
@@ -8373,30 +8838,6 @@
     svg.setAttribute('data-box-base-height', String(viewportHeight));
   }
 
-  function ensureBoxViewport(svg, options = {}){
-    if(!svg){
-      return;
-    }
-    const excludeSelector = typeof options.excludeSelector === 'string' && options.excludeSelector.trim()
-      ? options.excludeSelector.trim()
-      : BOX_VIEWPORT_EXCLUDE_SELECTOR;
-    const padding = Number.isFinite(Number(options.padding))
-      ? Math.max(0, Number(options.padding))
-      : 16;
-    const debugLabel = typeof options.debugLabel === 'string' && options.debugLabel.trim()
-      ? options.debugLabel.trim()
-      : 'box-graph';
-    const baseViewport = resolveBoxBaseViewportSize(svg);
-    ensureGraphViewport(svg, {
-      padding,
-      debugLabel,
-      baseViewport,
-      excludeSelector,
-      fill: options.fillParent !== false,
-      preserveBaseAspect: options.preserveBaseAspect !== false,
-      horizontalResizeAnchorX: options.horizontalResizeAnchorX
-    });
-  }
   boxLog('Debug: box component DOM helpers resolved', {
     hasSharedEditable: typeof Shared.makeEditable === 'function',
     hasSharedResize: typeof Shared.graphViewport?.ensure === 'function' || typeof Shared.autoResizeSvg === 'function',
@@ -8441,9 +8882,20 @@
       statsAlternative:state.statsAlternative,
       statsCiLevel:state.statsCiLevel
     },groupCount);
+    // Reference contrasts use the pairwise Student t engine, but ANOVA-pooled
+    // standard errors are owned by the independent omnibus variance model.
+    // Match the shared execution contract when rendering the post-hoc selector.
+    const pooledOmnibus=requestedProcedure==='anovaPooled'
+      && mode==='reference' && !paired && resolveBoxSingleInferenceOptions({mode, selectedCount:groupCount}).hasOverall
+      ? callBoxStatsModel('resolveSingleAnalysisPlan',{
+          statsMode:'all',statsTest:test,statsPaired:false,
+          statsParametricVariant:state.statsOmnibusParametricVariant,
+          statsAlternative:state.statsAlternative,
+          statsCiLevel:state.statsCiLevel
+        },groupCount) : null;
     return callBoxStatsModel('resolvePostHocProcedure',{
       requestedProcedure,
-      analysisId:analysis?.id || null,
+      analysisId:pooledOmnibus?.id || analysis?.id || null,
       scope:mode,
       design:paired?'paired':'independent',
       groupCount,
@@ -8520,7 +8972,7 @@
         missing:['groupedGoal']
       };
     }
-    if(context.ok===false || rowCount<2){
+    if(context.ok===false || (rowCount<2&&!context.prepared?.observedRowsWithData)){
       return { format:'grouped', ready:false, message:'At least two complete numeric rows per group and condition are required for these grouped tests.', missing:['data'] };
     }
     const goal=answers.groupedGoal;
@@ -8567,6 +9019,17 @@
       return { format:'grouped', ready:false, message:'Group-by-condition interaction requires at least two conditions. Use per-condition comparisons for a single condition.', missing:['groupedGoal'] };
     }
     if(repeated==='withinGroups'){
+      if(conditionCount!==2||Number(context.partialRowsSkipped||0)>0){
+        const data=context.prepared||{groupsCount:groupCount,conditionsCount:conditionCount};
+        const plan=resolveBoxStatsModel().resolveGroupedAnalysisPlan({analysis:'mixedEffectsREML'},data,'none');
+        if(plan.ok&&!plan.eligibilityMessage&&conditionCount>=2){
+          return {format:'grouped',ready:true,analysis:'mixedEffectsREML',
+            summary:'Use a random-intercept REML model with Kenward-Roger inference.',
+            rationale:['Subjects are independent between groups and repeated across conditions. Incomplete subjects retain their included measurements.'],
+            warnings:['Assumes compound-symmetric within-subject covariance, common variances, Gaussian errors and missingness at random conditional on the model. Estimability and convergence are checked at calculation.'],
+            detail:{goal,repeated,conditionCount,rowCount}};
+        }
+      }
       if(conditionCount!==2){
         return { format:'grouped', ready:false, message:'The nested repeated-measures model currently supports exactly two conditions. With three or more conditions, use a validated sphericity correction or covariance model before testing the interaction.', missing:['groupedRepeated'] };
       }
@@ -9027,8 +9490,63 @@
     return flag ? 'horizontal' : 'vertical';
   }
   // PART: STATE
-  const state = { hot: null, scheduleDraw: function(){}, titleText: getDefaultBoxGraphTitle('strip'), yLabelText: 'Value', lastDefaultFill: '#0072B2', borderColor: '#000000', errorBarWidth: '1', selectedCols: new Set(), statsTest: 'parametric', statsMode: 'all', statsRef: 0, statsPaired: false, statsOneSampleValue: 0, statsPairsText: '', statsCustomPairs: [], statsCorrection: DEFAULT_CORRECTION, statsAdvancedOpen: false, statsCiLevel: 0.95, statsAlternative: 'two-sided', statsNormalityMethod: 'shapiro-wilk', statsVarianceMethod: 'brown-forsythe', statsDistributionDiagnostic: 'normality-only', statsTrendTest: false, statsSeed: 1337, statsResamplingMode: 'auto', statsMonteCarloIterations: 10000, statsOutlierMode: 'none', statsOutlierAlpha: 0.05, statsOutlierQ: 0.01, statsEffectParametric: 'cohenD', statsEffectNonParametric: 'rankBiserial', statsPostHoc: 'auto', statsParametricVariant: 'classic', statsOmnibusParametricVariant: 'classic', statsPairwiseParametricVariant: 'classic', statsNonParametricVariant: 'mannWhitney', statsReportPScientific: false, statsResultsTab: 'overall', colOrder: [], fillColors: [], borderColors: [], drawToken: 0, flipAxes: false, tableFormat: 'single', grouped: { replicatesPerGroup: 3 }, groupedStats: { analysis: 'twoWayAnova', comparisonScope: 'groupsWithinCondition', multiplicityFamily: 'within-scope' }, layout: null, minSvgWidth: 0, individualSummary: INDIVIDUAL_SUMMARY_DEFAULT, barSummary: BAR_SUMMARY_DEFAULT, graphTypeBorderWidths: {}, lastAxisLabels: [], showSignificanceBars: false, pendingAutoShowSignificance: false, significanceLabelMode: DEFAULT_SIGNIFICANCE_LABEL_MODE, significanceStyle: { thickness: DEFAULT_SIGNIFICANCE_THICKNESS, color: DEFAULT_SIGNIFICANCE_COLOR, showWhiskers: DEFAULT_SIGNIFICANCE_WHISKERS, whiskerMode: DEFAULT_SIGNIFICANCE_WHISKER_MODE, pScientific: DEFAULT_SIGNIFICANCE_P_SCIENTIFIC, pDecimals: DEFAULT_SIGNIFICANCE_P_DECIMALS }, statsAdvisor: { open: false, answers: {} }, axisSettings: createDefaultAxisSettings(), gridStyle: null, groupLayout: 'interleaved', violin: { autoBandwidth: true, bandwidth: null, sampleCount: DEFAULT_VIOLIN_SAMPLE_COUNT, lastUsedBandwidth: null, lastSampleCount: DEFAULT_VIOLIN_SAMPLE_COUNT }, whiskerRule: DEFAULT_WHISKER_RULE, whiskerCustomMultiplier: DEFAULT_WHISKER_MULTIPLIER, logPlusOne: false, labelPositions: { title: null, xLabel: null, yLabel: null, legend: null }, xTickRotateVertical: false, statsContext: null, statsContextTabId: null, statsContextVersion: 0, statsComputationPending: false, statsComputationOwnerTabId: null, statsComputeAfterContextReady: false, statsLastRunVersion: 0, statsContextSignature: null, statsLastSignificanceEnabled: false, statsLastAnnotationModel: null, statsRestoredNeedsSignificanceReapply: false, storedSignificanceLayoutReapplyPending: false, suppressNextStatsSvgReapply: false, significanceMaxLevel: null, significanceBasePlotHeightPx: null, significanceBasePlotWidthPx: null, horizontalSignificancePlotWidthTargetPx: null, horizontalSignificanceBaseFrameWidthPx: null, restoredSignificanceGeometryLock: false, restoredSignificanceGeometry: null, resizeInteractionActive: false, traceShapeStyles: {}, traceShapeGlobalStyle: null, pointGlobalStyle: createDefaultBoxPointGlobalStyle(), summaryStyles: {}, summaryGlobalStyle: null, connectPointsAcrossDatasets: false, connectionLineStyle: null, graphGeometry: null, applyingPayload: false };
-  state.statsCorrectionExplicit = false;
+  function createDefaultBoxStatsSettings(){
+    return {
+      statsTest: 'parametric', statsMode: 'all', statsRunOmnibus: null, statsRunPairwise: null,
+      statsRef: 0, statsPaired: false, statsOneSampleValue: 0, statsPairsText: '', statsCustomPairs: [], statsContrastColumns: [],
+      statsCorrection: DEFAULT_CORRECTION, statsCorrectionExplicit: false, statsAdvancedOpen: false,
+      statsCiLevel: 0.95, statsAlternative: 'two-sided', statsCiAlternative: null,
+      statsNormalityMethod: 'shapiro-wilk', statsVarianceMethod: 'brown-forsythe',
+      statsDistributionDiagnostic: 'normality-only', statsTrendTest: false, statsSeed: 1337,
+      statsResamplingMode: 'auto', statsMonteCarloIterations: 10000, statsOutlierMode: 'none',
+      statsOutlierAlpha: 0.05, statsOutlierQ: 0.01, statsEffectParametric: 'cohenD',
+      statsEffectNonParametric: 'rankBiserial', statsPostHoc: 'auto', statsParametricVariant: 'classic',
+      statsOmnibusParametricVariant: 'classic', statsSphericityCorrection: 'uncorrected',
+      statsPairwiseParametricVariant: 'classic', statsNonParametricVariant: 'mannWhitney',
+      statsReportPScientific: false, statsResultsTab: 'overall',
+      groupedStats: { analysis: 'twoWayAnova', comparisonScope: 'groupsWithinCondition', multiplicityFamily: 'within-scope' }
+    };
+  }
+
+  const BOX_STATS_SESSION_KEYS = new Set(Object.keys(createDefaultBoxStatsSettings()));
+
+  // Pair direction is an ordinary ordered source-column reference, not a
+  // graph display order or an imported analysis identifier.
+  function normalizeBoxContrastColumns(value){
+    return Array.isArray(value) && value.length === 2
+      && value.every(index => Number.isSafeInteger(index) && index >= 0)
+      && value[0] !== value[1] ? value.slice() : [];
+  }
+
+  function resolveBoxContrastColumns(selected, ordered){
+    const columns = Array.from(selected || []).sort((a,b)=>a-b);
+    const pair = normalizeBoxContrastColumns(ordered);
+    return columns.length === 2 && pair.length === 2 && pair.every(index => columns.includes(index))
+      ? pair : columns;
+  }
+
+  function remapBoxContrastColumns(value, mapIndex){
+    return normalizeBoxContrastColumns(normalizeBoxContrastColumns(value).map(mapIndex));
+  }
+
+  function normalizeBoxStatsSettings(source = {}){
+    const settings = createDefaultBoxStatsSettings();
+    for(const key of BOX_STATS_SESSION_KEYS){
+      const value = source[key];
+      if(value == null) continue;
+      settings[key] = typeof settings[key] === 'boolean'
+        ? !!value : cloneBoxStatsSessionValue(value);
+    }
+    settings.statsContrastColumns = normalizeBoxContrastColumns(settings.statsContrastColumns);
+    // Older snapshots stored only the active parametric variant.
+    if(source.statsParametricVariant != null){
+      if(source.statsOmnibusParametricVariant == null) settings.statsOmnibusParametricVariant = source.statsParametricVariant;
+      if(source.statsPairwiseParametricVariant == null) settings.statsPairwiseParametricVariant = source.statsParametricVariant;
+    }
+    return settings;
+  }
+
+  const state = { hot: null, scheduleDraw: function(){}, titleText: getDefaultBoxGraphTitle('bar'), xLabelText: '', yLabelText: 'Value', lastDefaultFill: '#0072B2', borderColor: '#000000', errorBarWidth: '1', selectedCols: new Set(), ...createDefaultBoxStatsSettings(), colOrder: [], fillColors: [], borderColors: [], drawToken: 0, flipAxes: false, tableFormat: 'single', grouped: { replicatesPerGroup: 3 }, layout: null, minSvgWidth: 0, individualSummary: INDIVIDUAL_SUMMARY_DEFAULT, barSummary: BAR_SUMMARY_DEFAULT, graphTypeBorderWidths: {}, lastAxisLabels: [], showSignificanceBars: false, pendingAutoShowSignificance: false, significanceLabelMode: DEFAULT_SIGNIFICANCE_LABEL_MODE, significanceStyle: { thickness: DEFAULT_SIGNIFICANCE_THICKNESS, color: DEFAULT_SIGNIFICANCE_COLOR, showWhiskers: DEFAULT_SIGNIFICANCE_WHISKERS, whiskerMode: DEFAULT_SIGNIFICANCE_WHISKER_MODE, pScientific: DEFAULT_SIGNIFICANCE_P_SCIENTIFIC, pDecimals: DEFAULT_SIGNIFICANCE_P_DECIMALS }, statsAdvisor: { open: false, answers: {} }, axisSettings: createDefaultAxisSettings(), gridStyle: null, groupLayout: 'interleaved', violin: { autoBandwidth: true, bandwidth: null, sampleCount: DEFAULT_VIOLIN_SAMPLE_COUNT, lastUsedBandwidth: null, lastSampleCount: DEFAULT_VIOLIN_SAMPLE_COUNT }, whiskerRule: DEFAULT_WHISKER_RULE, whiskerCustomMultiplier: DEFAULT_WHISKER_MULTIPLIER, logPlusOne: false, labelPositions: { title: null, xLabel: null, yLabel: null, legend: null }, xTickRotateVertical: false, statsContext: null, statsContextTabId: null, statsContextVersion: 0, statsComputationPending: false, statsComputationOwnerTabId: null, statsLastRunVersion: 0, statsContextSignature: null, statsLastSignificanceEnabled: false, statsLastAnnotationModel: null, statsRestoredNeedsSignificanceReapply: false, storedSignificanceLayoutReapplyPending: false, suppressNextStatsSvgReapply: false, significanceMaxLevel: null, significanceBasePlotHeightPx: null, significanceBasePlotWidthPx: null, horizontalSignificancePlotWidthTargetPx: null, horizontalSignificanceBaseFrameWidthPx: null, restoredSignificanceGeometryLock: false, restoredSignificanceGeometry: null, resizeInteractionActive: false, traceShapeStyles: {}, plotStyles: {}, traceShapeGlobalStyle: null, pointGlobalStyle: createDefaultBoxPointGlobalStyle(), summaryStyles: {}, summaryGlobalStyle: null, connectPointsAcrossDatasets: false, connectionLineStyle: null, connectionGroups: null, graphGeometry: null, applyingPayload: false };
   state.violin.extentMode = DEFAULT_VIOLIN_EXTENT;
   state.dataDirty = true;
   state.cachedDrawInput = null;
@@ -9053,6 +9571,9 @@
     'boxColorIndividual',
     'boxColorPerBox',
     'boxColorUnified',
+    'boxAnalysisRecipeControls',
+    'boxAnalysisRecipeSelect',
+    'boxAnalysisRecipeDetails',
     'boxConnectPointsAcrossDatasets',
     'boxConnectPointsCtl',
     'boxErrorMode',
@@ -9067,12 +9588,12 @@
     'boxGraphWhiskerRow',
     'boxIndividualSummary',
     'boxIndividualSummaryCtl',
+    'boxSummaryCenter', 'boxSummaryCenterCtl', 'boxSummaryScope', 'boxSummaryScopeCtl', 'boxStripObservations', 'boxStripObservationsCtl', 'boxPointErrorMode', 'boxPointErrorModeCtl',
     'boxLayoutMode',
     'boxLayoutModeCtl',
     'boxLogScale',
-    'boxLogScaleLabel',
     'boxLogBase',
-    'boxLogBaseControl',
+    'boxLogDisplayPolicy',
     'boxPointMode',
     'boxPointModeCtl',
     'boxShowCaps',
@@ -9139,34 +9660,6 @@
   const boxNormalizedOwnedRuntimeRecords = new WeakSet();
   const boxNormalizedStatsResultsStates = new WeakSet();
 
-  const BOX_OWNED_RUNTIME_STATE_KEYS = Object.freeze([
-    'titleText', 'yLabelText', 'lastDefaultFill', 'borderColor', 'errorBarWidth', 'selectedCols', 'statsTest',
-    'statsMode', 'statsRef', 'statsPaired', 'statsOneSampleValue', 'statsPairsText',
-    'statsCustomPairs', 'statsCorrection', 'statsAdvancedOpen',
-    'statsCiLevel', 'statsAlternative', 'statsNormalityMethod', 'statsVarianceMethod',
-    'statsDistributionDiagnostic', 'statsTrendTest', 'statsSeed', 'statsResamplingMode',
-    'statsMonteCarloIterations', 'statsOutlierMode', 'statsOutlierAlpha', 'statsOutlierQ',
-    'statsEffectParametric', 'statsEffectNonParametric', 'statsPostHoc',
-    'statsParametricVariant', 'statsOmnibusParametricVariant', 'statsPairwiseParametricVariant',
-    'statsNonParametricVariant', 'statsReportPScientific',
-    'statsResultsTab', 'groupedStats', 'statsAdvisor', 'statsContextVersion',
-    'statsLastRunVersion', 'statsContextSignature', 'assumptionDiagnostics',
-    'statsLastReport', 'colOrder', 'fillColors',
-    'borderColors', 'flipAxes', 'tableFormat', 'grouped', 'groupLayout',
-    'individualSummary', 'barSummary', 'graphTypeBorderWidths', 'lastAxisLabels',
-    'showSignificanceBars', 'significanceLabelMode', 'significanceStyle', 'axisSettings',
-    'gridStyle', 'violin', 'whiskerRule', 'whiskerCustomMultiplier', 'logPlusOne',
-    'labelPositions', 'xTickRotateVertical', 'statsLastSignificanceEnabled',
-    'statsLastAnnotationModel', 'statsRestoredNeedsSignificanceReapply',
-    'suppressNextStatsSvgReapply', 'significanceMaxLevel',
-    'significanceBasePlotHeightPx', 'significanceBasePlotWidthPx',
-    'horizontalSignificancePlotWidthTargetPx', 'horizontalSignificanceBaseFrameWidthPx',
-    'restoredSignificanceGeometryLock', 'restoredSignificanceGeometry', 'traceShapeStyles',
-    'traceShapeGlobalStyle', 'pointStyles', 'pointGlobalStyle', 'summaryStyles',
-    'summaryGlobalStyle', 'connectPointsAcrossDatasets', 'connectionLineStyle',
-    'flipTransition'
-  ]);
-
   function resolveBoxOwnedRuntimeTabId(tabLike = null, meta = {}){
     const direct = (tabLike && typeof tabLike === 'object' ? tabLike.id : tabLike)
       || meta?.tabId
@@ -9199,7 +9692,6 @@
       pending: !!(source.pending || source.computationPending || source.statsComputationPending),
       ownerTabId: rawOwner == null ? null : String(rawOwner),
       ownerPayloadSignature: rawSignature == null ? null : rawSignature,
-      computeAfterContextReady: !!(source.computeAfterContextReady || source.statsComputeAfterContextReady),
       updatedAt: Date.now()
     };
   }
@@ -9302,6 +9794,7 @@
       rows: normalizeBoxStatsTableRows(raw.rows),
       caption: typeof raw.caption === 'string' && raw.caption ? raw.caption : 'Descriptive statistics',
       section: 'descriptive',
+      footnotes: Array.isArray(raw.footnotes) ? raw.footnotes.filter(note => typeof note === 'string') : [],
       options: {
         fileName: typeof options.fileName === 'string' && options.fileName ? options.fileName : 'box-summary-statistics',
         contextLabel: typeof options.contextLabel === 'string' && options.contextLabel ? options.contextLabel : 'box-summary'
@@ -9624,7 +10117,7 @@
 
   function createDefaultBoxOwnedRuntimeRecord(tabId){
     const labels = normalizeBoxLabelState(null, {
-      controls: { graphType: 'strip' }
+      controls: { graphType: 'bar' }
     });
     return {
       version: 1,
@@ -9634,14 +10127,21 @@
       updatedAt: Date.now(),
       hydrated: false,
       fileName: 'box.graph',
+      prismDatasetPresentation: null,
+      prismGraphPresentation: null,
+      prismAnalyses: [],
+      prismAnalysisSource: null,
+      prismImportedAnalysisId: null,
+      prismAnalysisBridge: null,
+      prismAnalysisEdit: null,
       controls: { flipAxes: false },
       labels,
-      selection: { selectedCols: [], colOrder: [] },
-      stats: {},
+      selection: { selectedCols: [], selectionInitialized: false, colOrder: [] },
+      stats: createDefaultBoxStatsSettings(),
       results: createDefaultBoxStatsResultsState(),
       visual: {},
       significance: {},
-      layout: {},
+      layout: { axisSettings: createDefaultAxisSettings(), gridStyle: null },
       styles: {},
       geometry: {},
       notes: { text: '', open: false }
@@ -9675,9 +10175,200 @@
       titleText: typeof source.titleText === 'string'
         ? source.titleText
         : resolveDefaultBoxTitleForRuntimeRecord(record),
+      xLabelText: typeof source.xLabelText === 'string' ? source.xLabelText : '',
       yLabelText: typeof source.yLabelText === 'string' ? source.yLabelText : 'Value',
       labelPositions: normalizeBoxLabelPositions(source.labelPositions)
     };
+  }
+
+  function normalizeBoxPrismDatasetPresentation(value){
+    return Shared.datasetPresentation?.normalize?.(value, { role: 'dataset-series' })
+      || Shared.tableImport?.normalizePrismDatasetPresentation?.(value)
+      || null;
+  }
+
+  function resolveBoxPlotPresentationOccurrenceFromList(presentation, trace){
+    const target = trace && typeof trace === 'object' ? trace : {};
+    return Shared.datasetPresentation.resolve(presentation, {
+      plotObjectId: target.plotObjectId ?? target.plotId,
+      sourceId: target.sourceId ?? target.dataSetId ?? target.datasetId,
+      index: target.order ?? target.index ?? target.columnIndex ?? target.plotDatasetIndex
+    });
+  }
+
+  function resolveBoxPlotPresentationOccurrence(ownerSession, trace){
+    const owner = resolveBoxStyleOwnerSession(ownerSession);
+    return resolveBoxPlotPresentationOccurrenceFromList(owner?.state?.prismDatasetPresentation, trace);
+  }
+
+  function resolveBoxTracePlotObjectId(trace, presentation, graphPresentation = null){
+    // Most grouped plots own one native series per group. In a Column plot
+    // displaying each row separately, the native series is the *category*,
+    // not the projected group (which represents an original source row).
+    const nativeSeriesIndex = graphPresentation?.kind === 'column-row-bars'
+      ? Number(trace?.replicateIndex) : Number(trace?.groupIndex);
+    const record = resolveBoxPlotPresentationOccurrenceFromList(presentation, {
+      ...(trace && typeof trace === 'object' ? trace : {}),
+      index: Number.isInteger(nativeSeriesIndex) && nativeSeriesIndex >= 0
+        ? nativeSeriesIndex
+        : (trace?.plotDatasetIndex ?? trace?.columnIndex ?? trace?.index)
+    });
+    const plotObjectId = String(record?.plotObjectId ?? '').trim();
+    return plotObjectId || null;
+  }
+
+  function resolveBoxPlotObjectIdForStyleIndex(styleIndex, trace = null, renderIndex = null, options = {}){
+    const owner = resolveBoxStyleOwnerSession(options.ownerSession);
+    if(!owner) return null;
+    const target = trace && typeof trace === 'object' ? { ...trace } : {};
+    const directPlotId = String(target.plotObjectId ?? target.plotId ?? '').trim();
+    const index = Number(styleIndex);
+    if(!directPlotId && options.allowPresentationFallback !== true) return null;
+    if(!directPlotId && !Number.isInteger(index)) return null;
+    if(!directPlotId){
+      target.index = Number.isInteger(index) && index >= 0 ? index : renderIndex;
+      target.columnIndex ??= target.index;
+    }
+    const occurrence = resolveBoxPlotPresentationOccurrence(owner, target);
+    return String(occurrence?.plotObjectId ?? '').trim() || null;
+  }
+
+  function resolveBoxPlotStyleRecord(ownerSession, trace){
+    const owner = resolveBoxStyleOwnerSession(ownerSession);
+    if(!owner?.state) return null;
+    const occurrence = resolveBoxPlotPresentationOccurrence(owner, trace);
+    const plotObjectId = String(occurrence?.plotObjectId ?? '').trim();
+    if(!plotObjectId) return null;
+    const styles = owner.state.styles || {};
+    const plotStyles = styles.plotStyles;
+    if(!plotStyles || typeof plotStyles !== 'object') return null;
+    const key = Shared.datasetPresentation?.keyFor?.({ plotObjectId }) || `plot:${plotObjectId}`;
+    const plotStyle = plotStyles[key] || null;
+    if(!plotStyle || String(plotStyle.plotObjectId ?? '') !== plotObjectId) return null;
+    const presentationSource = String(occurrence.sourceId ?? occurrence.dataSetId ?? '');
+    const styleSource = String(plotStyle.sourceId ?? plotStyle.dataSetId ?? '');
+    const traceSource = String(trace?.sourceId ?? trace?.dataSetId ?? trace?.datasetId ?? '');
+    if(!presentationSource || !styleSource || styleSource !== presentationSource
+      || (traceSource && traceSource !== presentationSource)) return null;
+    return plotStyle;
+  }
+
+  function resolveBoxPlotKeysForStyleIndices(indices, options = {}){
+    const owner = resolveBoxStyleOwnerSession(options.ownerSession);
+    if(!owner) return new Set();
+    const wanted = new Set((Array.isArray(indices) ? indices : [indices])
+      .map(value => Number(value))
+      .filter(value => Number.isInteger(value) && value >= 0));
+    if(options.global === true){
+      return new Set(Object.keys(owner.state.styles?.plotStyles || {}));
+    }
+    const keys = new Set();
+    const traces = isBoxSessionActiveForModuleState(owner) && Array.isArray(state.cachedDrawInput?.traces)
+      ? state.cachedDrawInput.traces : [];
+    const tableFormat = normalizeBoxTableFormat(owner.state.controls?.tableFormat || owner.state.visual?.tableFormat);
+    const mappedStyleIndices = new Set();
+    traces.forEach((trace, renderIndex) => {
+      const styleIndex = resolveBoxTraceStyleIndex(trace, renderIndex);
+      const plotObjectId = resolveBoxPlotObjectIdForStyleIndex(styleIndex, trace, renderIndex, {
+        ownerSession: owner,
+        allowPresentationFallback: tableFormat !== 'grouped'
+      });
+      if(!plotObjectId || !wanted.has(styleIndex)) return;
+      mappedStyleIndices.add(styleIndex);
+      keys.add(Shared.datasetPresentation?.keyFor?.({ plotObjectId }) || `plot:${plotObjectId}`);
+    });
+    wanted.forEach(styleIndex => {
+      if(mappedStyleIndices.has(styleIndex)) return;
+      const plotObjectId = resolveBoxPlotObjectIdForStyleIndex(styleIndex, null, null, {
+        ownerSession: owner,
+        allowPresentationFallback: tableFormat !== 'grouped'
+      });
+      if(!plotObjectId) return;
+      keys.add(Shared.datasetPresentation?.keyFor?.({ plotObjectId }) || `plot:${plotObjectId}`);
+    });
+    return keys;
+  }
+
+  function patchBoxPlotStyles(plotStyles, indices, mapKey, patch, options = {}){
+    const source = cloneSimple(plotStyles) || {};
+    const owner = resolveBoxStyleOwnerSession(options.ownerSession);
+    if(!owner) return source;
+    const property = mapKey === 'pointStyles'
+      ? 'pointStyle'
+      : (mapKey === 'summaryStyles' ? 'summaryStyle' : 'traceShapeStyle');
+    const keys = resolveBoxPlotKeysForStyleIndices(indices, options);
+    keys.forEach(key => {
+      const record = source[key];
+      if(!record || typeof record !== 'object') return;
+      const plotObjectId = String(record.plotObjectId ?? '').trim();
+      if(!plotObjectId || !resolveBoxPlotStyleRecord(owner, { plotObjectId })) return;
+      record[property] = Object.assign({}, record[property] || {}, patch);
+      source[key] = record;
+    });
+    return source;
+  }
+
+  function patchBoxPlotStyleRecord(plotStyles, plotObjectId, mapKey, patch, options = {}){
+    const source = cloneSimple(plotStyles) || {};
+    const normalizedId = String(plotObjectId ?? '').trim();
+    if(!normalizedId || !patch || typeof patch !== 'object'){
+      return source;
+    }
+    const occurrence = resolveBoxPlotPresentationOccurrence(options.ownerSession, { plotObjectId: normalizedId });
+    if(!occurrence) return source;
+    const key = Shared.datasetPresentation?.keyFor?.({ plotObjectId: normalizedId }) || `plot:${normalizedId}`;
+    const property = mapKey === 'pointStyles'
+      ? 'pointStyle'
+      : (mapKey === 'summaryStyles' ? 'summaryStyle' : 'traceShapeStyle');
+    const record = source[key] && typeof source[key] === 'object'
+      ? source[key]
+      : { plotObjectId: normalizedId, dataSetId: String(occurrence.sourceId ?? occurrence.dataSetId ?? '') };
+    const recordSource = String(record.sourceId ?? record.dataSetId ?? '');
+    const occurrenceSource = String(occurrence.sourceId ?? occurrence.dataSetId ?? '');
+    if(String(record.plotObjectId ?? normalizedId) !== normalizedId
+      || (recordSource && recordSource !== occurrenceSource)) return source;
+    record.plotObjectId = normalizedId;
+    record.dataSetId = occurrenceSource;
+    record[property] = Object.assign({}, record[property] || {}, patch);
+    if(options.borderMode === 'coupled' && ['box', 'violin'].includes(options.graphType)){
+      if(mapKey === 'traceShapeStyles'){
+        if(patch.thickness != null){
+          record.summaryStyle = Object.assign({}, record.summaryStyle || {}, { thickness: patch.thickness });
+        }
+        if(patch.borderColor != null){
+          record.summaryStyle = Object.assign({}, record.summaryStyle || {}, { color: patch.borderColor });
+        }
+      }else if(mapKey === 'summaryStyles'){
+        if(patch.thickness != null){
+          record.traceShapeStyle = Object.assign({}, record.traceShapeStyle || {}, { thickness: patch.thickness });
+        }
+        if(patch.color != null){
+          record.traceShapeStyle = Object.assign({}, record.traceShapeStyle || {}, { borderColor: patch.color });
+        }
+      }
+    }
+    source[key] = record;
+    return source;
+  }
+
+  function patchBoxPlotStylesInto(target, indices, mapKey, patch, options = {}){
+    const next = patchBoxPlotStyles(target, indices, mapKey, patch, options);
+    Object.keys(target || {}).forEach(key => { delete target[key]; });
+    Object.assign(target, next || {});
+    return target;
+  }
+
+  function mergeBoxStyleObjects(...styles){
+    const merged = {};
+    let found = false;
+    styles.forEach(style => {
+      const normalized = normalizeStyleObject(style);
+      if(normalized){
+        Object.assign(merged, normalized);
+        found = true;
+      }
+    });
+    return found ? merged : null;
   }
 
   function resolveBoxStatsSelectionFallback(record){
@@ -9698,6 +10389,434 @@
     return [];
   }
 
+  function resolveBoxPrismAnalysisDefinitions(owner){
+    const definitions = (Array.isArray(owner?.state?.prismAnalyses) ? owner.state.prismAnalyses : [])
+      .map(definition => Shared.prismAnalyses?.parameterOnlyDefinition?.(definition)).filter(Boolean);
+    const tab = resolveBoxWorkspaceTabForSession(owner);
+    const binding = global.Main?.prismDocuments?.getAnalysisSourceBinding?.(tab) || tab?.prismBinding;
+    const schema = owner?.managers?.hot?.getSummarySourceSchema?.();
+    if(schema){
+      return Shared.prismAnalyses.forIndependentSummary(definitions, owner.state.prismAnalysisSource,
+        schema, String(owner.state.prismImportedAnalysisId || '')).analyses;
+    }
+    const projectedIds = (binding?.viewDatasetIds || binding?.datasetIds || []).map(String);
+    if(!projectedIds.some(id => id)){
+      return definitions.map(definition => ({ ...definition, sourceColumnIndexes: [],
+        status: 'unsupported', reason: 'projected-source-binding-unavailable' }));
+    }
+    return definitions.map(definition => {
+      const sourceSheetId = definition.sourceSheetIds?.[0]
+        || definition.nativeDescriptor?.sourceTable?.sheetId || '';
+      if(String(binding?.dataSheetId || '') !== String(sourceSheetId)){
+        return { ...definition, sourceColumnIndexes: [], status: 'unsupported',
+          reason: 'projected-source-sheet-does-not-match' };
+      }
+      const bound = Shared.prismAnalyses?.forTable?.([definition], sourceSheetId, projectedIds,
+        String(owner?.state?.prismImportedAnalysisId || ''))?.analyses?.[0];
+      if(definition.settings?.type === 'rowStatistics'){
+        const raw = owner.managers?.dataViews?.getView?.('raw')?.data;
+        const recipe = Shared.prismAnalyses?.bindRowStatisticsSource?.(bound, binding, raw);
+        return recipe ? { ...bound, settings: recipe,
+          sourceColumnIndexes: recipe.sourceColumnIndexes.slice() }
+          : { ...definition, sourceColumnIndexes: [], status: 'unsupported',
+            reason: 'grouped-native-source-cell-binding-unavailable' };
+      }
+      return bound || { ...definition, sourceColumnIndexes: [], status: 'unsupported',
+        reason: 'projected-source-datasets-do-not-match' };
+    });
+  }
+
+  // Native descriptors remain the parameter authority. Physical source indexes
+  // are rebound from this owner tab's retained Prism binding on every use.
+  // Parameter-only normalization also runs before owner binding is available.
+  // Execution separately rebinds the retained source and current observations.
+  function normalizeBoxPrismAnalysisSelection(record){
+    const analyses = (Array.isArray(record?.prismAnalyses) ? record.prismAnalyses : [])
+      .map(definition => Shared.prismAnalyses?.parameterOnlyDefinition?.(definition)).filter(Boolean);
+    const selectedId = String(record?.prismImportedAnalysisId || '').trim();
+    if(!analyses.length && selectedId && record?.prismAnalysisBridge){
+      const recovered = Shared.prismAnalyses?.parameterOnlyBridge?.(record.prismAnalysisBridge);
+      const candidate = recovered && Shared.prismAnalyses?.parameterOnlyDefinition?.(recovered);
+      if(candidate?.id === selectedId) analyses.push(candidate);
+    }
+    const matches = analyses.filter(definition => definition.id === selectedId);
+    let selected = matches.length === 1 ? matches[0] : null;
+    if(selected?.status !== 'supported' || !['box', 'dataViews'].includes(selected.engine)) selected = null;
+    const candidateBridge = selected ? Shared.prismAnalyses?.createNativeAnalysisBridge?.(selected) || null : null;
+    const edit = Shared.prismAnalyses?.normalizeAnalysisEditIntent?.(record?.prismAnalysisEdit,candidateBridge) || null;
+    if(selected?.engine === 'box' && !edit){
+      const savedStats = record?.stats || {};
+      // Earlier native recipes left the two execution toggles implicit.
+      // Preserve those equivalent saved defaults, not genuinely different settings.
+      const matchesSetting = (key, value) => {
+        const saved = savedStats[key];
+        if(saved == null && key === 'statsRunOmnibus') return value === (selected.datasetIds.length >= 3);
+        if(saved == null && key === 'statsRunPairwise') return value === true;
+        if(saved == null && key === 'statsTrendTest') return value === false;
+        if(key === 'statsCiAlternative' && value === null && saved === 'two-sided'
+          && selected.settings.statsAlternative === 'two-sided') return true;
+        return boxStatsSessionValuesEqual(saved,value);
+      };
+      if(Object.entries(selected.settings || {}).some(([key, value]) => key !== 'statsAdvancedOpen'
+        && Object.prototype.hasOwnProperty.call(savedStats, key) && !matchesSetting(key, value))){
+        selected = null;
+      }
+    }
+    const bridge = selected && candidateBridge?.status === 'parameter-mapped-not-executable'
+      && candidateBridge.engine === selected.engine ? candidateBridge : null;
+    return { prismAnalyses: analyses,
+      prismAnalysisSource: Shared.prismAnalyses?.normalizeIndependentAnalysisSource?.(record?.prismAnalysisSource) || null,
+      prismImportedAnalysisId: selected?.id || null,
+      prismAnalysisBridge: bridge,
+      prismAnalysisEdit: bridge ? edit : null };
+  }
+
+  function recordBoxNativeAnalysisEdit(owner){
+    const record = owner?.state;
+    if(record?.prismAnalysisBridge?.engine !== 'box' || !record.prismImportedAnalysisId) return false;
+    const edit = Shared.prismAnalyses.normalizeAnalysisEditIntent({
+      schemaVersion:1,analysisId:record.prismImportedAnalysisId
+    },record.prismAnalysisBridge);
+    if(!edit) return false;
+    record.prismAnalysisEdit = edit;
+    return true;
+  }
+
+  const BOX_COMPUTED_ANALYSIS_LABELS = Object.freeze({
+    rowStatistics:{title:'Row statistics',key:'row-statistics'},
+    descriptiveStatistics:{title:'Descriptive statistics',key:'descriptive-statistics'},
+    columnStatistics:{title:'Column statistics',key:'column-statistics'}
+  });
+
+  function projectBoxAnalysisRecipeControls(owner = null){
+    const session = owner || getBoxProjectionSession({ reason: 'box-analysis-recipe-projection' });
+    if(!session?.state || !isBoxSessionActiveForModuleState(session)) return false;
+    const root = session.root || resolveBoxRoot(session.tabId) || boxRoot;
+    const group = root?.querySelector?.('#boxAnalysisRecipeControls');
+    const select = root?.querySelector?.('#boxAnalysisRecipeSelect');
+    const details = root?.querySelector?.('#boxAnalysisRecipeDetails');
+    const panel = root?.querySelector?.('#statsPanel');
+    const button = root?.querySelector?.('#boxComputeStats');
+    if(!group || !select) return false;
+    const definitions = resolveBoxPrismAnalysisDefinitions(session);
+    const selectedId = String(session.state.prismImportedAnalysisId || '').trim();
+    const selectedSourceRecipe = definitions.find(definition => definition.id === selectedId
+      && definition.status === 'supported' && definition.engine === 'box');
+    if(selectedSourceRecipe && !session.state.prismAnalysisEdit && !selectedSourceRecipe.settings?.groupedStats){
+      const reboundColumns = selectedSourceRecipe.sourceColumnIndexes.slice().sort((a,b)=>a-b);
+      const ownerColumns = normalizeBoxOwnedSetArray(session.state.selection?.selectedCols).sort((a,b)=>a-b);
+      if(!session.state.stats.statsContrastColumns?.length){
+        const legacyOrder = Shared.prismAnalyses.orderedNativeTwoSampleColumns(selectedSourceRecipe);
+        if(legacyOrder) commitBoxStatsStateToSession({statsContrastColumns:legacyOrder},session,
+          {origin:'import',markUserModified:false,reason:'legacy-contrast-migration'});
+      }
+      if(reboundColumns.length !== ownerColumns.length
+        || reboundColumns.some((index, position) => index !== ownerColumns[position])){
+        commitBoxSelectionStateToSession({ selectedCols: reboundColumns }, session, { origin: 'import' });
+        requestStatsContextRefresh('native-source-column-rebind', session);
+      }
+    }
+    const nativeSelected = (session.state.prismAnalyses || [])
+      .map(definition => Shared.prismAnalyses?.parameterOnlyDefinition?.(definition)).filter(Boolean)
+      .find(definition => definition.id === selectedId) || null;
+    const hasDefinitions = (session.state.prismAnalyses || []).length > 0;
+    group.hidden = !hasDefinitions && !selectedId;
+    const options = [new Option('Box statistics', 'ordinary')];
+    definitions.forEach(definition => {
+      const title = definition.title || 'Imported analysis';
+      const option = new Option(definition.status === 'supported' ? title : `${title} — unavailable`, definition.id);
+      option.disabled = definition.status !== 'supported';
+      options.push(option);
+    });
+    if(selectedId && !definitions.some(definition => definition.id === selectedId)){
+      const unavailable = new Option('Selected native analysis — unavailable', selectedId);
+      unavailable.disabled = true;
+      options.push(unavailable);
+    }
+    select.replaceChildren(...options);
+    const selected = definitions.find(definition => definition.id === selectedId && definition.status === 'supported') || null;
+    select.value = selected ? selected.id : (selectedId ? selectedId : 'ordinary');
+    const recipeType = (selected || nativeSelected)?.engine === 'dataViews'
+      ? (selected || nativeSelected)?.settings?.type : null;
+    const computedRecipe = BOX_COMPUTED_ANALYSIS_LABELS[recipeType];
+    const descriptive = ['descriptiveStatistics','columnStatistics'].includes(recipeType);
+    const rowStatistics = recipeType === 'rowStatistics';
+    const sourceViewMismatch = selected?.engine === 'box' && !isBoxEnteredSummaryOwner(session)
+      && session.managers?.dataViews?.getActiveViewId?.() !== 'raw';
+    if(panel) panel.dataset.analysisRecipeMode = computedRecipe ? 'computed' : 'ordinary';
+    const autoRecalculation = root?.querySelector?.('.stats-auto-recalculation');
+    if(autoRecalculation) autoRecalculation.hidden = !!computedRecipe;
+    if(button && computedRecipe){
+      button.textContent = 'Calculate ' + computedRecipe.title.toLowerCase();
+      button.disabled = !selected || getBoxStatsRuntimeState(session)?.pending === true;
+    }else if(button && ((selectedId && nativeSelected && !selected) || sourceViewMismatch)){
+      button.disabled = true;
+    }
+    if(details){
+      if(computedRecipe && !selected){
+        details.textContent = 'This analysis is unavailable until its source data is ready.';
+      }else if(rowStatistics){
+        details.textContent = `Inputs: ${selected.datasetIds.length} source datasets, ${selected.settings.rows.length} source rows. Settings: mean and sample SD across datasets (TABLE scope). Results use current source data and exclusions.`;
+      }else if(descriptive){
+        const raw = session.managers?.dataViews?.getView?.('raw')?.data || [];
+        const names = selected.sourceColumnIndexes.map(index => String(raw[0]?.[index] ?? `Column ${index + 1}`));
+        const settings = recipeType === 'columnStatistics'
+          ? 'mean, sample SD and SEM'
+          : 'sum, mean, 95% mean confidence interval, minimum, maximum, and range'
+            + (selected.settings.fields.median ? ', median' : '');
+        details.textContent = `Inputs: ${names.join(', ')}. Settings: average replicates, ${settings}. Results use current source data and exclusions.`;
+      }else if(sourceViewMismatch){
+        details.textContent = 'Select the original Raw data to run this imported analysis.';
+      }else if(selected?.engine === 'box' && session.state.prismAnalysisEdit){
+        details.textContent = 'Editing the imported analysis using ordinary controls. Native copy export requires a qualified analysis edit transaction.';
+      }else if(selected?.engine === 'box'){
+        details.textContent = selected.compatibilityWarning || (isBoxEnteredSummaryOwner(session)
+          ? 'Native settings are applied to the entered means, SD/SEM and N. Results are recalculated from the current summary cells; no original observations or Prism result values are imported.'
+          : 'Native settings appear in the ordinary Box controls below. Edits remain associated with this imported analysis.');
+      }else if(selectedId && !selected){
+        details.textContent = 'The source data or required settings for this imported analysis are unavailable.';
+      }else{
+        details.textContent = hasDefinitions ? 'Choose a supported imported analysis or use ordinary Box statistics.' : '';
+      }
+    }
+    return true;
+  }
+
+  // A recipe is a complete scientific configuration, not a patch to another
+  // analysis. Keep only the owner's presentation preferences when a recipe
+  // does not explicitly request a different presentation.
+  function applyBoxAnalysisRecipeSettings(owner, recipe, reason){
+    const current = owner.state.stats;
+    const settings = normalizeBoxStatsSettings({
+      statsAdvancedOpen: current?.statsAdvancedOpen,
+      statsResultsTab: current?.statsResultsTab,
+      statsReportPScientific: current?.statsReportPScientific,
+      ...recipe.settings,
+      statsContrastColumns: Shared.prismAnalyses.orderedNativeTwoSampleColumns(recipe) || []
+    });
+    if(!recipe.settings.groupedStats){
+      commitBoxSelectionStateToSession({
+        selectedCols: recipe.sourceColumnIndexes.slice().sort((a,b)=>a-b)
+      }, owner, { origin: 'import' });
+    }
+    return commitBoxStatsStateToSession(settings, owner, {
+      origin: 'import', markUserModified: false, reason
+    });
+  }
+
+  function selectBoxPrismAnalysis(owner, requestedId, options = {}){
+    if(!owner?.state) return false;
+    if(options.persist !== false && !isBoxSessionActiveForModuleState(owner)) return false;
+    const id = String(requestedId || '').trim();
+    const candidate = id && id !== 'ordinary'
+      ? resolveBoxPrismAnalysisDefinitions(owner).find(definition => definition.id === id
+        && definition.status === 'supported' && ['box', 'dataViews'].includes(definition.engine))
+      : null;
+    if(id && id !== 'ordinary' && !candidate) return false;
+    if(options.persist !== false && (candidate?.id || null) !== (owner.state.prismImportedAnalysisId || null)){
+      Shared.componentLifecycle?.statsCalculation?.settingsChanged('box', owner);
+    }
+    if(candidate?.engine === 'box'){
+      const manager = owner.managers?.dataViews;
+      if(!isBoxEnteredSummaryOwner(owner) && manager?.getActiveViewId?.() !== 'raw') manager?.activateView?.('raw', { reason: 'analysis-source-selection' });
+      // All admitted native inferential recipes currently use the verified
+      // 5% decision levels, independent of the source representation.
+      Shared.statsInference?.setState?.({alpha:0.05,targetFdr:0.05}, {tabId:owner.tabId,persist:false,reason:'native-analysis-selection'});
+      applyBoxAnalysisRecipeSettings(owner, candidate, 'native-analysis-selection');
+    }
+    owner.state.prismImportedAnalysisId = candidate?.id || null;
+    owner.state.prismAnalysisEdit = null;
+    Object.assign(owner.state, normalizeBoxPrismAnalysisSelection(owner.state));
+    owner.state.updatedAt = Date.now();
+    owner.updatedAt = Date.now();
+    const ownerActive = isBoxSessionActiveForModuleState(owner);
+    if(ownerActive){
+      if(candidate?.engine !== 'dataViews'){
+        updateStatsButtonState({ disabled: true });
+        requestStatsContextRefresh('analysis-selection', owner);
+      }
+      projectBoxAnalysisRecipeControls(owner);
+    }
+    if(options.persist !== false){
+      global.Main?.session?.markTabUserModified?.(owner.tabId, 'box-analysis-recipe-selection', {
+        origin: 'user', type: 'box', source: 'box-analysis-recipe-selection', affectsPayload: true
+      });
+      persistBoxStatsTabState('box-analysis-recipe-selection', owner);
+    }
+    return true;
+  }
+
+  function attachBoxPrismAnalyses(result, owner){
+    if(!owner?.state) return null;
+    owner.state.prismAnalysisSource = Shared.prismAnalyses?.normalizeIndependentAnalysisSource?.(result?.analysisSource) || null;
+    owner.state.prismAnalyses = (Array.isArray(result?.prismAnalyses) ? result.prismAnalyses : [])
+      .map(definition => Shared.prismAnalyses?.parameterOnlyDefinition?.(definition)).filter(Boolean);
+    const chosen = result?.prismPreferredAnalysis;
+    if(chosen?.status === 'supported' && chosen.engine === 'box'
+      && chosen.sourceColumnIndexes?.length >= 2){
+      applyBoxAnalysisRecipeSettings(owner, chosen, 'prism-import-analysis-definition');
+    }
+    const comparison = result?.prismStyle?.comparisonPresentation;
+    if(comparison?.showSignificanceBars === true || chosen?.compatibilityWarning && chosen?.settings?.groupedStats?.analysis==='mixedEffectsREMLPostHoc'){
+      owner.state.significance = { ...owner.state.significance,
+        showSignificanceBars: true,
+        significanceLabelMode: sanitizeSignificanceLabelMode(comparison?.significanceLabelMode)
+      };
+      if(isBoxSessionActiveForModuleState(owner)){
+        state.showSignificanceBars = true;
+        state.significanceLabelMode = owner.state.significance.significanceLabelMode;
+        if(els.boxShowSignificance) els.boxShowSignificance.checked = true;
+      }
+    }
+    owner.state.prismImportedAnalysisId = chosen?.status === 'supported'
+      && ['box', 'dataViews'].includes(chosen.engine) ? String(chosen.id) : null;
+    owner.state.prismAnalysisEdit = null;
+    Object.assign(owner.state, normalizeBoxPrismAnalysisSelection(owner.state));
+    owner.state.updatedAt = Date.now();
+    owner.updatedAt = Date.now();
+    projectBoxAnalysisRecipeControls(owner);
+    return null;
+  }
+
+  function completeBoxPrismAnalysisImport({ tabId }){
+    const owner = getBoxSession(tabId, { tabId, reason: 'box-prism-import-binding-complete' }, { create: false });
+    if(!owner?.state) return;
+    const selectedId = owner.state.prismImportedAnalysisId;
+    const definition = selectedId && resolveBoxPrismAnalysisDefinitions(owner)
+      .find(candidate => candidate.id === selectedId && candidate.status === 'supported');
+    const selected = definition && selectBoxPrismAnalysis(owner, selectedId, { persist: false });
+    if(selected && definition.engine === 'dataViews'){
+      // Imported source data are already a user edit. Publishing its computed
+      // report is lifecycle work, not a second user-edit revision.
+      publishBoxPrismComputedAnalysis(owner, { reason: 'prism-analysis-import-bound', origin: 'lifecycle' });
+    }
+    if(!isBoxSessionActiveForModuleState(owner)) return;
+    if(!selected){
+      projectBoxAnalysisRecipeControls(owner);
+    }else if(definition.engine === 'box' && Shared.prismAnalyses.isNativeAnalysisCalculated(definition)){
+      handleStatsComputeClickForSession(owner);
+    }
+    global.Main?.session?.persistActiveTabState?.(resolveBoxWorkspaceTabForSession(owner), {
+      reason: 'prism-analysis-source-bound', origin: 'lifecycle',
+      snapshotIntent: { captureLivePayload: true, allowSkipLivePayloadCapture: false }
+    });
+  }
+  box.importIndependentSummaryAnalyses = function(plan, {tabId} = {}){
+    const owner = getBoxSession(tabId, {tabId,reason:'native-summary-analysis-import'}, {create:false});
+    const schema = owner?.managers?.hot?.getSummarySourceSchema?.();
+    if(!owner || !schema || !isBoxSessionActiveForModuleState(owner)) return false;
+    const source = Shared.prismAnalyses.normalizeIndependentAnalysisSource(plan?.analysisSource);
+    const bound = Shared.prismAnalyses.forIndependentSummary(plan?.prismAnalyses, source, schema);
+    const snapshot = owner.managers.hot.getSummarySourceSnapshot();
+    const preferred = Shared.prismAnalyses.eligibleBoxPreference(bound,snapshot.matrix,null,snapshot);
+    attachBoxPrismAnalyses({analysisSource:source,prismAnalyses:bound.analyses,
+      prismPreferredAnalysis:preferred}, owner);
+    completeBoxPrismAnalysisImport({tabId});
+    return true;
+  };
+
+  function publishBoxPrismComputedAnalysis(owner, options = {}){
+    if(!owner?.state || !owner.state.prismImportedAnalysisId) return null;
+    const hot = owner.managers?.hot || null;
+    if(hot && !isBoxHotOwnedBySession(hot, owner)) return null;
+    let manager = getBoxActiveDataViewsManager(owner, hot);
+    const activeOwner = isBoxSessionActiveForModuleState(owner);
+    if(!manager && activeOwner && hot){
+      manager = ensureBoxDataViewsForHot(hot, {
+        wrapper: getBoxNodeById('hotWrapper') || null,
+        container: hot.__boxHostContainer || els.hotContainer || getBoxNodeById('hot') || null
+      });
+    }
+    if(!manager || typeof manager.publishComputedView !== 'function') return null;
+    const analysisId = String(owner.state.prismImportedAnalysisId);
+    const nativeType = resolveBoxPrismAnalysisDefinitions(owner).find(definition =>
+      definition.id === analysisId && definition.status === 'supported'
+      && definition.engine === 'dataViews')?.settings?.type;
+    const computedRecipe = BOX_COMPUTED_ANALYSIS_LABELS[nativeType];
+    if(!computedRecipe) return null;
+    const computationKey = `prism:${computedRecipe.key}:${analysisId}`;
+    const storedViews = (manager.getViews?.() || []).filter(view => view.computationKey === computationKey);
+    if(storedViews.length > 1) return null;
+    const storedView = storedViews[0] || null;
+    const chosenMatches = resolveBoxPrismAnalysisDefinitions(owner)
+      .filter(definition => definition.id === analysisId && definition.status === 'supported'
+        && definition.engine === 'dataViews'
+        && definition.settings?.type === nativeType);
+    if(chosenMatches.length !== 1) return null;
+    const chosen = chosenMatches[0];
+    const raw = manager.getView?.('raw');
+    if(!raw || raw.sourceDataStale === true || !Array.isArray(raw.data)) return null;
+    const sourceIndexes = chosen.sourceColumnIndexes.map(Number);
+    const nativeDefinition = (owner.state.prismAnalyses || [])
+      .find(definition => String(definition?.id || '') === analysisId);
+    if(!nativeDefinition?.nativeDescriptor?.parameters || !chosen.datasetIds?.length
+      || sourceIndexes.length !== chosen.datasetIds.length
+      || sourceIndexes.some(index => !Number.isInteger(index) || index < 0 || index >= (raw.data[0]?.length || 0))) return null;
+    const recipe = {
+      ...cloneSimple(chosen.settings),
+      analysisId: String(chosen.id),
+      sourceSheetId: String(chosen.sourceSheetIds?.[0] || ''),
+      datasetIds: chosen.datasetIds.map(String),
+      sourceColumnIndexes: sourceIndexes
+    };
+    const inputSignature = Shared.hot?.computeSourceContentSignature?.(raw.data) || null;
+    const settingsSignature = JSON.stringify({
+      parameters: nativeDefinition.nativeDescriptor.parameters,
+      datasetIds: chosen.datasetIds.map(String),
+      sourceColumnIndexes: sourceIndexes
+    });
+    const sourceRevision = raw.revision;
+    const ownerGeneration = Number(owner.generation) || 0;
+    const computed = Shared.dataTransforms?.applyTransform?.(raw.data, recipe, {
+      sourceExclusions: raw.exclusions || null
+    });
+    if(computed?.ok !== true || !Array.isArray(computed.data)) return null;
+    const currentRaw = manager.getView?.('raw');
+    const currentOwner = getBoxSession(owner.tabId, {
+      tabId: owner.tabId, reason: 'box-prism-result-owner-validation'
+    }, { create: false });
+    if(currentOwner !== owner || (Number(currentOwner?.generation) || 0) !== ownerGeneration) return null;
+    if(!currentRaw || currentRaw.revision !== sourceRevision
+      || (Shared.hot?.computeSourceContentSignature?.(currentRaw.data) || null) !== inputSignature) return null;
+    const summary = { ...(computed.summary || {}), sourceRevision, inputSignature, settingsSignature,
+      ownerTabId: String(owner.tabId || ''), ownerGeneration };
+    const published = manager.publishComputedView({
+      ...(storedView ? { viewId: storedView.id } : {}),
+      computationKey,
+      title: `${computedRecipe.title}: ${chosen.title || 'Native analysis'}`,
+      data: computed.data,
+      sourceViewId: 'raw',
+      transformSpec: recipe,
+      transformOptions: {},
+      replayable: true,
+      summary,
+      expectedSourceRevision: sourceRevision,
+      shareExclusions: false,
+      exclusions: null,
+      activate: false,
+      reason: options.reason || 'prism-descriptive-statistics'
+    });
+    if(!published) return null;
+    owner.state.updatedAt = Date.now();
+    owner.updatedAt = Date.now();
+    const dataViews = manager.serialize?.({ includeData: true }) || null;
+    const payloadPatch = dataViews ? {
+      data: Shared.dataViews?.resolveRawDataForPersistence?.(dataViews, raw.data) || raw.data,
+      dataViews,
+      activeDataViewId: dataViews.activeViewId || 'raw',
+      exclusions: cloneSimple(raw.exclusions) || null
+    } : null;
+    if(payloadPatch){
+      global.Main?.session?.updateTabPayload?.(resolveBoxWorkspaceTabForSession(owner), payload => ({
+        ...payload, ...payloadPatch,
+        config: { ...payload?.config, ...normalizeBoxPrismAnalysisSelection(owner.state) }
+      }), { reason: options.reason || 'prism-descriptive-statistics', origin: options.origin || 'user' });
+    }
+    return { viewId: published.id, sourceRevision,
+      ownerTabId: owner.tabId, generation: ownerGeneration,
+      payloadPatch };
+  }
+
   function normalizeBoxOwnedRuntimeRecord(record){
     if(!record || typeof record !== 'object'){
       return null;
@@ -9706,8 +10825,27 @@
       return record;
     }
     record.controls = cloneBoxPlainObject(record.controls);
+    record.controls.summaryCenter = normalizeBoxSummaryCenter(record.controls.summaryCenter);
+    record.controls.summaryScope = normalizeBoxSummaryScope(record.controls.summaryScope,record.prismGraphPresentation);
+    record.controls.stripObservations = record.controls.stripObservations !== false;
+    record.controls.pointPlot = normalizeBoxPointPlot(record.controls.pointPlot);
+    record.controls.axisPresentation2d = Shared.cartesianAxisPresentation.fromControls(record.controls);
+    record.prismDatasetPresentation = normalizeBoxPrismDatasetPresentation(record.prismDatasetPresentation);
+    record.prismGraphPresentation = cloneSimple(record.prismGraphPresentation) || null;
+    Object.assign(record, normalizeBoxPrismAnalysisSelection(record));
+    record.quartileMethod = record.quartileMethod === 'prism' ? 'prism' : 'linear';
     record.selection = cloneBoxPlainObject(record.selection, () => ({ selectedCols: [] }));
-    record.stats = cloneBoxPlainObject(record.stats);
+    const savedStats = cloneBoxPlainObject(record.stats);
+    // Only the unedited imported recipe may supply missing legacy settings.
+    // Once edited, the ordinary owner settings are the scientific authority.
+    if(record.prismAnalysisBridge?.engine === 'box' && !record.prismAnalysisEdit){
+      for(const [key, value] of Object.entries(record.prismAnalysisBridge.settings || {})){
+        if(BOX_STATS_SESSION_KEYS.has(key) && !Object.hasOwn(savedStats, key)){
+          savedStats[key] = cloneBoxStatsSessionValue(value);
+        }
+      }
+    }
+    record.stats = { ...savedStats, ...normalizeBoxStatsSettings(savedStats) };
     record.stats.statsAdvisor = normalizeBoxAdvisorState(record.stats.statsAdvisor);
     const legacySignificance = cloneBoxPlainObject(record.significance);
     const resultsSource = cloneBoxPlainObject(record.results || record.stats || null);
@@ -9722,10 +10860,29 @@
     }
     record.results = ensureBoxStatsResultsState(resultsSource);
     record.visual = cloneBoxPlainObject(record.visual);
+    // An owner record must be complete before it is projected. Inheriting a
+    // missing visual field from the previously active module state leaks edits
+    // between tabs (including two tabs of the same Box component).
+    record.visual.violin = normalizeBoxViolinState(record.visual.violin);
+    record.visual.groupLayout = normalizeBoxGroupLayout(record.visual.groupLayout);
+    record.visual.graphTypeBorderWidths = normalizeBoxBorderWidthByGraphTypeMap(record.visual.graphTypeBorderWidths);
+    record.visual.grouped = cloneBoxPlainObject(record.visual.grouped, () => ({ replicatesPerGroup: 3 }));
+    if(record.visual.whiskerRule == null) record.visual.whiskerRule = record.controls.whiskerRule || DEFAULT_WHISKER_RULE;
+    if(record.visual.whiskerCustomMultiplier == null) record.visual.whiskerCustomMultiplier = record.controls.whiskerCustomMultiplier ?? DEFAULT_WHISKER_MULTIPLIER;
+    if(record.controls.whiskerRule == null) record.controls.whiskerRule = record.visual.whiskerRule;
+    if(record.controls.whiskerCustomMultiplier == null) record.controls.whiskerCustomMultiplier = record.visual.whiskerCustomMultiplier;
     record.visual.groupedHeaders = normalizeBoxGroupedHeaderState(record.visual.groupedHeaders || record.groupedHeaders || null);
     record.labels = normalizeBoxLabelState(record.labels, record);
     record.significance = cloneBoxPlainObject(record.significance);
     record.layout = cloneBoxPlainObject(record.layout);
+    // Complete the owner before projection, including legacy partial records.
+    // No absent axis field may inherit a previous tab's runtime projection.
+    const axisDefaults = createDefaultAxisSettings();
+    const ownedAxis = cloneBoxPlainObject(record.layout.axisSettings);
+    record.layout.axisSettings = { ...axisDefaults, ...ownedAxis,
+      x: { ...axisDefaults.x, ...ownedAxis.x },
+      y: { ...axisDefaults.y, ...ownedAxis.y } };
+    record.layout.gridStyle = cloneSimple(record.layout.gridStyle) || null;
     record.styles = cloneBoxPlainObject(record.styles);
     record.geometry = cloneBoxPlainObject(record.geometry);
     record.controls.flipAxes = resolveBoxOwnedFlipAxes(record, false);
@@ -9734,9 +10891,13 @@
       : 'box.graph';
     record.notes = cloneBoxPlainObject(record.notes, () => ({ text: '', open: false }));
     record.selection.selectedCols = normalizeBoxOwnedSetArray(record.selection.selectedCols);
-    if(!record.selection.selectedCols.length){
+    record.selection.columnIndexing = record.selection.columnIndexing === 'source-column-v1'
+      ? 'source-column-v1'
+      : (record.selection.columnIndexing === 'group-unit-v1' ? 'group-unit-v1' : null);
+    if(record.selection.selectionInitialized !== true && !record.selection.selectedCols.length){
       record.selection.selectedCols = resolveBoxStatsSelectionFallback(record);
     }
+    record.selection.selectionInitialized = record.selection.selectionInitialized === true || record.selection.selectedCols.length > 0;
     record.selection.colOrder = normalizeBoxOwnedIndexArray(record.selection.colOrder);
     boxNormalizedOwnedRuntimeRecords.add(record);
     return record;
@@ -9974,7 +11135,9 @@
   }
 
   function markBoxDrawDataDirty(reason, session = null){
-    return updateBoxRenderRuntime(session || getBoxProjectionSession({ reason: 'box-projection-mutation' }), runtime => {
+    const owner = session || getBoxProjectionSession({ reason: 'box-projection-mutation' });
+    if(owner?.cache) owner.cache.categoricalSeparatorCategories = [];
+    return updateBoxRenderRuntime(owner, runtime => {
       runtime.dataDirty = true;
       runtime.cachedDrawInput = null;
       runtime.reason = reason || 'box-data-dirty';
@@ -9990,7 +11153,14 @@
 
   function setBoxGraphGeometryState(geometry, session = null, reason){
     return updateBoxRenderRuntime(session || getBoxProjectionSession({ reason: 'box-projection-mutation' }), runtime => {
-      runtime.graphGeometry = cloneSimple(geometry) || createDefaultBoxGraphGeometry();
+      const next = cloneSimple(geometry) || createDefaultBoxGraphGeometry();
+      if(next.plot && typeof next.plot === 'object'){
+        next.plot.cartesianFrameLayout = Shared.cartesianLayout?.resolveEditableFrameLayout?.(
+          next.plot.cartesianFrameLayout || next.plot.prismFrameGeometry
+        ) || null;
+        delete next.plot.prismFrameGeometry;
+      }
+      runtime.graphGeometry = next;
       runtime.reason = reason || 'box-graph-geometry';
     });
   }
@@ -10001,8 +11171,10 @@
   }
 
   function getBoxActiveHotManager(session = null){
-    const shaped = (session || getActiveBoxSessionForState());
-    return shaped?.managers?.hot || state.hot || null;
+    const owner = session || getActiveBoxSessionForState();
+    if(!owner) return null;
+    if(isBoxHotOwnedBySession(owner.managers?.hot, owner)) return owner.managers.hot;
+    return isBoxHotOwnedBySession(state.hot, owner) ? state.hot : null;
   }
 
   function isBoxHotOwnedBySession(hot, session = null){
@@ -10022,6 +11194,7 @@
     const shaped = (session || getActiveBoxSessionForState());
     const hot = hotInstance || shaped?.managers?.hot || state.hot || null;
     const ownedHot = isBoxHotOwnedBySession(hot, shaped) ? hot : null;
+    if(ownedHot?.getSummarySourceSchema?.()) return null;
     if(ownedHot?.__boxDataViewsManager){
       return ownedHot.__boxDataViewsManager;
     }
@@ -10150,9 +11323,6 @@
       // A pointer resize supersedes any yielding draw already in progress.
       bumpBoxDrawToken(shaped);
     }
-    updateBoxDrawRuntime(shaped, runtime => {
-      runtime.scheduled = true;
-    });
     try{
       return scheduler(withBoxSessionDrawOptions(shaped, options));
     }catch(err){
@@ -10390,8 +11560,13 @@
       refs: createBoxRefsSnapshot({ root: root || null }),
       cache: {
         statsSurfaceRestoreKey:null,
+        statsComputeRequest:null,
         renderRuntime: createDefaultBoxRenderRuntime(),
-        visualRuntime: createDefaultBoxVisualRuntime()
+        visualRuntime: createDefaultBoxVisualRuntime(),
+        // Derived per-draw projection of observations excluded by manual axis
+        // limits; never persisted, always rebuilt by the owning draw.
+        clippedObservations: null,
+        summaryNotice: ''
       },
       timers: {
         drawRuntime: createDefaultBoxDrawRuntime()
@@ -10425,6 +11600,55 @@
     shaped.updatedAt = Date.now();
     shaped.state.updatedAt = Date.now();
     return shaped.state.labels;
+  }
+
+  function getBoxCategoricalSeparators(owner){
+    return axisExtras.categoricalSeparators.normalize(owner?.state?.layout?.axisSettings?.categoricalSeparators);
+  }
+
+  function setBoxCategoricalSeparators(owner, entries, options = {}){
+    if(!owner?.state || getBoxSession(owner.tabId, {}, {create:false}) !== owner) return false;
+    const next = axisExtras.categoricalSeparators.normalize(entries);
+    if(JSON.stringify(getBoxCategoricalSeparators(owner)) === JSON.stringify(next)) return false;
+    owner.state.layout.axisSettings.categoricalSeparators = next;
+    if(isBoxSessionActiveForModuleState(owner)) state.axisSettings.categoricalSeparators = cloneSimple(next);
+    owner.state.updatedAt = owner.updatedAt = Date.now();
+    const reason = options.reason || 'box-categorical-separators';
+    // All structural callers already own the source transaction and publish
+    // its complete payload; standalone UI/history writes through explicitly.
+    if(options.persist !== false){
+      rememberBoxOwnedRuntimeRecord(owner.tabId,{reason});
+      Shared.componentLifecycle.persistOwnedUserState('box',owner,{
+        reason,payloadPatch:{config:{axis:{categoricalSeparators:next}}}
+      });
+    }
+    if(options.redraw !== false){
+      scheduleBoxDrawForSession(owner,{reason,renderImpact:'layout'});
+    }
+    return true;
+  }
+
+  function getBoxCategoricalCategories(owner){
+    // Derived graph geometry, not an independently editable data source.
+    return owner?.cache?.categoricalSeparatorCategories || [];
+  }
+
+  function buildBoxCategoricalCategories(traces, axisLabels){
+    const columns = axisLabels.map(() => []);
+    traces.forEach(trace => {
+      if(Number.isSafeInteger(trace.categoryIndex) && columns[trace.categoryIndex]
+        && Number.isSafeInteger(trace.columnIndex) && trace.columnIndex >= 0){
+        columns[trace.categoryIndex].push(trace.columnIndex);
+      }
+    });
+    return axisLabels.map((label,i) => ({label:String(label || `Category ${i+1}`),
+      columns:[...new Set(columns[i])].sort((a,b) => a-b)}));
+  }
+
+  function isBoxCategoricalSeparatorSource(owner){
+    // Computed views may change source-column identity; only the raw view or
+    // an ordinary typed summary source has this identity contract.
+    return !owner?.managers?.dataViews || owner.managers.dataViews.getActiveViewId?.() === 'raw';
   }
 
   function buildBoxAxisControlConfig(axis, axisBounds = null, ownerSession = null){
@@ -10472,11 +11696,13 @@
       datasetSpacingMax: MAX_X_DATASET_SPACING,
       datasetSpacingStep: X_DATASET_SPACING_STEP,
       datasetSpacingPlaceholder: '1',
-      getMinorTicksEnabled: () => getAxisMinorTicksEnabled(axis),
-      onMinorTicksChange: value => updateAxisMinorTicks(axis, value),
+      getMinorTicksEnabled: () => getOwnedMinorTickSettings(axis,ownerSession)?.minorTicks===true,
+      onMinorTicksChange: value => updateOwnedMinorTickSetting(axis,'minorTicks',value,ownerSession),
       isMinorTicksSupported: () => isAxisNumeric(axis),
-      getMinorTickSubdivisions: () => getAxisMinorTickSubdivisions(axis),
-      onMinorTickSubdivisionsChange: value => updateAxisMinorTickSubdivisions(axis, value),
+      getMinorTickSubdivisions: () => clampMinorTickSubdivisions(getOwnedMinorTickSettings(axis,ownerSession)?.minorTickSubdivisions),
+      onMinorTickSubdivisionsChange: value => updateOwnedMinorTickSetting(axis,'minorTickSubdivisions',value,ownerSession),
+      getMinorTickSpacing: () => chartStyle.normalizeMinorTickSpacing(getOwnedMinorTickSettings(axis,ownerSession)?.minorTickSpacing),
+      onMinorTickSpacingChange: value => updateOwnedMinorTickSetting(axis,'minorTickSpacing',value,ownerSession),
       onThicknessChange: value => updateAxisStrokeWidth(value),
       onColorChange: value => updateAxisColor(value),
       getNotationMode: () => getAxisNotation(axis),
@@ -10489,33 +11715,18 @@
       },
       isNotationSupported: () => isAxisNumeric(axis),
       isAdditionalTicksSupported: () => isAxisNumeric(axis),
-      getAdditionalTicks: () => getAxisAdditionalTicks(axis),
-      onAdditionalTickChange: (axisName, index, entry) => updateAxisAdditionalTick(axisName, index, entry),
-      onAdditionalTickAdd: axisName => addAxisAdditionalTick(axisName),
-      onAdditionalTickRemove: (axisName, index) => removeAxisAdditionalTick(axisName, index),
+      isCategoricalSeparatorsSupported: () => !!ownerSession && isBoxCategoricalSeparatorSource(ownerSession)
+        && axis === (resolveBoxOwnedFlipAxes(ownerSession.state,false) ? 'y' : 'x'),
+      getCategoricalCategories: () => getBoxCategoricalCategories(ownerSession),
+      getCategoricalSeparators: () => getBoxCategoricalSeparators(ownerSession),
+      onCategoricalSeparatorsChange: entries => setBoxCategoricalSeparators(ownerSession,entries),
+      getAdditionalTicks: () => getAxisAdditionalTicks(axis,ownerSession),
+      onAdditionalTickChange: (axisName, index, entry) => updateAxisAdditionalTick(axisName, index, entry,ownerSession),
+      onAdditionalTickAdd: axisName => addAxisAdditionalTick(axisName,ownerSession),
+      onAdditionalTickRemove: (axisName, index) => removeAxisAdditionalTick(axisName, index,ownerSession),
       isBrokenAxisSupported: () => isAxisNumeric(axis),
-      getBrokenAxisEnabled: () => getBrokenAxisEnabled(axis),
-      onBrokenAxisEnabledChange: enabled => updateBrokenAxisEnabled(axis, enabled),
-      getBrokenAxisSegments: () => getBrokenAxisSegments(axis),
-      onBrokenAxisSegmentChange: (axisName, index, segment) => {
-        const segments = getBrokenAxisSegments(axisName);
-        if(index >= 0 && index < segments.length){
-          segments[index] = segment;
-          updateBrokenAxisSegments(axisName, segments);
-        }
-      },
-      onBrokenAxisAddSegment: axisName => {
-        const segments = getBrokenAxisSegments(axisName);
-        segments.push({ ...BROKEN_AXIS_DEFAULT_SEGMENT });
-        updateBrokenAxisSegments(axisName, segments);
-      },
-      onBrokenAxisRemoveSegment: (axisName, index) => {
-        const segments = getBrokenAxisSegments(axisName);
-        if(index >= 0 && index < segments.length){
-          segments.splice(index, 1);
-          updateBrokenAxisSegments(axisName, segments);
-        }
-      }
+      getBrokenAxisState: () => chartStyle.normalizeBrokenAxis(getOwnedBrokenAxis(axis,ownerSession)),
+      onBrokenAxisStateChange: next => updateOwnedBrokenAxis(axis,next,ownerSession)
     };
   }
   function bindBoxInlineTextInteraction(node, ownerSession, kind){
@@ -10523,7 +11734,8 @@
     const owner = (ownerSession || getActiveBoxSessionForState());
     if(!owner?.state){ return false; }
     const normalizedKind = kind === 'title' ? 'title' : (kind === 'xLabel' ? 'xLabel' : 'yLabel');
-    const stateKey = normalizedKind === 'title' ? 'titleText' : 'yLabelText';
+    const stateKey = normalizedKind === 'title' ? 'titleText'
+      : (normalizedKind === 'xLabel' ? 'xLabelText' : 'yLabelText');
     const undoLabel = normalizedKind === 'title' ? 'box:title' : `box:${normalizedKind === 'xLabel' ? 'x' : 'y'}-label`;
     const refreshReason = normalizedKind === 'title' ? 'title-change' : `${normalizedKind === 'xLabel' ? 'x' : 'y'}-label-change`;
     const readValue = () => {
@@ -10624,7 +11836,7 @@
     }) === true;
   }
 
-  function commitBoxSelectionStateToSession(patch = {}, session = null){
+  function commitBoxSelectionStateToSession(patch = {}, session = null, options = {}){
     const shaped = (session || getActiveBoxSessionForState());
     if(!shaped?.state){
       return null;
@@ -10636,11 +11848,23 @@
       selectedCols: Object.prototype.hasOwnProperty.call(patch || {}, 'selectedCols')
         ? normalizeBoxOwnedSetArray(patch.selectedCols)
         : normalizeBoxOwnedSetArray(current.selectedCols),
+      selectionInitialized: patch.selectionInitialized ?? (Object.prototype.hasOwnProperty.call(patch, 'selectedCols') ? true : current.selectionInitialized === true),
+      columnIndexing: 'source-column-v1',
       colOrder: Object.prototype.hasOwnProperty.call(patch || {}, 'colOrder')
         ? normalizeBoxOwnedIndexArray(patch.colOrder)
         : normalizeBoxOwnedIndexArray(current.colOrder)
     };
+    const previouslySelected = normalizeBoxOwnedSetArray(current.selectedCols);
+    const inputSelectionChanged = previouslySelected.length !== next.selectedCols.length
+      || next.selectedCols.some(index => !previouslySelected.includes(index));
+    const userInputEdit = options.origin !== 'hydrate' && options.origin !== 'import' && inputSelectionChanged;
     shaped.state.selection = next;
+    if(userInputEdit){
+      // Record the edit before projecting anything: the old native input
+      // list must not be reapplied while the ordinary contrast is changing.
+      if(!shaped.state.prismAnalysisBridge?.settings?.groupedStats) recordBoxNativeAnalysisEdit(shaped);
+      commitBoxStatsStateToSession({statsContrastColumns:[]},shaped,{markUserModified:false,reason:'contrast-input-change'});
+    }
     shaped.updatedAt = Date.now();
     shaped.state.updatedAt = Date.now();
     if(isBoxSessionActiveForModuleState(shaped)){
@@ -10651,22 +11875,9 @@
         state.colOrder = next.colOrder.slice();
       }
     }
+    if(userInputEdit && shaped.state.prismAnalysisEdit) projectBoxAnalysisRecipeControls(shaped);
     return next;
   }
-
-  const BOX_STATS_SESSION_KEYS = new Set([
-    'statsTest','statsPaired','statsParametricVariant','statsPairwiseParametricVariant','statsOmnibusParametricVariant',
-    'statsNonParametricVariant','statsPostHoc','statsCorrection','groupedStats',
-    'statsOneSampleValue',
-    'statsPairsText',
-    'statsCustomPairs',
-    'statsCorrectionExplicit',
-    'statsCiLevel',
-    'statsMonteCarloIterations',
-    'statsSeed',
-    'statsOutlierAlpha',
-    'statsOutlierQ'
-  ]);
 
   const boxStatsEditableInputBindings = new WeakMap();
 
@@ -10688,6 +11899,10 @@
         return false;
       }
     }
+    if(left && right && typeof left==='object' && typeof right==='object'){
+      const keys=Object.keys(left);
+      return keys.length===Object.keys(right).length&&keys.every(key=>Object.hasOwn(right,key)&&boxStatsSessionValuesEqual(left[key],right[key]));
+    }
     return Object.is(left, right);
   }
 
@@ -10698,8 +11913,8 @@
     }
     owner.state.stats = owner.state.stats && typeof owner.state.stats === 'object'
       ? owner.state.stats
-      : {};
-    let changed = false;
+      : createDefaultBoxStatsSettings();
+    const changedKeys = [];
     Object.entries(patch || {}).forEach(([key, rawValue]) => {
       if(!BOX_STATS_SESSION_KEYS.has(key)){
         return;
@@ -10709,13 +11924,21 @@
         return;
       }
       owner.state.stats[key] = nextValue;
-      changed = true;
+      changedKeys.push(key);
       if(isBoxSessionActiveForModuleState(owner)){
         state[key] = cloneBoxStatsSessionValue(nextValue);
       }
     });
-    if(!changed){
+    if(!changedKeys.length){
       return { owner, changed: false };
+    }
+    const presentationOnly = ['statsAdvancedOpen','statsResultsTab','statsReportPScientific'];
+    if(options.origin !== 'import' && options.origin !== 'hydrate' && owner.state.prismAnalysisBridge?.engine === 'box'
+      && changedKeys.some(key => !presentationOnly.includes(key) && (options.markUserModified !== false
+        || key === 'statsContrastColumns'
+        || Object.hasOwn(owner.state.prismAnalysisBridge.settings || {},key)
+          && !boxStatsSessionValuesEqual(owner.state.stats[key],owner.state.prismAnalysisBridge.settings[key])))){
+      if(recordBoxNativeAnalysisEdit(owner)) projectBoxAnalysisRecipeControls(owner);
     }
     owner.state.updatedAt = Date.now();
     owner.updatedAt = Date.now();
@@ -10996,7 +12219,6 @@
       state.statsComputationPending = !!runtime.pending;
       state.statsComputationOwnerTabId = runtime.ownerTabId || null;
       state.statsComputationOwnerPayloadSignature = runtime.ownerPayloadSignature ?? null;
-      state.statsComputeAfterContextReady = !!runtime.computeAfterContextReady;
     }
     return runtime;
   }
@@ -11013,7 +12235,6 @@
         pending: state.statsComputationPending,
         ownerTabId: state.statsComputationOwnerTabId,
         ownerPayloadSignature: state.statsComputationOwnerPayloadSignature,
-        computeAfterContextReady: state.statsComputeAfterContextReady,
       });
     }else{
       boxFallbackStatsResultsState.runtime = normalizeBoxStatsRuntimeState(boxFallbackStatsResultsState.runtime);
@@ -11047,7 +12268,6 @@
       statsRuntime.pending = false;
       statsRuntime.ownerTabId = null;
       statsRuntime.ownerPayloadSignature = null;
-      statsRuntime.computeAfterContextReady = false;
     });
     if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
       boxLog('Debug: box stats runtime state cleared', {
@@ -11143,9 +12363,7 @@
 
   function restoreBoxStatsControlsSurface(options = {}){
     let traces = [];
-    const context = getBoxStatsContextState(options.session || getActiveBoxSessionForState(), {
-      syncFallbackFromState: true
-    });
+    const context = getBoxStatsContextState(options.session || getActiveBoxSessionForState());
     if(Array.isArray(context?.traces) && context.traces.length){
       traces = context.traces;
     }else if(Array.isArray(state.cachedDrawInput?.traces) && state.cachedDrawInput.traces.length){
@@ -11175,12 +12393,12 @@
       return true;
     }
     state.statsLastRunVersion = normalized.lastRunVersion;
-    state.statsContextVersion = Math.max(Number(state.statsContextVersion) || 0, normalized.version || normalized.lastRunVersion || 0);
-    state.statsContextSignature = normalized.signature || state.statsContextSignature || null;
+    state.statsContextVersion = Math.max(Number(session?.state?.stats?.statsContextVersion) || 0, normalized.version || normalized.lastRunVersion || 0);
+    state.statsContextSignature = normalized.signature || session?.state?.stats?.statsContextSignature || null;
     syncBoxStatsOutputMirrors(normalized, session, options);
     const statsReady = normalized.lastRunVersion > 0 && normalized.lastRunVersion === normalized.version;
     setStatsStatus(normalized.status || (statsReady ? 'Statistics up to date.' : STALE_BOX_STATS_STATUS));
-    updateStatsButtonState({ disabled: false, label: 'Calculate statistics' });
+    updateStatsButtonState({ disabled: false });
     updateSignificanceControlState({ statsReady });
     return true;
   }
@@ -11287,8 +12505,8 @@
         });
       }
       state.statsLastRunVersion = normalized.lastRunVersion;
-      state.statsContextVersion = Math.max(Number(state.statsContextVersion) || 0, normalized.version || normalized.lastRunVersion || 0);
-      state.statsContextSignature = normalized.signature || state.statsContextSignature || null;
+      state.statsContextVersion = Math.max(Number(restoreSession?.state?.stats?.statsContextVersion) || 0, normalized.version || normalized.lastRunVersion || 0);
+      state.statsContextSignature = normalized.signature || restoreSession?.state?.stats?.statsContextSignature || null;
       const restoredReport = normalized.report || deriveBoxStatsReportFromPanelModel(normalized.panelModel) || null;
       if(!normalized.report && restoredReport){
         normalized.report = restoredReport;
@@ -11301,7 +12519,7 @@
       ensureBoxStatsReportHost({ target: statsDiv });
       const statsReady = normalized.lastRunVersion > 0 && normalized.lastRunVersion === normalized.version;
       setStatsStatus(normalized.status || (statsReady ? 'Statistics up to date.' : STALE_BOX_STATS_STATUS));
-      updateStatsButtonState({ disabled: false, label: 'Calculate statistics' });
+      updateStatsButtonState({ disabled: false });
       updateSignificanceControlState({ statsReady });
       ensureBoxStatsActionRowPlacement();
       restoreSession.cache.statsSurfaceRestoreKey = restoreKey;
@@ -11692,6 +12910,16 @@
     return getBoxOwnedRuntimeRecord(tabLike, meta, { create: true });
   }
 
+  function getBoxAxisPresentationHost(tabLike = null){
+    const root = resolveBoxRoot(tabLike);
+    return root?.querySelector?.('[data-cartesian-axis-presentation-host="box"]') || null;
+  }
+
+  function resolveBoxAxisPresentation(session = null){
+    const controls = session?.state?.controls || {};
+    return Shared.cartesianAxisPresentation.fromControls(controls);
+  }
+
   function readBoxOwnedRuntimeControls(session = null){
     const owner = (session || getActiveBoxSessionForState());
     const ownerActive = !owner || isBoxSessionActiveForModuleState(owner);
@@ -11703,12 +12931,19 @@
       pointMode: normalizeBoxOwnedString(els.boxPointMode?.value, 'auto'),
       layoutMode: normalizeBoxOwnedString(els.boxLayoutMode?.value || state.groupLayout, 'interleaved'),
       individualSummary: normalizeIndividualSummaryValue(state.individualSummary),
+      summaryCenter: normalizeBoxSummaryCenter(ownedControls.summaryCenter),
+      summaryScope: normalizeBoxSummaryScope(ownedControls.summaryScope),
+      stripObservations: ownedControls.stripObservations !== false,
+      pointPlot: normalizeBoxPointPlot(ownedControls.pointPlot),
       barSummary: normalizeIndividualSummaryValue(state.barSummary || BAR_SUMMARY_DEFAULT),
       errorMode: normalizeBoxOwnedString(els.boxErrorMode?.value, 'sd'),
       whiskerRule: normalizeBoxOwnedString(state.whiskerRule, DEFAULT_WHISKER_RULE),
       whiskerCustomMultiplier: normalizeBoxOwnedNumber(state.whiskerCustomMultiplier, DEFAULT_WHISKER_MULTIPLIER),
       showGrid: !!els.boxShowGrid?.checked,
-      showFrame: !!els.boxShowFrame?.checked,
+      showFrame: ownerActive ? !!els.boxShowFrame?.checked : !!ownedControls.showFrame,
+      axisPresentation2d: Shared.cartesianAxisPresentation.normalize(ownedControls.axisPresentation2d, {
+        showFrame: ownerActive ? !!els.boxShowFrame?.checked : !!ownedControls.showFrame
+      }),
       showLegend: !!els.boxShowLegend?.checked,
       logScale: ownerActive ? !!els.boxLogScale?.checked : !!ownedControls.logScale,
       logBase: normalizeBoxLogBase(ownerActive ? els.boxLogBase?.value : ownedControls.logBase),
@@ -11812,46 +13047,18 @@
       controls: readBoxOwnedRuntimeControls(ownerSession),
       labels: {
         titleText: normalizeBoxOwnedString(state.titleText, getDefaultBoxGraphTitle('strip')),
+        xLabelText: normalizeBoxOwnedString(state.xLabelText, ''),
         yLabelText: normalizeBoxOwnedString(state.yLabelText, 'Value'),
         labelPositions: cloneSimple(state.labelPositions) || { title: null, xLabel: null, yLabel: null, legend: null }
       },
       selection: {
-        selectedCols: normalizeBoxOwnedSetArray(state.selectedCols),
+        selectedCols: normalizeBoxOwnedSetArray(ownerSelection.selectedCols),
+        selectionInitialized: ownerSelection.selectionInitialized === true,
+        columnIndexing: 'source-column-v1',
         colOrder: Array.isArray(ownerSelection.colOrder) ? ownerSelection.colOrder.slice() : []
       },
       stats: {
-        statsTest: state.statsTest,
-        statsMode: state.statsMode,
-        statsRef: state.statsRef,
-        statsPaired: !!state.statsPaired,
-        statsOneSampleValue: state.statsOneSampleValue,
-        statsPairsText: state.statsPairsText,
-        statsCustomPairs: cloneSimple(state.statsCustomPairs) || [],
-        statsCorrection: state.statsCorrection,
-        statsCorrectionExplicit: !!state.statsCorrectionExplicit,
-        statsAdvancedOpen: !!state.statsAdvancedOpen,
-        statsCiLevel: state.statsCiLevel,
-        statsAlternative: state.statsAlternative,
-        statsNormalityMethod: state.statsNormalityMethod,
-        statsVarianceMethod: state.statsVarianceMethod,
-        statsDistributionDiagnostic: state.statsDistributionDiagnostic,
-        statsTrendTest: !!state.statsTrendTest,
-        statsSeed: state.statsSeed,
-        statsResamplingMode: state.statsResamplingMode,
-        statsMonteCarloIterations: state.statsMonteCarloIterations,
-        statsOutlierMode: state.statsOutlierMode,
-        statsOutlierAlpha: state.statsOutlierAlpha,
-        statsOutlierQ: state.statsOutlierQ,
-        statsEffectParametric: state.statsEffectParametric,
-        statsEffectNonParametric: state.statsEffectNonParametric,
-        statsPostHoc: state.statsPostHoc,
-        statsParametricVariant: state.statsParametricVariant,
-        statsOmnibusParametricVariant: state.statsOmnibusParametricVariant,
-        statsPairwiseParametricVariant: state.statsPairwiseParametricVariant,
-        statsNonParametricVariant: state.statsNonParametricVariant,
-        statsReportPScientific: !!state.statsReportPScientific,
-        statsResultsTab: state.statsResultsTab,
-        groupedStats: cloneSimple(state.groupedStats) || {},
+        ...normalizeBoxStatsSettings(state),
         statsAdvisor: cloneSimple(getAdvisorState(ownerSession)),
         statsContextVersion: Number(state.statsContextVersion) || 0,
         statsLastRunVersion: Number(state.statsLastRunVersion) || 0,
@@ -11875,13 +13082,14 @@
         violin: cloneSimple(state.violin) || null,
         whiskerRule: state.whiskerRule,
         whiskerCustomMultiplier: state.whiskerCustomMultiplier,
-        logPlusOne: !!state.logPlusOne,
+        logDisplayPolicy: { y: ownerSession?.state?.visual?.logDisplayPolicy?.y ?? null },
         xTickRotateVertical: !!state.xTickRotateVertical,
         connectPointsAcrossDatasets: !!state.connectPointsAcrossDatasets,
         connectionLineStyle: cloneSimple(state.connectionLineStyle) || null,
+        connectionGroups: cloneSimple(state.connectionGroups) || null,
         pointGlobalStyle: cloneSimple(state.pointGlobalStyle) || createDefaultBoxPointGlobalStyle(),
-        traceShapeGlobalStyle: cloneSimple(state.traceShapeGlobalStyle) || null,
-        summaryGlobalStyle: cloneSimple(state.summaryGlobalStyle) || null
+        traceShapeGlobalStyle: cloneSimple(ownerSession?.state?.styles?.traceShapeGlobalStyle) || null,
+        summaryGlobalStyle: cloneSimple(ownerSession?.state?.styles?.summaryGlobalStyle) || null
       },
       significance: {
         showSignificanceBars: !!state.showSignificanceBars,
@@ -11889,6 +13097,7 @@
         significanceStyle: cloneSimple(state.significanceStyle) || null
       },
       layout: {
+        autoZeroAxes: cloneSimple(ownerSession?.state?.layout?.autoZeroAxes) || {},
         axisSettings: cloneSimple(state.axisSettings) || createDefaultAxisSettings(),
         gridStyle: cloneSimple(state.gridStyle) || null,
         minSvgWidth: Number.isFinite(Number(state.minSvgWidth)) ? Number(state.minSvgWidth) : 0,
@@ -11896,10 +13105,16 @@
       },
       styles: {
         traceShapeStyles: indexedStyles.traceShapeStyles,
+        plotStyles: indexedStyles.plotStyles,
+        distributionBorderMode: ownerSession?.state?.styles?.distributionBorderMode || 'independent',
         pointStyles: indexedStyles.pointStyles,
         summaryStyles: indexedStyles.summaryStyles,
-        summaryGlobalStyle: cloneSimple(state.summaryGlobalStyle) || null,
-        traceShapeGlobalStyle: cloneSimple(state.traceShapeGlobalStyle) || null,
+        traceShapeStylesByType: indexedStyles.traceShapeStylesByType,
+        summaryStylesByType: indexedStyles.summaryStylesByType,
+        traceShapeGlobalStylesByType: cloneSimple(ownerSession?.state?.styles?.traceShapeGlobalStylesByType) || {},
+        summaryGlobalStylesByType: cloneSimple(ownerSession?.state?.styles?.summaryGlobalStylesByType) || {},
+        summaryGlobalStyle: cloneSimple(ownerSession?.state?.styles?.summaryGlobalStyle) || null,
+        traceShapeGlobalStyle: cloneSimple(ownerSession?.state?.styles?.traceShapeGlobalStyle) || null,
         pointGlobalStyle: cloneSimple(state.pointGlobalStyle) || createDefaultBoxPointGlobalStyle()
       },
       geometry: {
@@ -11984,11 +13199,21 @@
     applyBoxControlValue(els.boxYMax, controls.yMax);
     applyBoxControlValue(els.boxFill, controls.fill);
     applyBoxControlValue(els.boxBorder, controls.border);
-    applyBoxControlValue(els.boxBorderWidth, controls.borderWidth);
+    state.violin = normalizeBoxViolinState(record.visual?.violin);
+    state.groupLayout = normalizeBoxGroupLayout(record.visual?.groupLayout);
+    state.graphTypeBorderWidths = normalizeBoxBorderWidthByGraphTypeMap(record.visual?.graphTypeBorderWidths);
+    applyBoxControlValue(els.boxLayoutMode, state.groupLayout);
+    syncViolinControlsFromState();
+    syncBoxBorderWidthControlForGraphType(controls.graphType || els.boxGraphType?.value || 'box');
+    els.updateGraphTypeControls?.();
     applyBoxControlValue(els.boxFontSize, controls.fontSize);
     applyBoxControlValue(els.groupedReplicates, controls.groupedReplicates ?? record.visual?.grouped?.replicatesPerGroup);
     applyBoxControlChecked(els.boxShowGrid, controls.showGrid);
-    applyBoxControlChecked(els.boxShowFrame, controls.showFrame);
+    const axisPresentation = Shared.cartesianAxisPresentation.fromControls(controls);
+    applyBoxControlChecked(els.boxShowFrame, Shared.cartesianAxisPresentation.toLegacyShowFrame(axisPresentation));
+    Shared.cartesianAxisPresentationControls.project(getBoxAxisPresentationHost(record?.tabId), axisPresentation, {
+      showFrame: controls.showFrame
+    });
     applyBoxControlChecked(els.boxShowLegend, controls.showLegend ?? getDefaultBoxShowLegend(controls.tableFormat));
     applyBoxControlChecked(els.boxLogScale, controls.logScale);
     syncBoxLogBaseControl(controls.logScale, controls.logBase);
@@ -12004,13 +13229,183 @@
       applyBoxControlChecked(els.boxColorUnified, false);
       applyBoxControlChecked(els.boxColorIndividual, true);
     }
+    projectBoxAnalysisRecipeControls(getBoxProjectionSession({ reason: 'box-owned-analysis-recipe-projection' }));
+  }
+
+  // Visual control edits must reach the owner and its .graph payload *before*
+  // rendering is queued. The module state and controls are only projections;
+  // neither a pending draw nor a runtime snapshot may become a later commit.
+  function commitBoxVisualControl(owner, patch, reason){
+    if(!owner?.state || !owner.tabId || getBoxSession(owner.tabId, {}, {create:false}) !== owner){
+      return false;
+    }
+    const ownerActive = isBoxSessionActiveForModuleState(owner);
+    // These owner-local presentation commands do not depend on the mounted
+    // legacy projection. Other visual commands retain the active-owner contract.
+    if(!ownerActive && Object.keys(patch).some(key => !['summaryCenter','stripObservations','pointPlot','summaryScope'].includes(key))) return false;
+    const visual = owner.state.visual || (owner.state.visual = {});
+    const controls = owner.state.controls || (owner.state.controls = {});
+    const has = key => Object.prototype.hasOwnProperty.call(patch, key);
+    const configPatch = {};
+    let rangeHints = null;
+    for(const key of ['individualSummary', 'barSummary']){
+      if(!has(key)) continue;
+      const next = normalizeIndividualSummaryValue(patch[key]);
+      if(visual[key] === next && controls[key] === next) continue;
+      visual[key] = controls[key] = state[key] = next;
+      configPatch[key] = next;
+      // The summary changes the data extent even when all observations
+      // remain identical. An imported automatic range is a snapshot of
+      // the previous extent, not a manual axis control.
+      const axis = resolveBoxOwnedFlipAxes(owner.state, false) ? 'x' : 'y';
+      const settings = owner.state.layout.axisSettings;
+      if(settings?.[axis]?.autoRangeHint){
+        settings[axis].autoRangeHint = null;
+        state.axisSettings = cloneSimple(settings);
+        rangeHints = { x: settings.x?.autoRangeHint ?? null, y: settings.y?.autoRangeHint ?? null };
+      }
+    }
+    for(const key of ['summaryCenter','stripObservations']){
+      if(!has(key)) continue;
+      const next = key === 'summaryCenter' ? normalizeBoxSummaryCenter(patch[key]) : patch[key] !== false;
+      if(controls[key] === next) continue;
+      controls[key] = configPatch[key] = next;
+    }
+    if(has('summaryScope')){
+      const next = normalizeBoxSummaryScope(patch.summaryScope);
+      if(next !== normalizeBoxSummaryScope(controls.summaryScope)){
+        controls.summaryScope = configPatch.summaryScope = next;
+        const settings = owner.state.layout?.axisSettings;
+        const axis = resolveBoxOwnedFlipAxes(owner.state,false) ? 'x' : 'y';
+        if(settings?.[axis]?.autoRangeHint){
+          settings[axis].autoRangeHint = null;
+          if(ownerActive) state.axisSettings = cloneSimple(settings);
+          rangeHints = {x:settings.x?.autoRangeHint ?? null,y:settings.y?.autoRangeHint ?? null};
+        }
+      }
+    }
+    if(has('pointPlot')){
+      const previous = normalizeBoxPointPlot(controls.pointPlot);
+      const next = normalizeBoxPointPlot(patch.pointPlot);
+      if(JSON.stringify(previous) !== JSON.stringify(next)){
+        controls.pointPlot = configPatch.pointPlot = next;
+        if(previous.summary !== next.summary || previous.observations !== next.observations || previous.errorMode !== next.errorMode){
+          const settings = owner.state.layout?.axisSettings;
+          const axis = resolveBoxOwnedFlipAxes(owner.state,false) ? 'x' : 'y';
+          if(settings?.[axis]?.autoRangeHint){
+            settings[axis].autoRangeHint = null;
+            if(ownerActive) state.axisSettings = cloneSimple(settings);
+            rangeHints = {x:settings.x?.autoRangeHint ?? null,y:settings.y?.autoRangeHint ?? null};
+          }
+        }
+      }
+    }
+    if(has('whiskerRule') || has('whiskerCustomMultiplier')){
+      const rule = resolveWhiskerMeta(has('whiskerRule') ? patch.whiskerRule : visual.whiskerRule).key;
+      const multiplier = clampWhiskerMultiplier(has('whiskerCustomMultiplier') ? patch.whiskerCustomMultiplier : visual.whiskerCustomMultiplier);
+      visual.whiskerRule = controls.whiskerRule = state.whiskerRule = rule;
+      visual.whiskerCustomMultiplier = controls.whiskerCustomMultiplier = state.whiskerCustomMultiplier = multiplier;
+      configPatch.whisker = { rule, customMultiplier: multiplier };
+    }
+    if(has('violin')){
+      visual.violin = normalizeBoxViolinState(patch.violin);
+      configPatch.violin = {
+        autoBandwidth: visual.violin.autoBandwidth,
+        bandwidth: visual.violin.bandwidth,
+        lastUsedBandwidth: visual.violin.lastUsedBandwidth,
+        sampleCount: visual.violin.sampleCount,
+        extentMode: visual.violin.extentMode
+      };
+    }
+    if(has('groupLayout')){
+      visual.groupLayout = normalizeBoxGroupLayout(patch.groupLayout);
+      controls.layoutMode = visual.groupLayout;
+      configPatch.groupLayout = visual.groupLayout;
+    }
+    if(has('graphType')){
+      controls.graphType = normalizeBoxGraphType(patch.graphType);
+      configPatch.graphType = controls.graphType;
+    }
+    if(has('graphTypeBorderWidths')){
+      visual.graphTypeBorderWidths = normalizeBoxBorderWidthByGraphTypeMap(patch.graphTypeBorderWidths);
+      configPatch.borderWidths = cloneSimple(visual.graphTypeBorderWidths);
+    }
+    if(has('graphTypeBorderWidths') || has('graphType')){
+      const graphType = controls.graphType || normalizeBoxGraphType(els.boxGraphType?.value || 'box');
+      const widths = normalizeBoxBorderWidthByGraphTypeMap(visual.graphTypeBorderWidths);
+      visual.graphTypeBorderWidths = widths;
+      controls.borderWidth = widths[graphType];
+      configPatch.borderWidth = widths[graphType];
+    }
+    if(!Object.keys(configPatch).length){ return false; }
+    owner.state.hydrated = true;
+    owner.state.updatedAt = owner.updatedAt = Date.now();
+    // Keep the legacy runtime record a one-way mirror for consumers not yet
+    // migrated to sessions. It must not hydrate or overwrite this session.
+    const storedRecord = ensureBoxOwnedRuntimeRecord(owner.tabId, { tabId: owner.tabId, reason });
+    if(storedRecord){
+      storedRecord.visual = storedRecord.visual || {};
+      storedRecord.controls = storedRecord.controls || {};
+      for(const key of ['violin','groupLayout','graphTypeBorderWidths','individualSummary','barSummary']){
+        if(has(key)) storedRecord.visual[key] = cloneSimple(visual[key]);
+      }
+      for(const key of ['individualSummary','barSummary','summaryCenter','stripObservations','pointPlot','summaryScope']){
+        if(has(key)) storedRecord.controls[key] = controls[key];
+      }
+      if(has('whiskerRule') || has('whiskerCustomMultiplier')){
+        for(const key of ['whiskerRule','whiskerCustomMultiplier']){
+          storedRecord.visual[key] = visual[key];
+          storedRecord.controls[key] = controls[key];
+        }
+      }
+      if(rangeHints){
+        storedRecord.layout = storedRecord.layout || {};
+        storedRecord.layout.axisSettings = cloneSimple(owner.state.layout.axisSettings);
+      }
+      if(has('graphType')) storedRecord.controls.graphType = controls.graphType;
+      if(has('groupLayout')) storedRecord.controls.layoutMode = controls.layoutMode;
+      if(has('graphType') || has('graphTypeBorderWidths')) storedRecord.controls.borderWidth = controls.borderWidth;
+      storedRecord.updatedAt = owner.updatedAt;
+      storedRecord.hydrated = true;
+    }
+    return global.Main?.session?.updateTabPayload?.(owner.tabId, payload => {
+      const next = payload && typeof payload === 'object' ? payload : { type: 'box' };
+      next.config = { ...(next.config || {}), ...configPatch };
+      if(rangeHints){
+        next.config.axis = { ...(next.config.axis || {}), autoRangeHint: rangeHints };
+      }
+      return next;
+    }, { reason, origin: 'user' }) === true;
+  }
+
+  function editBoxPointPlot(owner, patch){
+    const previous = normalizeBoxPointPlot(owner.state.controls.pointPlot);
+    const next = normalizeBoxPointPlot({...previous,...patch});
+    const apply = value => {
+      if(!commitBoxVisualControl(owner,{pointPlot:value},'box-point-plot-change')) return false;
+      if(isBoxSessionActiveForModuleState(owner) && owner.state.controls.graphType === 'point'){
+        syncBoxSummaryControlForGraphType('point',{owner});
+      }
+      scheduleBoxDrawForSession(owner,{tabId:owner.tabId,reason:'box-point-plot-change',renderImpact:'layout',userInitiated:true});
+      return true;
+    };
+    if(apply(next)){
+      boxUndoManager?.recordStateChange({label:'Point plot presentation',scope:'boxGraphPanel',tabId:owner.tabId,sessionCommit:false,
+        from:previous,to:next,apply});
+    }
   }
 
   function bindBoxOwnedRuntimeRecord(tabLike = null, meta = {}){
-    const record = getBoxOwnedRuntimeRecord(tabLike, meta, { create: false });
-    if(!record){
+    const tabId = resolveBoxOwnedRuntimeTabId(tabLike, meta);
+    const existingSession = tabId ? getBoxSession(tabId, meta, { create: false }) : null;
+    const hasHydratedSession = existingSession?.state?.hydrated === true;
+    // The runtime record is a legacy mirror. Once hydration has completed,
+    // a missing or outdated mirror cannot prevent projection of the owner.
+    const storedRecord = tabId ? getBoxOwnedRuntimeRecord(tabId, meta, { create: false }) : null;
+    if(!hasHydratedSession && !storedRecord){
       return null;
     }
+    const record = hasHydratedSession ? existingSession.state : storedRecord;
     const visual = record.visual || {};
     const stats = record.stats || {};
     const results = ensureBoxStatsResultsState(record.results || record.stats || null);
@@ -12023,6 +13418,7 @@
     const significance = record.significance || {};
     const layout = record.layout || {};
     const styles = record.styles || {};
+    state.prismDatasetPresentation = normalizeBoxPrismDatasetPresentation(record.prismDatasetPresentation);
     const ownedFlipAxes = resolveBoxOwnedFlipAxes(record, false);
     state.flipAxes = ownedFlipAxes;
     const recordRoot = resultsSession?.root || resolveBoxRoot(record.tabId || null) || null;
@@ -12042,6 +13438,7 @@
     }
     const labels = normalizeBoxLabelState(record.labels, record);
     state.titleText = labels.titleText;
+    state.xLabelText = labels.xLabelText;
     state.yLabelText = labels.yLabelText;
     state.labelPositions = normalizeBoxLabelPositions(labels.labelPositions);
     state.selectedCols = new Set(normalizeBoxOwnedSetArray(record.selection?.selectedCols));
@@ -12053,11 +13450,13 @@
     state.statsOneSampleValue = stats.statsOneSampleValue ?? state.statsOneSampleValue;
     state.statsPairsText = normalizeBoxOwnedString(stats.statsPairsText, state.statsPairsText || '');
     state.statsCustomPairs = cloneSimple(stats.statsCustomPairs) || [];
+    state.statsContrastColumns = normalizeBoxContrastColumns(stats.statsContrastColumns);
     state.statsCorrection = stats.statsCorrection || state.statsCorrection;
     state.statsCorrectionExplicit = stats.statsCorrectionExplicit === true;
     state.statsAdvancedOpen = !!stats.statsAdvancedOpen;
     state.statsCiLevel = stats.statsCiLevel ?? state.statsCiLevel;
     state.statsAlternative = stats.statsAlternative || state.statsAlternative;
+    state.statsCiAlternative = stats.statsCiAlternative == null ? null : sanitizeStatsAlternative(stats.statsCiAlternative);
     state.statsNormalityMethod = stats.statsNormalityMethod || state.statsNormalityMethod;
     state.statsVarianceMethod = stats.statsVarianceMethod || state.statsVarianceMethod;
     state.statsDistributionDiagnostic = stats.statsDistributionDiagnostic || state.statsDistributionDiagnostic;
@@ -12071,8 +13470,11 @@
     state.statsEffectParametric = stats.statsEffectParametric || state.statsEffectParametric;
     state.statsEffectNonParametric = stats.statsEffectNonParametric || state.statsEffectNonParametric;
     state.statsPostHoc = stats.statsPostHoc || state.statsPostHoc;
+    state.statsRunOmnibus = typeof stats.statsRunOmnibus === 'boolean' ? stats.statsRunOmnibus : null;
+    state.statsRunPairwise = typeof stats.statsRunPairwise === 'boolean' ? stats.statsRunPairwise : null;
     const legacyParametricVariant = sanitizeStatsParametricVariant(stats.statsParametricVariant ?? state.statsParametricVariant, 'classic');
     state.statsOmnibusParametricVariant = sanitizeStatsParametricVariant(stats.statsOmnibusParametricVariant ?? legacyParametricVariant, 'classic');
+    state.statsSphericityCorrection = sanitizeBoxSphericityCorrection(stats.statsSphericityCorrection);
     state.statsPairwiseParametricVariant = sanitizeStatsParametricVariant(stats.statsPairwiseParametricVariant ?? legacyParametricVariant, 'classic');
     syncStatsParametricVariantBridge();
     state.statsNonParametricVariant = stats.statsNonParametricVariant || state.statsNonParametricVariant;
@@ -12080,9 +13482,9 @@
     state.statsResultsTab = stats.statsResultsTab || state.statsResultsTab;
     state.groupedStats = cloneSimple(stats.groupedStats) || state.groupedStats || {};
     state.statsAdvisor = stats.statsAdvisor;
-    state.statsContextVersion = Number(stats.statsContextVersion) || state.statsContextVersion || 0;
-    state.statsLastRunVersion = Number(stats.statsLastRunVersion) || state.statsLastRunVersion || 0;
-    state.statsContextSignature = stats.statsContextSignature || state.statsContextSignature || null;
+    state.statsContextVersion = Number(stats.statsContextVersion) || 0;
+    state.statsLastRunVersion = Number(stats.statsLastRunVersion) || 0;
+    state.statsContextSignature = stats.statsContextSignature || null;
     if(results.lastRunVersion > 0){
       state.statsLastRunVersion = results.lastRunVersion;
       state.statsContextVersion = Math.max(Number(state.statsContextVersion) || 0, results.version || results.lastRunVersion);
@@ -12092,8 +13494,8 @@
     state.lastDefaultFill = visual.lastDefaultFill || state.lastDefaultFill;
     state.fillColors = Array.isArray(visual.fillColors) ? visual.fillColors.slice() : state.fillColors;
     state.borderColors = Array.isArray(visual.borderColors) ? visual.borderColors.slice() : state.borderColors;
-    state.graphTypeBorderWidths = cloneSimple(visual.graphTypeBorderWidths) || state.graphTypeBorderWidths || {};
-    state.groupLayout = visual.groupLayout || state.groupLayout;
+    state.graphTypeBorderWidths = normalizeBoxBorderWidthByGraphTypeMap(visual.graphTypeBorderWidths);
+    state.groupLayout = normalizeBoxGroupLayout(visual.groupLayout);
     const groupedHeaders = normalizeBoxGroupedHeaderState(visual.groupedHeaders);
     const grouped = visual.grouped && typeof visual.grouped === 'object' ? visual.grouped : {};
     const groupedOwnerState = state.tableFormat === 'grouped'
@@ -12110,13 +13512,14 @@
     state.grouped = normalizeBoxGroupedOwnerState(groupedOwnerState);
     state.individualSummary = normalizeIndividualSummaryValue(visual.individualSummary || state.individualSummary);
     state.barSummary = normalizeIndividualSummaryValue(visual.barSummary || state.barSummary || BAR_SUMMARY_DEFAULT);
-    state.violin = cloneSimple(visual.violin) || state.violin;
-    state.whiskerRule = visual.whiskerRule || state.whiskerRule;
-    state.whiskerCustomMultiplier = visual.whiskerCustomMultiplier ?? state.whiskerCustomMultiplier;
-    state.logPlusOne = !!visual.logPlusOne;
+    state.violin = normalizeBoxViolinState(visual.violin);
+    state.whiskerRule = resolveWhiskerMeta(visual.whiskerRule).key;
+    state.whiskerCustomMultiplier = clampWhiskerMultiplier(visual.whiskerCustomMultiplier);
+    setBoxLogDisplayPolicy(visual.logDisplayPolicy?.y ?? (visual.logPlusOne ? 'offset' : (record.controls?.logScale ? 'hide' : null)), resultsSession);
     state.xTickRotateVertical = !!visual.xTickRotateVertical;
     state.connectPointsAcrossDatasets = !!visual.connectPointsAcrossDatasets;
     state.connectionLineStyle = cloneSimple(visual.connectionLineStyle) || null;
+    state.connectionGroups = cloneSimple(visual.connectionGroups) || null;
     state.pointGlobalStyle = cloneSimple(visual.pointGlobalStyle) || state.pointGlobalStyle || createDefaultBoxPointGlobalStyle();
     state.traceShapeGlobalStyle = cloneSimple(visual.traceShapeGlobalStyle) || null;
     state.summaryGlobalStyle = cloneSimple(visual.summaryGlobalStyle) || null;
@@ -12124,11 +13527,13 @@
     state.significanceLabelMode = sanitizeSignificanceLabelMode(significance.significanceLabelMode);
     state.significanceStyle = cloneSimple(significance.significanceStyle) || state.significanceStyle;
     setBoxStatsResultsState(results, resultsSession, { mirrorActive: true });
-    state.axisSettings = cloneSimple(layout.axisSettings) || state.axisSettings || createDefaultAxisSettings();
-    state.gridStyle = cloneSimple(layout.gridStyle) || state.gridStyle || null;
+    state.axisSettings = cloneSimple(layout.axisSettings) || createDefaultAxisSettings();
+    hydrateAxisAdditionalTicks(state.axisSettings, getBoxAutoZeroAxes());
+    state.gridStyle = cloneSimple(layout.gridStyle) || null;
     state.minSvgWidth = Number.isFinite(Number(layout.minSvgWidth)) ? Number(layout.minSvgWidth) : state.minSvgWidth;
     state.lastAxisLabels = Array.isArray(layout.lastAxisLabels) ? layout.lastAxisLabels.slice() : state.lastAxisLabels;
     state.traceShapeStyles = cloneSimple(styles.traceShapeStyles) || {};
+    state.plotStyles = cloneSimple(styles.plotStyles) || {};
     state.pointStyles = cloneSimple(styles.pointStyles) || {};
     state.summaryStyles = cloneSimple(styles.summaryStyles) || {};
     state.summaryGlobalStyle = cloneSimple(styles.summaryGlobalStyle) || state.summaryGlobalStyle || null;
@@ -12177,11 +13582,13 @@
     }else{
       clearBoxStatsResultsState(meta?.reason || 'bind-box-owned-runtime-results-empty', getBoxSession(record.tabId, meta, { create: false }));
     }
-    setBoxSessionStateFromRuntimeRecord(record, {
-      ...(meta || {}),
-      tabId: record.tabId,
-      reason: meta?.reason || 'bind-box-owned-runtime-session-state'
-    });
+    if(!hasHydratedSession){
+      setBoxSessionStateFromRuntimeRecord(record, {
+        ...(meta || {}),
+        tabId: record.tabId,
+        reason: meta?.reason || 'bind-box-owned-runtime-initial-session'
+      });
+    }
     box.__boxOwnedRuntimeTabId = record.tabId;
     boxLog('Debug: box owned runtime record bound', {
       tabId: record.tabId,
@@ -12229,11 +13636,6 @@
       updatedAt: Date.now()
     });
     normalizeBoxOwnedRuntimeRecord(record);
-    setBoxSessionStateFromRuntimeRecord(record, {
-      ...(meta || {}),
-      tabId: record.tabId,
-      reason: meta?.reason || 'remember-box-owned-runtime-session-state'
-    });
     return getBoxRuntimeOwner()?.rememberRecord?.(record.tabId, record, {
       ...(meta || {}),
       tabId: record.tabId,
@@ -12256,6 +13658,7 @@
         record[key] = cloneSimple(incoming[key]) || record[key] || {};
       }
     });
+    if(Object.hasOwn(incoming, 'summaryDisplay')) record.summaryDisplay = incoming.summaryDisplay;
     record.hydrated = true;
     record.updatedAt = Date.now();
     getBoxRuntimeOwner()?.setRecord?.(record.tabId, record, {
@@ -12593,10 +13996,14 @@
       && runtime.ownedRuntime.results
       && typeof runtime.ownedRuntime.results === 'object'
     );
-    applyBoxOwnedRuntimeSlicesFromSnapshot(runtime, meta?.tab || runtimeTabId || resolveBoxWorkspaceTab(null) || resolveBoxTabId(null), {
-      ...(meta || {}),
-      reason: reason || 'apply-box-runtime-owned-slices'
-    });
+    if(runtimeSession?.state?.hydrated !== true){
+      // Only an unhydrated owner may bootstrap from an older runtime snapshot.
+      // Tab activation and ordinary reopen must not undo more recent changes.
+      applyBoxOwnedRuntimeSlicesFromSnapshot(runtime, meta?.tab || runtimeTabId || resolveBoxWorkspaceTab(null) || resolveBoxTabId(null), {
+        ...(meta || {}),
+        reason: reason || 'apply-box-runtime-owned-slices'
+      });
+    }
     clearBoxScheduledDraw(reason, runtimeSession);
     updateBoxRenderRuntime(runtimeSession, renderRuntime => {
       renderRuntime.dataDirty = runtime.dataDirty !== false;
@@ -12696,20 +14103,18 @@
   const bindBoxControlHandler = Shared.componentLifecycle.createOwnerControlBinder({
     componentKey: 'box',
     resolveOwner: event => {
-      const ownerTabId = resolveBoxTabIdFromNode(event?.currentTarget || null)
-        || resolveBoxTabIdFromNode(event?.target || null)
-        || getBoxProjectionTabId()
-        || null;
+      // No DOM event may fall back to the currently projected tab: detached,
+      // ownerless or stale controls must not mutate another tab's session.
+      const tabId = Shared.componentLifecycle.resolveControlEventTabId(event);
       return {
-        tabId: ownerTabId,
-        session: ownerTabId
-          ? getBoxSession(ownerTabId, { tabId: ownerTabId, reason: 'box-control-owner' }, { create: false })
+        tabId,
+        session: tabId
+          ? getBoxSession(tabId, { tabId, reason: 'box-control-owner' }, { create: false })
           : null
       };
     },
-    isOwnerActive: owner => !owner?.tabId
-      || !owner.session
-      || isBoxSessionActiveForModuleState(owner.session)
+    isOwnerActive: owner => !!owner?.session
+      && isBoxSessionActiveForModuleState(owner.session)
   });
 
   function resetBoxViewportRuntimeState(reason, session = null){
@@ -12812,11 +14217,14 @@
         isCellExcluded: ()=>false
       };
     }
-    return hot.getAnalysisData?.() || Shared.hot.getAnalysisData(hot);
+    const analysis = hot.getAnalysisData?.() || Shared.hot.getAnalysisData(hot);
+    const owner = getBoxSessionForHot(hot, { reason: 'box-analysis-owner' }, { create: false });
+    return owner?.state?.prismGraphPresentation
+      ? Shared.tableImport.projectPrismCategoricalAnalysis(analysis, owner.state.prismGraphPresentation) : analysis;
   }
 
   function ensureBoxDataViewsForHot(hotInstance, options = {}){
-    if(!hotInstance || typeof hotInstance.getData !== 'function'){
+    if(!hotInstance || hotInstance.getSummarySourceSchema?.() || typeof hotInstance.getData !== 'function'){
       return null;
     }
     if(typeof Shared.dataViews?.createManager !== 'function'){
@@ -12824,6 +14232,7 @@
     }
     if(!hotInstance.__boxDataViewsManager){
       hotInstance.__boxDataViewsManager = Shared.dataViews.createManager({
+        ownerTable: hotInstance,
         componentKey: 'box',
         maxViews: BOX_DATA_VIEW_MAX,
         initialData: hotInstance.getData() || [],
@@ -12833,7 +14242,8 @@
           }
           Shared.dataViews.applyViewToTable(hotInstance, view, {
             exclusionSource: 'box-data-view-switch',
-            filterReason: 'box-data-view-switch'
+            filterReason: 'box-data-view-switch',
+            loadOptions: { source: 'box-data-view-switch' }
           });
           if(getBoxTableFormatForHot(hotInstance) === 'grouped'){
             updateGroupedHeaders(hotInstance);
@@ -12878,7 +14288,7 @@
 
   function syncBoxActiveDataViewFromHot(hotInstance, reason){
     const hot = hotInstance || getBoxActiveHotManager();
-    if(!hot || typeof hot.getData !== 'function'){
+    if(!hot || hot.getSummarySourceSchema?.() || typeof hot.getData !== 'function'){
       return;
     }
     if(Shared.dataViews?.isTableProjectionActive?.(hot)){
@@ -12913,11 +14323,14 @@
     const transformDefaults = Object.assign({}, BOX_TRANSFORM_SCOPE_DEFAULT, {
       headerRows: getBoxDataStartRow()
     });
-    const result = manager.applyTransform(transformSpec, {
+    const transformRequest = {
       title: options.title,
       reason: options.reason || 'toolbar-transform',
       transformOptions: Object.assign({}, transformDefaults, options.transformOptions || {})
-    });
+    };
+    const linked = Shared.workspaceToolbar.submitLinkedTransform('box', hot, manager, transformSpec, transformRequest);
+    if(linked) return linked;
+    const result = manager.applyTransform(transformSpec, transformRequest);
     if(!result?.ok){
       const message = result?.error || 'Transformation failed.';
       if(typeof global.alert === 'function'){
@@ -12937,17 +14350,6 @@
     return true;
   }
 
-  const BOX_TRANSFORM_OPTION_MAP = Object.freeze({
-    cpm: { spec: { type: 'cpm', orientation: 'column' }, title: 'CPM' },
-    log2p1: { spec: { type: 'log', base: 2, pseudoCount: 1 }, title: 'log2(x+1)' },
-    centerRowsMean: { spec: { type: 'centerRows', method: 'mean' }, title: 'Center rows (mean)' },
-    centerRowsMedian: { spec: { type: 'centerRows', method: 'median' }, title: 'Center rows (median)' },
-    centerColsMean: { spec: { type: 'centerColumns', method: 'mean' }, title: 'Center cols (mean)' },
-    centerColsMedian: { spec: { type: 'centerColumns', method: 'median' }, title: 'Center cols (median)' },
-    normalizeRows: { spec: { type: 'normalizeRows' }, title: 'Normalize rows (z)' },
-    normalizeCols: { spec: { type: 'normalizeColumns' }, title: 'Normalize cols (z)' }
-  });
-
   function promptBoxCustomExpression(){
     const toolbarApi = Shared.workspaceToolbar || null;
     const expression = String(toolbarApi?.getCustomTransformExpression?.('box') || '').trim();
@@ -12959,31 +14361,6 @@
       global.alert('Enter a custom transformation formula using x, then click "Apply custom".');
     }
     return null;
-  }
-
-  function resolveBoxToolbarTransformOption(optionKey, customExpression){
-    const key = String(optionKey || '').trim();
-    if(!key){
-      return null;
-    }
-    if(key === 'custom'){
-      const normalized = String(customExpression || '').trim();
-      if(!normalized){
-        return null;
-      }
-      return {
-        spec: { type: 'custom', expression: normalized },
-        title: `Custom: ${normalized.slice(0, 24)}${normalized.length > 24 ? '...' : ''}`
-      };
-    }
-    const preset = BOX_TRANSFORM_OPTION_MAP[key];
-    if(!preset){
-      return null;
-    }
-    return {
-      spec: Object.assign({}, preset.spec),
-      title: preset.title
-    };
   }
 
   function applyBoxTransformPipelineToNewView(transformSpecs, options = {}){
@@ -13007,11 +14384,14 @@
     const transformDefaults = Object.assign({}, BOX_TRANSFORM_SCOPE_DEFAULT, {
       headerRows: getBoxDataStartRow()
     });
-    const result = manager.applyPipeline(specs, {
+    const transformRequest = {
       title: options.title,
       reason: options.reason || 'toolbar-transform-pipeline',
       transformOptions: Object.assign({}, transformDefaults, options.transformOptions || {})
-    });
+    };
+    const linked = Shared.workspaceToolbar.submitLinkedTransform('box', hot, manager, specs, transformRequest);
+    if(linked) return linked;
+    const result = manager.applyPipeline(specs, transformRequest);
     if(!result?.ok){
       const message = result?.error || 'Transformation failed.';
       if(typeof global.alert === 'function'){
@@ -13045,13 +14425,13 @@
         if(!customExpression){
           return false;
         }
-        const customTransform = resolveBoxToolbarTransformOption('custom', customExpression);
+        const customTransform = Shared.workspaceToolbar.resolveTransformOption('custom', customExpression);
         if(customTransform){
           resolved.push(customTransform);
         }
         continue;
       }
-      const next = resolveBoxToolbarTransformOption(optionKey);
+      const next = Shared.workspaceToolbar.resolveTransformOption(optionKey);
       if(next){
         resolved.push(next);
       }
@@ -13068,10 +14448,7 @@
         resolved.map(item => item.spec),
         { reason: 'toolbar-transform-multi' }
       );
-    if(ok){
-      toolbarApi?.clearSelectedTransforms?.('box');
-    }
-    return ok;
+    return Shared.workspaceToolbar.finishTransformSelection('box', ok);
   }
 
   function bindBoxDataToolbar(){
@@ -13079,9 +14456,7 @@
       return;
     }
     global.document.addEventListener('click', event => {
-      const button = event.target?.closest?.(
-        '#boxTransformApplySelected, #boxTransformCustomApply, #boxTransformCpm, #boxTransformLog2p1, #boxTransformCenterRowsMean, #boxTransformCenterRowsMedian, #boxTransformCenterColsMean, #boxTransformCenterColsMedian, #boxTransformNormalizeRows, #boxTransformNormalizeCols, #boxTransformCustom'
-      );
+      const button = Shared.workspaceToolbar.getTransformActionButton(event, 'box');
       if(!button){
         return;
       }
@@ -13095,7 +14470,7 @@
         if(!customExpression){
           return;
         }
-        const customTransform = resolveBoxToolbarTransformOption('custom', customExpression);
+        const customTransform = Shared.workspaceToolbar.resolveTransformOption('custom', customExpression);
         if(!customTransform){
           return;
         }
@@ -13126,13 +14501,13 @@
         if(!customExpression){
           return;
         }
-        const customTransform = resolveBoxToolbarTransformOption(optionKey, customExpression);
+        const customTransform = Shared.workspaceToolbar.resolveTransformOption(optionKey, customExpression);
         if(customTransform){
           applyBoxTransformToNewView(customTransform.spec, { title: customTransform.title });
         }
         return;
       }
-      const resolved = resolveBoxToolbarTransformOption(optionKey);
+      const resolved = Shared.workspaceToolbar.resolveTransformOption(optionKey);
       if(resolved){
         applyBoxTransformToNewView(resolved.spec, { title: resolved.title });
       }
@@ -13193,6 +14568,7 @@
     if(typeof settings.y.minorTicks !== 'boolean'){ settings.y.minorTicks = false; }
     settings.x.minorTickSubdivisions = clampMinorTickSubdivisions(settings.x.minorTickSubdivisions);
     settings.y.minorTickSubdivisions = clampMinorTickSubdivisions(settings.y.minorTickSubdivisions);
+    for(const axis of ['x','y']) settings[axis].minorTickSpacing=chartStyle.normalizeMinorTickSpacing(settings[axis].minorTickSpacing);
     settings.x.notation = sanitizeBoxAxisNotation(settings.x.notation);
     settings.y.notation = sanitizeBoxAxisNotation(settings.y.notation);
     settings.x.additionalTicks = sanitizeAxisAdditionalTicksList(settings.x.additionalTicks);
@@ -13334,43 +14710,29 @@
     scheduleBoxViewRefresh('axis-x-label-angle', { tabId: owner?.tabId || null, userInitiated: true, renderImpact: 'layout' });
   }
 
-  function getAxisMinorTicksEnabled(axis){
-    if(axis !== 'x' && axis !== 'y'){ return false; }
-    const settings = ensureAxisSettings();
-    if(!isAxisNumeric(axis)){
-      return false;
-    }
-    return !!settings[axis]?.minorTicks;
+  function getOwnedMinorTickSettings(axis,owner){
+    return owner?.state?.layout?.axisSettings?.[axis]||null;
   }
 
-  function updateAxisMinorTicks(axis, enabled){
-    if(axis !== 'x' && axis !== 'y'){ return; }
-    const settings = ensureAxisSettings();
-    const nextValue = !!enabled && isAxisNumeric(axis);
-    if(settings[axis].minorTicks === nextValue){
-      return;
-    }
-    settings[axis].minorTicks = nextValue;
-    boxLog('Debug: box minor ticks updated',{ axis, enabled: nextValue, flipAxes: state.flipAxes });
-    scheduleBoxViewRefresh(`axis-minor-ticks-${axis}`, { renderImpact: 'layout' });
-  }
-
-  function getAxisMinorTickSubdivisions(axis){
-    if(axis !== 'x' && axis !== 'y'){ return DEFAULT_MINOR_TICK_SUBDIVISIONS; }
-    const settings = ensureAxisSettings();
-    return clampMinorTickSubdivisions(settings[axis]?.minorTickSubdivisions);
-  }
-
-  function updateAxisMinorTickSubdivisions(axis, value){
-    if(axis !== 'x' && axis !== 'y'){ return; }
-    const settings = ensureAxisSettings();
-    const nextValue = clampMinorTickSubdivisions(value);
-    if(settings[axis].minorTickSubdivisions === nextValue){
-      return;
-    }
-    settings[axis].minorTickSubdivisions = nextValue;
-    boxLog('Debug: box minor tick subdivisions updated',{ axis, subdivisions: nextValue });
-    scheduleBoxViewRefresh(`axis-minor-subdivisions-${axis}`, { renderImpact: 'layout' });
+  function updateOwnedMinorTickSetting(axis,field,value,owner){
+    const previous=getOwnedMinorTickSettings(axis,owner);
+    if(!previous||getBoxSession(owner.tabId,{},{create:false})!==owner
+      ||axis!==(resolveBoxOwnedFlipAxes(owner.state,false)?'x':'y')) return false;
+    const next=field==='minorTicks'?value===true:field==='minorTickSubdivisions'
+      ?clampMinorTickSubdivisions(value):chartStyle.normalizeMinorTickSpacing(value);
+    if(Object.is(previous[field]??null,next)) return false;
+    const reason='box-axis-minor-ticks';
+    const settings=owner.state.layout.axisSettings;
+    const nextSettings={...settings,[axis]:{...previous,[field]:next}};
+    owner.state.layout.axisSettings=nextSettings;
+    if(isBoxSessionActiveForModuleState(owner)) ensureAxisSettings()[axis][field]=next;
+    owner.state.updatedAt=owner.updatedAt=Date.now();
+    rememberBoxOwnedRuntimeRecord(owner.tabId,{reason});
+    Shared.componentLifecycle.persistOwnedUserState('box',owner,{
+      reason,payloadPatch:{config:{axis:{[field]:{x:nextSettings.x[field],y:nextSettings.y[field]}}}}
+    });
+    scheduleBoxDrawForSession(owner,{reason,renderImpact:'layout'});
+    return true;
   }
 
   function getAxisTickInterval(axis){
@@ -13471,6 +14833,7 @@
     settings[nextValueAxis].majorTickLength = valueMajorTickLength;
     settings[nextValueAxis].minorTicks = !!valueSettings.minorTicks;
     settings[nextValueAxis].minorTickSubdivisions = clampMinorTickSubdivisions(valueSettings.minorTickSubdivisions);
+    settings[nextValueAxis].minorTickSpacing=chartStyle.normalizeMinorTickSpacing(valueSettings.minorTickSpacing);
     settings[nextValueAxis].notation = sanitizeBoxAxisNotation(valueSettings.notation);
     settings[nextValueAxis].additionalTicks = sanitizeAxisAdditionalTicksList(valueSettings.additionalTicks);
     settings[nextCategoryAxis].majorTickLength = categoryMajorTickLength;
@@ -13787,14 +15150,6 @@
 
     startBoxFlipTransition(previousOrientation, nextOrientation, options.reason || 'flip-transition');
     setBoxFlipAxisSpanTarget(axisSpanTarget, options.reason || 'flip-transition-target');
-    applyBoxViewportExtensions({
-      significance: 0,
-      bottom: 0
-    }, { reason: `${options.reason || 'flip-transition'}-vertical-reserve`, resizeContainer: false });
-    applyBoxHorizontalViewportExtensions({
-      left: 0,
-      right: 0
-    }, { reason: `${options.reason || 'flip-transition'}-horizontal-reserve`, resizeContainer: false });
     if(nextOrientation === 'horizontal'){
       setBoxHorizontalSpanTarget(axisSpanTarget?.plotWidthPx, getActiveBoxSessionForState(), 'flip-horizontal-span-target');
     }else{
@@ -13980,175 +15335,151 @@
     scheduleBoxViewRefresh('axis-stroke-width', { renderImpact: 'paint' });
   }
 
-  function getBrokenAxisEnabled(axis){
-    if(axis !== 'x' && axis !== 'y'){ return false; }
-    if(!isAxisNumeric(axis)){ return false; }
-    const settings = ensureAxisSettings();
-    return !!settings.y?.brokenAxis?.enabled;
+  function getOwnedBrokenAxis(axis, owner = getActiveBoxSessionForState()){
+    if(!owner?.state || axis!==(resolveBoxOwnedFlipAxes(owner.state,false)?'x':'y')) return null;
+    return owner.state.layout?.axisSettings?.y?.brokenAxis || null;
   }
 
-  function updateBrokenAxisEnabled(axis, enabled){
-    if(axis !== 'x' && axis !== 'y'){ return; }
-    if(!isAxisNumeric(axis)){ return; }
-    const settings = ensureAxisSettings();
-    settings.y.brokenAxis.enabled = !!enabled;
-    boxLog('Debug: box broken axis enabled updated',{ axis, enabled: settings.y.brokenAxis.enabled });
-    scheduleBoxViewRefresh(`axis-broken-${axis}`, { renderImpact: 'layout' });
+  function getBrokenAxisEnabled(axis,owner){
+    return getOwnedBrokenAxis(axis,owner)?.enabled === true;
   }
 
-  function getBrokenAxisSegments(axis){
+  function getBrokenAxisSegments(axis,owner){
+    return chartStyle.normalizeBrokenAxisSegments(getOwnedBrokenAxis(axis,owner)?.segments);
+  }
+
+  function updateOwnedBrokenAxis(axis,patch,owner){
+    const previous=getOwnedBrokenAxis(axis,owner);
+    if(!previous || getBoxSession(owner.tabId,{}, {create:false})!==owner) return false;
+    const next=chartStyle.normalizeBrokenAxis(patch);
+    if(JSON.stringify(previous)===JSON.stringify(next)) return false;
+    const reason='box-broken-axis';
+    owner.state.layout.axisSettings.y.brokenAxis=next;
+    if(isBoxSessionActiveForModuleState(owner)) ensureAxisSettings().y.brokenAxis=cloneSimple(next);
+    owner.state.updatedAt=owner.updatedAt=Date.now();
+    rememberBoxOwnedRuntimeRecord(owner.tabId,{reason});
+    Shared.componentLifecycle.persistOwnedUserState('box',owner,{
+      reason,payloadPatch:{config:{axis:{brokenAxis:{y:next}}}}
+    });
+    scheduleBoxDrawForSession(owner,{reason,renderImpact:'layout'});
+    return true;
+  }
+
+
+  function createAutoZeroAxisAdditionalTick(){
+    return sanitizeAxisAdditionalTickEntry({
+      ...DEFAULT_AXIS_ADDITIONAL_TICK,
+      value: 0,
+      showTick: false,
+      source: AUTO_ZERO_AXIS_ADDITIONAL_TICK_SOURCE
+    });
+  }
+
+  function getBoxAutoZeroAxes(owner = getActiveBoxSessionForState()){
+    if(!owner){ return {}; }
+    const layout = owner.state.layout || (owner.state.layout = {});
+    return layout.autoZeroAxes || (layout.autoZeroAxes = {});
+  }
+
+  function hydrateAxisAdditionalTicks(settings, autoZeroAxes){
+    const automatic = createAutoZeroAxisAdditionalTick();
+    ['x', 'y'].forEach(axis => {
+      if(!settings[axis]){ return; }
+      // Migrate old archives without discarding user-customized reference lines.
+      settings[axis].additionalTicks = sanitizeAxisAdditionalTicksList(settings[axis].additionalTicks).flatMap(entry => {
+        if(!isAutoZeroAxisAdditionalTick(entry)){ return [entry]; }
+        autoZeroAxes[axis] = true;
+        return areAxisAdditionalTickEntriesEqual(entry, automatic)
+          ? [] : [{ ...entry, source: 'box-zero-reference-custom' }];
+      });
+    });
+  }
+
+  function getAxisAdditionalTicks(axis,owner = getActiveBoxSessionForState()){
     if(axis !== 'x' && axis !== 'y'){ return []; }
-    if(!isAxisNumeric(axis)){ return []; }
-    const settings = ensureAxisSettings();
-    return Array.isArray(settings.y?.brokenAxis?.segments) ? settings.y.brokenAxis.segments.slice() : [];
+    const manual = sanitizeAxisAdditionalTicksList(owner?.state?.layout?.axisSettings?.[axis]?.additionalTicks);
+    const hasZeroOverride = manual.some(entry => isAxisValueNearZero(entry.value)
+      && (entry.showLine !== false || entry.source === 'box-zero-reference-custom'));
+    return getBoxAutoZeroAxes(owner)[axis] && !hasZeroOverride
+      ? [createAutoZeroAxisAdditionalTick(), ...manual] : manual;
   }
 
-  function updateBrokenAxisSegments(axis, segments){
+  function updateAxisAdditionalTicks(axis, entries,owner){
+    if((axis !== 'x' && axis !== 'y') || !owner?.state?.layout?.axisSettings?.[axis]
+      || getBoxSession(owner.tabId,{}, {create:false}) !== owner) return false;
+    const next = sanitizeAxisAdditionalTicksList(entries).filter(entry => !isAutoZeroAxisAdditionalTick(entry));
+    const settings = owner.state.layout.axisSettings;
+    if(areAxisAdditionalTickListsEqual(settings[axis].additionalTicks,next)) return false;
+    settings[axis].additionalTicks = next;
+    if(isBoxSessionActiveForModuleState(owner)) ensureAxisSettings()[axis].additionalTicks = cloneSimple(next);
+    owner.state.updatedAt = owner.updatedAt = Date.now();
+    const reason = `axis-additional-ticks-${axis}`;
+    rememberBoxOwnedRuntimeRecord(owner.tabId,{reason});
+    Shared.componentLifecycle.persistOwnedUserState('box',owner,{
+      reason,payloadPatch:{config:{axis:{additionalTicks:{x:settings.x.additionalTicks,y:settings.y.additionalTicks}}}}
+    });
+    scheduleBoxDrawForSession(owner,{reason,renderImpact:'layout'});
+    return true;
+  }
+
+  function syncAutoZeroAxisAdditionalTick(axis, enabled,owner){
+    if(axis !== 'x' && axis !== 'y'){ return []; }
+    const currentEntries = getAxisAdditionalTicks(axis,owner);
+    getBoxAutoZeroAxes(owner)[axis] = !!enabled;
+    const projected = getAxisAdditionalTicks(axis,owner);
+    if(!areAxisAdditionalTickListsEqual(currentEntries, projected)){
+      axisControls?.refreshActivePanel?.({ scopeId: 'box', reason: `axis-additional-ticks-sync-${axis}` });
+    }
+    return projected;
+  }
+
+  function updateAxisAdditionalTick(axis, index, entry,owner){
     if(axis !== 'x' && axis !== 'y'){ return; }
-    if(!isAxisNumeric(axis)){ return; }
-    const settings = ensureAxisSettings();
-    if(!Array.isArray(segments)){
-      settings.y.brokenAxis.segments = [];
-      return;
-    }
-    // Validate and sanitize segments
-    settings.y.brokenAxis.segments = segments.filter(seg => {
-      if(!seg || typeof seg !== 'object'){ return false; }
-      const start = Number(seg.start);
-      const end = Number(seg.end);
-      return Number.isFinite(start) && Number.isFinite(end) && start < end;
-    }).map(seg => ({
-      start: Number(seg.start),
-      end: Number(seg.end)
-    }));
-    boxLog('Debug: box broken axis segments updated',{ axis, segments: settings.y.brokenAxis.segments });
-    scheduleBoxViewRefresh(`axis-broken-segments-${axis}`, { renderImpact: 'layout' });
+    const entries = getAxisAdditionalTicks(axis,owner);
+    if(!Number.isInteger(index) || index < 0 || index >= entries.length){ return; }
+    const current = entries[index];
+    const updated = sanitizeAxisAdditionalTickEntry({ ...current, ...entry,
+      ...(isAutoZeroAxisAdditionalTick(current) ? { source: 'box-zero-reference-custom' } : {}) });
+    if(!updated){ return; }
+    entries[index] = updated;
+    return updateAxisAdditionalTicks(axis, entries,owner);
   }
 
-  function getAxisAdditionalTicks(axis){
-    if(axis !== 'x' && axis !== 'y'){
-      return [];
-    }
-    const settings = ensureAxisSettings();
-    if(axisExtras && typeof axisExtras.getEntries === 'function'){
-      return axisExtras.getEntries(settings, axis, { defaults: DEFAULT_AXIS_ADDITIONAL_TICK });
-    }
-    return sanitizeAxisAdditionalTicksList(settings[axis]?.additionalTicks);
-  }
-
-  function setAxisAdditionalTicksSilent(axis, entries){
-    if(axis !== 'x' && axis !== 'y'){
-      return [];
-    }
-    const settings = ensureAxisSettings();
-    if(axisExtras && typeof axisExtras.setEntries === 'function'){
-      return axisExtras.setEntries(settings, axis, entries, { defaults: DEFAULT_AXIS_ADDITIONAL_TICK });
-    }
-    settings[axis].additionalTicks = sanitizeAxisAdditionalTicksList(entries);
-    return settings[axis].additionalTicks;
-  }
-
-  function updateAxisAdditionalTicks(axis, entries){
-    if(axis !== 'x' && axis !== 'y'){
-      return;
-    }
-    const settings = ensureAxisSettings();
-    if(axisExtras && typeof axisExtras.setEntries === 'function'){
-      axisExtras.setEntries(settings, axis, entries, { defaults: DEFAULT_AXIS_ADDITIONAL_TICK });
-    }else{
-      settings[axis].additionalTicks = sanitizeAxisAdditionalTicksList(entries);
-    }
-    boxDebug('Debug: box axis additional ticks updated', {
-      axis,
-      count: settings[axis].additionalTicks.length
-    });
-    scheduleBoxViewRefresh(`axis-additional-ticks-${axis}`, { renderImpact: 'layout' });
-  }
-
-  function syncAutoZeroAxisAdditionalTick(axis, enabled){
-    if(axis !== 'x' && axis !== 'y'){
-      return [];
-    }
-    const currentEntries = getAxisAdditionalTicks(axis);
-    const manualEntries = currentEntries.filter(entry => !isAutoZeroAxisAdditionalTick(entry));
-    const hasManualZeroLine = manualEntries.some(entry => isAxisValueNearZero(entry?.value) && entry?.showLine !== false);
-    let nextEntries = manualEntries.slice();
-    if(enabled && !hasManualZeroLine){
-      const existingAutoEntry = currentEntries.find(isAutoZeroAxisAdditionalTick) || null;
-      const nextAutoEntry = sanitizeAxisAdditionalTickEntry({
-        ...(existingAutoEntry && typeof existingAutoEntry === 'object' ? existingAutoEntry : {}),
-        value: 0,
-        showTick: false,
-        showLine: existingAutoEntry?.showLine !== false,
-        label: existingAutoEntry?.label ?? '',
-        linePattern: existingAutoEntry?.linePattern || DEFAULT_AXIS_ADDITIONAL_TICK.linePattern,
-        lineTransparency: existingAutoEntry?.lineTransparency ?? DEFAULT_AXIS_ADDITIONAL_TICK.lineTransparency,
-        source: AUTO_ZERO_AXIS_ADDITIONAL_TICK_SOURCE
-      });
-      if(nextAutoEntry){
-        nextEntries = [nextAutoEntry].concat(manualEntries);
+  function buildBoxCategoricalLineControlConfig(axis,index,owner){
+    const entry = getBoxCategoricalSeparators(owner)[index];
+    if(!entry) return null;
+    const model = axisExtras.categoricalSeparators;
+    const key = model.key(entry);
+    const config = additionalLineControls.createAxisLineConfig({
+      scopeId:'box',tabId:owner.tabId,axis,index,
+      getEntry:() => getBoxCategoricalSeparators(owner).find(item => model.key(item) === key),
+      updateEntry:(_axis,_index,next) => {
+        const entries = getBoxCategoricalSeparators(owner);
+        if(!entries.some(item => model.key(item) === key)) return false;
+        return setBoxCategoricalSeparators(owner,entries.map(item => model.key(item) === key ? next : item));
       }
-    }
-    if(areAxisAdditionalTickListsEqual(currentEntries, nextEntries)){
-      return currentEntries;
-    }
-    const appliedEntries = setAxisAdditionalTicksSilent(axis, nextEntries);
-    boxDebug('Debug: box auto zero axis extra synchronized', {
-      axis,
-      enabled: !!enabled,
-      count: appliedEntries.length,
-      hasManualZeroLine
     });
-    if(axisControls && typeof axisControls.refreshActivePanel === 'function'){
-      axisControls.refreshActivePanel({
-        scopeId: 'box',
-        reason: `axis-additional-ticks-sync-${axis}`
-      });
-    }
-    return appliedEntries;
-  }
-
-  function updateAxisAdditionalTick(axis, index, entry){
-    if(axis !== 'x' && axis !== 'y'){
-      return;
-    }
-    const settings = ensureAxisSettings();
-    if(axisExtras && typeof axisExtras.updateEntry === 'function'){
-      const currentEntries = axisExtras.getEntries(settings, axis, { defaults: DEFAULT_AXIS_ADDITIONAL_TICK });
-      const currentEntry = Array.isArray(currentEntries) && index >= 0 && index < currentEntries.length
-        ? currentEntries[index]
-        : null;
-      const mergedEntry = (currentEntry && typeof currentEntry === 'object')
-        ? { ...currentEntry, ...(entry && typeof entry === 'object' ? entry : {}) }
-        : entry;
-      const updated = axisExtras.updateEntry(settings, axis, index, mergedEntry, { defaults: DEFAULT_AXIS_ADDITIONAL_TICK });
-      if(!updated){
-        return;
-      }
-      updateAxisAdditionalTicks(axis, settings[axis].additionalTicks);
-      return;
-    }
-    const entries = sanitizeAxisAdditionalTicksList(settings[axis].additionalTicks);
-    if(!Number.isInteger(index) || index < 0 || index >= entries.length){
-      return;
-    }
-    const sanitized = sanitizeAxisAdditionalTickEntry(entry);
-    if(!sanitized){
-      return;
-    }
-    entries[index] = sanitized;
-    updateAxisAdditionalTicks(axis, entries);
+    config.getSummary = () => model.gaps(getBoxCategoricalCategories(owner)).find(gap => gap.key === key)?.label || 'Dataset separator';
+    return config;
   }
 
   function buildBoxAdditionalLineControlConfig(axis, index, ownerSession = null){
-    return additionalLineControls?.createAxisLineConfig?.({
+    if(!ownerSession) return null;
+    const config = additionalLineControls?.createAxisLineConfig?.({
       scopeId: 'box',
       tabId: ownerSession?.tabId || null,
       axis,
       index,
-      getEntry: (axisName, entryIndex) => getAxisAdditionalTicks(axisName)?.[entryIndex],
-      updateEntry: (axisName, entryIndex, entry) => updateAxisAdditionalTick(axisName, entryIndex, entry)
+      getEntry: (axisName, entryIndex) => getAxisAdditionalTicks(axisName,ownerSession)?.[entryIndex],
+      updateEntry: (axisName, entryIndex, entry) => updateAxisAdditionalTick(axisName, entryIndex, entry,ownerSession)
     }) || null;
+    if(config){
+      config.aggregateUndo = {
+        capture: () => sanitizeAxisAdditionalTicksList(ownerSession.state.layout.axisSettings[axis].additionalTicks),
+        apply: (_field,entries) => updateAxisAdditionalTicks(axis,entries,ownerSession)
+      };
+    }
+    return config;
   }
 
   function registerBoxAdditionalLineControlElement(axis, index, lineElement, ownerSession = null){
@@ -14161,54 +15492,25 @@
     return typeof lineElement.__additionalLineControlHandler === 'function';
   }
 
-  function addAxisAdditionalTick(axis){
-    if(axis !== 'x' && axis !== 'y'){
-      return;
-    }
-    const settings = ensureAxisSettings();
-    if(axisExtras && typeof axisExtras.addEntry === 'function'){
-      const added = axisExtras.addEntry(settings, axis, { defaults: DEFAULT_AXIS_ADDITIONAL_TICK, increment: 1 });
-      if(!added){
-        return;
-      }
-      updateAxisAdditionalTicks(axis, settings[axis].additionalTicks);
-      return;
-    }
-    const entries = sanitizeAxisAdditionalTicksList(settings[axis].additionalTicks);
-    const last = entries.length ? entries[entries.length - 1] : null;
-    const suggestedValue = Number.isFinite(last?.value) ? Number(last.value) + 1 : DEFAULT_AXIS_ADDITIONAL_TICK.value;
-    entries.push({
-      value: suggestedValue,
-      showTick: DEFAULT_AXIS_ADDITIONAL_TICK.showTick,
-      showLine: DEFAULT_AXIS_ADDITIONAL_TICK.showLine,
-      label: DEFAULT_AXIS_ADDITIONAL_TICK.label,
-      lineColor: DEFAULT_AXIS_ADDITIONAL_TICK.lineColor,
-      lineWidth: DEFAULT_AXIS_ADDITIONAL_TICK.lineWidth,
-      linePattern: DEFAULT_AXIS_ADDITIONAL_TICK.linePattern,
-      lineTransparency: DEFAULT_AXIS_ADDITIONAL_TICK.lineTransparency
-    });
-    updateAxisAdditionalTicks(axis, entries);
+  function addAxisAdditionalTick(axis,owner){
+    if(axis !== 'x' && axis !== 'y'){ return; }
+    const entries = getAxisAdditionalTicks(axis,owner);
+    const last = entries.at(-1);
+    entries.push({ ...DEFAULT_AXIS_ADDITIONAL_TICK,
+      value: Number.isFinite(last?.value) ? Number(last.value) + 1 : DEFAULT_AXIS_ADDITIONAL_TICK.value });
+    return updateAxisAdditionalTicks(axis, entries,owner);
   }
 
-  function removeAxisAdditionalTick(axis, index){
-    if(axis !== 'x' && axis !== 'y'){
-      return;
+  function removeAxisAdditionalTick(axis, index,owner){
+    if(axis !== 'x' && axis !== 'y'){ return; }
+    const entries = getAxisAdditionalTicks(axis,owner);
+    if(!Number.isInteger(index) || index < 0 || index >= entries.length){ return; }
+    if(isAutoZeroAxisAdditionalTick(entries[index])){
+      entries[index] = { ...entries[index], source: 'box-zero-reference-custom', showTick: false, showLine: false };
+    }else{
+      entries.splice(index, 1);
     }
-    const settings = ensureAxisSettings();
-    if(axisExtras && typeof axisExtras.removeEntry === 'function'){
-      const removed = axisExtras.removeEntry(settings, axis, index, { defaults: DEFAULT_AXIS_ADDITIONAL_TICK });
-      if(!removed){
-        return;
-      }
-      updateAxisAdditionalTicks(axis, settings[axis].additionalTicks);
-      return;
-    }
-    const entries = sanitizeAxisAdditionalTicksList(settings[axis].additionalTicks);
-    if(!Number.isInteger(index) || index < 0 || index >= entries.length){
-      return;
-    }
-    entries.splice(index, 1);
-    updateAxisAdditionalTicks(axis, entries);
+    return updateAxisAdditionalTicks(axis, entries,owner);
   }
 
   function getAxisColor(){
@@ -14263,131 +15565,7 @@
 
   // PART: BROKEN AXIS SCALE COMPUTATION
 
-  function computeBrokenAxisScale(config){
-    const { dataMin, dataMax, segments, plotHeight } = config;
 
-    if(!Array.isArray(segments) || segments.length === 0){
-      // No broken axis, return standard linear scale
-      return {
-        isBroken: false,
-        min: dataMin,
-        max: dataMax,
-        valueToPixel: (value, baseY, plotH) => {
-          const range = dataMax - dataMin || 1;
-          return baseY + plotH * (1 - (value - dataMin) / range);
-        },
-        segments: []
-      };
-    }
-
-    // Sort and validate segments
-    const validSegments = segments
-      .filter(seg => Number.isFinite(seg.start) && Number.isFinite(seg.end) && seg.start < seg.end)
-      .sort((a, b) => a.start - b.start);
-
-    if(validSegments.length === 0){
-      // No valid segments, return standard scale
-      return {
-        isBroken: false,
-        min: dataMin,
-        max: dataMax,
-        valueToPixel: (value, baseY, plotH) => {
-          const range = dataMax - dataMin || 1;
-          return baseY + plotH * (1 - (value - dataMin) / range);
-        },
-        segments: []
-      };
-    }
-
-    // Merge overlapping segments and calculate display ranges
-    const mergedSegments = [];
-    let current = { ...validSegments[0] };
-
-    for(let i = 1; i < validSegments.length; i++){
-      const seg = validSegments[i];
-      if(seg.start <= current.end){
-        // Overlapping or adjacent, merge
-        current.end = Math.max(current.end, seg.end);
-      }else{
-        mergedSegments.push(current);
-        current = { ...seg };
-      }
-    }
-    mergedSegments.push(current);
-
-    // Calculate the total data range covered by segments
-    const totalDataRange = mergedSegments.reduce((sum, seg) => sum + (seg.end - seg.start), 0);
-
-    // Define gap size in pixels
-    const gapSizePx = BROKEN_AXIS_GAP_SIZE_PX;
-    const numGaps = mergedSegments.length - 1;
-    const totalGapHeight = numGaps * gapSizePx;
-    const availableHeight = plotHeight - totalGapHeight;
-
-    // Assign pixel heights to each segment proportionally
-    const segmentMeta = mergedSegments.map((seg, idx) => {
-      const dataRange = seg.end - seg.start;
-      const heightPx = (dataRange / totalDataRange) * availableHeight;
-      return {
-        start: seg.start,
-        end: seg.end,
-        dataRange,
-        heightPx,
-        pixelStart: 0, // Will be calculated next
-        pixelEnd: 0
-      };
-    });
-
-    // Calculate pixel positions from top
-    let currentPixel = 0;
-    for(let i = 0; i < segmentMeta.length; i++){
-      segmentMeta[i].pixelStart = currentPixel;
-      segmentMeta[i].pixelEnd = currentPixel + segmentMeta[i].heightPx;
-      currentPixel = segmentMeta[i].pixelEnd + gapSizePx;
-    }
-
-    // Create value-to-pixel mapping function
-    const valueToPixel = (value, baseY, plotH) => {
-      const mapPixel = pixel => baseY + plotH - pixel;
-      // Find which segment contains this value
-      for(let i = 0; i < segmentMeta.length; i++){
-        const seg = segmentMeta[i];
-        if(value >= seg.start && value <= seg.end){
-          // Map value within this segment to pixels
-          const fraction = (value - seg.start) / seg.dataRange;
-          const pixelInSegment = seg.pixelStart + fraction * seg.heightPx;
-          return mapPixel(pixelInSegment);
-        }
-      }
-
-      // Value not in any segment - clamp to nearest segment
-      if(value < segmentMeta[0].start){
-        return baseY + plotH;
-      }
-      if(value > segmentMeta[segmentMeta.length - 1].end){
-        return baseY;
-      }
-
-      // Value falls in a gap - return the bottom of the segment above it
-      for(let i = 0; i < segmentMeta.length - 1; i++){
-        if(value > segmentMeta[i].end && value < segmentMeta[i + 1].start){
-          // In gap between segment i and i+1
-          return mapPixel(segmentMeta[i].pixelEnd);
-        }
-      }
-
-      return baseY + plotH / 2; // Fallback
-    };
-
-    return {
-      isBroken: true,
-      min: mergedSegments[0].start,
-      max: mergedSegments[mergedSegments.length - 1].end,
-      segments: segmentMeta,
-      gapSizePx,
-      valueToPixel
-    };
-  }
 
   function clampViolinSampleCount(value){
     const numeric = Number(value);
@@ -14404,31 +15582,37 @@
     return rounded;
   }
 
+  function normalizeBoxViolinState(raw){
+    const source = raw && typeof raw === 'object' ? raw : {};
+    const autoBandwidth = source.autoBandwidth !== false;
+    const manualValue = Number(source.bandwidth);
+    const bandwidth = !autoBandwidth && Number.isFinite(manualValue) && manualValue > 0 ? manualValue : null;
+    const rememberedValue = Number(source.lastUsedBandwidth);
+    const lastUsedBandwidth = Number.isFinite(rememberedValue) && rememberedValue > 0
+      ? rememberedValue : bandwidth;
+    const sampleCount = clampViolinSampleCount(source.sampleCount ?? DEFAULT_VIOLIN_SAMPLE_COUNT);
+    return {
+      autoBandwidth,
+      bandwidth,
+      sampleCount,
+      extentMode: sanitizeViolinExtentMode(source.extentMode),
+      lastUsedBandwidth,
+      lastSampleCount: clampViolinSampleCount(source.lastSampleCount ?? sampleCount)
+    };
+  }
+
+  function normalizeBoxGroupLayout(value){
+    return value === 'separated' || value === 'stacked' ? value : 'interleaved';
+  }
+
   function ensureViolinState(){
     if(!state.violin || typeof state.violin !== 'object'){
-      state.violin = {
-        autoBandwidth: true,
-        bandwidth: null,
-        sampleCount: DEFAULT_VIOLIN_SAMPLE_COUNT,
-        extentMode: DEFAULT_VIOLIN_EXTENT,
-        lastUsedBandwidth: null,
-        lastSampleCount: DEFAULT_VIOLIN_SAMPLE_COUNT
-      };
-      return state.violin;
-    }
-    state.violin.autoBandwidth = state.violin.autoBandwidth === false ? false : true;
-    const manualValue = Number(state.violin.bandwidth);
-    if(Number.isFinite(manualValue) && manualValue > 0){
-      state.violin.bandwidth = manualValue;
+      state.violin = normalizeBoxViolinState(null);
     }else{
-      state.violin.bandwidth = null;
+      // Preserve the active projection's identity: rendering and control
+      // callbacks can both hold references to this live state object.
+      Object.assign(state.violin, normalizeBoxViolinState(state.violin));
     }
-    state.violin.sampleCount = clampViolinSampleCount(state.violin.sampleCount);
-    state.violin.extentMode = sanitizeViolinExtentMode(state.violin.extentMode);
-    const lastSample = clampViolinSampleCount(state.violin.lastSampleCount || state.violin.sampleCount);
-    state.violin.lastSampleCount = lastSample;
-    const lastBandwidth = Number(state.violin.lastUsedBandwidth);
-    state.violin.lastUsedBandwidth = Number.isFinite(lastBandwidth) && lastBandwidth > 0 ? lastBandwidth : null;
     return state.violin;
   }
   const els = createBoxRefsFacade();
@@ -14642,11 +15826,52 @@
       version: 1,
       frame: { widthPx: 0, heightPx: 0, aspectLocked: false, aspectRatio: 1 },
       reserves: { topPx: 0, bottomPx: 0, significancePx: 0, xLabelPx: 0, leftPx: 0, rightPx: 0, significanceFramePx: 0, horizontalSignificanceFramePx: 0 },
-      plot: { x: 0, y: 0, widthPx: 0, heightPx: 0, minHeightPx: 120, minWidthPx: 120 },
+      plot: { x: 0, y: 0, widthPx: 0, heightPx: 0, minHeightPx: 120, minWidthPx: 120, importedMinimumPlotPx: null, cartesianFrameLayout: null },
       pointSizing: { baseCategorySpanPx: 0, baseValueSpanPx: 0 },
       xTicks: { rotated: false, requiredBottomPx: 0, maxLabelWidthPx: 0 },
       significance: { enabled: false, maxLevel: null, requiredTopPx: 0 }
     };
+  }
+
+  function resolveBoxMinimumPlotDimensions(session, fontSize){
+    const normalWidth = Math.max(120, Math.round((Number(fontSize) || 12) * 8));
+    const normalHeight = Math.max(120, Math.round((Number(fontSize) || 12) * 6));
+    const imported = getBoxGraphGeometryForOwner(session)?.plot?.importedMinimumPlotPx || null;
+    const importedWidth = Number(imported?.x);
+    const importedHeight = Number(imported?.y);
+    return {
+      width: Number.isFinite(importedWidth) && importedWidth > 0
+        ? Math.min(normalWidth, Math.max(20, importedWidth)) : normalWidth,
+      height: Number.isFinite(importedHeight) && importedHeight > 0
+        ? Math.min(normalHeight, Math.max(20, importedHeight)) : normalHeight
+    };
+  }
+
+  function applyBoxPrismAxisTarget(session, value, reason){
+    const x = Number(value?.x);
+    const y = Number(value?.y);
+    if(!session || !Number.isFinite(x) || x <= 0 || !Number.isFinite(y) || y <= 0){
+      return false;
+    }
+    const target = { x, y };
+    updateBoxGraphGeometry({ plot: {
+      prismAxisTargetPx: target,
+      importedMinimumPlotPx: target
+    } }, { session, reason: reason || 'box-prism-axis-target-restore' });
+    return true;
+  }
+
+  function applyBoxImportedMinimumPlot(session, value, reason){
+    const x = Number(value?.x);
+    const y = Number(value?.y);
+    if(!session || !Number.isFinite(x) || x <= 0 || !Number.isFinite(y) || y <= 0){
+      return false;
+    }
+    updateBoxGraphGeometry({ plot: {
+      prismAxisTargetPx: null,
+      importedMinimumPlotPx: { x, y }
+    } }, { session, reason: reason || 'box-imported-minimum-restore' });
+    return true;
   }
 
   function resolveBoxFrameGeometry(svgBox, fallback = {}){
@@ -14837,7 +16062,7 @@
       width: targetWidth,
       height: targetHeight,
       forceExact: true,
-      preserveAspectLock: false,
+      preserveAspectLock: true,
       updateAspectRatio: true,
       updateDefaults: false,
       authorityMode: 'transient',
@@ -14962,10 +16187,6 @@
     return next;
   }
 
-  function parseBoxPositivePx(value){
-    const numeric = Number.parseFloat(String(value == null ? '' : value));
-    return Number.isFinite(numeric) && numeric > 0 ? numeric : NaN;
-  }
 
   function normalizeBoxViewportExtensionPx(value){
     return Number.isFinite(Number(value)) ? Math.max(0, Math.round(Number(value))) : 0;
@@ -15019,6 +16240,14 @@
     };
   }
 
+  function readBoxPublishedViewportReserves(svg){
+    try{
+      const reserves = JSON.parse(svg?.dataset?.boxViewportReserves || 'null');
+      return reserves && BOX_VIEWPORT_RESERVE_KEYS.every(key => Number.isFinite(reserves[key]) && reserves[key] >= 0)
+        ? Object.fromEntries(BOX_VIEWPORT_RESERVE_KEYS.map(key => [key, reserves[key]])) : null;
+    }catch(_err){ return null; }
+  }
+
   function applyBoxViewportExtensions(nextExtensions, options = {}){
     return applyBoxViewportExtensionPair('vertical', nextExtensions, options);
   }
@@ -15031,7 +16260,7 @@
     if(!controls){
       return;
     }
-    const visible = state.tableFormat !== 'grouped';
+    const visible = state.tableFormat==='grouped'||isPairwiseSignificanceSupported();
     controls.hidden = !visible;
     controls.setAttribute?.('aria-hidden', visible ? 'false' : 'true');
   }
@@ -15114,14 +16343,35 @@
 
   function isBoxPointConnectionModeEligible(graphTypeCandidate, pointModeCandidate){
     const graphType = String(graphTypeCandidate || '').toLowerCase();
-    if(graphType === 'strip'){
+    if(boxUsesStripRenderer(graphType)){
       return true;
     }
     const pointMode = String(pointModeCandidate || '').toLowerCase();
     return pointMode === 'overlay' || pointMode === 'side';
   }
 
-  function buildBoxConnectedPointPathFromTraceMaps(tracePointMaps){
+  function buildBoxConnectedPointPathFromTraceMaps(tracePointMaps, connectionGroups = null){
+    if(Array.isArray(connectionGroups) && connectionGroups.length){
+      const used = new Set();
+      for(const group of connectionGroups){
+        if(!Array.isArray(group) || group.length < 2){
+          return { d: '', segmentCount: 0, rowCount: 0, pointCount: 0 };
+        }
+        for(const index of group){
+          if(!Number.isInteger(index) || index < 0
+            || index >= tracePointMaps.length || used.has(index)){
+            return { d: '', segmentCount: 0, rowCount: 0, pointCount: 0 };
+          }
+          used.add(index);
+        }
+      }
+      const paths = connectionGroups.map(group => buildBoxConnectedPointPathFromTraceMaps(
+        group.map(index => tracePointMaps[index])));
+      return { d: paths.map(path => path.d).filter(Boolean).join(' '),
+        segmentCount: paths.reduce((sum, path) => sum + path.segmentCount, 0),
+        rowCount: Math.max(0, ...paths.map(path => path.rowCount)),
+        pointCount: paths.reduce((sum, path) => sum + path.pointCount, 0) };
+    }
     if(!Array.isArray(tracePointMaps) || tracePointMaps.length < 2){
       return { d: '', segmentCount: 0, rowCount: 0, pointCount: 0 };
     }
@@ -15200,7 +16450,10 @@
     }
     const graphType = String(options.graphType ?? els.boxGraphType?.value ?? '').toLowerCase();
     const pointMode = String(options.pointMode ?? els.boxPointMode?.value ?? '').toLowerCase();
-    const eligible = isBoxPointConnectionModeEligible(graphType, pointMode);
+    const owner = getActiveBoxSessionForState();
+    const hiddenStrip = boxUsesStripRenderer(graphType) &&
+      (isBoxEnteredSummaryOwner(owner) || !resolveBoxCategoricalPresentation(owner,graphType,getBoxSummaryForGraphType(graphType,owner)).observations);
+    const eligible = !hiddenStrip && isBoxPointConnectionModeEligible(graphType, pointMode);
     checkbox.disabled = !eligible;
     checkbox.setAttribute('aria-disabled', eligible ? 'false' : 'true');
     if(control){
@@ -15272,6 +16525,186 @@
     }
   }
 
+  // A manual axis bound can exclude real observations. They are still drawn at
+  // their true value beyond the frame, so the panel states how many exist and
+  // which values sit outside the plotted range instead of silently hiding them.
+  let boxClippedObservationsWarningEl = null;
+
+  function ensureBoxClippedObservationsWarningElement(){
+    if(boxClippedObservationsWarningEl && boxClippedObservationsWarningEl.isConnected){
+      return boxClippedObservationsWarningEl;
+    }
+    const host = els.boxYMax?.closest('fieldset')
+      || els.boxYMin?.closest('fieldset')
+      || els.boxLogScale?.closest('fieldset')
+      || null;
+    if(!host){
+      return null;
+    }
+    const el = global.document.createElement('div');
+    el.className = 'config-panel__warning';
+    el.setAttribute('data-box-clipped-observations', '1');
+    // Same warning contract as the log-scale notice in this panel.
+    el.setAttribute('role', 'alert');
+    el.setAttribute('aria-live', 'polite');
+    el.hidden = true;
+    host.appendChild(el);
+    boxClippedObservationsWarningEl = el;
+    return boxClippedObservationsWarningEl;
+  }
+
+  function formatBoxAxisLimitValue(value){
+    const numeric = Number(value);
+    if(!Number.isFinite(numeric)){
+      return '';
+    }
+    if(Number.isInteger(numeric)){
+      return String(numeric);
+    }
+    return String(Number(numeric.toPrecision(4)));
+  }
+
+  function collectBoxClippedObservationSummary(traces, options = {}){
+    const lower = Number(options.lower);
+    const upper = Number(options.upper);
+    const hasLower = Number.isFinite(lower);
+    const hasUpper = Number.isFinite(upper);
+    let hiddenCount = 0;
+    let aboveCount = 0;
+    let aboveExtreme = null;
+    let belowCount = 0;
+    let belowExtreme = null;
+    (Array.isArray(traces) ? traces : []).forEach(trace => {
+      const values = Array.isArray(trace?.rawY) ? trace.rawY : (Array.isArray(trace?.y) ? trace.y : []);
+      for(let index = 0; index < values.length; index += 1){
+        const value = Number(values[index]);
+        if(!Number.isFinite(value)){
+          continue;
+        }
+        if((options.logDisplayPolicy === 'hide' && value <= 0)
+          || (options.logDisplayPolicy === 'offset' && value <= -1)){
+          hiddenCount += 1;
+          continue;
+        }
+        if(hasUpper && value > upper){
+          aboveCount += 1;
+          if(aboveExtreme == null || value > aboveExtreme){
+            aboveExtreme = value;
+          }
+        }else if(hasLower && value < lower){
+          belowCount += 1;
+          if(belowExtreme == null || value < belowExtreme){
+            belowExtreme = value;
+          }
+        }
+      }
+    });
+    if(!aboveCount && !belowCount && !hiddenCount){
+      return null;
+    }
+    return {
+      total: aboveCount + belowCount,
+      above: { count: aboveCount, extreme: aboveExtreme },
+      below: { count: belowCount, extreme: belowExtreme },
+      limitLow: hasLower ? lower : null,
+      limitHigh: hasUpper ? upper : null,
+      axisLabel: options.axisLabel === 'Values' ? 'Values' : 'Y',
+      hiddenNonpositive: hiddenCount,
+      logDisplayPolicy: options.logDisplayPolicy
+    };
+  }
+
+  function buildBoxClippedObservationMessage(summary){
+    if(!summary || (!(Number(summary.total) > 0) && !(Number(summary.hiddenNonpositive) > 0))){
+      return '';
+    }
+    const axisLabel = summary.axisLabel === 'Values' ? 'Values' : 'Y';
+    const parts = [];
+    const above = summary.above || {};
+    const below = summary.below || {};
+    if(Number(above.count) > 0){
+      parts.push(`${above.count} above the ${axisLabel} max (${formatBoxAxisLimitValue(summary.limitHigh)}), ${Number(above.count) > 1 ? 'up to' : 'at'} ${formatBoxAxisLimitValue(above.extreme)}`);
+    }
+    if(Number(below.count) > 0){
+      parts.push(`${below.count} below the ${axisLabel} min (${formatBoxAxisLimitValue(summary.limitLow)}), ${Number(below.count) > 1 ? 'down to' : 'at'} ${formatBoxAxisLimitValue(below.extreme)}`);
+    }
+    const messages = [];
+    if(summary.total > 0){
+      messages.push(`${summary.total} observation${Number(summary.total) === 1 ? ' is' : 's are'} outside the plotted ${axisLabel} range: ${parts.join('; ')}.`);
+    }
+    if(Number(summary.hiddenNonpositive) > 0){
+      messages.push(`${summary.hiddenNonpositive} observation${summary.hiddenNonpositive === 1 ? ' is' : 's are'} hidden on the ${axisLabel} axis because ${summary.logDisplayPolicy === 'offset' ? 'log(x + 1) requires values above −1' : 'log scaling requires positive values'}.`);
+    }
+    return messages.join(' ');
+  }
+
+  function buildBoxSummaryNotice(traces){
+    const specs = traces.map(trace => trace.__summarySpec).filter(Boolean);
+    const messages = [];
+    const invalid = specs.filter(spec => spec.reason === 'nonpositive-geometric-observation').length;
+    if(invalid) messages.push('Geometric summary omitted for ' + invalid + (invalid === 1 ? ' group' : ' groups') + ': all included observations must be positive.');
+    const intervals = specs.filter(spec => spec.mode === 'median-ci' && Number.isFinite(spec.achievedConfidence));
+    if(intervals.length){
+      const percent = value => (value * 100).toFixed(2).replace(/\.?0+$/, '') + '%';
+      const levels = intervals.map(spec => spec.achievedConfidence);
+      const min = Math.min(...levels), max = Math.max(...levels);
+      const coverage = percent(min) === percent(max) ? percent(min) : percent(min) + ' to ' + percent(max);
+      messages.push('Median CI coverage: ' + coverage + ' (requested ' + percent(intervals[0].confidenceLevel) + ').');
+    }
+    if(specs.some(spec => spec.mode === 'median-ci' && spec.sampleCount === 1)) messages.push('Median CI unavailable for single observations.');
+    return messages.join(' ');
+  }
+
+  function projectBoxSummaryNotice(owner){
+    if(!owner || !isBoxSessionActiveForModuleState(owner)) return;
+    const element = getBoxNodeById('boxSummaryWarning', { root: owner.root });
+    if(!element) return;
+    const message = owner.cache?.summaryNotice || '';
+    element.textContent = message;
+    element.hidden = !message;
+  }
+
+  function updateBoxSummaryNotice(owner, message){
+    if(!owner?.cache) return;
+    owner.cache.summaryNotice = message;
+    projectBoxSummaryNotice(owner);
+  }
+
+  function projectBoxClippedObservationsWarning(session = null){
+    const summary = (session || getActiveBoxSessionForState())?.cache?.clippedObservations || null;
+    const message = buildBoxClippedObservationMessage(summary);
+    if(!message){
+      if(boxClippedObservationsWarningEl){
+        boxClippedObservationsWarningEl.textContent = '';
+        boxClippedObservationsWarningEl.hidden = true;
+      }
+      return false;
+    }
+    const el = ensureBoxClippedObservationsWarningElement();
+    if(!el){
+      return false;
+    }
+    if(el.textContent !== message){
+      el.textContent = message;
+    }
+    el.hidden = false;
+    return true;
+  }
+
+  function updateBoxClippedObservationsWarning(traces, options = {}){
+    const ownerSession = options.session || getActiveBoxSessionForState();
+    const summary = collectBoxClippedObservationSummary(traces, options);
+    if(ownerSession?.cache){
+      ownerSession.cache.clippedObservations = summary;
+      ownerSession.updatedAt = Date.now();
+    }
+    if(!ownerSession || !isBoxSessionActiveForModuleState(ownerSession)){
+      return summary;
+    }
+    projectBoxClippedObservationsWarning(ownerSession);
+    return summary;
+  }
+
   function validateBoxLogScale(){
     const axisLabel = resolveBoxOwnedFlipAxes(getActiveBoxSessionForState()?.state, state.flipAxes) ? 'Values' : 'Y';
     const manualMin = parseFloat(els.boxYMin?.value);
@@ -15303,14 +16736,11 @@
     const dataStartRow = getBoxDataStartRow();
     let hasZeros = false;
     let hasNegatives = false;
-    let firstZeroLocation = null;
-    let firstNegativeLocation = null;
+    const nonpositiveValues = [];
     for(let c = 0; c < colCount; c += 1){
       if(analysis.isColumnExcluded?.(c)){
         continue;
       }
-      const headerCell = dataMatrix?.[0]?.[c];
-      const columnLabel = (headerCell && String(headerCell).trim()) || `Column ${c + 1}`;
       for(let r = dataStartRow; r < rowCount; r += 1){
         if(analysis.isRowExcluded?.(r) || analysis.isCellExcluded?.(r, c)){
           continue;
@@ -15323,39 +16753,18 @@
         if(Number.isFinite(value)){
           if(value < 0){
             hasNegatives = true;
-            if(!firstNegativeLocation){
-              firstNegativeLocation = { column: c, row: r, value, columnLabel };
-            }
+            nonpositiveValues.push(value);
           }else if(value === 0){
             hasZeros = true;
-            if(!firstZeroLocation){
-              firstZeroLocation = { column: c, row: r, value, columnLabel };
-            }
+            nonpositiveValues.push(value);
           }
         }
       }
     }
-    if(hasNegatives){
-      const loc = firstNegativeLocation;
-      const formatted = loc.value.toPrecision(4);
-      const message = `Cannot enable log scale because ${axisLabel} data in "${loc.columnLabel}" includes ${formatted} at row ${loc.row + 1}.`;
-      if(boxDebugEnabled()){
-        boxLog('Debug: box log scale blocked by negative data', { column: loc.column, row: loc.row, value: loc.value, columnLabel: loc.columnLabel });
-      }
-      return { allowed: false, reason: 'data', value: loc.value, message, hasZeros, hasNegatives: true };
-    }
-    if(hasZeros){
-      const loc = firstZeroLocation;
-      const message = `Data contains zero values. Would you like to use log(x+1) transform instead?`;
-      if(boxDebugEnabled()){
-        boxLog('Debug: box log scale has zeros', { column: loc.column, row: loc.row, columnLabel: loc.columnLabel });
-      }
-      return { allowed: false, reason: 'zeros', value: 0, message, hasZeros: true, hasNegatives: false, canUsePlusOne: true };
-    }
     if(boxDebugEnabled()){
       boxLog('Debug: box log scale validation passed');
     }
-    return { allowed: true };
+    return { allowed: true, hasZeros, hasNegatives, nonpositiveValues };
   }
 
   function applyBoxLogScaleValidationFailure(validation, context){
@@ -15487,6 +16896,11 @@
   }
 
   function updateStatsCorrectionSummary(count,resultModel=null){
+    if(state.tableFormat==='grouped'){
+      const data=resultModel?.groupedSummary||prepareGroupedStatsData([],{axisLabels:state.lastAxisLabels});
+      updateGroupedCorrectionSummary(resolveBoxStatsModel().resolveGroupedAnalysisPlan(state.groupedStats,data,state.statsCorrection),resultModel);
+      return;
+    }
     const noteEl = els.statsCorrectionNote || getBoxNodeById('statsCorrectionNote');
     if(!noteEl){
       boxLog('Debug: box updateStatsCorrectionSummary missing element');
@@ -15527,8 +16941,9 @@
         effectivePostHoc==='dunnettT3Test'?'Dunnett T3':
         effectivePostHoc==='dunnett'?'Pooled t + Sidak versus control':
         effectivePostHoc==='dunnettT3'?'Welch + Sidak versus control':
+        effectivePostHoc==='friedmanDunn'?'Dunn comparisons after Friedman':
         effectivePostHoc==='nemenyi'?'Nemenyi rank comparisons':
-        effectivePostHoc==='dunn'?"Dunn's rank comparisons":effectivePostHoc
+        effectivePostHoc==='dunn'?"Dunn's rank comparisons":(resolution?.effectiveLabel || effectivePostHoc)
       );
       const method=resultModel?.effectiveAnalysisSpec?.correctionMethod || resultModel?.effectiveComparisonMethod || state.statsCorrection;
       const intrinsic=resolution?.intrinsicCorrection===true;
@@ -15567,7 +16982,7 @@
       ? 'One-sample correction'
       : (state.statsMode==='custom'
         ? 'Custom-pair correction'
-        : (effectivePostHoc==='dunn'?"Dunn's test correction":(effectivePostHoc==='nemenyi'?"Nemenyi correction":"Multiple-testing correction")));
+        : (effectivePostHoc==='dunn' || effectivePostHoc==='friedmanDunn'?"Dunn's test correction":(effectivePostHoc==='nemenyi'?"Nemenyi correction":"Multiple-testing correction")));
     noteEl.textContent=`${labelPrefix}: ${meta.label} (${detail}).`;
     noteEl.dataset.method=meta.key;
     noteEl.dataset.correctionLabel=meta.shortLabel || meta.label;
@@ -15590,6 +17005,9 @@
     els.hotContainer = getBoxNodeById('hot', { root });
     els.hotWrapper = getBoxNodeById('hotWrapper', { root });
     els.plotDiv = getBoxNodeById('boxPlot', { root });
+    els.boxAnalysisRecipeControls = byId('boxAnalysisRecipeControls');
+    els.boxAnalysisRecipeSelect = byId('boxAnalysisRecipeSelect');
+    els.boxAnalysisRecipeDetails = byId('boxAnalysisRecipeDetails');
     els.tableFormat = getBoxNodeById('boxTableFormat', { root });
     els.boxTableFormat = els.tableFormat;
     els.groupedControls = getBoxNodeById('boxGroupedControls', { root });
@@ -15633,9 +17051,8 @@
     els.boxShowLegend=byId('boxShowLegend');
     boxLegendControl = els.boxShowLegend?.closest('label') || null;
     els.boxLogScale=byId('boxLogScale');
-    els.boxLogScaleLabel=byId('boxLogScaleLabel');
     els.boxLogBase=byId('boxLogBase');
-    els.boxLogBaseControl=byId('boxLogBaseControl');
+    els.boxLogDisplayPolicy=byId('boxLogDisplayPolicy');
     if(!refsOnly){
       clearBoxLogWarning();
     }
@@ -15658,6 +17075,14 @@
     }
     els.boxIndividualSummaryCtl=byId('boxIndividualSummaryCtl');
     els.boxIndividualSummary=byId('boxIndividualSummary');
+    els.boxSummaryCenter=byId('boxSummaryCenter');
+    els.boxSummaryCenterCtl=byId('boxSummaryCenterCtl');
+    els.boxSummaryScope=byId('boxSummaryScope');
+    els.boxSummaryScopeCtl=byId('boxSummaryScopeCtl');
+    els.boxStripObservations=byId('boxStripObservations');
+    els.boxStripObservationsCtl=byId('boxStripObservationsCtl');
+    els.boxPointErrorMode=byId('boxPointErrorMode');
+    els.boxPointErrorModeCtl=byId('boxPointErrorModeCtl');
     els.boxSignificanceControls=byId('boxSignificanceControls');
     if(!refsOnly){
       ensureBoxSignificanceControlPlacement();
@@ -15722,6 +17147,9 @@
         els.boxGraphType,
         els.boxLayoutMode,
         els.boxIndividualSummary,
+        els.boxSummaryCenter,
+        els.boxSummaryScope,
+        els.boxPointErrorMode,
         els.boxErrorMode,
         els.boxPointMode,
         els.boxWhiskerRule
@@ -15739,23 +17167,16 @@
 	    return meta;
 	  }
 
-  function getBoxGraphTypeDefaultBorderWidth(graphTypeCandidate){
-    const graphType = typeof graphTypeCandidate === 'string' && graphTypeCandidate.trim()
-      ? graphTypeCandidate.trim()
-      : (els?.boxGraphType?.value || 'box');
-    return (graphType === 'bar' || graphType === 'box' || graphType === 'notched') ? '0' : '1';
-  }
-
   function normalizeBoxBorderWidthByGraphTypeMap(rawMap){
-    const allowedGraphTypes = ['box','notched','bar','violin','strip'];
+    const allowedGraphTypes = ['box','notched','bar','violin','strip','point'];
     const normalized = {};
     const source = rawMap && typeof rawMap === 'object' ? rawMap : null;
     allowedGraphTypes.forEach(graphType => {
-      const candidate = source && source[graphType] != null ? source[graphType] : getBoxGraphTypeDefaultBorderWidth(graphType);
+      const candidate = source?.[graphType] ?? DEFAULT_BOX_BORDER_WIDTH;
       const numeric = Number(candidate);
       normalized[graphType] = Number.isFinite(numeric) && numeric >= 0
         ? String(numeric)
-        : getBoxGraphTypeDefaultBorderWidth(graphType);
+        : DEFAULT_BOX_BORDER_WIDTH;
     });
     return normalized;
   }
@@ -15775,9 +17196,7 @@
       ? graphTypeCandidate.trim()
       : getCurrentBoxGraphTypeForStyle();
     const borderWidthMap = ensureBoxBorderWidthState();
-    const fallback = getBoxGraphTypeDefaultBorderWidth(graphType);
-    const nextValue = borderWidthMap[graphType] != null ? borderWidthMap[graphType] : fallback;
-    borderWidthMap[graphType] = nextValue;
+    const nextValue = borderWidthMap[graphType] ?? DEFAULT_BOX_BORDER_WIDTH;
     if(els?.boxBorderWidth && options.updateControl !== false){
       els.boxBorderWidth.value = String(nextValue);
     }
@@ -15793,7 +17212,7 @@
       const numeric = Number(candidate);
       const normalized = Number.isFinite(numeric) && numeric >= 0
         ? String(numeric)
-        : getBoxGraphTypeDefaultBorderWidth(graphType);
+        : DEFAULT_BOX_BORDER_WIDTH;
       borderWidthMap[graphType] = normalized;
       return normalized;
     }
@@ -15944,7 +17363,7 @@
 	  }
 
 	  function sanitizeSignificanceLabelMode(value){
-	    return value === 'decision' ? 'decision' : DEFAULT_SIGNIFICANCE_LABEL_MODE;
+	    return Shared.statsInference.normalizeSignificanceLabelMode(value);
 	  }
 
 	  function sanitizeSignificancePDecimals(value){
@@ -15953,7 +17372,9 @@
 	      return DEFAULT_SIGNIFICANCE_P_DECIMALS;
 	    }
 	    const rounded = Math.round(numeric);
-	    return Math.max(0, Math.min(8, rounded));
+	    // Three decimals is the shared reporting policy; a graph label may never
+	    // show a different number of decimals than the table for the same value.
+	    return Math.max(3, Math.min(8, rounded));
 	  }
 
 	  function ensureSignificanceStyle(){
@@ -16251,17 +17672,21 @@
     return svg.querySelector('g[data-layer="box-axis"]');
   }
 
-  function resolveBoxPointGroupsForLiveStyle(traceIndex){
+  function resolveBoxPointGroupsForLiveStyle(traceIndex, plotObjectId = null){
     const plot = els.plotDiv || getBoxNodeById('boxPlot');
     if(!plot || typeof plot.querySelectorAll !== 'function'){
       return [];
     }
     const groups = Array.from(plot.querySelectorAll('g[data-export-layer="box-points"]'));
-    if(traceIndex == null){
+    const targetPlotObjectId = String(plotObjectId ?? '').trim();
+    if(traceIndex == null && !targetPlotObjectId){
       return groups;
     }
-    const targetTrace = String(traceIndex);
-    return groups.filter(group => String(group.getAttribute('data-style-trace') ?? group.getAttribute('data-trace') ?? '').trim() === targetTrace);
+    const targetTrace = traceIndex == null ? null : String(traceIndex);
+    return groups.filter(group => (
+      (targetTrace == null || String(group.getAttribute('data-style-trace') ?? group.getAttribute('data-trace') ?? '').trim() === targetTrace)
+      && (!targetPlotObjectId || String(group.getAttribute('data-plot-object-id') || '').trim() === targetPlotObjectId)
+    ));
   }
 
   function applyBoxPointProxyStyleLive(group, patch){
@@ -16277,8 +17702,8 @@
       syncBoxPointProxyStyle(node, {
         fill: patch.fill != null ? patch.fill : node.getAttribute('data-point-fill'),
         stroke: patch.stroke != null ? patch.stroke : node.getAttribute('data-point-stroke'),
-        fillOpacity: patch.opacity != null ? patch.opacity : readBoxPointSourceNumber(node, ['data-point-fill-opacity']),
-        strokeOpacity: patch.opacity != null ? patch.opacity : readBoxPointSourceNumber(node, ['data-point-stroke-opacity']),
+        fillOpacity: patch.markerFillAlpha != null ? 1-patch.markerFillAlpha : patch.opacity != null ? patch.opacity : readBoxPointSourceNumber(node, ['data-point-fill-opacity']),
+        strokeOpacity: patch.markerOutlineAlpha != null ? 1-patch.markerOutlineAlpha : patch.opacity != null ? patch.opacity : readBoxPointSourceNumber(node, ['data-point-stroke-opacity']),
         strokeWidth: patch.borderWidth != null ? patch.borderWidth : (patch.strokeWidth != null ? patch.strokeWidth : readBoxPointSourceNumber(node, ['data-point-stroke-width'])),
         pointRadius: Number.isFinite(pointRadius) && pointRadius > 0 ? pointRadius : ((readBoxPointSourceNumber(node, ['data-point-size']) || 0) / 2),
         shape: patch.shape != null ? patch.shape : readBoxPointSourceAttr(node, ['data-shape'])
@@ -16291,18 +17716,23 @@
     if(!patch || typeof patch !== 'object'){
       return false;
     }
+    const owner = getBoxProjectionSession({ reason: 'box-live-point-style' }, { create: false });
+    // The same dataset style also paints its summary symbol. A swarm-only
+    // update cannot publish a complete graph when that symbol is enabled.
+    if(resolveBoxCategoricalPresentation(owner,owner?.state?.controls?.graphType).center !== 'line') return false;
     const normalizedInputPatch = normalizeBoxPointStylePatch(patch);
-    if(isBoxLiveStyleDisabled()){
+    if(normalizedInputPatch.opacity != null || isBoxLiveStyleDisabled()){
       return false;
     }
     const graphType = els.boxGraphType?.value;
-    if(graphType !== 'strip'){
+    if(!boxUsesStripRenderer(graphType)){
       return false;
     }
     const opts = options && typeof options === 'object' ? options : {};
     const traceIndex = opts.traceIndex != null ? String(opts.traceIndex) : null;
+    const plotObjectId = String(opts.plotObjectId ?? '').trim();
     const persistState = opts.persistState !== false;
-    const groups = resolveBoxPointGroupsForLiveStyle(traceIndex);
+    const groups = resolveBoxPointGroupsForLiveStyle(traceIndex, plotObjectId);
     if(!groups.length){
       return false;
     }
@@ -16329,6 +17759,10 @@
       if(Number.isFinite(opacityNumeric)){
         stylePatch.opacity = Math.max(0, Math.min(1, opacityNumeric));
       }
+    }
+    for(const key of ['markerFillAlpha','markerOutlineAlpha']){
+      const alpha = symbolGeometry.normalizeAlpha(normalizedInputPatch[key]);
+      if(alpha != null) stylePatch[key] = alpha;
     }
     if(normalizedInputPatch.size != null){
       const sizeNumeric = Number(normalizedInputPatch.size);
@@ -16394,6 +17828,12 @@
         });
         applied = true;
       }
+      for(const [key,attr] of [['markerFillAlpha','fill-opacity'],['markerOutlineAlpha','stroke-opacity']]){
+        if(stylePatch[key] != null){
+          nodes.forEach(node => node.setAttribute(attr,String(1-stylePatch[key])));
+          applied = true;
+        }
+      }
       if(stylePatch.size != null || stylePatch.shape != null){
         geometryFallbackNeeded = true;
       }
@@ -16406,6 +17846,8 @@
   }
 
   function tryApplyBoxPaletteLive(options){
+    const owner = getBoxProjectionSession({reason:'box-palette-live'},{create:false});
+    if(owner?.state?.controls?.graphType === 'point') return false;
     if(isBoxLiveStyleDisabled()){
       return false;
     }
@@ -16441,6 +17883,9 @@
         : null);
     const hasBorderWidth = Number.isFinite(explicitPointBorderWidthRaw);
     const useUnifiedStripDefaults = colorMode !== 'individual' && isBoxGrayscaleScheme(schemeId);
+    const useBlackPointFill = boxUsesStripRenderer(graphType)
+      ? useUnifiedStripDefaults
+      : pointMode === 'overlay' || pointMode === 'outliers';
     let applied = false;
     const resolvePaletteColors = colorIndex => resolveThemeAwareDefaultTraceColors({
       schemeId,
@@ -16465,18 +17910,26 @@
       return { group, traceIndex, colorIndex, styleIndex };
     };
 
+    const resolveBodyPaint = (colorIndex, styleIndex, plotStyle) => {
+      const themed = resolvePaletteColors(colorIndex);
+      const styleOverride = normalizeTraceStyleColorOverridesForScheme(
+        mergeBoxStyleObjects(opts.shapeGlobalStyle, opts.shapeStyles?.[styleIndex],
+          plotStyle?.traceShapeStyle || plotStyle?.trace || null), { schemeId });
+      return {
+        fill: resolveBoxThemeAwareStyleColor(resolveTraceShapeFillStyleColor(styleOverride), themed.fillColor, { schemeId }),
+        stroke: resolveBoxThemeAwareStyleColor(resolveTraceShapeBorderStyleColor(styleOverride), themed.borderColor, { schemeId })
+      };
+    };
     const bodyNodes = Array.from(plot.querySelectorAll(`${getBoxBodyShapeSelector()}[data-trace]`));
     bodyNodes.forEach(node => {
       const { colorIndex, styleIndex } = resolveNodeIndices(node, 'g[data-trace]');
-      const themedColors = resolvePaletteColors(colorIndex);
-      const styleOverride = normalizeTraceStyleColorOverridesForScheme(
-        opts.shapeStyles?.[styleIndex] || opts.shapeGlobalStyle || null,
-        { schemeId }
-      );
-      const fill = resolveBoxThemeAwareStyleColor(resolveTraceShapeFillStyleColor(styleOverride), themedColors.fillColor, { schemeId });
-      const stroke = resolveBoxThemeAwareStyleColor(resolveTraceShapeBorderStyleColor(styleOverride), themedColors.borderColor, { schemeId });
-      const preserveViolinInsetFill = node.getAttribute('data-box-violin-summary') === '1';
-      if(fill && !preserveViolinInsetFill){ node.setAttribute('fill', fill); }
+      const plotObjectId = String(node.getAttribute('data-plot-object-id') || '').trim();
+      const plotKey = plotObjectId
+        ? (Shared.datasetPresentation?.keyFor?.({ plotObjectId }) || `plot:${plotObjectId}`)
+        : null;
+      const plotStyle = plotKey ? (opts.plotStyles || state.plotStyles || {})[plotKey] : null;
+      const { fill, stroke } = resolveBodyPaint(colorIndex, styleIndex, plotStyle);
+      if(fill){ node.setAttribute('fill', fill); }
       if(stroke){ node.setAttribute('stroke', stroke); }
       applied = true;
     });
@@ -16488,12 +17941,15 @@
       }
       const { colorIndex, styleIndex } = resolveNodeIndices(group, 'g[data-export-layer="box-points"]');
       const themedColors = resolvePaletteColors(colorIndex);
-      const fallbackPaint = graphType !== 'violin' && (pointMode === 'overlay' || pointMode === 'outliers')
-        ? resolveScientificOverlayPointColors(themedColors.fillColor, themedColors.borderColor)
-        : { fill: themedColors.fillColor, stroke: themedColors.borderColor };
+      const plotObjectId = String(group.getAttribute('data-plot-object-id') || '').trim();
+      const plotKey = plotObjectId
+        ? (Shared.datasetPresentation?.keyFor?.({ plotObjectId }) || `plot:${plotObjectId}`)
+        : null;
+      const plotStyle = plotKey ? (opts.plotStyles || state.plotStyles || {})[plotKey] : null;
+      const fallbackPaint = resolveBoxPointColors(themedColors.fillColor, themedColors.borderColor, useBlackPointFill);
       const pointPaint = resolveBoxPointPalettePaint(
         explicitPointGlobalStyle,
-        opts.pointStyles?.[styleIndex],
+        mergeBoxStyleObjects(opts.pointStyles?.[styleIndex], plotStyle?.pointStyle || plotStyle?.point),
         fallbackPaint.fill,
         fallbackPaint.stroke
       );
@@ -16505,12 +17961,15 @@
     nodes.forEach(node => {
       const { colorIndex, styleIndex } = resolveNodeIndices(node, 'g[data-export-layer="box-points"][data-trace]');
       const themedColors = resolvePaletteColors(colorIndex);
-      const fallbackPaint = graphType !== 'violin' && (pointMode === 'overlay' || pointMode === 'outliers')
-        ? resolveScientificOverlayPointColors(themedColors.fillColor, themedColors.borderColor)
-        : { fill: themedColors.fillColor, stroke: themedColors.borderColor };
+      const plotObjectId = String(node.getAttribute('data-plot-object-id') || '').trim();
+      const plotKey = plotObjectId
+        ? (Shared.datasetPresentation?.keyFor?.({ plotObjectId }) || `plot:${plotObjectId}`)
+        : null;
+      const plotStyle = plotKey ? (opts.plotStyles || state.plotStyles || {})[plotKey] : null;
+      const fallbackPaint = resolveBoxPointColors(themedColors.fillColor, themedColors.borderColor, useBlackPointFill);
       const pointPaint = resolveBoxPointPalettePaint(
         explicitPointGlobalStyle,
-        opts.pointStyles?.[styleIndex],
+        mergeBoxStyleObjects(opts.pointStyles?.[styleIndex], plotStyle?.pointStyle || plotStyle?.point),
         fallbackPaint.fill,
         fallbackPaint.stroke
       );
@@ -16538,18 +17997,31 @@
       const styleIndex = Number.isInteger(styleIndexRaw) && styleIndexRaw >= 0 ? styleIndexRaw : traceIndex;
       const colorIndexRaw = Number(summaryGroup?.getAttribute?.('data-color-index') ?? node.getAttribute('data-color-index') ?? traceIndex);
       const colorIndex = Number.isInteger(colorIndexRaw) && colorIndexRaw >= 0 ? colorIndexRaw : 0;
+      const plotObjectId = String(summaryGroup?.getAttribute?.('data-plot-object-id') || node.getAttribute('data-plot-object-id') || '').trim();
+      const plotKey = plotObjectId
+        ? (Shared.datasetPresentation?.keyFor?.({ plotObjectId }) || `plot:${plotObjectId}`)
+        : null;
+      const plotStyle = plotKey ? (opts.plotStyles || state.plotStyles || {})[plotKey] : null;
       const traceSummaryStyle = opts.summaryStyles && typeof opts.summaryStyles === 'object'
         ? (opts.summaryStyles[styleIndex] || opts.summaryStyles[String(styleIndex)] || null)
         : null;
-      const summaryStyle = traceSummaryStyle || (opts.summaryGlobalStyle && typeof opts.summaryGlobalStyle === 'object' ? opts.summaryGlobalStyle : null);
+      const summaryStyle = mergeBoxStyleObjects(
+        opts.summaryGlobalStyle && typeof opts.summaryGlobalStyle === 'object' ? opts.summaryGlobalStyle : null,
+        traceSummaryStyle,
+        plotStyle?.summaryStyle || plotStyle?.summary
+      );
       const themedSummaryColors = resolvePaletteColors(colorIndex);
       const overlayKind = node.getAttribute('data-box-overlay-kind');
+      // Violin's inset and whiskers use the same summary role as other
+      // distributions, with its existing body-border default.
+      const violinDefault = graphType === 'violin' && overlayKind
+        ? resolveBodyPaint(colorIndex, styleIndex, plotStyle).stroke : null;
       const summaryColor = overlayKind
         ? resolveBoxOverlayStrokeColor(
           summaryStyle,
           themedSummaryColors.fillColor,
           themedSummaryColors.borderColor,
-          { schemeId }
+          { schemeId, defaultColor: violinDefault }
         )
         : resolveBoxSummaryOverlayColor(
           summaryStyle,
@@ -16565,8 +18037,33 @@
       const colorIndexRaw = Number(node.getAttribute('data-legend-index'));
       const colorIndex = Number.isInteger(colorIndexRaw) && colorIndexRaw >= 0 ? colorIndexRaw : 0;
       const themedColors = resolvePaletteColors(colorIndex);
-      node.setAttribute('fill', themedColors.fillColor);
-      node.setAttribute('stroke', themedColors.borderColor);
+      const plotObjectId = String(node.getAttribute('data-plot-object-id') || '').trim();
+      const plotKey = plotObjectId
+        ? (Shared.datasetPresentation?.keyFor?.({ plotObjectId }) || `plot:${plotObjectId}`)
+        : null;
+      const plotStyle = plotKey ? (opts.plotStyles || state.plotStyles || {})[plotKey] : null;
+      if(boxUsesStripRenderer(graphType)){
+        const fallbackPaint = resolveBoxPointColors(themedColors.fillColor, themedColors.borderColor, useBlackPointFill);
+        const pointPaint = resolveBoxPointPalettePaint(
+          explicitPointGlobalStyle,
+          plotStyle?.pointStyle || plotStyle?.point,
+          fallbackPaint.fill,
+          fallbackPaint.stroke
+        );
+        node.setAttribute('fill', pointPaint.fill);
+        node.setAttribute('stroke', pointPaint.border);
+      }else{
+        const traceStyle = normalizeTraceStyleColorOverridesForScheme(
+          plotStyle?.traceShapeStyle || plotStyle?.trace || null,
+          { schemeId }
+        );
+        node.setAttribute('fill', resolveBoxThemeAwareStyleColor(
+          resolveTraceShapeFillStyleColor(traceStyle), themedColors.fillColor, { schemeId }
+        ));
+        node.setAttribute('stroke', resolveBoxThemeAwareStyleColor(
+          resolveTraceShapeBorderStyleColor(traceStyle), themedColors.borderColor, { schemeId }
+        ));
+      }
       applied = true;
     });
 
@@ -16822,7 +18319,7 @@
   }
 
   function syncSignificanceStyleToStatsContext(){
-    const ctx = getBoxStatsContextState(getActiveBoxSessionForState(), { syncFallbackFromState: true });
+    const ctx = getBoxStatsContextState(getActiveBoxSessionForState());
     if(!ctx || !ctx.helpers || !ctx.helpers.annotationStyle){
       return false;
     }
@@ -16842,7 +18339,7 @@
   }
 
   function refreshSignificanceAnnotations(reason){
-    const ctx = getBoxStatsContextState(getActiveBoxSessionForState(), { syncFallbackFromState: true });
+    const ctx = getBoxStatsContextState(getActiveBoxSessionForState());
     const hasContext = ctx && Array.isArray(ctx.traces) && ctx.traces.length > 0;
     const hasFreshResults = state.statsLastRunVersion === state.statsContextVersion && state.statsLastRunVersion > 0;
     if(!hasContext || !hasFreshResults || isBoxStatsComputationPending(getActiveBoxSessionForState()) || !state.showSignificanceBars){
@@ -16905,14 +18402,15 @@
       getWhiskerMode: () => normalizeSignificanceWhiskerMode(style().whiskerMode),
       getLabelMode: () => sanitizeSignificanceLabelMode(settings().significanceLabelMode),
       getPScientific: () => sanitizeSignificancePScientific(style().pScientific),
-      getPDecimals: () => sanitizeSignificancePDecimals(style().pDecimals),
+      // Decimal precision is part of the shared reporting policy, not a
+      // figure-local override. Keep the legacy persisted field for reopened
+      // workspaces but do not expose a control that cannot change the result.
       onThicknessChange: value => changeStyle('thickness', Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : DEFAULT_SIGNIFICANCE_THICKNESS, 'significance-thickness'),
       onColorChange: value => changeStyle('color', typeof value === 'string' && value.trim() ? value.trim() : DEFAULT_SIGNIFICANCE_COLOR, 'significance-color', 'paint'),
       onWhiskersChange: value => changeStyle('showWhiskers', value !== false, 'significance-whiskers'),
       onWhiskerModeChange: value => changeStyle('whiskerMode', normalizeSignificanceWhiskerMode(value), 'significance-whisker-mode'),
       onLabelModeChange: value => commitBoxSignificanceControl(owner, { significanceLabelMode: sanitizeSignificanceLabelMode(value) }, 'significance-label-mode'),
-      onPScientificChange: value => changeStyle('pScientific', sanitizeSignificancePScientific(value), 'significance-p-scientific'),
-      onPDecimalsChange: value => changeStyle('pDecimals', sanitizeSignificancePDecimals(value), 'significance-p-decimals')
+      onPScientificChange: value => changeStyle('pScientific', sanitizeSignificancePScientific(value), 'significance-p-scientific')
     };
   }
 
@@ -16948,6 +18446,8 @@
   }
 
   function getBoxTableFormatForHot(hotInstance = null){
+    const summarySchema = hotInstance?.getSummarySourceSchema?.();
+    if(summarySchema) return summarySchema.layout === 'grouped' ? 'grouped' : 'single';
     const hotTabId = resolveBoxTabId(hotInstance?.__boxTabId || resolveBoxTabIdFromNode(hotInstance?.__boxHostContainer || null) || null);
     if(hotTabId){
       const session = getBoxSession(hotTabId, {
@@ -17263,7 +18763,7 @@
   }
 
   function getBoxGroupedHeaderEntries(hotInstance, options = {}){
-    const hot = hotInstance || getBoxActiveHotManager();
+    const hot = hotInstance || (Array.isArray(options.dataMatrix) && Number.isInteger(options.colCount) ? null : getBoxActiveHotManager());
     const replicates = getBoxGroupedReplicateCount(options);
     const data = Array.isArray(options.dataMatrix)
       ? options.dataMatrix
@@ -17316,7 +18816,8 @@
   }
 
   function getBoxGroupedConditionLabels(hotInstance, options = {}){
-    const hot = hotInstance || getBoxActiveHotManager();
+    const explicitSource = Array.isArray(options.dataMatrix) && Number.isInteger(options.colCount);
+    const hot = hotInstance || (explicitSource ? null : getBoxActiveHotManager());
     const replicates = getBoxGroupedReplicateCount(options);
     if(replicates < 1){
       return [];
@@ -17408,12 +18909,13 @@
     }
     const replicates = getBoxGroupedReplicateCount(options);
     const data = hasOptionMatrix ? options.dataMatrix : (hot.getData() || []);
-    const colCount = Number.isInteger(options.colCount)
-      ? options.colCount
-      : (typeof hot?.countCols === 'function' ? hot.countCols() : (Array.isArray(data[0]) ? data[0].length : 0));
-    const minGroupCount = Number.isInteger(options.minGroupCount)
-      ? Math.max(1, options.minGroupCount)
-      : Math.max(1, getBoxGroupedGroupCount(colCount, replicates));
+    // A minimum is not an exact group count, and padded grid capacity is
+    // not source data. Capture every meaningful group from the same matrix.
+    const usedCols = Math.max(getBoxUsedValueColumnCount(data, { headerRows: BOX_GROUPED_HEADER_ROW_COUNT }),
+      getBoxGroupedHeaderColumnCount(data));
+    const colCount = Number.isInteger(options.colCount) ? options.colCount : usedCols;
+    const minGroupCount = Math.max(2, Number(options.minGroupCount) || 0,
+      getBoxGroupedGroupCount(Math.max(usedCols, colCount), replicates));
     const groups = getBoxGroupedHeaderEntries(hot, {
       replicates,
       colCount,
@@ -17841,6 +19343,7 @@
 
   function updateGroupedHeaders(hotInstance){
     const hot = hotInstance || getBoxActiveHotManager();
+    if(hot?.getSummarySourceSchema?.()) return;
     const tableFormat = hot ? getBoxTableFormatForHot(hot) : state.tableFormat;
     if(tableFormat !== 'grouped' || !hot){
       boxLog('Debug: updateGroupedHeaders skipped',{ tableFormat, hasHot: !!hot });
@@ -17897,6 +19400,7 @@
 
   function applyTableFormatToHot(hotInstance){
     const hot = hotInstance || getBoxActiveHotManager();
+    if(hot?.getSummarySourceSchema?.()) return;
     if(!hot){
       boxLog('Debug: applyTableFormatToHot skipped no hot');
       return;
@@ -17996,6 +19500,9 @@
     const activeHot = getBoxActiveHotManager();
     const ownerSession = getBoxSessionForHot(activeHot, { reason: 'box-table-format-owner' }, { create: false }) || getActiveBoxSessionForState();
     const previousFormat = activeHot ? getBoxTableFormatForHot(activeHot) : normalizeBoxTableFormat(ownerSession?.state?.controls?.tableFormat || state.tableFormat);
+    if(activeHot?.getSummarySourceSchema?.() && previousFormat !== normalized){
+      updateTableFormatUI(activeHot); return false;
+    }
     if(previousFormat === normalized){
       boxLog('Debug: setTableFormat no change',{ mode: normalized });
       const committedOwner = ownerSession || getBoxSessionForHot(activeHot, { reason: 'box-table-format-no-change-owner' }, { create: false });
@@ -18033,14 +19540,6 @@
       preserve: opts.preserveLegend === true,
       reason: 'table-format-change'
     });
-    if(normalized === 'grouped' && (state.showSignificanceBars || state.pendingAutoShowSignificance)){
-      state.showSignificanceBars = false;
-      state.pendingAutoShowSignificance = false;
-      if(els.boxShowSignificance){
-        els.boxShowSignificance.checked = false;
-      }
-      boxLog('Debug: grouped mode disables pairwise significance bars');
-    }
     if(normalized === 'grouped' && getBoxColorMode()==='unified' && !opts.skipColorSwitch){
       if(els.boxColorIndividual){
         els.boxColorIndividual.checked = true;
@@ -18068,33 +19567,46 @@
       return;
     }
     const data = seedBoxDefaultHeaderRow(Shared.createEmptyData(DEFAULT_ROWS, DEFAULT_COLS));
-    const scheduleBoxDrawProxy = (payload) => {
+    const scheduleBoxDrawProxy = (payload, ownerHot) => {
       const meta = payload && typeof payload === 'object'
         ? payload
         : (typeof payload === 'string' ? { reason: payload } : {});
       const invalidate = typeof meta.invalidate === 'string' ? meta.invalidate : 'data';
+      const ownerSession = getBoxSessionForHot(ownerHot, meta, { create: false, fallbackActive: false });
+      if(!ownerSession) return;
       if(invalidate === 'data'){
-        markBoxDrawDataDirty('hot-after-change');
+        markBoxDrawDataDirty('hot-after-change', ownerSession);
+        if(meta.userInitiated === true && !state.applyingPayload){
+          // Reject worker completions for superseded input immediately, not
+          // only when the scheduled plot has finished drawing.
+          clearBoxStatsContextState(ownerSession, { preserveMetadata: true });
+          clearBoxStatsRuntimeState(ownerSession, 'box-source-edit');
+          clearBoxStatsResultsState('box-source-edit', ownerSession);
+          if(isBoxSessionActiveForModuleState(ownerSession)){
+            updateSignificanceControlState({statsReady:false});
+          }
+        }
       }
-      const ownerHot = meta.hot || meta.hotInstance || state.hot || null;
-      const ownerSession = getBoxSessionForHot(ownerHot, meta, { create: false }) || getActiveBoxSessionForState();
       scheduleBoxDrawForSession(ownerSession, {
         ...meta,
         renderImpact: resolveBoxRenderImpact(meta, invalidate === 'style' ? 'paint' : (invalidate === 'layout' ? 'layout' : 'analysis'))
       });
     };
 
-    const createBoxTable = (container) => {
+    const createBoxTable = (container, owner = {}) => {
+      const summaryOptions = Shared.hot.resolveOwnerSummaryTableOptions('box', owner.tabId);
       let instance = null;
-      instance = Shared.hot.createStandardTable(container, { rows: DEFAULT_ROWS, cols: DEFAULT_COLS }, scheduleBoxDrawProxy, {
+      instance = Shared.hot.createStandardTable(container, summaryOptions ? { rows: summaryOptions.data.length, cols: summaryOptions.data[0].length } : { rows: DEFAULT_ROWS, cols: DEFAULT_COLS }, payload => scheduleBoxDrawProxy(payload, instance), {
         debugLabel: 'box',
         ariaLabel: 'Box data table',
         data,
+        ...(summaryOptions || {}),
         pinFirstRow: true,
         suppressScheduleForSource(source){
           return /^(box-default-header-seed|box-grouped-header-normalize)$/i.test(String(source || ''));
         },
         colDefEnhancer(def, meta){
+          if(summaryOptions) return def;
           const colIndex = Number(meta?.colIndex);
           if(!Number.isInteger(colIndex) || !def || typeof def !== 'object'){
             return def;
@@ -18237,7 +19749,17 @@
           def.cellClassRules = existingRules;
           return def;
         },
-        hotOptions: {
+        hotOptions: summaryOptions ? {
+          afterSelectionEnd(){ activateBoxDataToolbar('table-selection'); }
+        } : {
+          captureSourceStructureState(){
+            return captureBoxSourceStructureState(getBoxSessionForHot(instance,
+              { reason: 'box-source-structure-capture' }, { create: false, fallbackActive: false }));
+          },
+          restoreSourceStructureState(snapshot){
+            return restoreBoxSourceStructureState(getBoxSessionForHot(instance,
+              { reason: 'box-source-structure-restore' }, { create: false, fallbackActive: false }), snapshot);
+          },
           manualColumnMove: true,
           afterChange(changes, source){
             if(!changes || source === 'loadData' || source === 'example-load') return;
@@ -18281,7 +19803,11 @@
               syncBoxActiveDataViewFromHot(instance, 'afterChange');
             }
           },
-          afterLoadData(){
+          afterLoadData(transaction){
+            const linkedSourceReplace = global.Main?.session?.isLinkedTableSource?.(instance) === true;
+            if(!state.applyingPayload && !linkedSourceReplace){
+              transactBoxSourceReplacement(instance, transaction || {});
+            }
             const ownerFormat = getBoxTableFormatForHot(instance);
             if(ownerFormat === 'grouped'){
               instance.__boxAppliedTableFormatSignature = null;
@@ -18305,10 +19831,10 @@
           },
           afterCreateCol(index, amount, source){
             if(!state.applyingPayload){
-              state.selectedCols.clear();
-              remapBoxSingleDatasetStylesForColumnInsert(instance, index, amount, source);
+              transactBoxColumnSplice(instance, index, 0, amount, source);
+              remapBoxDatasetStylesForColumnInsert(instance, index, amount, source);
               if(Shared.isDebugEnabled?.()){
-                boxLog('Debug: box afterCreateCol remapped dataset styles and cleared selection', { index, amount, source: source || null });
+                boxLog('Debug: box afterCreateCol remapped source identities and dataset styles', { index, amount, source: source || null });
               }
             }else if(Shared.isDebugEnabled?.()){
               boxLog('Debug: box afterCreateCol preserved selection during payload apply');
@@ -18321,10 +19847,10 @@
           },
           afterRemoveCol(index, amount, _removedCols, source){
             if(!state.applyingPayload){
-              state.selectedCols.clear();
-              remapBoxSingleDatasetStylesForColumnRemoval(instance, index, amount, source);
+              transactBoxColumnSplice(instance, index, amount, 0, source);
+              remapBoxDatasetStylesForColumnRemoval(instance, index, amount, source);
               if(Shared.isDebugEnabled?.()){
-                boxLog('Debug: box afterRemoveCol remapped dataset styles and cleared selection', { index, amount, source: source || null });
+                boxLog('Debug: box afterRemoveCol remapped source identities and dataset styles', { index, amount, source: source || null });
               }
             }else if(Shared.isDebugEnabled?.()){
               boxLog('Debug: box afterRemoveCol preserved selection during payload apply');
@@ -18343,8 +19869,12 @@
           },
           afterColumnMove(_moved, _finalIndex, _dropIndex, _possible, orderChanged, permutationOldByNew, source){
             if(orderChanged){
+              const owner = getBoxSessionForHot(instance, { reason: 'box-source-column-reorder' }, { create: false, fallbackActive: false });
               if(Array.isArray(permutationOldByNew)){
-                remapBoxSingleDatasetStylesForColumnPermutation(instance, permutationOldByNew, source || 'dataset-column-reorder');
+                remapBoxStatsSourceColumnsForPermutation(owner, permutationOldByNew, instance, source);
+              }
+              if(Array.isArray(permutationOldByNew)){
+                remapBoxDatasetStylesForColumnPermutation(instance, permutationOldByNew, source || 'dataset-column-reorder');
               }
               boxLog('boxplot afterColumnMove', { source: source || null, permutation: Array.isArray(permutationOldByNew) ? permutationOldByNew.slice() : null });
               if(isBoxGroupedModeActive(instance)){
@@ -18352,6 +19882,9 @@
                 updateGroupedHeaders(instance);
               }
               syncBoxActiveDataViewFromHot(instance, 'afterChange');
+              if(owner && !isBoxGroupedModeActive(instance)){
+                requestStatsContextRefresh('source-column-reorder', owner);
+              }
             }
           }
         }
@@ -18388,7 +19921,7 @@
       els.hotWrapper = wrapper || null;
       if(typeof Shared.hot?.ensureTableForTab !== 'function' || !wrapper){
         if(!state.hot){
-          state.hot = createBoxTable(baseContainer);
+          state.hot = createBoxTable(baseContainer, { tabId: activeTabId });
         }
         els.hotContainer = baseContainer;
         if(state.hot){
@@ -18433,7 +19966,7 @@
           els.hotContainer = entry.container || baseContainer;
         }
       }else if(!state.hot){
-        state.hot = createBoxTable(baseContainer);
+        state.hot = createBoxTable(baseContainer, { tabId: activeTabId });
         els.hotContainer = baseContainer;
       }
       const currentHotTabId = resolveBoxTabId(state.hot?.__boxTabId || null);
@@ -18444,7 +19977,7 @@
             currentHotTabId
           });
         }
-        state.hot = createBoxTable(baseContainer);
+        state.hot = createBoxTable(baseContainer, { tabId: activeTabId });
         els.hotContainer = baseContainer;
       }
       if(state.hot){
@@ -18478,6 +20011,9 @@
         resolveBoxLoading('example-data');
         return;
       }
+      const ownerTabId = Shared.hot?.resolveTableTabId?.({ hotInstance: hot });
+      if(hot.getSummarySourceSchema?.()) return global.Main.tabs.loadSummaryExample(ownerTabId);
+      if(global.Main?.session?.canLoadExampleForTab?.(ownerTabId) === false) return;
       const activeFormat = getBoxTableFormatForHot(hot);
       commitBoxTableFormatStateToSession(activeFormat, null, {
         hotInstance: hot,
@@ -18489,7 +20025,6 @@
         : 'Loading example data...';
       forceBoxOverlay(overlayReason, { message: overlayMessage });
       markBoxOverlayPending(overlayReason);
-      state.selectedCols.clear();
       const exampleKey = activeFormat === 'grouped' ? 'grouped' : 'single';
       const exampleRecord = Shared.exampleDatasets?.get?.('box', exampleKey);
       const loadedExampleMatrix = exampleRecord?.data;
@@ -18567,31 +20102,116 @@
       }
     };
     const tableImport = Shared.tableImport;
-    const applyBoxPrismStyle = (style, meta = {}) => {
+    box.applyPrismPresentation = (style, meta = {}) => {
       if(!style || typeof style !== 'object'){
         return false;
       }
       const tabId = String(meta.tabId || '').trim();
       const ownerSession = tabId
         ? getBoxSession(tabId, { tabId, reason: 'box-prism-style-owner' }, { create: false })
-        : getActiveBoxSessionForState();
+        : null;
       if(!ownerSession?.state){
         return false;
       }
       const ownerActive = isBoxSessionActiveForModuleState(ownerSession);
+      const summaryReader = meta.summarySource ? Shared.summaryData.createSourceReader(meta.summarySource) : null;
+      if(summaryReader && JSON.stringify(summaryReader.schema) !== JSON.stringify(ownerSession.managers?.hot?.getSummarySourceSchema?.())) return false;
       const title = style.title != null ? String(style.title).trim() : '';
+      const xLabel = style.xLabel != null ? String(style.xLabel).trim() : '';
       const yLabel = style.yLabel != null ? String(style.yLabel).trim() : '';
       const fontFamily = style.fontFamily != null ? String(style.fontFamily).trim() : '';
       const fontColor = style.fontColor != null ? String(style.fontColor).trim() : '';
       const axisColor = style.axisColor != null ? String(style.axisColor).trim() : '';
       const fontSizeValue = Number(style.fontSize);
-      const importedSeriesStyles = Array.isArray(style.seriesStyles) ? style.seriesStyles : [];
-      if(ownerSession?.tabId && importedSeriesStyles.length){
+      const importedDatasetPresentation = summaryReader ? null : normalizeBoxPrismDatasetPresentation(
+        style.datasetPresentation || meta.prismMeta?.prismDatasetPresentation
+      );
+      if(importedDatasetPresentation){
+        ownerSession.state.prismDatasetPresentation = importedDatasetPresentation;
+      }
+      // Archives created before the shared bar decoder used the grouped name.
+      const importedBarErrorMode = style.barErrorMode ?? style.groupedErrorMode;
+      if(style.graphType === 'bar' && ['upper', 'both'].includes(importedBarErrorMode)){
+        ownerSession.state.controls = ownerSession.state.controls || {};
+        ownerSession.state.controls.errorMode = importedBarErrorMode;
+        if(ownerActive && els.boxErrorMode){ els.boxErrorMode.value = importedBarErrorMode; }
+      }
+      if(['range', 'iqr15', 'percentile10-90'].includes(style.whiskerRule)){
+        ownerSession.state.controls = ownerSession.state.controls || {};
+        ownerSession.state.visual = ownerSession.state.visual || {};
+        ownerSession.state.controls.whiskerRule = style.whiskerRule;
+        ownerSession.state.visual.whiskerRule = style.whiskerRule;
+        if(ownerActive){
+          state.whiskerRule = style.whiskerRule;
+          if(els.boxWhiskerRule) els.boxWhiskerRule.value = style.whiskerRule;
+        }
+      }
+      if(style.connectRows){
+        const nativeGroups = Array.isArray(style.connectionGroups)
+          ? style.connectionGroups.map(group => group.slice()) : null;
+        ownerSession.state.controls = ownerSession.state.controls || {};
+        ownerSession.state.visual = ownerSession.state.visual || {};
+        ownerSession.state.controls.individualSummary = 'none';
+        ownerSession.state.visual.individualSummary = 'none';
+        ownerSession.state.visual.connectPointsAcrossDatasets = true;
+        ownerSession.state.visual.connectionGroups = nativeGroups;
+        if(ownerActive){
+          state.individualSummary = 'none';
+          state.connectPointsAcrossDatasets = true;
+          state.connectionGroups = nativeGroups;
+          if(els.boxIndividualSummary) els.boxIndividualSummary.value = 'none';
+          if(els.boxConnectPointsAcrossDatasets) els.boxConnectPointsAcrossDatasets.checked = true;
+        }
+      }
+      if(!summaryReader && ['strip', 'bar'].includes(style.graphType)){
+        const key = getBoxSummaryStateKeyForGraphType(style.graphType);
+        const summary = style.graphType === 'bar' ? style.barSummary : style.columnSummary;
+        if(INDIVIDUAL_SUMMARY_SET.has(summary)){
+          ownerSession.state.controls = ownerSession.state.controls || {};
+          ownerSession.state.visual = ownerSession.state.visual || {};
+          ownerSession.state.controls[key] = ownerSession.state.visual[key] = summary;
+          if(ownerActive){
+            state[key] = summary;
+            if(els.boxIndividualSummary){ els.boxIndividualSummary.value = summary; }
+          }
+        }
+      }
+      if(style.graphType==='point' && style.pointPlot){
+        ownerSession.state.controls.pointPlot=normalizeBoxPointPlot(style.pointPlot);
+        if(ownerActive) projectBoxSummaryCenterControls(ownerSession,'point',ownerSession.state.controls.pointPlot.summary);
+      }
+      if(style.graphType === 'strip'){
+        if(summaryReader && ownerSession.state.controls.graphType === 'point'){
+          ownerSession.state.controls.pointPlot = normalizeBoxPointPlot({
+            summary: style.columnSummary, center: style.summaryCenter || 'line', observations:false
+          });
+          if(ownerActive) projectBoxSummaryCenterControls(ownerSession,'point','entered');
+        }else if(style.summaryCenter){
+          ownerSession.state.controls.summaryCenter = normalizeBoxSummaryCenter(style.summaryCenter);
+          if(ownerActive) projectBoxSummaryCenterControls(ownerSession,'strip',style.columnSummary || 'entered');
+        }
+      }
+      const nativeSeriesStyles = Array.isArray(style.seriesStyles) ? style.seriesStyles : [];
+      // The same grouped-series expansion is used by raw and typed graphs.
+      // For typed grids the logical group/condition slot maps to its role anchor.
+      const importedSeriesStyles = boxIndexedStylesModel.projectPrismSeries(nativeSeriesStyles,
+        summaryReader?.schema.layout === 'grouped' ? { tableFormat: 'grouped', groupedReplicatesPerGroup: summaryReader.schema.conditionsPerGroup } : meta.prismMeta
+      ).flatMap(series => {
+        if(!summaryReader) return [series];
+        const block = summaryReader.blocks[series.dataSetIndex];
+        return block ? [{ ...series, dataSetIndex: block.firstColumn }] : [];
+      });
+      if(ownerSession?.tabId && (importedSeriesStyles.length || importedDatasetPresentation?.length)){
+        ownerSession.state.styles.distributionBorderMode = 'coupled';
         const indexedStyles = getBoxIndexedDatasetStateBundle(ownerSession);
         const pointStyles = indexedStyles.pointStyles;
         const traceShapeStyles = indexedStyles.traceShapeStyles;
         const summaryStyles = indexedStyles.summaryStyles;
-        const isBarOrBoxGraph = style.graphType === 'bar' || style.graphType === 'box';
+        const plotStyles = indexedStyles.plotStyles;
+        const isBodyGraph = ['bar', 'box', 'violin'].includes(style.graphType);
+        const distributionPresetRecords = [];
+        const xyTypeStyles = style.tableFormat === 'xy' && ['strip', 'box'].includes(style.graphType)
+          ? { boxShapes: {}, boxSummaries: {}, stripSummaries: {} } : null;
         let changed = false;
         const colorToCss = color => {
           if(!color || !/^#[0-9a-f]{6}$/i.test(String(color.hex || ''))
@@ -18614,51 +20234,83 @@
             return;
           }
           const patch = {};
-          const shapeMap = {
-            circle: 'circle',
-            square: 'square',
-            'triangle-up': 'triangle',
-            'triangle-down': 'triangle-down'
-          };
-          if(Object.prototype.hasOwnProperty.call(shapeMap, seriesStyle?.shape)){
-            patch.shape = shapeMap[seriesStyle.shape];
+          if(typeof seriesStyle?.symbolVisible === 'boolean'
+            || typeof seriesStyle?.pointsVisible === 'boolean'){
+            patch.visible = seriesStyle.symbolVisible !== false && seriesStyle.pointsVisible !== false;
           }
+          const shape = tableImport.normalizePrismMarkerShape(seriesStyle?.shape);
+          if(BOX_POINT_SHAPE_VALUES.has(shape)){ patch.shape = shape; }
           const symbolSize = Number(seriesStyle?.symbolSize);
           if(Number.isFinite(symbolSize) && symbolSize > 0){
             patch.size = symbolSize;
             patch.sizeMode = BOX_POINT_SIZE_MODE_MANUAL;
           }
           const color = String(seriesStyle?.symbolColor?.hex || '').trim();
+          const borderColor = String(seriesStyle?.symbolBorderColor?.hex || color).trim();
+          const opacity = Number(seriesStyle?.symbolColor?.opacity);
           if(/^#[0-9a-f]{6}$/i.test(color)){
             patch.fill = color;
-            patch.stroke = color;
           }
-          const opacity = Number(seriesStyle?.symbolColor?.opacity);
+          if(/^#[0-9a-f]{6}$/i.test(borderColor)){
+            patch.stroke = borderColor;
+            patch.borderColor = borderColor;
+          }
+          const markerWidth = seriesStyle?.symbolBorderThickness?.cssPixels;
+          if(Number.isFinite(markerWidth) && markerWidth >= 0){
+            patch.borderWidth = markerWidth;
+            patch.strokeWidth = markerWidth;
+          }
           if(Number.isFinite(opacity)){
-            patch.opacity = Math.max(0, Math.min(1, opacity));
+            patch.markerFillAlpha = 1 - Math.max(0, Math.min(1, opacity));
           }
+          const outlineOpacity = seriesStyle?.symbolBorderColor?.opacity;
+          if(Number.isFinite(outlineOpacity)) patch.markerOutlineAlpha = 1 - outlineOpacity;
           if(Object.keys(patch).length){
             pointStyles[dataSetIndex] = Object.assign({}, pointStyles[dataSetIndex] || {}, patch);
             changed = true;
           }
-          if(isBarOrBoxGraph){
+          distributionPresetRecords.push({
+            index: dataSetIndex,
+            fill: colorToCss(seriesStyle?.fillColor),
+            borderColor: colorToCss(seriesStyle?.borderColor),
+            bodyWidth: seriesStyle?.borderThickness?.cssPixels,
+            summaryWidth: ['bar','point'].includes(style.graphType)
+              ? seriesStyle?.errorBarThickness?.cssPixels : seriesStyle?.summaryLineThickness?.cssPixels
+          });
+          if(xyTypeStyles){
+            const fill = colorToCss(seriesStyle?.fillColor);
+            const border = colorToCss(seriesStyle?.borderColor);
+            const bodyWidth = style.graphType === 'strip'
+              ? Shared.prismCapabilities.strokeWidthToCssPixels(2) : Number(seriesStyle?.borderThickness?.cssPixels);
+            const line = colorToCss(seriesStyle?.lineColor);
+            const lineWidth = style.graphType === 'strip'
+              ? Number(seriesStyle?.summaryLineThickness?.cssPixels) : Shared.prismCapabilities.strokeWidthToCssPixels(1);
+            if(fill && border && Number.isFinite(bodyWidth) && line && Number.isFinite(lineWidth)){
+              xyTypeStyles.boxShapes[dataSetIndex] = { fill, borderColor: border, thickness: bodyWidth };
+              xyTypeStyles.boxSummaries[dataSetIndex] = { color: border, thickness: bodyWidth };
+              xyTypeStyles.stripSummaries[dataSetIndex] = { color: line, thickness: lineWidth };
+            }
+          }
+          let plotTracePatch = {};
+          let plotSummaryPatch = {};
+          if(isBodyGraph){
             const bodyPatch = {};
             const summaryPatch = {};
             const fillColor = colorToCss(seriesStyle?.fillColor);
             if(fillColor){
-              indexedStyles.fillColors[dataSetIndex] = seriesStyle.fillColor.hex;
+              indexedStyles.fillColors[seriesStyle.groupIndex ?? dataSetIndex] = seriesStyle.fillColor.hex;
               bodyPatch.fill = fillColor;
             }
             const borderColor = colorToCss(seriesStyle?.borderColor);
             if(borderColor){
-              indexedStyles.borderColors[dataSetIndex] = seriesStyle.borderColor.hex;
+              indexedStyles.borderColors[seriesStyle.groupIndex ?? dataSetIndex] = seriesStyle.borderColor.hex;
               bodyPatch.borderColor = borderColor;
             }
             const borderWidth = Number(seriesStyle?.borderThickness?.cssPixels);
             if(Number.isFinite(borderWidth) && borderWidth >= 0){
               bodyPatch.thickness = borderWidth;
             }
-            if(style.graphType === 'box'){
+            if(style.graphType === 'box' || style.graphType === 'violin'){
               if(borderColor){ summaryPatch.color = borderColor; }
               if(Number.isFinite(borderWidth) && borderWidth >= 0){ summaryPatch.thickness = borderWidth; }
             }else if(style.graphType === 'bar'){
@@ -18675,8 +20327,148 @@
               traceShapeStyles[dataSetIndex] = Object.assign({}, traceShapeStyles[dataSetIndex] || {}, bodyPatch);
               changed = true;
             }
+            plotTracePatch = bodyPatch;
+            plotSummaryPatch = summaryPatch;
+          }else if(boxUsesStripRenderer(style.graphType)){
+            const summaryPatch = {};
+            const point=style.graphType==='point';
+            const lineColor = colorToCss(point?seriesStyle?.errorColor:seriesStyle?.lineColor);
+            const thickness=point?seriesStyle?.errorBarThickness:seriesStyle?.summaryLineThickness;
+            const lineWidth = thickness?.cssPixels == null ? NaN : Number(thickness.cssPixels);
+            if(lineColor){ summaryPatch.color = lineColor; }
+            if(Number.isFinite(lineWidth) && lineWidth >= 0){ summaryPatch.thickness = lineWidth; }
+            if(Object.keys(summaryPatch).length){
+              summaryStyles[dataSetIndex] = Object.assign({}, summaryStyles[dataSetIndex] || {}, summaryPatch);
+              changed = true;
+            }
+            plotSummaryPatch = summaryPatch;
+          }
+          const plotObjectId = String(seriesStyle?.plotObjectId ?? '').trim();
+          if(plotObjectId){
+            const filledBody = seriesStyle?.filledBody;
+            const patternInk = colorToCss(seriesStyle?.patternColor);
+            const plotPatternPatch = filledBody?.activation === 'active'
+              && typeof filledBody.preset === 'string' && filledBody.preset
+              && patternInk
+              ? { fillPattern: filledBody.preset, fillPatternColor: patternInk }
+              : {};
+            if(summaryReader){
+              if(Object.keys(plotPatternPatch).length){
+                traceShapeStyles[dataSetIndex] = { ...traceShapeStyles[dataSetIndex], ...plotPatternPatch };
+                changed = true;
+              }
+              return;
+            }
+            const plotKey = Shared.datasetPresentation?.keyFor?.({ plotObjectId }) || `plot:${plotObjectId}`;
+            const previousPlotStyle = plotStyles[plotKey] || {};
+            const nextPlotStyle = {
+              ...previousPlotStyle,
+              ...(Object.keys(patch).length ? { pointStyle: { ...(previousPlotStyle.pointStyle || {}), ...patch } } : {}),
+              ...(Object.keys(plotTracePatch).length || Object.keys(plotPatternPatch).length
+                ? { traceShapeStyle: { ...(previousPlotStyle.traceShapeStyle || {}), ...plotTracePatch, ...plotPatternPatch } } : {}),
+              ...(Object.keys(plotSummaryPatch).length ? { summaryStyle: { ...(previousPlotStyle.summaryStyle || {}), ...plotSummaryPatch } } : {}),
+              // Plot records are keyed by native source occurrence, not by
+              // the expanded group/condition display-column index.
+              dataSetIndex: seriesStyle.sourceDataSetIndex ?? dataSetIndex,
+              plotObjectId,
+              ...(seriesStyle?.dataSetId != null ? { dataSetId: String(seriesStyle.dataSetId) } : {})
+            };
+            if(Object.keys(nextPlotStyle).length > 2){
+              plotStyles[plotKey] = nextPlotStyle;
+              changed = true;
+            }
           }
         });
+        if(importedDatasetPresentation?.length){
+          importedDatasetPresentation.forEach(record => {
+            const hasVisibility = typeof record?.visible === 'boolean'
+              || typeof record?.symbolsVisible === 'boolean'
+              || typeof record?.pointsVisible === 'boolean';
+            if(!hasVisibility) return;
+            const sourceId = record.sourceId || record.dataSetId || null;
+            const sourceStyle = sourceId == null ? null : importedSeriesStyles.find(seriesStyle => (
+              seriesStyle?.dataSetId != null && String(seriesStyle.dataSetId) === String(sourceId)
+            ));
+            const dataSetIndex = sourceStyle?.groupIndex ?? sourceStyle?.dataSetIndex ?? Number(record.index);
+            if(!Number.isInteger(dataSetIndex) || dataSetIndex < 0) return;
+            const visible = typeof record.visible === 'boolean'
+              ? record.visible
+              : record.symbolsVisible !== false && record.pointsVisible !== false;
+            const targets = boxIndexedStylesModel.projectPrismSeries([{ dataSetIndex }], meta.prismMeta);
+            targets.forEach(target => {
+              pointStyles[target.dataSetIndex] = Object.assign({}, pointStyles[target.dataSetIndex] || {}, { visible });
+            });
+            changed = true;
+          });
+        }
+        (Array.isArray(style.nativePlotStyles) ? style.nativePlotStyles : []).forEach(nativePlot => {
+          const sourceStyle = nativePlot?.style || {};
+          const filledBody = sourceStyle.filledBody;
+          const plotObjectId = String(nativePlot?.plotObjectId ?? '').trim();
+          const dataSetId = nativePlot?.graphDataSetId == null ? '' : String(nativePlot.graphDataSetId);
+          const patternInk = colorToCss(sourceStyle.patternColor);
+          if(!plotObjectId || !dataSetId || filledBody?.activation !== 'active'
+            || typeof filledBody.preset !== 'string' || !filledBody.preset || !patternInk) return;
+          const dataSetStyle = importedSeriesStyles.find(item => String(item?.dataSetId || '') === dataSetId);
+          const dataSetIndex = dataSetStyle?.sourceDataSetIndex ?? dataSetStyle?.dataSetIndex ?? nativePlot.graphDataSetIndex;
+          if(!Number.isInteger(Number(dataSetIndex)) || Number(dataSetIndex) < 0) return;
+          if(summaryReader){
+            const targets = importedSeriesStyles.filter(item => String(item?.dataSetId || '') === dataSetId
+              && String(item?.plotObjectId ?? '') === plotObjectId);
+            const fill = colorToCss(sourceStyle.fillColor);
+            targets.forEach(target => {
+              traceShapeStyles[target.dataSetIndex] = { ...traceShapeStyles[target.dataSetIndex],
+                ...(fill ? { fill } : {}), fillPattern: filledBody.preset, fillPatternColor: patternInk };
+              changed = true;
+            });
+            return;
+          }
+          const plotKey = Shared.datasetPresentation?.keyFor?.({ plotObjectId }) || `plot:${plotObjectId}`;
+          const previousPlotStyle = plotStyles[plotKey] || {};
+          const previousTraceStyle = previousPlotStyle.traceShapeStyle || {};
+          const fill = colorToCss(sourceStyle.fillColor);
+          plotStyles[plotKey] = {
+            ...previousPlotStyle,
+            traceShapeStyle: {
+              ...previousTraceStyle,
+              ...(fill ? { fill } : {}),
+              fillPattern: filledBody.preset,
+              fillPatternColor: patternInk
+            },
+            dataSetIndex: Number(dataSetIndex),
+            plotObjectId,
+            dataSetId
+          };
+          changed = true;
+        });
+        if(style.tableFormat !== 'xy'){
+          const presets = boxIndexedStylesModel.createCoupledDistributionPresets(distributionPresetRecords, {
+            sourceType: style.graphType
+          });
+          ownerSession.state.visual = ownerSession.state.visual || {};
+          const borderWidths = cloneSimple(ownerSession.state.visual.graphTypeBorderWidths) || {};
+          for(const type of Object.keys(presets.traceShapeStylesByType)){
+            if(Object.prototype.hasOwnProperty.call(indexedStyles.traceShapeStylesByType, type)) continue;
+            indexedStyles.traceShapeStylesByType[type] = presets.traceShapeStylesByType[type];
+            indexedStyles.summaryStylesByType[type] = presets.summaryStylesByType[type];
+            borderWidths[type] = presets.borderWidths[type];
+            ownerSession.state.styles.traceShapeGlobalStylesByType = {
+              ...ownerSession.state.styles.traceShapeGlobalStylesByType, [type]: null
+            };
+            ownerSession.state.styles.summaryGlobalStylesByType = {
+              ...ownerSession.state.styles.summaryGlobalStylesByType, [type]: null
+            };
+            changed = true;
+          }
+          ownerSession.state.visual.graphTypeBorderWidths = borderWidths;
+          if(ownerActive) state.graphTypeBorderWidths = cloneSimple(borderWidths);
+        }
+        if(xyTypeStyles && Object.keys(xyTypeStyles.boxShapes).length === importedSeriesStyles.length){
+          indexedStyles.traceShapeStylesByType.box = xyTypeStyles.boxShapes;
+          indexedStyles.summaryStylesByType.box = xyTypeStyles.boxSummaries;
+          indexedStyles.summaryStylesByType.strip = xyTypeStyles.stripSummaries;
+          changed = true;
+        }
         if(changed){
           writeBoxIndexedDatasetStateBundle(
             indexedStyles,
@@ -18687,11 +20479,17 @@
           );
         }
       }
-      if(title){
+      // The Prism adapter includes blank labels when the native graph has no title;
+      // an empty value is meaningful and must clear Graphitix's component defaults.
+      if(Object.hasOwn(style, 'title')){
         commitBoxLabelStateToSession({ titleText: title }, ownerSession);
         if(ownerActive){ state.titleText = title; }
       }
-      if(yLabel){
+      if(Object.hasOwn(style, 'xLabel')){
+        commitBoxLabelStateToSession({ xLabelText: xLabel }, ownerSession);
+        if(ownerActive){ state.xLabelText = xLabel; }
+      }
+      if(Object.hasOwn(style, 'yLabel')){
         commitBoxLabelStateToSession({ yLabelText: yLabel }, ownerSession);
         if(ownerActive){ state.yLabelText = yLabel; }
       }
@@ -18713,122 +20511,50 @@
       const ownerLayout = ownerSession.state.layout && typeof ownerSession.state.layout === 'object'
         ? ownerSession.state.layout
         : (ownerSession.state.layout = {});
-      const ownerAxisSettings = cloneSimple(ownerLayout.axisSettings) || createDefaultAxisSettings();
-      const importedAxisNumberFormats = {};
-      [['x', 'x'], ['y', 'primaryY']].forEach(([axis, sourceAxis]) => {
-        const notation = prismAxisStyle.numberFormats?.[sourceAxis]?.notation;
-        if(notation === 'decimal' || notation === 'scientific'){
-          ownerAxisSettings[axis].notation = notation;
-          importedAxisNumberFormats[axis] = notation;
-        }
+      const { axis: ownerAxisSettings, controls: importedControls } = projectBoxPrismAxes(
+        ownerLayout.axisSettings || createDefaultAxisSettings(), {
+        axisStyle: prismAxisStyle, flipAxes: style.flipAxes === true,
+        categoriesBottomUp: style.categoriesBottomUp, legendVisible: style.legendVisible
       });
-      const primaryYAxisScale = prismAxisStyle.scales?.primaryY || null;
-      const importedLogBase = primaryYAxisScale?.type === 'log'
-        ? normalizeBoxLogBase(primaryYAxisScale.base) : null;
-      const hasImportedYAxisScale = primaryYAxisScale?.type === 'log' || primaryYAxisScale?.type === 'linear';
-      if(hasImportedYAxisScale){
-        ownerSession.state.controls = ownerSession.state.controls && typeof ownerSession.state.controls === 'object'
-          ? ownerSession.state.controls : {};
-        ownerSession.state.controls.logScale = primaryYAxisScale.type === 'log';
-        ownerSession.state.controls.logBase = String(importedLogBase || 10);
+      const nativeAxisForDisplay = [['x', 'x'], ['y', 'primaryY']];
+      const nativeValueAxis = style.flipAxes === true ? 'x' : 'primaryY';
+      const boxGridVisibility = importedControls.showGrid ?? null;
+      ownerSession.state.controls = ownerSession.state.controls || {};
+      Object.assign(ownerSession.state.controls, importedControls);
+      if(Object.hasOwn(importedControls, 'logScale')){
+        setBoxLogDisplayPolicy(importedControls.logScale ? 'hide' : null, ownerSession);
         if(ownerActive){
-          if(els.boxLogScale){ els.boxLogScale.checked = primaryYAxisScale.type === 'log'; }
-          syncBoxLogBaseControl(primaryYAxisScale.type === 'log', importedLogBase || 10);
+          if(els.boxLogScale) els.boxLogScale.checked = importedControls.logScale;
+          syncBoxLogBaseControl(importedControls.logScale, Number(importedControls.logBase));
         }
       }
-      if(axisColor){ ownerAxisSettings.color = axisColor; }
-      if(prismAxisStyle.color){ ownerAxisSettings.color = prismAxisStyle.color; }
-      if(prismAxisStyle.strokeWidth !== null){
-        // Prism 10.1.2 vector output measured in Inkscape follows this
-        // empirical mapping at 1, 2, and 3 pt. Keep the binary decoder's raw
-        // point value intact and calibrate only the imported visual width.
-        ownerAxisSettings.strokeWidth = prismAxisStyle.strokeWidth;
-      }
-      // Controlled Prism 10.1.2 samples map Normal/Short to the user's 8/6 px
-      // Graphitix settings. The binary value has no explicit unit marker.
-      const importedTickLengths = {};
-      Object.entries(prismAxisStyle.tickLengths).forEach(([axis, pixels]) => {
-        ownerAxisSettings[axis].majorTickLength = pixels;
-        importedTickLengths[axis] = pixels;
-      });
-      const importedTickIntervals = {};
-      Object.entries(prismAxisStyle.tickIntervals || {}).forEach(([axis, interval]) => {
-        ownerAxisSettings[axis].tickInterval = interval;
-        importedTickIntervals[axis] = interval;
-      });
-      const convertPrismLogRange = range => {
-        if(!importedLogBase || !range){ return range; }
-        const min = invertBoxLogValue(range.min, importedLogBase);
-        const max = invertBoxLogValue(range.max, importedLogBase);
-        const tickStart = invertBoxLogValue(range.tickStart, importedLogBase);
-        if(!Number.isFinite(min) || min <= 0 || !Number.isFinite(max) || max <= min
-          || !Number.isFinite(tickStart) || tickStart <= 0){
-          return null;
+      if(ownerActive){
+        for(const [key, element] of [['yMin', els.boxYMin], ['yMax', els.boxYMax]]){
+          if(element) element.value = importedControls[key];
         }
-        return { ...range, min, max, tickStart };
-      };
-      const importedAxisRanges = prismAxisStyle.ranges || {};
-      ['x', 'y'].forEach(axis => {
-        const rawAutoRange = prismAxisStyle.autoRanges?.[axis] || null;
-        const autoRange = axis === 'y' ? convertPrismLogRange(rawAutoRange) : rawAutoRange;
-        ownerAxisSettings[axis].autoRangeHint = chartStyle.axisTicks?.normalizeAutoRangeHint?.(autoRange) || null;
-        const savedRange = importedAxisRanges[axis] || autoRange;
-        ownerAxisSettings[axis].tickStart = normalizeBoxAxisTickStart(savedRange?.tickStart);
-        if(!importedAxisRanges[axis]){
-          ownerAxisSettings[axis].min = null;
-          ownerAxisSettings[axis].max = null;
+        for(const [key, element] of [['showLegend', els.boxShowLegend], ['showGrid', els.boxShowGrid]]){
+          if(element && Object.hasOwn(importedControls, key)) element.checked = importedControls[key];
         }
-      });
-      const rangesForGraph = Object.fromEntries(Object.entries(importedAxisRanges).map(([axis, range]) => [
-        axis,
-        axis === 'y' ? (convertPrismLogRange(range) || range) : range
-      ]));
-      Object.entries(rangesForGraph).forEach(([axis, range]) => {
-        ownerAxisSettings[axis].min = range.min;
-        ownerAxisSettings[axis].max = range.max;
-        ownerAxisSettings[axis].tickStart = range.tickStart;
-        if(axis === 'y'){
-          ownerSession.state.controls = ownerSession.state.controls && typeof ownerSession.state.controls === 'object'
-            ? ownerSession.state.controls
-            : {};
-          ownerSession.state.controls.yMin = String(range.min);
-          ownerSession.state.controls.yMax = String(range.max);
-          if(ownerActive){
-            if(els.boxYMin){ els.boxYMin.value = String(range.min); }
-            if(els.boxYMax){ els.boxYMax.value = String(range.max); }
-          }
-        }
-      });
-      ownerSession.state.controls = ownerSession.state.controls && typeof ownerSession.state.controls === 'object'
-        ? ownerSession.state.controls : {};
-      if(!importedAxisRanges.y){
-        ownerSession.state.controls.yMin = '';
-        ownerSession.state.controls.yMax = '';
-        if(ownerActive){
-          if(els.boxYMin){ els.boxYMin.value = ''; }
-          if(els.boxYMax){ els.boxYMax.value = ''; }
-        }
-      }
-      // The Box renderer has a horizontal (Y-axis) grid. Only import this
-      // setting when Prism confirms there are no X-axis grid lines to lose.
-      const boxGridVisibility = prismAxisStyle.gridAxes?.x === false
-        ? prismAxisStyle.gridAxes.y : null;
-      if(boxGridVisibility != null){
-        ownerSession.state.controls.showGrid = boxGridVisibility;
-        if(ownerActive && els.boxShowGrid){ els.boxShowGrid.checked = boxGridVisibility; }
       }
       if(prismAxisStyle.showFrame != null){
-        ownerSession.state.controls.showFrame = prismAxisStyle.showFrame;
-        if(ownerActive && els.boxShowFrame){ els.boxShowFrame.checked = prismAxisStyle.showFrame; }
+        const controls = ownerSession.state.controls;
+        controls.axisPresentation2d = Shared.cartesianAxisPresentation.fromControls(controls);
+        if(ownerActive){
+          if(els.boxShowFrame) els.boxShowFrame.checked = controls.showFrame;
+          Shared.cartesianAxisPresentationControls.project(getBoxAxisPresentationHost(ownerSession.tabId),
+            controls.axisPresentation2d, { showFrame: controls.showFrame });
+        }
       }
       ownerLayout.axisSettings = ownerAxisSettings;
       if(ownerActive){ state.axisSettings = cloneSimple(ownerAxisSettings) || createDefaultAxisSettings(); }
       const axisTargetPx = prismAxisStyle.axisTargetPx;
       if(ownerSession && axisTargetPx){
-        updateBoxGraphGeometry({ plot: { prismAxisTargetPx: axisTargetPx } }, {
-          session: ownerSession,
-          reason: 'prism-axis-length-import-pending'
-        });
+        applyBoxPrismAxisTarget(ownerSession, axisTargetPx, 'prism-axis-length-import-pending');
+      }
+      if(ownerSession && prismAxisStyle.graphFrame){
+        updateBoxGraphGeometry({ plot: {
+          cartesianFrameLayout: Shared.cartesianLayout.resolveEditableFrameLayout(prismAxisStyle.graphFrame)
+        } }, { session: ownerSession, reason: 'box-prism-frame-import' });
       }
       const importedFontStyles = tableImport.resolvePrismFontStyles(style);
       if(ownerSession?.tabId && Object.keys(importedFontStyles).length){
@@ -18841,20 +20567,14 @@
         });
       }
       captureBoxSessionState(ownerSession, { reason: 'prism-style-import' }, { readActiveGlobals: ownerActive });
-      if(ownerActive){
-        Shared.componentLifecycle?.persistOwnedUserState?.('box', ownerSession, {
-          tabId: ownerSession.tabId,
-          reason: 'box-prism-style-import'
-        });
-      }
       if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
         boxLog('Debug: box prism style applied', {
           title, yLabel, fontFamily, fontSize: fontSizeValue, fontColor, axisColor,
           seriesStylesApplied: importedSeriesStyles.length,
           axisThicknessPoints: Number.isFinite(axisThicknessPoints) ? axisThicknessPoints : null,
           importedStrokeWidth: prismAxisStyle.strokeWidth,
-          importedAxisNumberFormats,
-          importedTickLengths,
+          importedAxisNumberFormats: prismAxisStyle.numberFormats,
+          importedTickLengths: prismAxisStyle.tickLengths,
           importedAxisTextStyles: importedFontStyles,
           axisTargetPx
         });
@@ -18862,52 +20582,140 @@
       if(ownerActive){
         scheduleActiveBoxDraw({ force: true, renderImpact: 'layout', reason: 'import-prism-style' });
       }
-      if(ownerActive){
-        return true;
+      const applied = [];
+      const unsupported = [];
+      const ambiguous = [];
+      const sameValue = (left, right) => {
+        if(left === right) return true;
+        const a = Number(left); const b = Number(right);
+        return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-9;
+      };
+      const recordField = (sourcePath, targetPath, expected, actual, reason = '') => {
+        if(sameValue(expected, actual)){
+          applied.push({ sourcePath, targetPath, value: actual, evidence: { kind: 'owner-state-readback' } });
+        }else{
+          unsupported.push({ sourcePath, targetPath, reason: reason || 'owner-state-readback-mismatch' });
+        }
+      };
+      if(Object.hasOwn(style, 'title')) recordField('graph.title', 'config.title', title, ownerSession.state.labels?.titleText);
+      if(Object.hasOwn(style, 'xLabel')) recordField('graph.axes.xLabel', 'config.xLabel', xLabel, ownerSession.state.labels?.xLabelText);
+      if(Object.hasOwn(style, 'yLabel')) recordField('graph.axes.yLabel', 'config.yLabel', yLabel, ownerSession.state.labels?.yLabelText);
+      if(typeof style.legendVisible === 'boolean'){
+        recordField('graph.seriesLegendLabels.visible', 'config.showLegend', style.legendVisible, ownerSession.state.controls?.showLegend);
       }
+      Object.entries(style.axisNumberFormats || {}).forEach(([sourceAxis, format]) => {
+        const axis = nativeAxisForDisplay.find(([_axis, nativeAxis]) => nativeAxis === sourceAxis)?.[0];
+        if(axis && format?.notation != null){
+          recordField(`graph.axes.numberFormats.${sourceAxis}.notation`, `config.axis.${axis}.notation`,
+            format.notation, ownerAxisSettings[axis]?.notation);
+        }
+      });
+      Object.entries(style.axisTickLengths || {}).forEach(([sourceAxis, value]) => {
+        const axis = sourceAxis === 'primaryY' ? 'y' : sourceAxis;
+        const expected = Number(value?.lengthPx);
+        if(Number.isFinite(expected)){
+          recordField(`graph.axes.tickLengths.${sourceAxis}.lengthPx`, `config.axis.${axis}.majorTickLength`,
+            expected, ownerAxisSettings[axis]?.majorTickLength);
+        }
+      });
+      Object.entries(style.axisRanges || {}).forEach(([sourceAxis, range]) => {
+        const axis = sourceAxis === 'primaryY' ? 'y' : sourceAxis;
+        const resolved = prismAxisStyle.ranges[axis];
+        if(!resolved){
+          if(range?.manual === false){
+            applied.push({ sourcePath: `graph.axes.ranges.${sourceAxis}.manual`,
+              targetPath: `config.axis.${axis}.autoRangeHint`, value: ownerAxisSettings[axis]?.autoRangeHint,
+              evidence: { kind: 'owner-state-readback' } });
+          }else{
+            unsupported.push({ sourcePath: `graph.axes.ranges.${sourceAxis}`, reason: 'range-not-representable' });
+          }
+          return;
+        }
+        ['min', 'max', 'tickStart'].forEach(key => {
+          if(Object.hasOwn(range || {}, key)){
+            recordField(`graph.axes.ranges.${sourceAxis}.${key}`, `config.axis.${axis}.${key}`,
+              resolved[key], ownerAxisSettings[axis]?.[key]);
+          }
+        });
+        if(Object.hasOwn(range || {}, 'majorTickInterval')){
+          recordField(`graph.axes.ranges.${sourceAxis}.majorTickInterval`, `config.axis.${axis}.tickInterval`,
+            resolved.tickInterval, ownerAxisSettings[axis]?.tickInterval);
+        }
+      });
+      if(style.axisScales?.[nativeValueAxis]){
+        const scale = style.axisScales[nativeValueAxis];
+        if(scale.type === 'log' || scale.type === 'linear'){
+          recordField(`graph.axes.scales.${nativeValueAxis}.type`, 'config.logScale', scale.type === 'log',
+            ownerSession.state.controls?.logScale);
+          if(scale.type === 'log' && scale.base != null){
+            recordField(`graph.axes.scales.${nativeValueAxis}.base`, 'config.logBase', String(normalizeBoxLogBase(scale.base)),
+              String(normalizeBoxLogBase(ownerSession.state.controls?.logBase)));
+          }
+        }
+      }
+      if(style.axisFrameGrid?.showFrame != null){
+        recordField('graph.axes.frameGrid.showFrame', 'config.showFrame', style.axisFrameGrid.showFrame,
+          ownerSession.state.controls?.showFrame);
+      }
+      if(prismAxisStyle.showGrid != null){
+        recordField('graph.axes.frameGrid.gridAxes', 'config.showGrid', prismAxisStyle.showGrid,
+          ownerSession.state.controls?.showGrid);
+      }else if(prismAxisStyle.gridAxes?.x !== prismAxisStyle.gridAxes?.y){
+        ambiguous.push({ sourcePath: 'graph.axes.frameGrid.gridAxes', reason: 'asymmetric-grid-not-representable' });
+      }
+      // Both active and inactive imports expose the same serializable owner
+      // projection. Only DOM projection depends on whether the tab is active.
       const axis = ownerSession.state.layout?.axisSettings || createDefaultAxisSettings();
       const geometry = getBoxGraphGeometryForOwner(ownerSession);
-      return { payloadPatch: {
+      return tableImport.createPrismImportReceipt({ ownerTabId: ownerSession.tabId, applied, unsupported, ambiguous,
+        payloadPatch: {
         config: {
-          title: ownerSession.state.labels?.titleText || getDefaultBoxGraphTitle('strip'),
-          yLabel: ownerSession.state.labels?.yLabelText || 'Value',
+          title: ownerSession.state.labels?.titleText ?? getDefaultBoxGraphTitle('strip'),
+          xLabel: ownerSession.state.labels?.xLabelText || '',
+          yLabel: ownerSession.state.labels?.yLabelText ?? 'Value',
           colors: ownerSession.state.visual?.fillColors?.slice?.() || [],
           borderColors: ownerSession.state.visual?.borderColors?.slice?.() || [],
           shapeStyles: cloneSimple(ownerSession.state.styles?.traceShapeStyles) || {},
+          plotStyles: cloneSimple(ownerSession.state.styles?.plotStyles) || {},
+          distributionBorderMode: ownerSession.state.styles.distributionBorderMode,
+          shapeGlobalStyle: cloneSimple(ownerSession.state.styles.traceShapeGlobalStyle) || null,
+          summaryGlobalStyle: cloneSimple(ownerSession.state.styles.summaryGlobalStyle) || null,
           pointStyles: cloneSimple(ownerSession.state.styles?.pointStyles) || {},
           summaryStyles: cloneSimple(ownerSession.state.styles?.summaryStyles) || {},
+          traceShapeStylesByType: cloneSimple(ownerSession.state.styles?.traceShapeStylesByType) || {},
+          summaryStylesByType: cloneSimple(ownerSession.state.styles?.summaryStylesByType) || {},
+          traceShapeGlobalStylesByType: cloneSimple(ownerSession.state.styles.traceShapeGlobalStylesByType) || {},
+          summaryGlobalStylesByType: cloneSimple(ownerSession.state.styles.summaryGlobalStylesByType) || {},
+          borderWidths: cloneSimple(ownerSession.state.visual.graphTypeBorderWidths) || {},
           fontSize: ownerSession.state.controls?.fontSize || '',
           logScale: !!ownerSession.state.controls?.logScale,
           logBase: String(normalizeBoxLogBase(ownerSession.state.controls?.logBase)),
+          individualSummary: ownerSession.state.controls?.individualSummary || INDIVIDUAL_SUMMARY_DEFAULT,
+          summaryCenter: normalizeBoxSummaryCenter(ownerSession.state.controls?.summaryCenter),
+          summaryScope: normalizeBoxSummaryScope(ownerSession.state.controls?.summaryScope),
+          pointPlot: normalizeBoxPointPlot(ownerSession.state.controls?.pointPlot),
+          ...(['upper', 'both'].includes(importedBarErrorMode)
+            ? { errorMode: importedBarErrorMode } : {}),
           ...(boxGridVisibility != null ? { showGrid: boxGridVisibility } : {}),
-          ...(prismAxisStyle.showFrame != null ? { showFrame: prismAxisStyle.showFrame } : {}),
+          ...prismAxisStyle.presentationControls,
+          ...(typeof style.legendVisible === 'boolean' ? { showLegend: style.legendVisible } : {}),
+          styleIndexing: 'column-v1',
           fontStyles: exportFontStyles('box', { tabId: ownerSession.tabId }) || {},
           yMin: ownerSession.state.controls?.yMin ?? '',
           yMax: ownerSession.state.controls?.yMax ?? '',
-          axis: {
-            strokeWidth: axis.strokeWidth,
-            color: axis.color,
-            tickInterval: { x: axis.x?.tickInterval ?? null, y: axis.y?.tickInterval ?? null },
-            tickStart: { x: axis.x?.tickStart ?? null, y: axis.y?.tickStart ?? null },
-            autoRangeHint: { x: axis.x?.autoRangeHint ?? null, y: axis.y?.autoRangeHint ?? null },
-            majorTickLength: { x: axis.x?.majorTickLength ?? null, y: axis.y?.majorTickLength ?? null }
-          }
-        },
-        layout: { boxGeometry: { graphGeometry: geometry } }
-      } };
+          axis: serializeBoxPrismAxes(axis, geometry)
+        }
+      } });
     };
+    // Prism analysis identities are bound by source dataset UUID at the shared
+    // importer boundary. Apply a test only after the importer has proved that
+    // exactly one complete and untied native test maps to this Box owner.
     bindBoxControlHandler(fileInput, 'change', 'import-file', ()=>{
       if(!tableImport || typeof tableImport.openFile !== 'function'){
         console.warn('boxplot import skipped: Shared.tableImport.openFile unavailable');
         return;
       }
-      const hasFile = !!(fileInput?.files && fileInput.files[0]);
       const importOwnerTabId = resolveBoxTabId(state.hot?.__boxTabId || getBoxProjectionTabId() || null);
-      let forcedOverlay = false;
-      if(hasFile){
-        forcedOverlay = !!forceBoxOverlay({ reason: 'file-import', tabId: importOwnerTabId }, { message: 'Importing table data...' });
-        markBoxOverlayPending({ reason: 'file-import', tabId: importOwnerTabId });
-      }
       const importPromise = tableImport.openFile(fileInput, {
         componentKey: 'box',
         hot: state.hot,
@@ -18919,13 +20727,28 @@
           scheduleActiveBoxDraw({ ...meta, tabId, force: true, renderImpact: 'structural', reason: 'import-load' });
         },
         debugLabel: 'box',
-        onPrismStyle: applyBoxPrismStyle,
+        onPrismStyle: box.applyPrismPresentation,
+        preparePrismSource: completeBoxPrismAnalysisImport,
         onProcessed: info => boxLog('boxplot data imported', {rows: info?.rows, cols: info?.cols}),
         onBeforeCompleted: result => {
           const prismMeta = result?.prismMeta;
           const prismTableFormat = normalizeBoxTableFormat(prismMeta?.tableFormat || 'single');
           const activeHot = state.ensureHotForActiveTab?.() || getBoxActiveHotManager();
           const ownerSession = getBoxSessionForHot(activeHot, { reason: 'box-prism-table-format-owner' }, { create: false }) || getActiveBoxSessionForState();
+          if(ownerSession?.state){
+            ownerSession.state.prismDatasetPresentation = normalizeBoxPrismDatasetPresentation(
+              prismMeta?.prismDatasetPresentation
+            ) || ownerSession.state.prismDatasetPresentation || null;
+            ownerSession.state.prismGraphPresentation = cloneSimple(prismMeta?.prismGraphPresentation) || null;
+            ownerSession.state.controls.summaryScope = normalizeBoxSummaryScope(undefined,prismMeta?.prismGraphPresentation);
+            ownerSession.state.quartileMethod = ['prism', 'pzfx'].includes(prismMeta?.sourceFormat) ? 'prism' : 'linear';
+            if(prismMeta?.component === 'box' && prismMeta?.tableType === 'xy' && prismMeta?.prismGraphPresentation){
+              state.whiskerRule = 'range';
+              ownerSession.state.visual.whiskerRule = 'range';
+              ownerSession.state.controls.whiskerRule = 'range';
+              syncWhiskerControlsFromState();
+            }
+          }
           if(prismMeta?.component === 'box' && prismTableFormat === 'grouped'){
             const conditionCount = Math.max(1, Number(prismMeta?.groupedReplicatesPerGroup) || 1);
             state.grouped = cloneSimple(state.grouped) || {};
@@ -18954,9 +20777,13 @@
           }
           const prismGraphType = normalizeBoxGraphType(prismMeta?.graphType || '');
           const prismPointMode = String(prismMeta?.pointMode || '').toLowerCase();
+          const prismFlipAxes = prismMeta?.kind === 'column' && typeof prismMeta?.flipAxes === 'boolean'
+            ? prismMeta.flipAxes : null;
           if(prismMeta?.kind === 'column' && prismGraphType && els.boxGraphType && els.boxGraphType.value !== prismGraphType){
             els.boxGraphType.value = prismGraphType;
-            els.boxGraphType.dispatchEvent(new Event('change', { bubbles: true }));
+            state.applyingPrismGraphType = true;
+            try{ els.boxGraphType.dispatchEvent(new Event('change', { bubbles: true })); }
+            finally{ state.applyingPrismGraphType = false; }
             boxLog('Debug: box prism graph type applied', {
               prismGraphType,
               seriesCount: prismMeta?.seriesCount || 0
@@ -18968,8 +20795,30 @@
             && Array.from(els.boxPointMode.options || []).some(option => option.value === prismPointMode)
             && els.boxPointMode.value !== prismPointMode){
             els.boxPointMode.value = prismPointMode;
-            els.boxPointMode.dispatchEvent(new Event('change', { bubbles: true }));
+            state.applyingPrismPointMode = true;
+            try{ els.boxPointMode.dispatchEvent(new Event('change', { bubbles: true })); }
+            finally{ state.applyingPrismPointMode = false; }
           }
+          // Apply native grouped arrangement to the same owner state as an
+          // ordinary Box control edit. Do not dispatch a synthetic user change:
+          // this import is a system hydration, not a user modification.
+          const importedGroupLayout = prismMeta?.groupLayout;
+          if(prismMeta?.component === 'box' && prismTableFormat === 'grouped'
+            && ['interleaved', 'separated', 'stacked'].includes(importedGroupLayout)){
+            state.groupLayout = importedGroupLayout;
+            if(els.boxLayoutMode) els.boxLayoutMode.value = importedGroupLayout;
+            if(ownerSession?.state){
+              ownerSession.state.controls = cloneBoxPlainObject(ownerSession.state.controls);
+              ownerSession.state.visual = cloneBoxPlainObject(ownerSession.state.visual);
+              ownerSession.state.controls.layoutMode = importedGroupLayout;
+              ownerSession.state.visual.groupLayout = importedGroupLayout;
+            }
+          }
+          if(prismFlipAxes != null && els.boxFlipAxes && els.boxFlipAxes.checked !== prismFlipAxes){
+            els.boxFlipAxes.checked = prismFlipAxes;
+            els.boxFlipAxes.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          attachBoxPrismAnalyses(result, ownerSession);
         },
         onCompleted: (_result, meta = {}) => {
           const renderReason = 'import-load';
@@ -18978,23 +20827,30 @@
           forceBoxOverlay({ reason: renderReason, tabId }, { message: 'Rendering box plot...' });
         },
         onOwnerInactive: (result, meta) => {
-          let stylePatch = null;
-          if(result?.prismStyle){
-            const styleResult = applyBoxPrismStyle(result.prismStyle, { tabId: meta?.tabId || importOwnerTabId });
-            stylePatch = styleResult?.payloadPatch || null;
-          }
           const prismMeta = result?.prismMeta;
           const ownerTabId = String(meta?.tabId || importOwnerTabId || '').trim();
           const ownerSession = ownerTabId
             ? getBoxSession(ownerTabId, { tabId: ownerTabId, reason: 'box-inactive-prism-metadata-owner' }, { create: false })
             : null;
+          attachBoxPrismAnalyses(result, ownerSession);
           if(prismMeta && ownerSession?.state){
+            ownerSession.state.prismDatasetPresentation = normalizeBoxPrismDatasetPresentation(
+              prismMeta.prismDatasetPresentation
+            ) || ownerSession.state.prismDatasetPresentation || null;
+            ownerSession.state.prismGraphPresentation = cloneSimple(prismMeta.prismGraphPresentation) || null;
+            ownerSession.state.controls = ownerSession.state.controls || {};
+            ownerSession.state.controls.summaryScope = normalizeBoxSummaryScope(undefined,prismMeta.prismGraphPresentation);
+            ownerSession.state.quartileMethod = ['prism', 'pzfx'].includes(prismMeta.sourceFormat) ? 'prism' : 'linear';
             ownerSession.state.controls = ownerSession.state.controls && typeof ownerSession.state.controls === 'object'
               ? ownerSession.state.controls
               : {};
             ownerSession.state.visual = ownerSession.state.visual && typeof ownerSession.state.visual === 'object'
               ? ownerSession.state.visual
               : {};
+            if(prismMeta.component === 'box' && prismMeta.tableType === 'xy' && prismMeta.prismGraphPresentation){
+              ownerSession.state.visual.whiskerRule = 'range';
+              ownerSession.state.controls.whiskerRule = 'range';
+            }
             const tableFormat = normalizeBoxTableFormat(prismMeta.tableFormat || 'single');
             if(prismMeta.component === 'box'){
               ownerSession.state.controls.tableFormat = tableFormat;
@@ -19016,12 +20872,31 @@
               const pointMode = String(prismMeta.pointMode || '').toLowerCase();
               if(graphType){ ownerSession.state.controls.graphType = graphType; }
               if(pointMode){ ownerSession.state.controls.pointMode = pointMode; }
+              if(typeof prismMeta.flipAxes === 'boolean') ownerSession.state.controls.flipAxes = prismMeta.flipAxes;
+              if(tableFormat === 'grouped' && ['interleaved', 'separated', 'stacked'].includes(prismMeta.groupLayout)){
+                ownerSession.state.controls.layoutMode = prismMeta.groupLayout;
+                ownerSession.state.visual.groupLayout = prismMeta.groupLayout;
+              }
             }
             ownerSession.state.updatedAt = Date.now();
             ownerSession.updatedAt = Date.now();
           }
-          resolveBoxLoading({ reason: 'file-import-owner-inactive', tabId: meta?.tabId || importOwnerTabId || null });
-          const configPatch = { ...(stylePatch?.config || {}) };
+          const configPatch = {};
+          if(result?.prismStyle?.comparisonPresentation?.showSignificanceBars === true){
+            configPatch.showSignificanceBars = ownerSession.state.significance.showSignificanceBars;
+            configPatch.significanceLabelMode = ownerSession.state.significance.significanceLabelMode;
+          }
+          if(ownerSession?.state?.prismDatasetPresentation){
+            configPatch.prismDatasetPresentation = normalizeBoxPrismDatasetPresentation(
+              ownerSession.state.prismDatasetPresentation
+            );
+          }
+          configPatch.prismGraphPresentation = cloneSimple(ownerSession?.state?.prismGraphPresentation) || null;
+          configPatch.summaryScope = normalizeBoxSummaryScope(ownerSession?.state?.controls?.summaryScope);
+          if(ownerSession?.state?.quartileMethod === 'prism') configPatch.quartileMethod = 'prism';
+          if(prismMeta?.component === 'box' && prismMeta?.tableType === 'xy' && prismMeta?.prismGraphPresentation){
+            configPatch.whisker = { rule: 'range' };
+          }
           if(prismMeta?.component === 'box'){
             configPatch.tableFormat = normalizeBoxTableFormat(prismMeta.tableFormat || 'single');
             if(configPatch.tableFormat === 'grouped'){
@@ -19035,19 +20910,22 @@
           }
           if(prismMeta?.kind === 'column'){
             if(ownerSession?.state?.controls?.graphType){ configPatch.graphType = ownerSession.state.controls.graphType; }
+            if(configPatch.tableFormat === 'grouped' && ownerSession?.state?.visual?.groupLayout){
+              configPatch.groupLayout = ownerSession.state.visual.groupLayout;
+            }
             if(ownerSession?.state?.controls?.pointMode){ configPatch.pointMode = ownerSession.state.controls.pointMode; }
+            if(typeof ownerSession?.state?.controls?.flipAxes === 'boolean'){
+              configPatch.flipAxes = ownerSession.state.controls.flipAxes;
+            }
           }
-          return { payloadPatch: { ...(stylePatch || {}), config: configPatch } };
+          Object.assign(configPatch, normalizeBoxPrismAnalysisSelection(ownerSession?.state
+            ? { ...ownerSession.state, tabId: ownerSession.tabId } : {}));
+          return { payloadPatch: {
+            config: configPatch
+          } };
         }
       });
-      Promise.resolve(importPromise).then(result => {
-        if(!result && forcedOverlay){
-          resolveBoxLoading({ reason: 'file-import-empty', tabId: importOwnerTabId || null });
-        }
-      }).catch(err => {
-        if(forcedOverlay){
-          resolveBoxLoading({ reason: 'file-import-error', tabId: importOwnerTabId || null });
-        }
+      Promise.resolve(importPromise).catch(err => {
         console.error('boxplot import failed', err);
       });
     });
@@ -19175,6 +21053,7 @@
     }
     if(els.groupedReplicates){
       bindBoxControlHandler(els.groupedReplicates, 'change', 'grouped-replicates', e=>{
+        if(getBoxActiveHotManager()?.getSummarySourceSchema?.()) return;
         const raw = Number(e.target.value);
         const resolved = Number.isFinite(raw) && raw >= 1 ? Math.round(raw) : state.grouped.replicatesPerGroup;
         state.grouped.replicatesPerGroup = resolved;
@@ -19203,7 +21082,7 @@
       bindBoxControlHandler(els.boxColorIndividual, 'change', 'color-individual', toggleColorMode);
     }
     toggleColorMode();
-    const applyViolinBandwidthChange = value => {
+    const applyViolinBandwidthChange = (value, owner) => {
       const violinState = ensureViolinState();
       const numeric = Number(value);
       if(!Number.isFinite(numeric) || numeric <= 0){
@@ -19214,19 +21093,21 @@
       if(violinState.autoBandwidth === false){
         if(violinState.bandwidth !== numeric){
           violinState.bandwidth = numeric;
+          violinState.lastUsedBandwidth = numeric;
+          commitBoxVisualControl(owner, { violin: violinState }, 'violin-bandwidth-change');
           scheduleActiveBoxDraw({ renderImpact: 'analysis', reason: 'violin-bandwidth-change' });
         }
       }
       return true;
     };
     if(els.violinBandwidth){
-      bindBoxControlHandler(els.violinBandwidth, 'input', 'violin-bandwidth', ()=>{
-        applyViolinBandwidthChange(els.violinBandwidth.value);
+      bindBoxControlHandler(els.violinBandwidth, 'input', 'violin-bandwidth', (_event, eventOwner)=>{
+        applyViolinBandwidthChange(els.violinBandwidth.value, eventOwner.session);
       });
     }
     if(els.violinBandwidthValue){
-      const handleBandwidthInput = ()=>{
-        applyViolinBandwidthChange(els.violinBandwidthValue.value);
+      const handleBandwidthInput = (_event, eventOwner)=>{
+        applyViolinBandwidthChange(els.violinBandwidthValue.value, eventOwner.session);
       };
       bindBoxControlHandler(els.violinBandwidthValue, 'change', 'violin-bandwidth-value', handleBandwidthInput);
       bindBoxControlHandler(els.violinBandwidthValue, 'blur', 'violin-bandwidth-value', handleBandwidthInput);
@@ -19238,7 +21119,7 @@
       });
     }
     if(els.violinBandwidthAuto){
-      bindBoxControlHandler(els.violinBandwidthAuto, 'change', 'violin-bandwidth-auto', ()=>{
+      bindBoxControlHandler(els.violinBandwidthAuto, 'change', 'violin-bandwidth-auto', (_event, eventOwner)=>{
         const violinState = ensureViolinState();
         violinState.autoBandwidth = !!els.violinBandwidthAuto.checked;
         if(violinState.autoBandwidth){
@@ -19252,23 +21133,26 @@
             manual = DEFAULT_VIOLIN_BANDWIDTH;
           }
           violinState.bandwidth = manual;
+          violinState.lastUsedBandwidth = manual;
         }
+        commitBoxVisualControl(eventOwner.session, { violin: violinState }, 'violin-bandwidth-mode-change');
         syncViolinControlsFromState();
         scheduleActiveBoxDraw({ renderImpact: 'analysis', reason: 'violin-bandwidth-mode-change' });
       });
     }
     if(els.violinExtent){
-      bindBoxControlHandler(els.violinExtent, 'change', 'violin-extent', ()=>{
+      bindBoxControlHandler(els.violinExtent, 'change', 'violin-extent', (_event, eventOwner)=>{
         const violinState = ensureViolinState();
         const extentMode = sanitizeViolinExtentMode(els.violinExtent.value);
         if(violinState.extentMode === extentMode){
           return;
         }
         violinState.extentMode = extentMode;
+        commitBoxVisualControl(eventOwner.session, { violin: violinState }, 'violin-extent-change');
         scheduleActiveBoxDraw({ renderImpact: 'analysis', reason: 'violin-extent-change' });
       });
     }
-    const applyViolinSampleChange = value => {
+    const applyViolinSampleChange = (value, owner) => {
       const violinState = ensureViolinState();
       const numeric = clampViolinSampleCount(value);
       const changed = violinState.sampleCount !== numeric;
@@ -19276,19 +21160,20 @@
       violinState.lastSampleCount = numeric;
       updateViolinSampleDisplays(numeric);
       if(changed){
+        commitBoxVisualControl(owner, { violin: violinState }, 'violin-density-samples');
         if(!tryApplyBoxViolinDensitySamplesLive(numeric)){
           scheduleBoxViewRefresh('violin-density-samples', { renderImpact: 'analysis' });
         }
       }
     };
     if(els.violinSamples){
-      bindBoxControlHandler(els.violinSamples, 'input', 'violin-samples', ()=>{
-        applyViolinSampleChange(els.violinSamples.value);
+      bindBoxControlHandler(els.violinSamples, 'input', 'violin-samples', (_event, eventOwner)=>{
+        applyViolinSampleChange(els.violinSamples.value, eventOwner.session);
       });
     }
     if(els.violinSamplesValue){
-      const handleSampleInput = ()=>{
-        applyViolinSampleChange(els.violinSamplesValue.value);
+      const handleSampleInput = (_event, eventOwner)=>{
+        applyViolinSampleChange(els.violinSamplesValue.value, eventOwner.session);
       };
       bindBoxControlHandler(els.violinSamplesValue, 'change', 'violin-samples-value', handleSampleInput);
       bindBoxControlHandler(els.violinSamplesValue, 'blur', 'violin-samples-value', handleSampleInput);
@@ -19315,8 +21200,34 @@
       }
       scheduleBoxViewRefresh('grid-toggle', { renderImpact: 'paint' });
     });
-    bindBoxControlHandler(els.boxShowFrame, 'change', 'show-frame', ()=>{
+    const boxAxisPresentationHost = getBoxAxisPresentationHost();
+    Shared.cartesianAxisPresentationControls.getInputs(boxAxisPresentationHost).forEach(input => {
+      bindBoxControlHandler(input, 'change', 'axis-presentation', (_event, eventOwner) => {
+        // The event's owner, not the current DOM projection, is authoritative.
+        const owner = eventOwner?.session;
+        if(!owner?.state || !isBoxSessionActiveForModuleState(owner)) return;
+        const prior = resolveBoxAxisPresentation(owner);
+        const next = Shared.cartesianAxisPresentationControls.read(boxAxisPresentationHost, prior, {
+          showFrame: owner.state.controls?.showFrame
+        });
+        owner.state.controls = owner.state.controls || {};
+        owner.state.controls.axisPresentation2d = next;
+        owner.state.controls.showFrame = Shared.cartesianAxisPresentation.toLegacyShowFrame(next);
+        applyBoxControlChecked(els.boxShowFrame, owner.state.controls.showFrame);
+        Shared.cartesianAxisPresentationControls.project(boxAxisPresentationHost, next);
+        scheduleBoxViewRefresh('box-axis-presentation', { tabId: owner.tabId, renderImpact: 'layout', userInitiated: true });
+      });
+    });
+    bindBoxControlHandler(els.boxShowFrame, 'change', 'show-frame', (_event, eventOwner)=>{
+      const owner = eventOwner?.session;
+      if(!owner?.state || !isBoxSessionActiveForModuleState(owner)) return;
       const checked = !!els.boxShowFrame.checked;
+      if(owner.state.controls){
+        owner.state.controls.showFrame = checked;
+        owner.state.controls.axisPresentation2d = Shared.cartesianAxisPresentation.normalize({
+          ...resolveBoxAxisPresentation(owner), frameStyle: checked ? 'plain' : 'none'
+        });
+      }
       boxLog('Debug: box showFrame change',{checked});
       if(tryToggleBoxFrameVisibility(checked)){
         return;
@@ -19345,39 +21256,50 @@
         renderImpact: 'layout'
       });
     });
-    bindBoxControlHandler(els.boxLogScale, 'change', 'log-scale', ()=>{
+    bindBoxControlHandler(els.boxLogScale, 'change', 'log-scale', async ()=>{
       const enabling=!!els.boxLogScale.checked;
+      const owner = getBoxProjectionSession({ reason: 'box-log-policy-toggle' }) || getActiveBoxSessionForState();
       if(enabling){
         const validation=validateBoxLogScale();
         if(!validation.allowed){
-          if(validation.canUsePlusOne && validation.hasZeros && !validation.hasNegatives){
-            const useLogPlusOne = global.confirm('Your data contains zero values. Would you like to add +1 to all values before log transform?\n\nThis will plot log(x+1) instead of log(x).');
-            if(useLogPlusOne){
-              state.logPlusOne = true;
-              clearBoxLogWarning();
-              boxLog('Debug: box log+1 enabled by user confirmation');
-              scheduleActiveBoxDraw({ renderImpact: 'analysis', reason: 'log-plus-one-change' });
-              return;
-            }else{
-              els.boxLogScale.checked = false;
-              state.logPlusOne = false;
-              boxLog('Debug: box log scale cancelled by user');
-              return;
-            }
-          }
           applyBoxLogScaleValidationFailure(validation,'toggle');
           console.warn('box log scale blocked',{ reason: validation.reason, value: validation.value });
           return;
         }
-        state.logPlusOne = false;
+        if(validation.nonpositiveValues?.length && owner?.state?.visual?.logDisplayPolicy?.y == null){
+          const policy = await chartStyle.requestLogDisplayPolicy({
+            tabId: owner.tabId, axis: 'y', currentPolicy: getBoxLogDisplayPolicy(owner), values: validation.nonpositiveValues,
+            component: 'box'
+          });
+          if(!policy){ if(isBoxSessionActiveForModuleState(owner)) els.boxLogScale.checked = false; return; }
+          setBoxLogDisplayPolicy(policy, owner);
+        }else if(!owner?.state?.visual?.logDisplayPolicy?.y){
+          setBoxLogDisplayPolicy('hide', owner);
+        }
         clearBoxLogWarning();
       }else{
-        state.logPlusOne = false;
         clearBoxLogWarning();
       }
+      els.boxLogScale.checked = enabling;
+      if(owner?.state?.controls) owner.state.controls.logScale = enabling;
+      setBoxLogDisplayPolicy(owner?.state?.visual?.logDisplayPolicy?.y, owner);
       syncBoxLogBaseControl(enabling, els.boxLogBase?.value);
       boxLog('boxLogScale changed', els.boxLogScale.checked);
       scheduleActiveBoxDraw({ renderImpact: 'analysis', reason: 'log-scale-change' });
+    });
+    bindBoxControlHandler(els.boxLogDisplayPolicy, 'change', 'log-display', ()=>{
+      const owner = getBoxProjectionSession({ reason: 'box-log-policy-edit' }) || getActiveBoxSessionForState();
+      const validation = validateBoxLogScale();
+      const selected = els.boxLogDisplayPolicy.value;
+      if(selected === 'offset' && validation.nonpositiveValues?.some(value => value <= -1)){
+        setBoxLogDisplayPolicy(owner?.state?.visual?.logDisplayPolicy?.y, owner);
+        showBoxLogWarning('Adding 1 cannot display values at or below −1. Choose Hide on graph.');
+        return;
+      }
+      setBoxLogDisplayPolicy(selected, owner);
+      captureBoxSessionState(owner, { reason: 'box-log-policy-change' }, { readActiveGlobals: false });
+      Shared.componentLifecycle?.persistOwnedUserState?.('box', owner, { tabId: owner.tabId, reason: 'box-log-policy-change' });
+      scheduleActiveBoxDraw({ renderImpact: 'analysis', reason: 'box-log-policy-change' });
     });
     bindBoxControlHandler(els.boxLogBase, 'change', 'log-base', ()=>{
       const owner = getBoxProjectionSession({ reason: 'box-log-base-change' }) || getActiveBoxSessionForState();
@@ -19418,7 +21340,7 @@
         els.boxErrorModeCtl.hidden = !showErrorControls;
       }
       if(els.boxWhiskerRuleCtl){
-        const whiskerVisible = graphTypeValue !== 'bar' && graphTypeValue !== 'strip';
+        const whiskerVisible = graphTypeValue !== 'bar' && !boxUsesStripRenderer(graphTypeValue);
         els.boxWhiskerRuleCtl.hidden = !whiskerVisible;
         boxLog('Debug: box whisker rule visibility',{ graphTypeValue, whiskerVisible });
       }
@@ -19429,7 +21351,7 @@
         boxLog('Debug: box showCaps visibility updated',{ graphTypeValue, capsVisible });
       }
       if(els.boxIndividualSummaryCtl){
-        const summaryVisible = graphTypeValue === 'strip' || graphTypeValue === 'bar';
+        const summaryVisible = boxUsesStripRenderer(graphTypeValue) || graphTypeValue === 'bar';
         els.boxIndividualSummaryCtl.hidden = !summaryVisible;
         if(summaryVisible && els.boxIndividualSummary){
           const summaryValue = syncBoxSummaryControlForGraphType(graphTypeValue);
@@ -19437,9 +21359,10 @@
         }
         boxLog('Debug: box individual summary visibility',{ graphTypeValue, summaryVisible });
       }
+      projectBoxSummaryCenterControls(getActiveBoxSessionForState(),graphTypeValue,getBoxSummaryForGraphType(graphTypeValue));
       syncBoxBorderWidthControlForGraphType(graphTypeValue);
       if(els.boxPointModeCtl){
-        const pointModeVisible = graphTypeValue !== 'strip';
+        const pointModeVisible = !boxUsesStripRenderer(graphTypeValue);
         els.boxPointModeCtl.hidden = !pointModeVisible;
         boxLog('Debug: box point mode visibility',{ graphTypeValue, pointModeVisible });
       }
@@ -19473,8 +21396,37 @@
       state.titleText = getDefaultBoxGraphTitle(state.currentGraphType);
       commitBoxLabelStateToSession({ titleText: state.titleText }, getBoxProjectionSession({ reason: 'box-projection-mutation' }));
     }
-    bindBoxControlHandler(els.boxGraphType, 'change', 'graph-type', ()=>{
+    bindBoxControlHandler(els.boxGraphType, 'change', 'graph-type', (_event, eventOwner)=>{
       const nextGraphType = normalizeBoxGraphType(els.boxGraphType.value);
+      const owner = eventOwner.session;
+      const previousGraphType = normalizeBoxGraphType(owner?.state?.controls?.graphType || state.currentGraphType);
+      if(isBoxEnteredSummaryOwner(owner) && !['bar', 'point'].includes(nextGraphType)){
+        els.boxGraphType.value = previousGraphType; return;
+      }
+      if(owner?.state && previousGraphType !== nextGraphType && !state.applyingPrismGraphType){
+        const styles = getBoxIndexedDatasetStateBundle(owner);
+        styles.traceShapeStylesByType[previousGraphType] = cloneSimple(styles.traceShapeStyles) || {};
+        styles.summaryStylesByType[previousGraphType] = cloneSimple(styles.summaryStyles) || {};
+        const shapeGlobals = cloneSimple(owner.state.styles?.traceShapeGlobalStylesByType) || {};
+        const summaryGlobals = cloneSimple(owner.state.styles?.summaryGlobalStylesByType) || {};
+        shapeGlobals[previousGraphType] = cloneSimple(owner.state.styles.traceShapeGlobalStyle);
+        summaryGlobals[previousGraphType] = cloneSimple(owner.state.styles.summaryGlobalStyle);
+        if(Object.prototype.hasOwnProperty.call(styles.traceShapeStylesByType, nextGraphType)){
+          styles.traceShapeStyles = cloneSimple(styles.traceShapeStylesByType[nextGraphType]) || {};
+        }
+        if(Object.prototype.hasOwnProperty.call(styles.summaryStylesByType, nextGraphType)){
+          styles.summaryStyles = cloneSimple(styles.summaryStylesByType[nextGraphType]) || {};
+        }
+        if(Object.prototype.hasOwnProperty.call(shapeGlobals, nextGraphType)) owner.state.styles.traceShapeGlobalStyle = cloneSimple(shapeGlobals[nextGraphType]);
+        if(Object.prototype.hasOwnProperty.call(summaryGlobals, nextGraphType)) owner.state.styles.summaryGlobalStyle = cloneSimple(summaryGlobals[nextGraphType]);
+        state.traceShapeGlobalStyle = cloneSimple(owner.state.styles.traceShapeGlobalStyle) || null;
+        state.summaryGlobalStyle = cloneSimple(owner.state.styles.summaryGlobalStyle) || null;
+        owner.state.styles.traceShapeGlobalStylesByType = shapeGlobals;
+        owner.state.styles.summaryGlobalStylesByType = summaryGlobals;
+        writeBoxIndexedDatasetStateBundle(styles, owner, getBoxActiveHotManager(owner), 'box-graph-type-styles', {
+          updateColumnOrder: false, markDrawDataDirty: false
+        });
+      }
       boxLog('boxGraphType changed', nextGraphType);
       if(nextGraphType === 'bar' && els.boxErrorMode && els.boxErrorMode.value !== 'upper'){
         els.boxErrorMode.value = 'upper';
@@ -19487,29 +21439,34 @@
       }
       state.currentGraphType = nextGraphType;
       updateGraphTypeControls();
+      commitBoxVisualControl(eventOwner.session, {
+        graphType: nextGraphType,
+        groupLayout: state.groupLayout,
+        graphTypeBorderWidths: state.graphTypeBorderWidths
+      }, 'box-graph-type-change');
       scheduleActiveBoxDraw(Shared.componentLifecycle.createStructuralDrawOptions('box-graph-type-change'));
     });
     if(els.boxLayoutMode){
-      bindBoxControlHandler(els.boxLayoutMode, 'change', 'layout-mode', ()=>{
+      bindBoxControlHandler(els.boxLayoutMode, 'change', 'layout-mode', (_event, eventOwner)=>{
         const requested = els.boxLayoutMode.value;
         let normalized = 'interleaved';
         if(requested === 'separated'){ normalized = 'separated'; }
         else if(requested === 'stacked'){ normalized = 'stacked'; }
-        if(normalized === 'stacked' && (els.boxGraphType?.value || 'box') !== 'bar'){
+        if(normalized === 'stacked' && (isBoxEnteredSummaryOwner(eventOwner.session) || (els.boxGraphType?.value || 'box') !== 'bar')){
           normalized = 'interleaved';
           els.boxLayoutMode.value = 'interleaved';
           boxLog('Debug: box stacked layout rejected for non-bar graph',{ graphType: els.boxGraphType?.value || null });
         }
         state.groupLayout = normalized;
+        commitBoxVisualControl(eventOwner.session, { groupLayout: normalized }, 'group-layout-change');
         boxLog('Debug: box layout mode change',{ requested, normalized });
         scheduleActiveBoxDraw({ renderImpact: 'structural', reason: 'group-layout-change' });
       });
     }
     updateGraphTypeControls();
     if(els.boxWhiskerRule){
-      bindBoxControlHandler(els.boxWhiskerRule, 'change', 'whisker-rule', ()=>{
-        const meta=ensureWhiskerState(els.boxWhiskerRule.value);
-        state.whiskerRule=meta.key;
+      bindBoxControlHandler(els.boxWhiskerRule, 'change', 'whisker-rule', (_event, eventOwner)=>{
+        commitBoxVisualControl(eventOwner.session, { whiskerRule: els.boxWhiskerRule.value }, 'whisker-rule-change');
         syncWhiskerControlsFromState();
         if(typeof Shared.isDebugEnabled==='function' && Shared.isDebugEnabled()){
           boxLog('Debug: box whisker rule change',{ rule: state.whiskerRule });
@@ -19518,10 +21475,10 @@
       });
     }
     if(els.boxWhiskerCustom){
-      const handleCustomMultiplier=()=>{
+      const handleCustomMultiplier=(_event, eventOwner)=>{
         const next=clampWhiskerMultiplier(els.boxWhiskerCustom.value);
-        const changed=state.whiskerCustomMultiplier!==next;
-        state.whiskerCustomMultiplier=next;
+        const changed=eventOwner.session.state.visual.whiskerCustomMultiplier!==next;
+        if(changed) commitBoxVisualControl(eventOwner.session, { whiskerCustomMultiplier: next }, 'whisker-custom-change');
         els.boxWhiskerCustom.value=String(next);
         if(typeof Shared.isDebugEnabled==='function' && Shared.isDebugEnabled()){
           boxLog('Debug: box whisker multiplier change',{ rule: state.whiskerRule, multiplier: next });
@@ -19534,18 +21491,64 @@
       bindBoxControlHandler(els.boxWhiskerCustom, 'blur', 'whisker-custom', handleCustomMultiplier);
     }
     if(els.boxIndividualSummary){
-      bindBoxControlHandler(els.boxIndividualSummary, 'change', 'individual-summary', ()=>{
-        const activeGraphType = normalizeBoxGraphType(els.boxGraphType?.value || 'strip');
-        const summaryValue = setBoxSummaryForGraphType(activeGraphType, els.boxIndividualSummary.value);
-        if(els.boxIndividualSummary.value !== summaryValue){
-          els.boxIndividualSummary.value = summaryValue;
+      bindBoxControlHandler(els.boxIndividualSummary, 'change', 'individual-summary', (_event, eventOwner)=>{
+        const owner = eventOwner.session;
+        const graphType = normalizeBoxGraphType(owner.state.controls.graphType);
+        if(graphType === 'point'){
+          editBoxPointPlot(owner,{summary:els.boxIndividualSummary.value});
+          return;
         }
-        boxLog('Debug: box individual summary change',{ summaryValue, activeGraphType });
-        scheduleBoxViewRefresh('individual-summary-change', { renderImpact: 'analysis' });
+        const key = getBoxSummaryStateKeyForGraphType(graphType);
+        const summaryValue = normalizeIndividualSummaryValue(els.boxIndividualSummary.value);
+        els.boxIndividualSummary.value = summaryValue;
+        if(commitBoxVisualControl(owner, { [key]: summaryValue }, 'individual-summary-change')){
+          scheduleBoxViewRefresh('individual-summary-change', { tabId: owner.tabId, renderImpact: 'analysis' });
+        }
+      });
+    }
+    for(const [control,key,read] of [
+      [els.boxSummaryCenter,'summaryCenter',node => normalizeBoxSummaryCenter(node.value)],
+      [els.boxSummaryScope,'summaryScope',node => normalizeBoxSummaryScope(node.value)],
+      [els.boxStripObservations,'stripObservations',node => node.checked],
+      [els.boxPointErrorMode,'errorMode',node => node.value]
+    ]){
+      if(!control) continue;
+      bindBoxControlHandler(control,'change',key,(_event,eventOwner)=>{
+        const owner = eventOwner.session;
+        if(owner.state.controls.graphType === 'point' && key !== 'summaryScope'){
+          const field = key === 'summaryCenter' ? 'center' : key === 'stripObservations' ? 'observations' : 'errorMode';
+          editBoxPointPlot(owner,{[field]:read(control)});
+          return;
+        }
+        if(key === 'errorMode') return;
+        const before = key === 'summaryCenter'
+          ? normalizeBoxSummaryCenter(owner.state.controls[key]) : key === 'summaryScope'
+            ? normalizeBoxSummaryScope(owner.state.controls[key]) : owner.state.controls[key] !== false;
+        const after = read(control);
+        if(before === after) return;
+        const apply = value => {
+          if(!commitBoxVisualControl(owner,{[key]:value},key+'-change')) return false;
+          if(isBoxSessionActiveForModuleState(owner)){
+            projectBoxSummaryCenterControls(owner,els.boxGraphType?.value,
+              isBoxEnteredSummaryOwner(owner) ? 'entered' : getBoxSummaryForGraphType(els.boxGraphType?.value));
+          }
+          scheduleBoxDrawForSession(owner,{tabId:owner.tabId,reason:key+'-change',renderImpact:'layout',userInitiated:true});
+          return true;
+        };
+        if(apply(after)){
+          boxUndoManager?.recordStateChange({label:key,scope:'boxGraphPanel',tabId:owner.tabId,sessionCommit:false,
+            from:before,to:after,apply});
+        }
       });
     }
     bindBoxControlHandler(els.boxPointMode, 'change', 'point-mode', ()=>{
       boxLog('boxPointMode changed', els.boxPointMode.value);
+      if(!state.applyingPrismPointMode){
+        setImportedBoxPointVisibilityForMode(
+          getBoxProjectionSession({ reason: 'box-point-mode-visibility' }),
+          els.boxPointMode.value
+        );
+      }
       syncBoxPointConnectionControlState({
         graphType: els.boxGraphType?.value,
         pointMode: els.boxPointMode.value
@@ -19568,9 +21571,7 @@
       els.boxShowSignificance.checked = !!state.showSignificanceBars;
       bindBoxControlHandler(els.boxShowSignificance, 'change', 'show-significance', ()=>{
         if(!isPairwiseSignificanceSupported()){
-          els.boxShowSignificance.checked = false;
-          state.showSignificanceBars = false;
-          state.pendingAutoShowSignificance = false;
+          els.boxShowSignificance.checked = !!state.showSignificanceBars;
           return;
         }
         state.showSignificanceBars = !!els.boxShowSignificance.checked;
@@ -19582,6 +21583,13 @@
         scheduleBoxViewRefresh('show-significance-change', { force: true, renderImpact: 'layout' });
       });
     }
+    bindBoxControlHandler(els.boxAnalysisRecipeSelect, 'change', 'analysis-recipe-select', event => {
+      const owner = getBoxProjectionSession({ reason: 'box-analysis-recipe-selection' });
+      if(!owner || !isBoxSessionActiveForModuleState(owner)) return;
+      if(!selectBoxPrismAnalysis(owner, event?.target?.value || 'ordinary')){
+        projectBoxAnalysisRecipeControls(owner);
+      }
+    });
     bindBoxControlHandler(els.statsButton, 'click', 'compute-stats', handleStatsComputeClick);
     bindBoxControlHandler(els.boxErrorMode, 'change', 'error-mode', ()=>{ boxLog('boxErrorMode changed', els.boxErrorMode.value); scheduleBoxViewRefresh('error-mode-change', { renderImpact: 'analysis' }); });
     const handleBoxAxisLimitInput=(event)=>{
@@ -19691,13 +21699,16 @@
       boxLog('Debug: box initUI missing #boxBorder control');
     }
     if(els.boxBorderWidth){
-      bindBoxControlHandler(els.boxBorderWidth, 'input', 'border-width', ()=>{
+      bindBoxControlHandler(els.boxBorderWidth, 'input', 'border-width', (_event, eventOwner)=>{
         const activeGraphType = getCurrentBoxGraphTypeForStyle();
         const numeric = Number(els.boxBorderWidth.value);
         const normalized = Number.isFinite(numeric) && numeric >= 0
           ? String(numeric)
-          : getBoxGraphTypeDefaultBorderWidth(activeGraphType);
+          : DEFAULT_BOX_BORDER_WIDTH;
         ensureBoxBorderWidthState()[activeGraphType] = normalized;
+        commitBoxVisualControl(eventOwner.session, {
+          graphTypeBorderWidths: state.graphTypeBorderWidths
+        }, 'border-width-change');
         boxLog('boxBorderWidth changed', normalized);
         if(tryApplyBoxStripPointStyleLive({ borderWidth: Number(normalized) })){
           return;
@@ -19736,12 +21747,12 @@
   }
 
   // PART: STATS
-  function formatSignificanceDecisionToken(p){
+  function formatSignificanceDecisionToken(p, mode = 'decision', options = {}){
     const numericP = toNumericPValue(p);
     if(!Number.isFinite(numericP) || numericP < 0 || numericP > 1){
       return 'NS';
     }
-    const method = resolveBoxComparisonInferenceMethod();
+    const method = options.comparisonMethod ?? resolveBoxComparisonInferenceMethod();
     const decisionSpec = Shared.statsInference?.createDecisionSpec?.({
       tabId: resolveBoxExplicitOrBoundTabId() || getBoxProjectionTabId() || null,
       method,
@@ -19751,39 +21762,31 @@
       level: method === 'bh' || method === 'by' ? resolveStatsTargetFdr() : resolveStatsAlpha(),
       method
     };
-    const decision = Shared.statsInference?.classifyPValue?.(numericP, decisionSpec);
-    if(decision?.criterion === 'fdr'){
-      return decision?.meetsCriterion === true ? 'D' : 'ND';
-    }
-    return decision?.meetsCriterion === true ? '*' : 'NS';
+    return Shared.statsInference.formatSignificanceToken(numericP, decisionSpec, mode) || 'NS';
   }
   function formatSignificancePLabel(p, options){
     const numericP = toNumericPValue(p);
     if(!Number.isFinite(numericP) || numericP < 0 || numericP > 1){
       return String(p);
     }
-    const value = numericP;
-    const decimals = sanitizeSignificancePDecimals(options?.decimals);
-    const scientific = sanitizeSignificancePScientific(options?.scientific);
-    const threshold = Math.pow(10, -decimals);
-    if(scientific){
-      const formatter = Shared.statsReporting?.formatScientificNumber || Shared.formatters?.formatScientificNumber;
-      const display = typeof formatter === 'function'
-        ? formatter(value === 0 ? threshold : value, { fractionalDigits: decimals })
-        : String(value);
-      return value === 0 ? `<${display}` : display;
+    const scientific = options?.scientific === true
+      || (options?.scientific == null && getStatsPValueScientificPreference());
+    const sharedFormatter = Shared.statsReporting?.formatPValueNumber;
+    if(typeof sharedFormatter === 'function'){
+      return sharedFormatter(numericP, { scientific });
     }
-    if(value >= 0 && value < threshold){
-      return `<${threshold.toFixed(decimals)}`;
+    const formatter = Shared.pValueFormatter?.format;
+    if(typeof formatter === 'function'){
+      return String(formatter(numericP, { scientific, forceScientific: scientific }));
     }
-    return value.toFixed(decimals);
+    return String(numericP);
   }
   function formatSignificanceLabel(p, mode, options){
     const numericP = toNumericPValue(p);
     if(!Number.isFinite(numericP) || numericP < 0 || numericP > 1){
       return String(p);
     }
-    const resolvedMode = mode === 'p' ? 'p' : 'decision';
+    const resolvedMode = sanitizeSignificanceLabelMode(mode);
     if(resolvedMode === 'p'){
       const style = ensureSignificanceStyle();
       return formatSignificancePLabel(numericP, {
@@ -19791,7 +21794,7 @@
         decimals: options?.decimals ?? style.pDecimals
       });
     }
-    return formatSignificanceDecisionToken(p);
+    return formatSignificanceDecisionToken(p, resolvedMode, options);
   }
   function resolvePairwiseSignificanceP(pair){
     if(!pair || typeof pair !== 'object'){
@@ -19828,16 +21831,26 @@
       return indexBounds;
     }
     const fontSize = Number.isFinite(options.fontSize) ? options.fontSize : 12;
+    const p = resolvePairwiseSignificanceP(pair);
     const measuredLabelWidth = estimateSignificanceLabelWidthPx(fontSize, options.labelMode, {
       scientific: options.pScientific,
-      decimals: options.pDecimals
+      decimals: options.pDecimals,
+      label: Number.isFinite(p) ? formatSignificanceLabel(p, options.labelMode, {
+        scientific: options.pScientific, decimals: options.pDecimals,
+        comparisonMethod: options.comparisonMethod
+      }) : undefined
     });
     const labelWidth = measuredLabelWidth * 1.15;
     const labelCenter = (x1 + x2) / 2;
     const labelGap = resolveSignificanceLabelClearancePx(fontSize);
+    // Bracket and label occupy different vertical bands. Comparing their
+    // union wrongly stacks adjacent brackets merely because a label extends
+    // past its own endpoint, even when the neighboring labels are clear.
     return {
-      start: Math.min(x1, x2, labelCenter - labelWidth / 2 - labelGap),
-      end: Math.max(x1, x2, labelCenter + labelWidth / 2 + labelGap)
+      start: Math.min(x1, x2),
+      end: Math.max(x1, x2),
+      labelStart: labelCenter - labelWidth / 2 - labelGap / 2,
+      labelEnd: labelCenter + labelWidth / 2 + labelGap / 2
     };
   }
   function pairAnnotationRangesOverlap(pairA, pairB, options = {}){
@@ -19846,7 +21859,12 @@
     if(!a || !b){
       return false;
     }
-    return a.end > b.start && a.start < b.end;
+    const spanOverlap = a.end > b.start && a.start < b.end;
+    if(spanOverlap) return true;
+    if(Number.isFinite(a.labelStart) && Number.isFinite(b.labelStart)){
+      return a.labelEnd > b.labelStart && a.labelStart < b.labelEnd;
+    }
+    return false;
   }
   function comparePairAnnotationSpan(pairA, pairB){
     const a = resolvePairAnnotationIndexBounds(pairA);
@@ -19905,7 +21923,8 @@
       fontSize,
       labelMode: options.labelMode,
       pScientific: options.pScientific,
-      pDecimals: options.pDecimals
+      pDecimals: options.pDecimals,
+      comparisonMethod: options.comparisonMethod
     });
     let stackBaseCoord = null;
     sorted.forEach(pr => {
@@ -20144,6 +22163,9 @@
       || Shared.formatPValue;
     const scientific=options?.scientific === true
       || (options?.scientific == null && getStatsPValueScientificPreference());
+    if(Shared.statsReporting?.formatPValueNumber){
+      return Shared.statsReporting.formatPValueNumber(value, { scientific });
+    }
     if(typeof formatter === 'function'){
       return formatter(value,{
         significantDigits: options?.significantDigits,
@@ -20226,37 +22248,6 @@
       ? resolveRobustPValue(2 * (1 - cdf(Math.abs(value), degrees)))
       : NaN;
   }
-  function fUpperTailPValue(F, df1, df2){
-    const helper = Shared.stats?.fUpperTail;
-    if(typeof helper === 'function'){
-      return resolveRobustPValue(helper(F, df1, df2));
-    }
-    const value = toTailNumber(F);
-    const firstDf = toTailNumber(df1);
-    const secondDf = toTailNumber(df2);
-    if(value === Number.POSITIVE_INFINITY){
-      return 0;
-    }
-    const cdf = global.jStat?.centralF?.cdf;
-    return typeof cdf === 'function' && Number.isFinite(value) && Number.isFinite(firstDf) && Number.isFinite(secondDf)
-      ? resolveRobustPValue(1 - cdf(value, firstDf, secondDf))
-      : NaN;
-  }
-  function chiSquareUpperTailPValue(statistic, df){
-    const helper = Shared.stats?.chiSquareUpperTail;
-    if(typeof helper === 'function'){
-      return resolveRobustPValue(helper(statistic, df));
-    }
-    const value = toTailNumber(statistic);
-    const degrees = toTailNumber(df);
-    if(value === Number.POSITIVE_INFINITY){
-      return 0;
-    }
-    const cdf = global.jStat?.chisquare?.cdf;
-    return typeof cdf === 'function' && Number.isFinite(value) && Number.isFinite(degrees)
-      ? resolveRobustPValue(1 - cdf(value, degrees))
-      : NaN;
-  }
   const mean=arr=>arr.reduce((s,v)=>s+v,0)/arr.length;
   function sanitizeOneSampleNullValue(value){
     const numeric=Number(value);
@@ -20282,10 +22273,14 @@
   function sanitizeStatsAlternative(value){
     return value==='greater' || value==='less' ? value : 'two-sided';
   }
+  function sanitizeBoxSphericityCorrection(value){
+    return ['greenhouse-geisser','huynh-feldt'].includes(value) ? value : 'uncorrected';
+  }
   function sanitizeStatsParametricVariant(value, fallback='classic'){
     return new Set([
       'classic',
       'welch',
+      'brownForsythe',
       'ratioT',
       'lognormalClassic',
       'lognormalWelch'
@@ -20362,7 +22357,7 @@
       'conditionsWithinGroup',
       'groupMarginals',
       'conditionMarginals',
-      'cellMeans'
+      'cellMeans', 'simpleEffects'
     ]).has(normalized)
       ? normalized
       : 'groupsWithinCondition';
@@ -20370,7 +22365,9 @@
   function sanitizeGroupedMultiplicityFamily(value){
     return value === 'global' ? 'global' : 'within-scope';
   }
-  const GROUPED_ANALYSIS_IDS = new Set(['twoWayAnova','rowRandomMixed','nestedRepeatedTwoWay','threeWayAnova','rowTTests','multipleComparisons']);
+  const GROUPED_MIXED_EFFECTS_IDS = new Set(['mixedEffectsREML','mixedEffectsREMLPostHoc']);
+  const GROUPED_ANALYSIS_IDS = new Set(['twoWayAnova','twoWayAnovaPostHoc','rowRandomMixed','nestedRepeatedTwoWay','threeWayAnova','rowTTests','multipleComparisons',...GROUPED_MIXED_EFFECTS_IDS]);
+  const isMixedEffectsGroupedAnalysis = id => GROUPED_MIXED_EFFECTS_IDS.has(id);
   const BOX_ROW_RANDOM_SPHERICITY_VERSION = 'row-random-sphericity-v1';
   const GROUPED_ANALYSIS_ALIASES = {
     twoWayMixed: 'rowRandomMixed',
@@ -20439,37 +22436,28 @@
     return sanitizeStatsAlpha(sharedTarget, Shared.statsInference?.DEFAULT_TARGET_FDR || 0.05);
   }
   function resolveBoxComparisonInferenceMethod(options = {}){
-    if(state.tableFormat !== 'grouped'){
-      const comparisonCount = estimateStatsComparisonFamilyCount({
-        mode: options.mode ?? state.statsMode,
-        selectedCount: options.selectedCount,
-        customPairs: options.customPairs
-      });
-      if(comparisonCount <= 1){
-        return 'none';
-      }
+    if(state.tableFormat==='grouped'){
+      const data=options.groupedData||prepareGroupedStatsData([],{axisLabels:state.lastAxisLabels});
+      return callBoxStatsModel('resolveGroupedAnalysisPlan',state.groupedStats,data,
+        ensureValidCorrectionValue(state.statsCorrection||DEFAULT_CORRECTION)).method||'none';
     }
-    const intrinsicMethods = {
-      tukey: 'tukey',
-      gamesHowell: 'games-howell',
-      tamhaneT2: 'tamhane-t2',
-      dunnettTest:'dunnett-test',
-      dunnettT3Test:'dunnett-t3-test',
-      dunnett: 'dunnett',
-      dunnettT3: 'dunnett-t3',
-      nemenyi: 'nemenyi'
-    };
-    return intrinsicMethods[state.statsPostHoc] || ensureValidCorrectionValue(state.statsCorrection || DEFAULT_CORRECTION);
+    const comparisonCount = estimateStatsComparisonFamilyCount({
+      mode: options.mode ?? state.statsMode,
+      selectedCount: options.selectedCount,
+      customPairs: options.customPairs
+    });
+    return callBoxStatsModel('resolvePostHocInferenceMethod',state.statsPostHoc,
+      ensureValidCorrectionValue(state.statsCorrection||DEFAULT_CORRECTION),comparisonCount);
   }
   function buildBoxInferenceSnapshot(options = {}){
     const tabId = resolveBoxStatsInferenceTabId(options);
     const method = options.method || resolveBoxComparisonInferenceMethod(options);
     const includeOverall = Object.prototype.hasOwnProperty.call(options, 'includeOverall')
       ? options.includeOverall !== false
-      : boxStatsHasOverallInference();
+      : boxStatsHasOverallInference(options);
     const includeComparisons = Object.prototype.hasOwnProperty.call(options, 'includeComparisons')
       ? options.includeComparisons !== false
-      : boxStatsHasComparisonInference();
+      : boxStatsHasComparisonInference(options);
     if(Shared.statsInference?.createSnapshot){
       return Shared.statsInference.createSnapshot({
         tabId,
@@ -20506,19 +22494,15 @@
       : state?.statsOmnibusParametricVariant;
     return sanitizeStatsParametricVariant(source ?? state?.statsParametricVariant ?? 'classic', 'classic');
   }
-  function setStatsParametricVariantForContext(value, options = {}){
+  function boxStatsParametricVariantPatch(value, options = {}){
     const sanitized = sanitizeStatsParametricVariant(value, resolveStatsParametricVariant(options));
     const mode = options?.mode ?? state?.statsMode ?? 'all';
     const selectedCount = Math.max(0, Number.isFinite(options?.selectedCount)
       ? Number(options.selectedCount)
       : (state?.selectedCols?.size || 0));
-    if(mode === 'reference' || mode === 'custom' || selectedCount <= 2){
-      state.statsPairwiseParametricVariant = sanitized;
-    }else{
-      state.statsOmnibusParametricVariant = sanitized;
-    }
-    state.statsParametricVariant = sanitized;
-    return sanitized;
+    const key = mode === 'reference' || mode === 'custom' || selectedCount <= 2
+      ? 'statsPairwiseParametricVariant' : 'statsOmnibusParametricVariant';
+    return { [key]: sanitized, statsParametricVariant: sanitized };
   }
   function syncStatsParametricVariantBridge(options = {}){
     const activeVariant = resolveStatsParametricVariant(options);
@@ -20546,13 +22530,6 @@
     return sanitizeTrendTestEnabled(options?.trendTest ?? state?.statsTrendTest ?? false);
   }
 
-  function formatPercentLabel(value){
-    const numeric=Number(value);
-    if(!Number.isFinite(numeric)){
-      return '—';
-    }
-    return `${(numeric*100).toFixed(1)}%`;
-  }
 
 
 
@@ -20587,6 +22564,10 @@
     return (options?.mode ?? state?.statsMode ?? 'all') === 'reference';
   }
   function listStatsTestChoices(options){
+    if(options?.enteredSummary){
+      return listStatsTestChoices({ ...options, enteredSummary:false, family:'parametric', paired:false })
+        .filter(choice=>resolveBoxStatsModel().summaryTestVariants.includes(choice.value));
+    }
     const family=options?.family ?? state?.statsTest ?? 'parametric';
     const paired=!!(options?.paired ?? state?.statsPaired);
     const oneSample=!!(options?.oneSample ?? (state?.statsMode==='oneSample'));
@@ -20618,6 +22599,7 @@
       return [
         { value:'classic', label:'One-way ANOVA' },
         { value:'welch', label:'Welch ANOVA' },
+        { value:'brownForsythe', label:'Brown–Forsythe ANOVA (unequal variances)' },
         { value:'lognormalClassic', label:'Lognormal one-way ANOVA' },
         { value:'lognormalWelch', label:'Lognormal Welch ANOVA' }
       ];
@@ -20634,7 +22616,7 @@
         { value:'kolmogorovSmirnov', label:'Kolmogorov-Smirnov test' }
       ];
     }
-    return [{ value:'kruskalWallis', label:'Kruskal-Wallis test' }];
+    return [{ value:'kruskalWallis', label:'Kruskal–Wallis test' }];
   }
   function resolveSelectedStatsTestChoice(options){
     const family=options?.family ?? state?.statsTest ?? 'parametric';
@@ -20684,42 +22666,6 @@
 
   function shouldComputeOmnibusOverall(mode, groupCount){
     return mode === 'all' && Number(groupCount) > 2;
-  }
-  function formatIntervalBound(value,digits){
-    if(value===Infinity){
-      return '∞';
-    }
-    if(value===-Infinity){
-      return '-∞';
-    }
-    return formatStatNumber(value,digits);
-  }
-  function formatConfidenceInterval(ciLow,ciHigh,digits){
-    if(ciLow==null || ciHigh==null){
-      return '—';
-    }
-    const low=formatIntervalBound(ciLow,digits);
-    const high=formatIntervalBound(ciHigh,digits);
-    if(low==='—' && high==='—'){
-      return '—';
-    }
-    return `${low} to ${high}`;
-  }
-  function resolvePairEstimateDetails(result,pairTestMeta,options={}){
-    const metricLabel=(pairTestMeta?.estimateLabel || (result?.scale==='ratio' ? 'Ratio (A/B)' : 'Difference (A-B)'));
-    const ciLevel=formatPercentLabel(result?.ciLevel || options?.ciLevel || state.statsCiLevel);
-    return {
-      label:metricLabel,
-      ciLabel:`${metricLabel} (${ciLevel} CI)`,
-      value:Number.isFinite(result?.ratio)
-        ? result.ratio
-        : (Number.isFinite(result?.diff)
-          ? result.diff
-          : Number.isFinite(options?.fallback)
-            ? options.fallback
-            : NaN),
-      interval:formatConfidenceInterval(result?.ciLow,result?.ciHigh)
-    };
   }
   function resolveTestPValueFromT(t,df,alternative){
     const safeAlt=sanitizeStatsAlternative(alternative);
@@ -20773,165 +22719,19 @@
   }
 
   function computeBrownForsytheVarianceDiagnostics(groups,labels,options){
-    const summaries=[];
-    let totalN=0;
-    let grandSum=0;
-    const sparklineValues=[];
-    const summaryList=Array.isArray(options?.summaries)?options.summaries:null;
-    for(let idx=0; idx<groups.length; idx++){
-      const group=Array.isArray(groups[idx])?groups[idx]:[];
-      const label=labels[idx];
-      boxLog('Debug: box variance group summary',{ index: idx, label, size: group.length });
-      if(!group.length){
-        summaries.push({ count:0, sum:0, sumSquares:0, mean:0, median:NaN });
-        sparklineValues.push({ label, value: 0 });
-        continue;
-      }
-      const summaryRef=summaryList && summaryList[idx];
-      const median=Number.isFinite(summaryRef?.median)
-        ? summaryRef.median
-        : quantileFromUnsorted(group,0.5);
-      let count=0;
-      let sum=0;
-      let sumSquares=0;
-      for(let j=0;j<group.length;j++){
-        const value=Number(group[j]);
-        if(!Number.isFinite(value)){
-          continue;
-        }
-        const deviation=Math.abs(value-(Number.isFinite(median)?median:0));
-        sum+=deviation;
-        sumSquares+=deviation*deviation;
-        count++;
-      }
-      totalN+=count;
-      grandSum+=sum;
-      const mean=count?sum/count:0;
-      sparklineValues.push({ label, value: mean });
-      summaries.push({ count, sum, sumSquares, mean, median });
-    }
-    const k=summaries.length;
-    if(k<2){
-      return { method:'brown-forsythe', statistic:NaN, pValue:NaN, passed:null, df1:0, df2:0, sparkline:[], reason:'Need >=2 groups' };
-    }
-    if(totalN<=k){
-      return { method:'brown-forsythe', statistic:NaN, pValue:NaN, passed:null, df1:k-1, df2:Math.max(totalN-k,0), sparkline:[], reason:'Insufficient observations' };
-    }
-    const grandMean=grandSum/totalN;
-    let ssBetween=0;
-    let ssWithin=0;
-    summaries.forEach(summary=>{
-      if(!summary.count){
-        return;
-      }
-      const mean=summary.mean;
-      ssBetween+=summary.count*Math.pow(mean-grandMean,2);
-      const within=summary.sumSquares-(summary.sum*summary.sum)/(summary.count||1);
-      if(Number.isFinite(within)){
-        ssWithin+=within;
-      }
-    });
-    const df1=k-1;
-    const df2=totalN-k;
-    const msBetween=ssBetween/(df1||1);
-    const msWithin=ssWithin/(df2||1);
-    let F=NaN;
-    let pValue=NaN;
-    if(msWithin>0){
-      F=msBetween/msWithin;
-      pValue=Number.isFinite(F)?fUpperTailPValue(F, df1, df2):NaN;
-    }else if(msBetween>0){
-      F=Infinity;
-      pValue=0;
-    }
-    const alpha=sanitizeStatsAlpha(options?.alpha, ASSUMPTION_ALPHA);
-    const passed=Number.isFinite(pValue)?pValue>=alpha:null;
-    boxLog('Debug: box variance diagnostics',{ df1, df2, F, pValue, passed, grandMean });
-    return { method:'brown-forsythe', statistic:F, pValue, passed, df1, df2, sparkline:sparklineValues };
+    return callBoxStatsModel('computeVarianceDiagnostics', groups, labels, options);
   }
 
   function computeBartlettVarianceDiagnostics(groups,labels,options){
-    const cleaned=(Array.isArray(groups)?groups:[]).map(group=>(Array.isArray(group)?group:[]).map(Number).filter(Number.isFinite));
-    const k=cleaned.length;
-    if(k<2){
-      return { method:'bartlett', statistic:NaN, pValue:NaN, passed:null, df1:0, df2:0, sparkline:[], reason:'Need >=2 groups' };
-    }
-    const counts=cleaned.map(group=>group.length);
-    if(counts.some(count=>count < 2)){
-      return { method:'bartlett', statistic:NaN, pValue:NaN, passed:null, df1:k-1, df2:0, sparkline:[], reason:'Each group needs at least two observations' };
-    }
-    const means=cleaned.map(group=>mean(group));
-    const variances=cleaned.map((group,idx)=>{
-      const mu=means[idx];
-      const variance=group.reduce((sum,value)=>sum+Math.pow(value-mu,2),0)/Math.max(group.length-1,1);
-      return variance>0?variance:Number.EPSILON;
-    });
-    const totalN=counts.reduce((sum,value)=>sum+value,0);
-    const df=totalN-k;
-    if(df<=0){
-      return { method:'bartlett', statistic:NaN, pValue:NaN, passed:null, df1:k-1, df2:0, sparkline:[], reason:'Insufficient residual degrees of freedom' };
-    }
-    const pooledVariance=counts.reduce((sum,count,idx)=>sum+((count-1)*variances[idx]),0)/Math.max(df,1);
-    if(!(pooledVariance>0)){
-      return { method:'bartlett', statistic:NaN, pValue:NaN, passed:null, df1:k-1, df2:df, sparkline:[], reason:'Unable to compute pooled variance' };
-    }
-    const numerator=df*Math.log(pooledVariance)-counts.reduce((sum,count,idx)=>sum+((count-1)*Math.log(variances[idx])),0);
-    const correction=1 + (1/(3*Math.max(k-1,1))) * (counts.reduce((sum,count)=>sum+(1/Math.max(count-1,1)),0) - (1/Math.max(df,1)));
-    const chi2=numerator/Math.max(correction,Number.EPSILON);
-    const pValue=Number.isFinite(chi2)?chiSquareUpperTailPValue(chi2, k - 1):NaN;
-    const alpha=sanitizeStatsAlpha(options?.alpha, ASSUMPTION_ALPHA);
-    const passed=Number.isFinite(pValue)?pValue>=alpha:null;
-    return {
-      method:'bartlett',
-      statistic:chi2,
-      pValue,
-      passed,
-      df1:k-1,
-      df2:df,
-      sparkline:(labels||[]).map((label,idx)=>({ label, value: variances[idx] || 0 }))
-    };
+    return callBoxStatsModel('computeBartlettVarianceDiagnostics', groups, labels, options);
   }
 
   function computeVarianceDiagnostics(groups, labels, options){
     return callBoxStatsModel('computeVarianceDiagnostics', groups, labels, options);
   }
 
-  function computeLognormalComparison(values,options={}){
-    const statsHelpers=Shared.stats;
-    if(!statsHelpers || typeof statsHelpers.fitDistribution!=='function'){
-      return null;
-    }
-    const cleaned=(Array.isArray(values)?values:[]).map(Number).filter(Number.isFinite);
-    if(cleaned.length < 2){
-      return null;
-    }
-    const normalFit=statsHelpers.fitDistribution(cleaned,{ distribution:'normal' });
-    const lognormalFit=statsHelpers.fitDistribution(cleaned,{ distribution:'lognormal' });
-    const computeAicc=(fit,parameterCount)=>{
-      const logLikelihood=Number(fit?.logLikelihood);
-      const n=cleaned.length;
-      const k=Math.max(1,parameterCount);
-      if(!Number.isFinite(logLikelihood) || n<=k+1){
-        return NaN;
-      }
-      const aic=(2*k)-(2*logLikelihood);
-      return aic + ((2*k*(k+1))/Math.max(n-k-1,1));
-    };
-    const normalAicc=computeAicc(normalFit,2);
-    const lognormalAicc=computeAicc(lognormalFit,2);
-    const preferred=(Number.isFinite(lognormalAicc) && (!Number.isFinite(normalAicc) || lognormalAicc < normalAicc))
-      ? 'lognormal'
-      : 'normal';
-    return {
-      preferred,
-      normalAicc,
-      lognormalAicc,
-      deltaAicc:Number.isFinite(normalAicc) && Number.isFinite(lognormalAicc)
-        ? Math.abs(normalAicc-lognormalAicc)
-        : NaN,
-      normalFit,
-      lognormalFit
-    };
+  function computeLognormalComparison(values){
+    return Shared.stats.compareNormalLognormal(values);
   }
 
   function computeLinearTrendTest(groups,labels,options={}){
@@ -20998,7 +22798,9 @@
   function createAssumptionBadge(result,label){
     const badge=document.createElement('span');
     badge.className='assumption-badge';
-    badge.textContent=label || (result ? 'Not rejected' : result===false ? 'Rejected' : 'Not available');
+    // Diagnostic flags are not hypothesis decisions. Use neutral wording so a
+    // reader cannot confuse "not flagged" with "assumption proven".
+    badge.textContent=label || (result ? 'Not flagged' : result===false ? 'Flagged' : 'Not available');
     badge.dataset.result=result===false?'rejected':result?'not-rejected':'unavailable';
     return badge;
   }
@@ -21215,12 +23017,12 @@
       const badgeCell=document.createElement('td');
       badgeCell.className='stats-table__cell stats-table__cell--center stats-assumption__badge';
       const normalityState=group.normality?.passed ?? group.passed;
-      badgeCell.appendChild(createAssumptionBadge(normalityState,normalityState===true?'Not rejected':normalityState===false?'Rejected':'Not available'));
+      badgeCell.appendChild(createAssumptionBadge(normalityState,normalityState===true?'Not flagged':normalityState===false?'Flagged':'Not available'));
       tr.appendChild(badgeCell);
       const pCell=document.createElement('td');
       const pValue=normalizeBoxAnnotationPValue(group.normality?.pValue ?? group.pValue);
       pCell.className='stats-table__cell stats-table__cell--left stats-assumption__pvalue';
-      pCell.textContent=pValue != null ? formatP(pValue) : '—';
+      pCell.textContent=pValue != null ? Shared.statsReporting?.formatPValueNumber?.(pValue, { scientific:getStatsPValueScientificPreference() }) ?? formatP(pValue) : '—';
       if(pValue != null && pCell.dataset){
         pCell.dataset.statsPvalueRaw=String(pValue);
         pCell.dataset.statsPvalueOperator='=';
@@ -21255,6 +23057,22 @@
       varianceRow.appendChild(detail);
       card.appendChild(varianceRow);
     }
+    const diagnosticMethods = [...new Set((diagnostics.groups || [])
+      .map(group => (group?.normality || group)?.method)
+      .filter(Boolean))]
+      .map(method => method === 'shapiro-wilk' ? 'Shapiro–Wilk' : "D'Agostino")
+      .join(' / ');
+    const varianceMethodLabel = (diagnostics.variance?.method ?? diagnostics.varianceMethod) === 'bartlett'
+      ? 'Bartlett'
+      : 'Brown–Forsythe';
+    const diagnosticNote=document.createElement('div');
+    diagnosticNote.className='assumption-note';
+    diagnosticNote.style.borderTop='1px solid #d7e0ef';
+    diagnosticNote.style.padding='10px 20px';
+    diagnosticNote.style.fontSize='12px';
+    diagnosticNote.style.color='var(--ui-color-ink-muted)';
+    diagnosticNote.textContent=`Diagnostic α = ${String(ASSUMPTION_ALPHA)} (fixed, independent of the analysis α and FDR level). Normality: ${diagnosticMethods || 'selected diagnostic'}; variance: ${varianceMethodLabel}. A diagnostic that is not flagged does not establish the assumption; inspect the plots, design and study context.`;
+    card.appendChild(diagnosticNote);
     if(Array.isArray(diagnostics.distributionComparisons) && diagnostics.distributionComparisons.length){
       const distributionSection=document.createElement('div');
       distributionSection.style.borderTop='1px solid #d7e0ef';
@@ -21271,7 +23089,7 @@
         const tr=document.createElement('tr');
         [
           entry.label || '',
-          entry.preferred==='lognormal' ? 'Log-normal' : 'Normal',
+          entry.preferred==='lognormal' ? 'Log-normal' : entry.preferred==='normal' ? 'Normal' : entry.preferred==='tie' ? 'Tie' : 'Unavailable',
           Number.isFinite(entry.normalAicc) ? formatStatNumber(entry.normalAicc,2) : '—',
           Number.isFinite(entry.lognormalAicc) ? formatStatNumber(entry.lognormalAicc,2) : '—',
           Number.isFinite(entry.deltaAicc) ? formatStatNumber(entry.deltaAicc,2) : '—'
@@ -21287,6 +23105,10 @@
       });
       distributionTable.appendChild(distributionBody);
       distributionSection.appendChild(distributionTable);
+      const aiccNote=document.createElement('div');
+      aiccNote.className='assumption-note';
+      aiccNote.textContent='Preferred means the smaller AICc among these two candidates, not an assumption verdict. ΔAICc below 2 provides little evidence for distinguishing the models; only relative fit among candidates is assessed.';
+      distributionSection.appendChild(aiccNote);
       card.appendChild(distributionSection);
     }
     if((Array.isArray(diagnostics.warnings) && diagnostics.warnings.length) || diagnostics.guidance?.length){
@@ -21517,7 +23339,7 @@
     return {
       normalityMethod:diag.normalityMethod,
       normalityTarget:diag.normalityTarget,
-      varianceMethod:diag.variance?.method || null,
+      varianceMethod:diag.variance?.method || diag.varianceMethod || null,
       distributionDiagnostic:diag.distributionDiagnostic || 'normality-only',
       alpha:diag.alpha,
       normalityFailures:Number.isFinite(diag.normalityFailures)?diag.normalityFailures:0,
@@ -21573,9 +23395,11 @@
     const resolveTraceIndex = token => {
       const numericIndex = Number.parseInt(token, 10);
       if(Number.isInteger(numericIndex)){
-        return numericIndex - 1;
+        const trace = traceList[numericIndex - 1];
+        return trace ? boxTraceSourceColumnIndex(trace, numericIndex - 1) : -1;
       }
-      return traceList.findIndex(trace => trace?.name === token);
+      const traceIndex = traceList.findIndex(trace => trace?.name === token);
+      return traceIndex < 0 ? -1 : boxTraceSourceColumnIndex(traceList[traceIndex], traceIndex);
     };
 
     return String(value || '')
@@ -21631,6 +23455,8 @@
     ensureGroupedDefaults();
     ensureGroupedStatsDefaults();
     const hotInstance = state.hot;
+    const summarySnapshot=hotInstance?.getSummarySourceSnapshot?.();
+    if(summarySnapshot) return Shared.summaryData.groupedMeanInput(summarySnapshot);
     const conditionsCount = getBoxGroupedReplicateCount();
     const fallbackConditionLabels = Array.from({ length: conditionsCount }, (_, i) => `Condition ${i + 1}`);
     const dataStartRow = getBoxDataStartRow({ forceGrouped: true });
@@ -21650,22 +23476,27 @@
         partialRowsSkipped: 0
       };
     }
-    const tableData = hotInstance.getData();
+    const analysis = getBoxAnalysis(hotInstance);
+    const tableData = analysis.data;
+    const sourceData = hotInstance.getData();
     const colCount = typeof hotInstance.countCols === 'function'
       ? hotInstance.countCols()
       : (Array.isArray(tableData[0]) ? tableData[0].length : 0);
-    const usedValueCols = getBoxUsedValueColumnCount(tableData, { headerRows: dataStartRow });
-    const effectiveCols = Math.max(conditionsCount * 2, usedValueCols || 0);
+    // Exclusions can remove every observation of a cell, not its factor level.
+    // Keep the displayed source layout separate from the included values.
+    const usedValueCols = Math.max(getBoxUsedValueColumnCount(sourceData, { headerRows: dataStartRow }),
+      getBoxUsedValueColumnCount(tableData, { headerRows: dataStartRow }), getBoxGroupedHeaderColumnCount(sourceData));
+    const effectiveCols = Math.max(conditionsCount * 2, usedValueCols);
     const groupedHeaders = getBoxGroupedHeaderEntries(hotInstance, {
       replicates: conditionsCount,
       colCount: effectiveCols || colCount,
-      dataMatrix: tableData,
+      dataMatrix: sourceData,
       minGroupCount: getBoxGroupedGroupCount(effectiveCols || colCount, conditionsCount)
     });
     const conditionLabels = getBoxGroupedConditionLabels(hotInstance, {
       replicates: conditionsCount,
       colCount: effectiveCols || colCount,
-      dataMatrix: tableData,
+      dataMatrix: sourceData,
       groupEntries: groupedHeaders,
       minGroupCount: groupedHeaders.length,
       fillDefaults: true
@@ -21675,88 +23506,11 @@
     if(!groupsCount){
       return { ok: false, message: 'Add at least one group to run grouped analyses.', groupsCount, conditionsCount, groupLabels: normalizedGroups, conditionLabels, rows: [], cellData: [], rowsWithData: 0, totalRows: 0, partialRowsSkipped: 0 };
     }
-    const rows = [];
-    const allRows = [];
-    let candidateRows = 0;
-    for(let r = dataStartRow; r < tableData.length; r++){
-      const row = tableData[r];
-      if(!row) continue;
-      let rowHasAny = false;
-      let rowComplete = true;
-      const entry = Array.from({ length: groupsCount }, () => Array(conditionsCount).fill(null));
-      for(let gIdx = 0; gIdx < groupsCount; gIdx++){
-        for(let cIdx = 0; cIdx < conditionsCount; cIdx++){
-          const colIndex = getBoxGroupedSeriesStartCol(gIdx, { replicates: conditionsCount }) + cIdx;
-          const rawValue = Array.isArray(row) ? row[colIndex] : undefined;
-          const parsed = Shared.dataTransforms.toFiniteNumber(rawValue);
-          if(Number.isFinite(parsed)){
-            entry[gIdx][cIdx] = parsed;
-            rowHasAny = true;
-          }else{
-            rowComplete = false;
-          }
-        }
-      }
-      if(rowHasAny){
-        candidateRows++;
-        allRows.push(entry);
-      }
-      if(rowHasAny && rowComplete){
-        rows.push(entry);
-      }
-    }
-    if(!rows.length && !allRows.length){
-      return {
-        ok: false,
-        message: 'Enter complete rows (no missing or non-numeric values) to run grouped analyses.',
-        groupsCount,
-        conditionsCount,
-        groupLabels: normalizedGroups,
-        conditionLabels,
-        rows: [],
-        allRows: [],
-        cellData: [],
-        observedCellData: [],
-        rowsWithData: 0,
-        totalRows: candidateRows,
-        partialRowsSkipped: Math.max(0, candidateRows)
-      };
-    }
-    const cellData = Array.from({ length: groupsCount }, () => Array.from({ length: conditionsCount }, () => []));
-    rows.forEach((rowEntry, rowIdx) => {
-      for(let gIdx = 0; gIdx < groupsCount; gIdx++){
-        for(let cIdx = 0; cIdx < conditionsCount; cIdx++){
-          const value = rowEntry[gIdx][cIdx];
-          cellData[gIdx][cIdx].push(value);
-        }
-      }
+    const data = callBoxStatsModel('collectGroupedObservations',tableData,{
+      groupsCount, conditionsCount, headerRows:dataStartRow, parseValue:Shared.dataTransforms.toFiniteNumber
     });
-    const observedCellData = Array.from({ length: groupsCount }, () => Array.from({ length: conditionsCount }, () => []));
-    allRows.forEach(rowEntry => {
-      for(let gIdx = 0; gIdx < groupsCount; gIdx++){
-        for(let cIdx = 0; cIdx < conditionsCount; cIdx++){
-          const value = rowEntry[gIdx][cIdx];
-          if(Number.isFinite(value)){
-            observedCellData[gIdx][cIdx].push(value);
-          }
-        }
-      }
-    });
-    const info = {
-      ok: rows.length > 0 || allRows.length > 0,
-      groupsCount,
-      conditionsCount,
-      groupLabels: normalizedGroups,
-      conditionLabels,
-      rows,
-      allRows,
-      cellData,
-      observedCellData,
-      rowsWithData: rows.length,
-      observedRowsWithData: allRows.length,
-      totalRows: candidateRows,
-      partialRowsSkipped: Math.max(0, candidateRows - rows.length)
-    };
+    const info = {...data,groupLabels:normalizedGroups,conditionLabels,
+      ...(!data.ok ? {message:'Enter numeric observations to run grouped analyses.'} : {})};
     boxLog('Debug: grouped stats dataset summary', {
       groups: info.groupsCount,
       conditions: info.conditionsCount,
@@ -21768,314 +23522,20 @@
   function analyzeRowWiseTTests(data){
     return callBoxStatsModel('analyzeRowWiseTTests', data, state.statsCorrection);
   }
-  function estimateGroupedMultipleComparisonCount(data, options={}){
-    const groups=Math.max(0,Number(data?.groupsCount)||0);
-    const conditions=Math.max(0,Number(data?.conditionsCount)||0);
-    const scope=sanitizeGroupedComparisonScope(options?.comparisonScope ?? state.groupedStats?.comparisonScope);
-    if(scope==='groupsWithinCondition'){
-      return conditions * (groups >= 2 ? (groups*(groups-1))/2 : 0);
-    }
-    if(scope==='conditionsWithinGroup'){
-      return groups * (conditions >= 2 ? (conditions*(conditions-1))/2 : 0);
-    }
-    if(scope==='groupMarginals'){
-      return groups >= 2 ? (groups*(groups-1))/2 : 0;
-    }
-    if(scope==='conditionMarginals'){
-      return conditions >= 2 ? (conditions*(conditions-1))/2 : 0;
-    }
-    const cellCount=groups*conditions;
-    return cellCount >= 2 ? (cellCount*(cellCount-1))/2 : 0;
-  }
-  function estimateGroupedMultiplicityFamilySize(data, options={}){
-    const total=estimateGroupedMultipleComparisonCount(data,options);
-    const family=sanitizeGroupedMultiplicityFamily(options.multiplicityFamily);
-    if(family==='global'){
-      return total;
-    }
-    const groups=Math.max(0,Number(data?.groupsCount)||0);
-    const conditions=Math.max(0,Number(data?.conditionsCount)||0);
-    const scope=sanitizeGroupedComparisonScope(options.comparisonScope);
-    if(scope==='groupsWithinCondition' || scope==='groupMarginals'){
-      return groups >= 2 ? (groups*(groups-1))/2 : 0;
-    }
-    if(scope==='conditionsWithinGroup' || scope==='conditionMarginals'){
-      return conditions >= 2 ? (conditions*(conditions-1))/2 : 0;
-    }
-    return total;
+  function estimateGroupedMultipleComparisonCount(data,options={}){
+    return callBoxStatsModel('resolveGroupedAnalysisPlan',{
+      analysis:'multipleComparisons',comparisonScope:options.comparisonScope??state.groupedStats?.comparisonScope,
+      multiplicityFamily:options.multiplicityFamily??state.groupedStats?.multiplicityFamily
+    },data,state.statsCorrection).total;
   }
 
   function analyzeGroupedMultipleComparisons(data){
-    const scope=sanitizeGroupedComparisonScope(state.groupedStats?.comparisonScope);
-    const multiplicityFamily=sanitizeGroupedMultiplicityFamily(state.groupedStats?.multiplicityFamily);
-    if(!data || !data.groupsCount || !data.conditionsCount){
-      return { ok:false, message:'Grouped multiple comparisons require grouped data.' };
-    }
-    const rows=[];
-    const familyBuckets=new Map();
-    const registerRow=(row,familyKey)=>{
-      const bucketKey=String(familyKey || 'global');
-      rows.push(row);
-      if(!familyBuckets.has(bucketKey)){
-        familyBuckets.set(bucketKey,[]);
-      }
-      familyBuckets.get(bucketKey).push(row);
-    };
-    const buildPairedSamples=(groupIdx,conditionA,conditionB)=>{
-      const sampleA=[];
-      const sampleB=[];
-      (Array.isArray(data.allRows)?data.allRows:[]).forEach(row=>{
-        const valueA=Number(row?.[groupIdx]?.[conditionA]);
-        const valueB=Number(row?.[groupIdx]?.[conditionB]);
-        if(Number.isFinite(valueA) && Number.isFinite(valueB)){
-          sampleA.push(valueA);
-          sampleB.push(valueB);
-        }
-      });
-      return { sampleA, sampleB };
-    };
-    const computeMarginalGroupValues=groupIdx=>{
-      const values=[];
-      (Array.isArray(data.allRows)?data.allRows:[]).forEach(row=>{
-        const entries=(Array.isArray(row?.[groupIdx])?row[groupIdx]:[]).filter(Number.isFinite);
-        if(entries.length){
-          values.push(mean(entries));
-        }
-      });
-      return values;
-    };
-    const computeMarginalConditionValues=conditionIdx=>{
-      const values=[];
-      (Array.isArray(data.allRows)?data.allRows:[]).forEach(row=>{
-        const entries=[];
-        for(let gIdx=0; gIdx<(data.groupsCount||0); gIdx+=1){
-          const numeric=Number(row?.[gIdx]?.[conditionIdx]);
-          if(Number.isFinite(numeric)){
-            entries.push(numeric);
-          }
-        }
-        if(entries.length){
-          values.push(mean(entries));
-        }
-      });
-      return values;
-    };
-    const addComparison=(config={})=>{
-      const sampleA=(Array.isArray(config.sampleA)?config.sampleA:[]).filter(Number.isFinite);
-      const sampleB=(Array.isArray(config.sampleB)?config.sampleB:[]).filter(Number.isFinite);
-      const paired=config.paired===true;
-      if(sampleA.length < 2 || sampleB.length < 2){
-        return;
-      }
-      const result=callBoxStatsModel(paired ? 'tTestPaired' : 'tTest',sampleA,sampleB,{
-        alpha:resolveStatsAlpha(),
-        ciLevel:state.statsCiLevel,
-        alternative:state.statsAlternative
-      });
-      if(result?.available===false || !Number.isFinite(result?.p)){
-        return;
-      }
-      const estimate=resolvePairEstimateDetails(result,null,{
-        ciLevel:state.statsCiLevel,
-        fallback:mean(sampleA)-mean(sampleB)
-      });
-      registerRow({
-        scope:config.scope,
-        comparison:config.comparison,
-        test:paired ? 'Paired t-test' : 'Welch t-test',
-        n:paired
-          ? String(Math.min(sampleA.length,sampleB.length))
-          : `${sampleA.length} / ${sampleB.length}`,
-        statistic:result?.t,
-        df:result?.df,
-        estimate:estimate.value,
-        ci:estimate.interval,
-        p:result.p
-      }, config.familyKey);
-    };
-    if(scope==='groupsWithinCondition'){
-      for(let condIdx=0; condIdx<data.conditionsCount; condIdx+=1){
-        for(let gA=0; gA<data.groupsCount; gA+=1){
-          for(let gB=gA+1; gB<data.groupsCount; gB+=1){
-            addComparison({
-              scope:data.conditionLabels?.[condIdx] || `Condition ${condIdx + 1}`,
-              comparison:`${data.groupLabels?.[gA] || `Group ${gA + 1}`} vs ${data.groupLabels?.[gB] || `Group ${gB + 1}`}`,
-              sampleA:data.observedCellData?.[gA]?.[condIdx] || data.cellData?.[gA]?.[condIdx] || [],
-              sampleB:data.observedCellData?.[gB]?.[condIdx] || data.cellData?.[gB]?.[condIdx] || [],
-              paired:false,
-              familyKey:multiplicityFamily==='within-scope' ? `condition:${condIdx}` : 'global'
-            });
-          }
-        }
-      }
-    }else if(scope==='conditionsWithinGroup'){
-      for(let groupIdx=0; groupIdx<data.groupsCount; groupIdx+=1){
-        for(let cA=0; cA<data.conditionsCount; cA+=1){
-          for(let cB=cA+1; cB<data.conditionsCount; cB+=1){
-            const pairedSamples=buildPairedSamples(groupIdx,cA,cB);
-            addComparison({
-              scope:data.groupLabels?.[groupIdx] || `Group ${groupIdx + 1}`,
-              comparison:`${data.conditionLabels?.[cA] || `Condition ${cA + 1}`} vs ${data.conditionLabels?.[cB] || `Condition ${cB + 1}`}`,
-              sampleA:pairedSamples.sampleA,
-              sampleB:pairedSamples.sampleB,
-              paired:true,
-              familyKey:multiplicityFamily==='within-scope' ? `group:${groupIdx}` : 'global'
-            });
-          }
-        }
-      }
-    }else if(scope==='groupMarginals'){
-      const marginalValues=Array.from({ length:data.groupsCount }, (_, groupIdx)=>computeMarginalGroupValues(groupIdx));
-      for(let gA=0; gA<data.groupsCount; gA+=1){
-        for(let gB=gA+1; gB<data.groupsCount; gB+=1){
-          addComparison({
-            scope:'Group marginal means',
-            comparison:`${data.groupLabels?.[gA] || `Group ${gA + 1}`} vs ${data.groupLabels?.[gB] || `Group ${gB + 1}`}`,
-            sampleA:marginalValues[gA],
-            sampleB:marginalValues[gB],
-            paired:false,
-            familyKey:'group-marginals'
-          });
-        }
-      }
-    }else if(scope==='conditionMarginals'){
-      const marginalValues=Array.from({ length:data.conditionsCount }, (_, conditionIdx)=>computeMarginalConditionValues(conditionIdx));
-      for(let cA=0; cA<data.conditionsCount; cA+=1){
-        for(let cB=cA+1; cB<data.conditionsCount; cB+=1){
-          addComparison({
-            scope:'Condition marginal means',
-            comparison:`${data.conditionLabels?.[cA] || `Condition ${cA + 1}`} vs ${data.conditionLabels?.[cB] || `Condition ${cB + 1}`}`,
-            sampleA:marginalValues[cA],
-            sampleB:marginalValues[cB],
-            paired:true,
-            familyKey:'condition-marginals'
-          });
-        }
-      }
-    }else{
-      const cells=[];
-      for(let groupIdx=0; groupIdx<data.groupsCount; groupIdx+=1){
-        for(let conditionIdx=0; conditionIdx<data.conditionsCount; conditionIdx+=1){
-          cells.push({
-            label:`${data.groupLabels?.[groupIdx] || `Group ${groupIdx + 1}`} / ${data.conditionLabels?.[conditionIdx] || `Condition ${conditionIdx + 1}`}`,
-            values:data.observedCellData?.[groupIdx]?.[conditionIdx] || data.cellData?.[groupIdx]?.[conditionIdx] || []
-          });
-        }
-      }
-      for(let idxA=0; idxA<cells.length; idxA+=1){
-        for(let idxB=idxA+1; idxB<cells.length; idxB+=1){
-          addComparison({
-            scope:'All cell means',
-            comparison:`${cells[idxA].label} vs ${cells[idxB].label}`,
-            sampleA:cells[idxA].values,
-            sampleB:cells[idxB].values,
-            paired:false,
-            familyKey:'cell-means'
-          });
-        }
-      }
-    }
-    if(!rows.length){
-      return { ok:false, message:'Not enough observations to compute the selected grouped comparisons.' };
-    }
-    let showAdjusted=false;
-    const adjustedFamilySizes=[];
-    if(multiplicityFamily==='global'){
-      if(rows.length > 1){
-        const adjusted=applyPValueCorrection(rows.map(row=>row.p),state.statsCorrection);
-        rows.forEach((row,index)=>{
-          row.adjustedP=Array.isArray(adjusted) && Number.isFinite(adjusted[index]) ? adjusted[index] : row.p;
-        });
-        showAdjusted=true;
-        adjustedFamilySizes.push(rows.length);
-      }else{
-        rows[0].adjustedP=rows[0].p;
-      }
-    }else{
-      familyBuckets.forEach(bucket=>{
-        if(bucket.length > 1){
-          const adjusted=applyPValueCorrection(bucket.map(row=>row.p),state.statsCorrection);
-          bucket.forEach((row,index)=>{
-            row.adjustedP=Array.isArray(adjusted) && Number.isFinite(adjusted[index]) ? adjusted[index] : row.p;
-          });
-          showAdjusted=true;
-          adjustedFamilySizes.push(bucket.length);
-        }else if(bucket.length===1){
-          bucket[0].adjustedP=bucket[0].p;
-        }
-      });
-    }
-    const correctionMeta=showAdjusted
-      ? resolveCorrectionMeta(state.statsCorrection,multiplicityFamily==='global' ? rows.length : Math.max(...adjustedFamilySizes))
-      : null;
-    const correctionFootnote=showAdjusted
-      ? (multiplicityFamily==='global'
-        ? correctionMeta?.footnote
-        : `${correctionMeta?.label || 'Selected'} multiplicity control was applied separately within each family containing more than one comparison.`)
-      : null;
-    updateStatsCorrectionSummary(showAdjusted ? rows.length : 0);
-    const scopeLabelMap={
-      groupsWithinCondition:'Groups within each condition',
-      conditionsWithinGroup:'Conditions within each group',
-      groupMarginals:'Group marginal means',
-      conditionMarginals:'Condition marginal means',
-      cellMeans:'All cell means'
-    };
-    const scopeLabel=scopeLabelMap[scope] || 'Grouped multiple comparisons';
-    const familyDescription=multiplicityFamily==='global'
-      ? 'All displayed grouped comparisons were corrected as one global family.'
-      : 'Grouped comparisons were corrected separately within each displayed scope.';
-    return {
-      ok:true,
-      caption:'Grouped multiple comparisons',
-      section:'comparisons',
-      columns:[
-        { key:'scope', label:'Scope', align:'left' },
-        { key:'comparison', label:'Comparison', align:'left' },
-        { key:'test', label:'Test', align:'left' },
-        { key:'n', label:'n', align:'right' },
-        { key:'statistic', label:'t', align:'right' },
-        { key:'df', label:'df', align:'right' },
-        { key:'estimate', label:'Difference', align:'right' },
-        { key:'ci', label:`${formatPercentLabel(state.statsCiLevel)} CI`, align:'right' },
-        { key:'p', label:'p-value', align:'right' },
-        ...(showAdjusted ? [{ key:'adjustedP', label:typeof Shared.stats?.getAdjustedPLabel==='function'
-          ? Shared.stats.getAdjustedPLabel(correctionMeta?.key || state.statsCorrection)
-          : `${correctionMeta?.shortLabel || 'Adjusted'}-adjusted p`, align:'right' }] : [])
-      ],
-      rows:rows.map(row=>({
-        scope:row.scope,
-        comparison:row.comparison,
-        test:row.test,
-        n:row.n,
-        statistic:formatStatNumber(row.statistic),
-        df:Number.isFinite(row.df) ? formatStatNumber(row.df,2) : (row.df===Infinity ? '∞' : '—'),
-        estimate:Number.isFinite(row.estimate) ? formatStatNumber(row.estimate) : '—',
-        ci:row.ci,
-        p:formatP(row.p),
-        ...(showAdjusted ? { adjustedP:formatP(row.adjustedP) } : {})
-      })),
-      options:{ fileName:'box-grouped-multiple-comparisons', contextLabel:'box-grouped-multiple-comparisons' },
-      footnotes:[
-        `${scopeLabel} were tested with ${multiplicityFamily==='global' ? 'a global' : 'within-scope'} multiplicity family definition.`,
-        scope==='conditionsWithinGroup' || scope==='conditionMarginals'
-          ? 'Condition contrasts use paired t-tests on matched row-level summaries.'
-          : 'Between-group and cell contrasts use Welch t-tests.',
-        ...(correctionFootnote ? [correctionFootnote] : []),
-        familyDescription
-      ],
-      report:{
-        methodsText:`Grouped multiple comparisons were computed for ${scopeLabel.toLowerCase()} using ${scope==='conditionsWithinGroup' || scope==='conditionMarginals' ? 'paired' : 'Welch'} t-tests.${showAdjusted ? ` ${correctionMeta?.label || 'Selected'} multiplicity control was applied with a ${multiplicityFamily==='global' ? 'global' : 'within-scope'} family definition.` : ''}`,
-        resultsText:`${rows.length} grouped comparison${rows.length===1?' was':'s were'} reported for ${scopeLabel.toLowerCase()}.${showAdjusted ? ` Adjusted p-values are shown using ${correctionMeta?.shortLabel || correctionMeta?.label || 'the selected correction'}.` : ''}`,
-        analysisSpec:buildStatsAnalysisSpec({
-          grouped:true,
-          groupedAnalysis:'multipleComparisons',
-          groupedComparisonScope:scope,
-          groupedMultiplicityFamily:multiplicityFamily,
-          pairCount:rows.length
-        })
-      }
-    };
+    return callBoxStatsModel('analyzeGroupedMultipleComparisons',data,{
+      comparisonScope:state.groupedStats?.comparisonScope,
+      comparisonDesign:state.groupedStats?.comparisonDesign,
+      multiplicityFamily:state.groupedStats?.multiplicityFamily,
+      correction:state.statsCorrection,ciLevel:state.statsCiLevel
+    });
   }
   function normalizeBoxAdvisorState(value){
     const source = value && typeof value === 'object' ? value : {};
@@ -22112,6 +23572,7 @@
   }
   function buildAdvisorDiagnosticSignature(traces,indices,answers={}){
     return JSON.stringify({
+      numericalVersion: 4,
       samples:indices.map(index=>{
         const trace=traces[index] || {};
         return {
@@ -22225,7 +23686,7 @@
           ? 'Log-normal'
           : comparison?.preferred==='normal'
             ? 'Normal'
-            : '—';
+            : comparison?.preferred==='tie' ? 'Tie' : '—';
         tr.appendChild(fitCell);
       }
       const nCell=document.createElement('td');
@@ -22307,7 +23768,7 @@
         prepared
       };
     }
-    const indices=[...state.selectedCols].filter(idx=>Number.isInteger(idx) && idx<traces.length);
+    const indices=[...state.selectedCols].map(sourceIndex=>findBoxTraceIndexBySourceColumn(traces,sourceIndex)).filter(index=>index>=0);
     const aligned=callBoxStatsModel('alignCompleteRows',indices.map(index=>traces[index]?.rawY || traces[index]?.y || []),indices.map(index=>traces[index]?.rowIndices));
     const sampleSizes=indices.map(idx=>{
       const trace=traces[idx] || {};
@@ -22338,16 +23799,11 @@
     if(context?.format==='grouped'){
       const analysis=normalizeGroupedAnalysisId(context?.analysis || state.groupedStats?.analysis) || 'twoWayAnova';
       if(answers.groupedGoal===undefined){
-        answers.groupedGoal=analysis==='rowTTests'?'perCondition':'interaction';
+        answers.groupedGoal=['rowTTests','multipleComparisons'].includes(analysis)?'perCondition':'interaction';
       }
       if(answers.groupedRepeated===undefined){
-        if(analysis==='rowRandomMixed'){
-          answers.groupedRepeated='yes';
-        }else if(analysis==='nestedRepeatedTwoWay'){
-          answers.groupedRepeated='withinGroups';
-        }else if(analysis==='twoWayAnova' || analysis==='threeWayAnova' || analysis==='rowTTests'){
-          answers.groupedRepeated='no';
-        }
+        const plan=callBoxStatsModel('resolveGroupedAnalysisPlan',{...state.groupedStats,analysis},context.prepared||{},state.statsCorrection);
+        answers.groupedRepeated=plan.design==='crossed'?'yes':plan.design==='nested'?'withinGroups':'no';
       }
       const rowCount=Number.isFinite(context?.rowCount)?context.rowCount:0;
       if(rowCount>=2){
@@ -22473,7 +23929,7 @@
     const isAdvisorOwnerCurrent = view.isCurrent;
     const readCurrentContext = () => {
       if(advisorSession.managers.hot && state.tableFormat!=='grouped'){
-        const matrix=advisorSession.managers.hot.getIncludedDataMatrix();
+        const matrix=getBoxAnalysis(advisorSession.managers.hot).data;
         const fresh=buildBoxStatsTracesFromMatrix(matrix);
         const byColumn=new Map(fresh.map(trace=>[trace.columnIndex,trace]));
         traces=Array.from({length:matrix.reduce((n,row)=>Math.max(n,row.length),0)},(_,index)=>byColumn.get(index) || {rawY:[],y:[]});
@@ -22568,7 +24024,7 @@
     container.appendChild(summary);
 
     if(advisorState.open){
-      const selectionIndices=[...state.selectedCols].filter(idx=>Number.isInteger(idx) && idx>=0 && idx<traces.length);
+      const selectionIndices=[...state.selectedCols].map(sourceIndex=>findBoxTraceIndexBySourceColumn(traces,sourceIndex)).filter(index=>index>=0);
       const assumptionSignature=buildAdvisorDiagnosticSignature(traces,selectionIndices,answers);
       const lognormalMinimumValues=answers.paired==='paired'
         ? (context.pairedMinimumValues || context.minimumValues)
@@ -22714,7 +24170,13 @@
           refresh:() => renderStatsControls(controlTraces, advisorSession),
           commit:(recommendation, context) => {
             if(context?.format==='grouped' || recommendation.format==='grouped'){
-              const patch={groupedStats:{...advisorSession.state.stats.groupedStats,analysis:recommendation.analysis}};
+              const next={...advisorSession.state.stats.groupedStats,analysis:recommendation.analysis};
+              delete next.comparisonDesign;
+              if(recommendation.analysis==='rowTTests'){
+                next.comparisonDesign=answers.groupedRepeated==='withinGroups'?'nested':'independent';
+                next.comparisonScope='groupsWithinCondition';next.multiplicityFamily='global';
+              }
+              const patch={groupedStats:next};
               if(recommendation.recommendedCorrection){ patch.statsCorrection=ensureValidCorrectionValue(recommendation.recommendedCorrection); }
               commitBoxStatsStateToSession(patch,advisorSession,{reason:'box-advisor-grouped'});
               advisorState.lastApplied={ ...recommendation };
@@ -22931,62 +24393,10 @@
 
   function buildBoxStatsControlsModel(traces){
     const correctionOptions=getAvailableCorrections();
-    const normalizedCorrection=ensureValidCorrectionValue(state.statsCorrection);
-    if(normalizedCorrection!==state.statsCorrection){
-    boxLog('Debug: box statsCorrection normalized',{ before:state.statsCorrection, after:normalizedCorrection });
-    state.statsCorrection=normalizedCorrection;
-    }
-    const normalizedParamEffect=ensureValidEffectOption('parametric',state.statsEffectParametric);
-    if(normalizedParamEffect!==state.statsEffectParametric){
-    boxLog('Debug: box statsEffectParametric normalized',{ before:state.statsEffectParametric, after:normalizedParamEffect });
-    state.statsEffectParametric=normalizedParamEffect;
-    }
-    const normalizedNonParamEffect=ensureValidEffectOption('nonparametric',state.statsEffectNonParametric);
-    if(normalizedNonParamEffect!==state.statsEffectNonParametric){
-    boxLog('Debug: box statsEffectNonParametric normalized',{ before:state.statsEffectNonParametric, after:normalizedNonParamEffect });
-    state.statsEffectNonParametric=normalizedNonParamEffect;
-    }
-    let selectedCount=Math.max(0,state.selectedCols?.size || 0);
-    let normalizedParametricVariant=syncStatsParametricVariantBridge({
-    mode: state.statsMode,
-    selectedCount
-    });
-    const normalizedNonParametricVariant=resolveStatsNonParametricVariant();
-    if(normalizedNonParametricVariant!==state.statsNonParametricVariant){
-    boxLog('Debug: box statsNonParametricVariant normalized',{ before:state.statsNonParametricVariant, after:normalizedNonParametricVariant });
-    state.statsNonParametricVariant=normalizedNonParametricVariant;
-    }
-    state.statsReportPScientific=getStatsPValueScientificPreference();
-    const oneSampleMode=state.statsMode==='oneSample';
-    if(oneSampleMode && state.statsPaired){
-    state.statsPaired=false;
-    }
-    const varianceConcern=state.assumptionDiagnostics?.varianceConcern===true;
-    if(state.selectedCols && state.selectedCols.size){
-    const beforeSize = state.selectedCols.size;
-    const filteredSelection = [...state.selectedCols].filter(idx => idx < traces.length);
-    if(filteredSelection.length !== beforeSize){
-      state.selectedCols = new Set(filteredSelection);
-      boxLog('Debug: box selectedCols pruned for trace count',{ before: beforeSize, after: filteredSelection.length, traces: traces.length });
-    }
-    }
-    if(state.selectedCols.size < 1 && traces.length){
-    traces.forEach((_, index) => {
-      state.selectedCols.add(index);
-    });
-    }
-    if(state.statsMode==='reference' && !state.selectedCols.has(state.statsRef)){
-    state.selectedCols.add(state.statsRef);
-    }
-    if(state.statsMode==='custom'){
-    state.statsCustomPairs=parsePairString(state.statsPairsText || '',traces);
-    }
-    commitBoxSelectionStateToSession({ selectedCols: state.selectedCols }, getBoxProjectionSession({ reason: 'box-projection-mutation' }));
-    selectedCount=Math.max(0,state.selectedCols?.size || 0);
-    normalizedParametricVariant=syncStatsParametricVariantBridge({
-    mode: state.statsMode,
-    selectedCount
-    });
+    const selectedCount = Math.max(0, state.selectedCols?.size || 0);
+    const normalizedParametricVariant = resolveStatsParametricVariant({ mode: state.statsMode, selectedCount });
+    const oneSampleMode = state.statsMode === 'oneSample';
+    const varianceConcern = state.assumptionDiagnostics?.varianceConcern === true;
     const comparisonCount=estimateStatsComparisonFamilyCount({
     mode: state.statsMode,
     selectedCount,
@@ -23007,7 +24417,7 @@
     };
     const postHocResolution=resolveBoxPostHocProcedure(state.statsPostHoc,postHocContext);
 
-    const advisorContext=buildAdvisorContext(traces);
+    const advisorContext=traces.some(trace=>trace.enteredSummary) ? null : buildAdvisorContext(traces);
     return {
       correctionOptions,
       selectedCount,
@@ -23036,11 +24446,17 @@
     checkbox.type = 'checkbox';
     checkbox.id = id;
     checkbox.dataset.index = index;
-    checkbox.checked = state.selectedCols.has(index);
+    const sourceIndex = boxTraceSourceColumnIndex(trace, index);
+    checkbox.dataset.sourceColumnIndex = String(sourceIndex);
+    checkbox.checked = state.selectedCols.has(sourceIndex);
+    const owner = getBoxProjectionSession({ reason: 'box-stats-condition-selector' });
     checkbox.addEventListener('change', () => {
-      if(checkbox.checked) state.selectedCols.add(index);
-      else state.selectedCols.delete(index);
-      commitBoxSelectionStateToSession({ selectedCols: state.selectedCols }, getBoxProjectionSession({ reason: 'box-projection-mutation' }));
+      if(!owner?.state || !isBoxSessionActiveForModuleState(owner) || !checkbox.isConnected) return;
+      const requested = new Set(owner.state.selection.selectedCols);
+      if(checkbox.checked) requested.add(sourceIndex);
+      else requested.delete(sourceIndex);
+      commitBoxSelectionStateToSession({ selectedCols: requested }, owner);
+      normalizeBoxStatsSelectionForContext(traces, owner);
       boxLog('boxplot column toggle', {index, checked: checkbox.checked});
       requestStatsContextRefresh('stats-column-toggle');
       persistBoxStatsTabState('stats-column-toggle');
@@ -23060,6 +24476,29 @@
     controls.appendChild(conditionsWrap);
   }
 
+  function createBoxStatsForm(){
+    const optionWrap=document.createElement('div');
+    optionWrap.className='box-stats-options';
+    function column(role){
+      const node=document.createElement('div');
+      node.className='box-stats-options__column box-stats-options__column--'+role;
+      return node;
+    }
+    const designColumn=column('primary'),testColumn=column('secondary');
+    let sequence=0;
+    function appendInline(label,input,destination=designColumn){
+      label.classList.add('stats-analysis-field-label');
+      if(!input.id)input.id='boxStatsOption-'+(++sequence);
+      label.htmlFor=input.id;
+      const row=document.createElement('div');
+      row.className='box-stats-options__row';
+      row.append(label,input);
+      destination.appendChild(row);
+      return row;
+    }
+    return {optionWrap,designColumn,testColumn,appendInline};
+  }
+
   function renderBoxStatsOptionsPanel(context = {}){
     const {
       traces = [],
@@ -23074,40 +24513,26 @@
       preservedCustomPairsInput = null
     } = context;
     if(!controls){ return; }
-    const optionWrap = document.createElement('div');
-    optionWrap.className = 'box-stats-options';
-
-    const designColumn = document.createElement('div');
-    designColumn.className = 'box-stats-options__column box-stats-options__column--primary';
-
-    const testColumn = document.createElement('div');
-    testColumn.className = 'box-stats-options__column box-stats-options__column--secondary';
+    const enteredSummary = traces.some(trace=>trace.enteredSummary);
+    const {optionWrap,designColumn,testColumn,appendInline}=createBoxStatsForm();
     const controlsOwnerSession = getBoxProjectionSession({ reason: 'box-stats-controls-owner' })
       || getActiveBoxSessionForState();
-    let controlLabelSequence = 0;
 
-    function appendInline(labelEl, inputEl, destination = designColumn){
-    if(labelEl && inputEl){
-      labelEl.classList.add('stats-analysis-field-label');
-      if(!inputEl.id){
-        controlLabelSequence += 1;
-        inputEl.id = `boxStatsOption-${controlLabelSequence}`;
-      }
-      labelEl.htmlFor = inputEl.id;
+    function commitStatsControl(patch, reason, { rerender = false, afterCommit } = {}){
+      if(!controlsOwnerSession?.state || !isBoxSessionActiveForModuleState(controlsOwnerSession)) return;
+      if(!commitBoxStatsStateToSession(patch, controlsOwnerSession, { reason }).changed) return;
+      afterCommit?.();
+      requestStatsContextRefresh(reason, controlsOwnerSession);
+      persistBoxStatsTabState(reason, controlsOwnerSession);
+      if(rerender) renderStatsControls(traces, controlsOwnerSession);
     }
-    const row = document.createElement('div');
-    row.className = 'box-stats-options__row';
-    row.appendChild(labelEl);
-    row.appendChild(inputEl);
-    destination.appendChild(row);
-    return row;
-    }
+
     const testLabel=document.createElement('label');
     testLabel.textContent='Analysis family';
     const testSel=document.createElement('select');
     testSel.id='boxStatsFamily';
     testSel.dataset.boxStatsControl='family';
-    ['parametric','nonparametric'].forEach(v=>{
+    (enteredSummary ? ['parametric'] : ['parametric','nonparametric']).forEach(v=>{
     const option=document.createElement('option');
     option.value=v;
     option.textContent=v==='parametric'
@@ -23117,11 +24542,7 @@
     testSel.appendChild(option);
     });
     testSel.addEventListener('change',()=>{
-    state.statsTest=testSel.value;
-    boxLog('boxplot statsTest changed', state.statsTest);
-    requestStatsContextRefresh('stats-test-change');
-    persistBoxStatsTabState('stats-test-change');
-    renderStatsControls(traces);
+    commitStatsControl({ statsTest: testSel.value }, 'stats-test-change', { rerender: true });
     });
     appendInline(testLabel, testSel);
 
@@ -23130,7 +24551,7 @@
     const pairedSel=document.createElement('select');
     pairedSel.id='boxStatsDesign';
     pairedSel.dataset.boxStatsControl='design';
-    [['unpaired','Independent groups'],['paired','Paired/repeated']].forEach(([value,text])=>{
+    (enteredSummary ? [['unpaired','Independent groups']] : [['unpaired','Independent groups'],['paired','Paired/repeated']]).forEach(([value,text])=>{
     const option=document.createElement('option');
     option.value=value;
     option.textContent=text;
@@ -23138,11 +24559,7 @@
     pairedSel.appendChild(option);
     });
     pairedSel.addEventListener('change',()=>{
-    state.statsPaired=pairedSel.value==='paired';
-    boxLog('boxplot statsPaired changed', state.statsPaired);
-    requestStatsContextRefresh('stats-pairing-change');
-    persistBoxStatsTabState('stats-pairing-change');
-    renderStatsControls(traces);
+    commitStatsControl({ statsPaired: pairedSel.value === 'paired' }, 'stats-pairing-change', { rerender: true });
     });
     pairedSel.disabled=oneSampleMode;
     if(oneSampleMode){
@@ -23165,25 +24582,79 @@
     modeSel.appendChild(option);
     });
     modeSel.addEventListener('change',()=>{
-    state.statsMode=modeSel.value;
-    if(state.statsMode==='oneSample'){
-      state.statsPaired=false;
+    const modePatch = { statsMode: modeSel.value };
+    if(modePatch.statsMode==='oneSample'){
+      modePatch.statsPaired=false;
     }
-    boxLog('boxplot statsMode changed', state.statsMode);
-    if(state.selectedCols && state.selectedCols.size){
-      const beforeSize = state.selectedCols.size;
-      const filteredSelection = [...state.selectedCols].filter(idx => idx < traces.length);
-      if(filteredSelection.length !== beforeSize){
-        state.selectedCols = new Set(filteredSelection);
-        boxLog('Debug: selectedCols pruned',{ before: beforeSize, after: filteredSelection.length });
-      }
-    }
-    commitBoxSelectionStateToSession({ selectedCols: state.selectedCols }, getBoxProjectionSession({ reason: 'box-projection-mutation' }));
-    requestStatsContextRefresh('stats-mode-change');
-    persistBoxStatsTabState('stats-mode-change');
-    renderStatsControls(traces);
+    commitStatsControl(modePatch, 'stats-mode-change', { rerender: true });
     });
     appendInline(modeLabel, modeSel);
+
+    if(state.tableFormat !== 'grouped' && state.statsMode === 'all' && selectedCount === 2){
+      const columns = resolveBoxContrastColumns(state.selectedCols,state.statsContrastColumns);
+      const names = boxStatisticalTraceLabels(traces);
+      const label = document.createElement('label');
+      label.textContent = 'Contrast direction';
+      const select = document.createElement('select');
+      select.id = 'boxStatsContrastDirection';
+      [columns,columns.slice().reverse()].forEach(pair => {
+        const text = pair.map(index=>names[findBoxTraceIndexBySourceColumn(traces,index)] || 'Column '+(index+1)).join(' - ');
+        select.appendChild(new Option(text,JSON.stringify(pair)));
+      });
+      select.addEventListener('change',()=>commitStatsControl({statsContrastColumns:JSON.parse(select.value)},
+        'stats-contrast-direction-change',{rerender:true}));
+      appendInline(label,select);
+    }
+
+    const singleInference = resolveBoxSingleInferenceOptions();
+    if(state.tableFormat !== 'grouped' && singleInference.supportsOmnibus){
+      const overallLabel = document.createElement('label');
+      overallLabel.textContent = 'Also calculate overall test';
+      const overallToggle = document.createElement('input');
+      overallToggle.type = 'checkbox';
+      overallToggle.dataset.boxStatsControl = 'run-omnibus';
+      overallToggle.checked = singleInference.hasOverall;
+      overallToggle.disabled = !singleInference.hasComparisons;
+      overallToggle.title = overallToggle.disabled ? 'Enable pairwise comparisons before disabling the overall test.' : '';
+      overallToggle.addEventListener('change', () => {
+        commitStatsControl({ statsRunOmnibus: overallToggle.checked }, 'stats-overall-test-change', { rerender: true });
+      });
+      appendInline(overallLabel, overallToggle);
+      const pairwiseLabel = document.createElement('label');
+      pairwiseLabel.textContent = 'Calculate pairwise comparisons';
+      const pairwiseToggle = document.createElement('input');
+      pairwiseToggle.type = 'checkbox';
+      pairwiseToggle.dataset.boxStatsControl = 'run-pairwise';
+      pairwiseToggle.checked = singleInference.hasComparisons;
+      pairwiseToggle.disabled = !singleInference.hasOverall;
+      pairwiseToggle.addEventListener('change', () => {
+        commitStatsControl({ statsRunPairwise: pairwiseToggle.checked }, 'stats-pairwise-test-change', { rerender: true });
+      });
+      appendInline(pairwiseLabel, pairwiseToggle);
+    }
+
+    if(state.tableFormat !== 'grouped' && state.statsTest === 'parametric'
+      && state.statsPaired && state.selectedCols.size >= 3
+      && state.statsMode !== 'oneSample' && state.statsMode !== 'custom'){
+      const correctionLabel=document.createElement('label');
+      correctionLabel.textContent='Repeated-measures inference';
+      const correctionSelect=document.createElement('select');
+      correctionSelect.dataset.boxStatsControl='sphericity-correction';
+      [['uncorrected','Uncorrected (sphericity assumed)'],
+        ['greenhouse-geisser','Greenhouse–Geisser'],
+        ['huynh-feldt','Huynh–Feldt']].forEach(([key,label])=>{
+          const option=document.createElement('option');
+          option.value=key;
+          option.textContent=label;
+          option.selected=state.statsSphericityCorrection===key;
+          correctionSelect.appendChild(option);
+        });
+      correctionSelect.addEventListener('change',()=>{
+        commitStatsControl({ statsSphericityCorrection: sanitizeBoxSphericityCorrection(correctionSelect.value) },
+          'stats-sphericity-change', { rerender: true });
+      });
+      appendInline(correctionLabel,correctionSelect);
+    }
 
     if(oneSampleMode){
     const nullLabel=document.createElement('label');
@@ -23252,19 +24723,22 @@
     const refLabel=document.createElement('label');
     refLabel.textContent='Reference';
     const refSel=document.createElement('select');
+    if(!state.selectedCols.has(state.statsRef)){
+      const unavailable = new Option('Select an available reference', '', true, true);
+      unavailable.disabled = true;
+      refSel.appendChild(unavailable);
+    }
     traces.forEach((trace,index)=>{
+      const sourceIndex=boxTraceSourceColumnIndex(trace,index);
+      if(!state.selectedCols.has(sourceIndex)) return;
       const option=document.createElement('option');
-      option.value=index;
+      option.value=sourceIndex;
       option.textContent=trace.name;
-      if(index===state.statsRef) option.selected=true;
+      if(sourceIndex===state.statsRef) option.selected=true;
       refSel.appendChild(option);
     });
     refSel.addEventListener('change',()=>{
-      state.statsRef=+refSel.value;
-      boxLog('boxplot statsRef changed', state.statsRef);
-      requestStatsContextRefresh('stats-reference-change');
-      persistBoxStatsTabState('stats-reference-change');
-      renderStatsControls(traces);
+      commitStatsControl({ statsRef: Number(refSel.value) }, 'stats-reference-change', { rerender: true });
     });
     appendInline(refLabel, refSel);
     }
@@ -23275,6 +24749,7 @@
     testChoiceSel.id='boxStatsTestChoice';
     testChoiceSel.dataset.boxStatsControl='test-choice';
     const testChoices=listStatsTestChoices({
+    enteredSummary,
     family: state.statsTest,
     paired: oneSampleMode ? false : state.statsPaired,
     oneSample: oneSampleMode,
@@ -23282,19 +24757,20 @@
     selectedCount
     });
     const selectedTestChoice=resolveSelectedStatsTestChoice({
+    enteredSummary,
     family: state.statsTest,
     paired: oneSampleMode ? false : state.statsPaired,
     oneSample: oneSampleMode,
     mode: state.statsMode,
     selectedCount
     });
-    if(state.statsTest==='parametric' && new Set(['classic','welch','ratioT','lognormalClassic','lognormalWelch']).has(selectedTestChoice) && normalizedParametricVariant!==selectedTestChoice){
-    setStatsParametricVariantForContext(selectedTestChoice, {
-      mode: state.statsMode,
-      selectedCount
-    });
+    if(state.statsTest==='parametric' && new Set(['classic','welch','brownForsythe','ratioT','lognormalClassic','lognormalWelch']).has(selectedTestChoice) && normalizedParametricVariant!==selectedTestChoice){
+    commitBoxStatsStateToSession(boxStatsParametricVariantPatch(selectedTestChoice, {
+      mode: state.statsMode, selectedCount
+    }), controlsOwnerSession, { markUserModified: false });
     }else if(state.statsTest!=='parametric' && state.statsNonParametricVariant!==selectedTestChoice){
-    state.statsNonParametricVariant=sanitizeStatsNonParametricVariant(selectedTestChoice,state.statsNonParametricVariant);
+    commitBoxStatsStateToSession({ statsNonParametricVariant: sanitizeStatsNonParametricVariant(selectedTestChoice,state.statsNonParametricVariant) },
+      controlsOwnerSession, { markUserModified: false });
     }
     testChoices.forEach(choice=>{
     const option=document.createElement('option');
@@ -23312,25 +24788,16 @@
     testChoiceSel.removeAttribute('title');
     }
     testChoiceSel.addEventListener('change',()=>{
-    if(state.statsTest==='parametric'){
-      const value = setStatsParametricVariantForContext(testChoiceSel.value, {
-        mode: state.statsMode,
-        selectedCount
-      });
-      boxLog('Debug: box statsParametricVariant changed',{ value, source:'test-choice' });
-    }else{
-      state.statsNonParametricVariant=sanitizeStatsNonParametricVariant(testChoiceSel.value);
-      boxLog('Debug: box statsNonParametricVariant changed',{ value:state.statsNonParametricVariant, source:'test-choice' });
-    }
-    requestStatsContextRefresh('stats-test-choice-change');
-    persistBoxStatsTabState('stats-test-choice-change');
-    renderStatsControls(traces);
+    const patch = state.statsTest === 'parametric'
+      ? boxStatsParametricVariantPatch(testChoiceSel.value, { mode: state.statsMode, selectedCount })
+      : { statsNonParametricVariant: sanitizeStatsNonParametricVariant(testChoiceSel.value) };
+    commitStatsControl(patch, 'stats-test-choice-change', { rerender: true });
     });
     appendInline(testChoiceLabel, testChoiceSel, testColumn);
 
     const postHocLabel=document.createElement('label');
     postHocLabel.textContent='Pairwise procedure';
-    const postHocSel=document.createElement('select');
+    const postHocSel=formControls.createCustomizableSelect(document);
     postHocSel.id='boxStatsPostHoc';
     postHocSel.dataset.boxStatsControl='post-hoc';
     const supportsPairwiseProcedure=!oneSampleMode && !customPairsMode && selectedCount>=3;
@@ -23341,7 +24808,7 @@
       const count=Math.max(0, Number(customPairCount) || 0);
       let indicator=postHocSel.options?.[0] || null;
       if(!indicator || indicator.dataset?.boxCustomPairProcedure!=='1'){
-        postHocSel.replaceChildren();
+        postHocSel.options.length=0;
         indicator=document.createElement('option');
         indicator.dataset.boxCustomPairProcedure='1';
         indicator.value='custom';
@@ -23361,7 +24828,8 @@
         customPairs:state.statsCustomPairs
       }));
     }else{
-      const postHocOptions=listPostHocOptions();
+      const postHocOptions=listPostHocOptions().filter(option=>!enteredSummary
+        || resolveBoxStatsModel().summaryPostHoc.includes(option.value));
       postHocOptions.forEach(opt=>{
       const option=document.createElement('option');
       option.value=opt.value;
@@ -23384,14 +24852,11 @@
         postHocSel.appendChild(unavailable);
       }
       postHocSel.addEventListener('change',()=>{
-      state.statsPostHoc=postHocSel.value;
-      if(state.statsPostHoc==='anovaPooled' && state.statsCorrectionExplicit!==true){
-        state.statsCorrection='holm';
+      const patch = { statsPostHoc: postHocSel.value };
+      if(patch.statsPostHoc === 'anovaPooled' && controlsOwnerSession?.state.stats.statsCorrectionExplicit !== true){
+        patch.statsCorrection = 'holm';
       }
-      boxLog('Debug: box statsPostHoc changed',{ value:state.statsPostHoc });
-      requestStatsContextRefresh('stats-posthoc-change');
-      persistBoxStatsTabState('stats-posthoc-change');
-      renderStatsControls(traces);
+      commitStatsControl(patch, 'stats-posthoc-change', { rerender: true });
       });
       postHocSel.disabled=!supportsPairwiseProcedure;
       if(oneSampleMode){
@@ -23421,16 +24886,8 @@
     correctionSel.appendChild(option);
     });
     correctionSel.addEventListener('change',()=>{
-    const value=ensureValidCorrectionValue(correctionSel.value);
-    state.statsCorrection=value;
-    state.statsCorrectionExplicit=true;
-    commitBoxStatsStateToSession({ statsCorrectionExplicit: true }, controlsOwnerSession, {
-      reason: 'stats-correction-selection'
-    });
-    boxLog('Debug: box statsCorrection changed',{ value, source:'main-controls' });
-    updateStatsCorrectionSummary(0);
-    requestStatsContextRefresh('stats-correction-change');
-    persistBoxStatsTabState('stats-correction-change');
+    commitStatsControl({ statsCorrection: ensureValidCorrectionValue(correctionSel.value), statsCorrectionExplicit: true },
+      'stats-correction-change', { afterCommit: () => updateStatsCorrectionSummary(0) });
     });
     const effectivePostHoc=postHocResolution?.effectiveProcedure || null;
     const intrinsicCorrection=postHocResolution?.supported===true && postHocResolution.intrinsicCorrection===true;
@@ -23459,14 +24916,13 @@
     advancedDetails.className='box-stats-advanced';
     advancedDetails.open=!!state.statsAdvancedOpen;
     advancedDetails.addEventListener('toggle',()=>{
-    const open=advancedDetails.open;
-    commitBoxStatsStateToSession({ statsAdvancedOpen: open }, controlsOwnerSession, {
-      reason: 'stats-advanced-toggle'
-    });
-    if(window.Shared && typeof window.Shared.isDebugEnabled==='function' && window.Shared.isDebugEnabled()){
-      boxLog('Debug: box stats advanced toggled',{ open, tabId: controlsOwnerSession?.tabId || null });
-    }
-    persistBoxStatsTabState('stats-advanced-toggle', controlsOwnerSession);
+      if(!advancedDetails.isConnected || !isBoxSessionActiveForModuleState(controlsOwnerSession)) return;
+      const open = advancedDetails.open;
+      if(open === !!controlsOwnerSession.state.stats?.statsAdvancedOpen) return;
+      commitBoxStatsStateToSession({ statsAdvancedOpen: open }, controlsOwnerSession, {
+        reason: 'stats-advanced-toggle'
+      });
+      persistBoxStatsTabState('stats-advanced-toggle', controlsOwnerSession);
     });
     const advancedSummary=document.createElement('summary');
     advancedSummary.textContent='Advanced parameters';
@@ -23489,9 +24945,7 @@
       return group;
     }
     const inferenceGroup = appendAdvancedGroup('Inference', 'Inference');
-    const assumptionsGroup = appendAdvancedGroup('Assumption checks', 'Assumptions');
-    const resamplingGroup = appendAdvancedGroup('Resampling', 'Resampling');
-    const outliersGroup = appendAdvancedGroup('Outliers', 'Outliers');
+
 
     const ciLabel=document.createElement('label');
     ciLabel.textContent='CI level';
@@ -23518,6 +24972,23 @@
     });
     appendInline(ciLabel, ciInput, inferenceGroup);
 
+    const ciTailLabel = document.createElement('label');
+    ciTailLabel.textContent = 'Confidence interval tails';
+    const ciTailSelect = document.createElement('select');
+    ciTailSelect.dataset.boxStatsControl = 'ci-alternative';
+    [['','Match hypothesis'],['two-sided','Two-sided'],['greater','Lower bound'],['less','Upper bound']]
+      .forEach(([value, text]) => {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = text;
+        option.selected = (state.statsCiAlternative || '') === value;
+        ciTailSelect.appendChild(option);
+      });
+    ciTailSelect.addEventListener('change', () => {
+      commitStatsControl({ statsCiAlternative: ciTailSelect.value || null }, 'stats-ci-tails-change', { rerender: true });
+    });
+    appendInline(ciTailLabel, ciTailSelect, inferenceGroup);
+
     const alternativeLabel=document.createElement('label');
     alternativeLabel.textContent='Hypothesis';
     const alternativeSel=document.createElement('select');
@@ -23541,13 +25012,14 @@
       ? `${postHocResolution.automatic?'Automatic selection uses ':''}${postHocResolution.effectiveLabel} with two-sided inference. Your saved hypothesis preference will be used again when a compatible procedure is selected.`
       : '';
     alternativeSel.addEventListener('change',()=>{
-    state.statsAlternative=sanitizeStatsAlternative(alternativeSel.value);
-    boxLog('Debug: box statsAlternative changed',{ value:state.statsAlternative });
-    requestStatsContextRefresh('stats-alternative-change');
-    persistBoxStatsTabState('stats-alternative-change');
+    commitStatsControl({ statsAlternative: sanitizeStatsAlternative(alternativeSel.value) }, 'stats-alternative-change');
     });
     appendInline(alternativeLabel, alternativeSel, inferenceGroup);
 
+    if(!enteredSummary){
+    const assumptionsGroup = appendAdvancedGroup('Assumption checks', 'Assumptions');
+    const resamplingGroup = appendAdvancedGroup('Resampling', 'Resampling');
+    const outliersGroup = appendAdvancedGroup('Outliers', 'Outliers');
     const normalityLabel=document.createElement('label');
     normalityLabel.textContent='Normality test';
     const normalitySel=document.createElement('select');
@@ -23565,11 +25037,7 @@
     normalitySel.appendChild(option);
     });
     normalitySel.addEventListener('change',()=>{
-    state.statsNormalityMethod=sanitizeNormalityMethod(normalitySel.value);
-    boxLog('Debug: box statsNormalityMethod changed',{ value:state.statsNormalityMethod });
-    requestStatsContextRefresh('stats-normality-change');
-    persistBoxStatsTabState('stats-normality-change');
-    renderStatsControls(traces);
+    commitStatsControl({ statsNormalityMethod: sanitizeNormalityMethod(normalitySel.value) }, 'stats-normality-change', { rerender: true });
     });
     appendInline(normalityLabel, normalitySel, assumptionsGroup);
 
@@ -23589,10 +25057,7 @@
     varianceSel.appendChild(option);
     });
     varianceSel.addEventListener('change',()=>{
-    state.statsVarianceMethod=sanitizeVarianceMethod(varianceSel.value);
-    boxLog('Debug: box statsVarianceMethod changed',{ value:state.statsVarianceMethod });
-    requestStatsContextRefresh('stats-variance-method-change');
-    persistBoxStatsTabState('stats-variance-method-change');
+    commitStatsControl({ statsVarianceMethod: sanitizeVarianceMethod(varianceSel.value) }, 'stats-variance-method-change');
     });
     appendInline(varianceLabel, varianceSel, assumptionsGroup);
 
@@ -23612,10 +25077,7 @@
     distributionSel.appendChild(option);
     });
     distributionSel.addEventListener('change',()=>{
-    state.statsDistributionDiagnostic=sanitizeDistributionDiagnostic(distributionSel.value);
-    boxLog('Debug: box statsDistributionDiagnostic changed',{ value:state.statsDistributionDiagnostic });
-    requestStatsContextRefresh('stats-distribution-diagnostic-change');
-    persistBoxStatsTabState('stats-distribution-diagnostic-change');
+    commitStatsControl({ statsDistributionDiagnostic: sanitizeDistributionDiagnostic(distributionSel.value) }, 'stats-distribution-diagnostic-change');
     });
     appendInline(distributionLabel, distributionSel, assumptionsGroup);
 
@@ -23628,10 +25090,7 @@
     trendInput.disabled=!trendAvailable;
     trendInput.title=trendAvailable ? '' : 'Trend testing is available for unpaired parametric multi-group analyses.';
     trendInput.addEventListener('change',()=>{
-    state.statsTrendTest=sanitizeTrendTestEnabled(trendInput.checked);
-    boxLog('Debug: box statsTrendTest changed',{ value:state.statsTrendTest });
-    requestStatsContextRefresh('stats-trend-change');
-    persistBoxStatsTabState('stats-trend-change');
+    commitStatsControl({ statsTrendTest: sanitizeTrendTestEnabled(trendInput.checked) }, 'stats-trend-change');
     });
     appendInline(trendLabel, trendInput, assumptionsGroup);
 
@@ -23652,12 +25111,10 @@
     }
     resamplingSel.appendChild(option);
     });
+    resamplingSel.disabled=effectivePostHoc==='pairedMaxT';
+    if(resamplingSel.disabled) resamplingSel.title='Matched max-T uses Gaussian Monte Carlo calibration, not rank p-values.';
     resamplingSel.addEventListener('change',()=>{
-    state.statsResamplingMode=sanitizeResamplingMode(resamplingSel.value);
-    boxLog('Debug: box statsResamplingMode changed',{ value:state.statsResamplingMode });
-    requestStatsContextRefresh('stats-resampling-change');
-    persistBoxStatsTabState('stats-resampling-change');
-    renderStatsControls(traces);
+    commitStatsControl({ statsResamplingMode: sanitizeResamplingMode(resamplingSel.value) }, 'stats-resampling-change', { rerender: true });
     });
     appendInline(resamplingLabel, resamplingSel, resamplingGroup);
 
@@ -23669,7 +25126,7 @@
     iterationsInput.min='250';
     iterationsInput.max='200000';
     iterationsInput.value=String(sanitizeMonteCarloIterations(state.statsMonteCarloIterations,10000));
-    iterationsInput.disabled=state.statsResamplingMode!=='monte-carlo' && state.statsResamplingMode!=='auto';
+    iterationsInput.disabled=effectivePostHoc!=='pairedMaxT' && state.statsResamplingMode!=='monte-carlo' && state.statsResamplingMode!=='auto';
     bindBoxStatsEditableInput(iterationsInput, {
     session: controlsOwnerSession,
     stateKey: 'statsMonteCarloIterations',
@@ -23728,11 +25185,7 @@
     outlierSel.appendChild(option);
     });
     outlierSel.addEventListener('change',()=>{
-    state.statsOutlierMode=sanitizeOutlierMode(outlierSel.value);
-    boxLog('Debug: box statsOutlierMode changed',{ value:state.statsOutlierMode });
-    requestStatsContextRefresh('stats-outlier-mode-change');
-    persistBoxStatsTabState('stats-outlier-mode-change');
-    renderStatsControls(traces);
+    commitStatsControl({ statsOutlierMode: sanitizeOutlierMode(outlierSel.value) }, 'stats-outlier-mode-change', { rerender: true });
     });
     appendInline(outlierLabel, outlierSel, outliersGroup);
 
@@ -23769,9 +25222,14 @@
     }
     });
     appendInline(outlierParamLabel, outlierParamInput, outliersGroup);
+    }
 
+    // One effect-size control, and only the family that the executed test can
+    // report. Offering a dominance measure next to a t-test (or a standardized
+    // mean difference next to a rank test) invites reading two different
+    // estimands as two estimates of one effect.
     const paramEffectLabel=document.createElement('label');
-    paramEffectLabel.textContent='Effect size (parametric)';
+    paramEffectLabel.textContent='Effect size';
     const paramEffectSel=document.createElement('select');
     listEffectOptions('parametric').forEach(opt=>{
     const option=document.createElement('option');
@@ -23782,16 +25240,12 @@
     paramEffectSel.appendChild(option);
     });
     paramEffectSel.addEventListener('change',()=>{
-    const value=ensureValidEffectOption('parametric',paramEffectSel.value);
-    state.statsEffectParametric=value;
-    boxLog('Debug: box statsEffectParametric changed',{ value });
-    requestStatsContextRefresh('stats-param-effect-change');
-    persistBoxStatsTabState('stats-param-effect-change');
+    commitStatsControl({ statsEffectParametric: ensureValidEffectOption('parametric',paramEffectSel.value) }, 'stats-param-effect-change');
     });
-    appendInline(paramEffectLabel, paramEffectSel, inferenceGroup);
+    const paramEffectRow=appendInline(paramEffectLabel, paramEffectSel, inferenceGroup);
 
     const nonParamEffectLabel=document.createElement('label');
-    nonParamEffectLabel.textContent='Effect size (non-parametric)';
+    nonParamEffectLabel.textContent='Effect size';
     const nonParamEffectSel=document.createElement('select');
     listEffectOptions('nonparametric').forEach(opt=>{
     const option=document.createElement('option');
@@ -23802,13 +25256,19 @@
     nonParamEffectSel.appendChild(option);
     });
     nonParamEffectSel.addEventListener('change',()=>{
-    const value=ensureValidEffectOption('nonparametric',nonParamEffectSel.value);
-    state.statsEffectNonParametric=value;
-    boxLog('Debug: box statsEffectNonParametric changed',{ value });
-    requestStatsContextRefresh('stats-nonparam-effect-change');
-    persistBoxStatsTabState('stats-nonparam-effect-change');
+    commitStatsControl({ statsEffectNonParametric: ensureValidEffectOption('nonparametric',nonParamEffectSel.value) }, 'stats-nonparam-effect-change');
     });
-    appendInline(nonParamEffectLabel, nonParamEffectSel, inferenceGroup);
+    const nonParamEffectRow=appendInline(nonParamEffectLabel, nonParamEffectSel, inferenceGroup);
+    const rankFamily = state.statsTest === 'nonparametric';
+    const logScaleAnalysis = sanitizeStatsParametricVariant(state.statsParametricVariant).startsWith('lognormal');
+    paramEffectRow.hidden = rankFamily || logScaleAnalysis;
+    nonParamEffectRow.hidden = !rankFamily;
+    if(logScaleAnalysis && !rankFamily){
+      const logEffectNote=document.createElement('div');
+      logEffectNote.className='box-stats-options__hint';
+      logEffectNote.textContent='Log-scale analyses report the geometric mean ratio as the effect estimate; a standardized mean difference is not computed on the original scale.';
+      inferenceGroup.appendChild(logEffectNote);
+    }
 
     const postHocHelp = els.statsPostHocHelp || getBoxNodeById('statsPostHocHelp');
     if(postHocHelp){
@@ -23860,7 +25320,6 @@
     }
 
     if(customPairsMode){
-    state.statsCustomPairs=parsePairString(state.statsPairsText,traces);
     syncCustomPairMultiplicityControls();
     }
 
@@ -23884,13 +25343,17 @@
     set('test',stats.statsTest ?? state.statsTest);
     set('paired',stats.statsPaired ?? !!state.statsPaired);
     set('mode',stats.statsMode ?? state.statsMode);
+    set('run-omnibus',stats.statsRunOmnibus ?? state.statsRunOmnibus);
+    set('run-pairwise',stats.statsRunPairwise ?? state.statsRunPairwise);
     set('post-hoc',stats.statsPostHoc ?? state.statsPostHoc);
     set('correction',stats.statsCorrection ?? state.statsCorrection);
     set('alpha',resolveStatsAlpha({ tabId: owner?.tabId || null }));
     set('target-fdr',resolveStatsTargetFdr({ tabId: owner?.tabId || null }));
     set('advanced-open',stats.statsAdvancedOpen ?? !!state.statsAdvancedOpen);
     set('ci-level',stats.statsCiLevel ?? state.statsCiLevel);
+    set('grouped-comparison-design',stats.groupedStats?.comparisonDesign ?? state.groupedStats?.comparisonDesign);
     set('alternative',stats.statsAlternative ?? state.statsAlternative);
+    set('ci-alternative',stats.statsCiAlternative ?? state.statsCiAlternative);
     set('normality-method',stats.statsNormalityMethod ?? state.statsNormalityMethod);
     set('variance-method',stats.statsVarianceMethod ?? state.statsVarianceMethod);
     set('distribution-diagnostic',stats.statsDistributionDiagnostic ?? state.statsDistributionDiagnostic);
@@ -23901,7 +25364,8 @@
     set('outlier-mode',stats.statsOutlierMode ?? state.statsOutlierMode);
     set('effect-parametric',stats.statsEffectParametric ?? state.statsEffectParametric);
     set('omnibus-parametric-variant',stats.statsOmnibusParametricVariant ?? state.statsOmnibusParametricVariant);
-    const selectedColumns=owned?.selection?.selectedCols || Array.from(state.selectedCols||[]);
+    set('sphericity-correction',stats.statsSphericityCorrection ?? state.statsSphericityCorrection);
+    const selectedColumns=Array.from(state.selectedCols);
     controls.setAttribute('data-parameter-stats-selected-columns',JSON.stringify(Array.from(selectedColumns).sort((a,b)=>a-b)));
     const axis=ownedAxis || ensureAxisSettings();
     const project=(name,value)=>controls.setAttribute(`data-parameter-box-${name}`,value==null?'':String(value));
@@ -23954,31 +25418,42 @@
     if(!controls){
     return;
     }
+    if(isBoxEnteredSummaryOwner(statsOwnerSession) && !supportsBoxSummaryInference(statsOwnerSession)){
+      controls.textContent = BOX_SUMMARY_STATS_NOTICE;
+      suppressBoxObservationStatistics(statsOwnerSession);
+      return;
+    }
+    normalizeBoxStatsSelectionForContext(traces, statsOwnerSession);
     const preservedCustomPairsInput = state.statsMode === 'custom'
       ? captureBoxCustomPairsInput(controls, statsOwnerSession)
       : null;
     const advisorHost = getBoxNodeById('boxStatsAdvisor') || controls;
     Shared.statsAdvisor.captureFocus(advisorHost);
     controls.innerHTML='';
-    const model = buildBoxStatsControlsModel(traces);
-    const {
-      correctionOptions,
-      selectedCount,
-      normalizedParametricVariant,
-      oneSampleMode,
-      comparisonCount,
-      showMultiplicityControls,
-      postHocContext,
-      postHocResolution,
-      advisorContext
-    } = model;
     stampBoxStatsParameterObservables(controls, statsOwnerSession);
     if(state.tableFormat==='grouped'){
-    renderStatsAdvisor(traces, advisorHost, statsOwnerSession);
-    renderGroupedStatsControls(traces, controls, advisorContext?.prepared);
-    return;
+      const help=els.statsPostHocHelp || getBoxNodeById('statsPostHocHelp');
+      if(help){help.textContent='';help.hidden=true;}
+      if(supportsBoxSummaryInference(statsOwnerSession)){
+        const title=advisorHost.querySelector('#boxStatsSettingsTitle');
+        if(title)advisorHost.replaceChildren(title);
+        else if(advisorHost!==controls)advisorHost.replaceChildren();
+      }else renderStatsAdvisor(traces,advisorHost,statsOwnerSession);
+      renderGroupedStatsControls(traces,controls,prepareGroupedStatsData(traces,{axisLabels:state.lastAxisLabels}));
+      return;
     }
-    if(!oneSampleMode){
+    const model=buildBoxStatsControlsModel(traces);
+    const {correctionOptions,selectedCount,normalizedParametricVariant,oneSampleMode,
+      comparisonCount,showMultiplicityControls,postHocContext,postHocResolution}=model;
+    if(supportsBoxSummaryInference(statsOwnerSession)){
+      const title=advisorHost.querySelector('#boxStatsSettingsTitle');
+      if(title) advisorHost.replaceChildren(title);
+      else if(advisorHost!==controls) advisorHost.replaceChildren();
+      const note=document.createElement('div');
+      note.className='stats-table-lead';
+      note.textContent='Independent mean inference from entered summaries. Independence and distributional assumptions must be justified externally; observation-level diagnostics are unavailable.';
+      controls.appendChild(note);
+    }else if(!oneSampleMode){
     renderStatsAdvisor(traces, advisorHost, statsOwnerSession);
     }else{
       const settingsTitle = advisorHost.querySelector('#boxStatsSettingsTitle');
@@ -24011,181 +25486,170 @@
       }
     }
   }
-function renderGroupedStatsControls(traces, controls, precomputed){
-  ensureGroupedStatsDefaults();
-  const prepared=precomputed && precomputed.ok!==undefined ? precomputed : prepareGroupedStatsData(traces,{ axisLabels: state.lastAxisLabels });
-  const summary=document.createElement('div');
-  summary.className='stats-table-lead';
-  summary.textContent=`Groups: ${prepared.groupsCount} | Conditions: ${prepared.conditionsCount} | Complete rows: ${prepared.rowsWithData || 0}${Number(prepared.observedRowsWithData||0)!==Number(prepared.rowsWithData||0) ? ` | Rows with any data: ${prepared.observedRowsWithData || 0}` : ''}`;
-  controls.appendChild(summary);
-  if(prepared.partialRowsSkipped){
-    const note=document.createElement('div');
-    note.className='box-grouped-stats-note';
-    note.textContent=`${prepared.partialRowsSkipped} incomplete row(s) contain missing or non-numeric repeated-measures values. Complete-case factorial analyses, including the row-random repeated-measures model, exclude those subjects from every effect.`;
-    controls.appendChild(note);
-  }
-  const analysisWrap=document.createElement('div');
-  analysisWrap.className='box-grouped-stats-control-row';
-  const label=document.createElement('label');
-  label.className='stats-analysis-field-label';
-  label.textContent='Model';
-  const select=document.createElement('select');
-  select.id='boxGroupedStatsAnalysis';
-  select.dataset.boxStatsControl='grouped-analysis';
-  const options=[
-    { value:'twoWayAnova', text:'Two-way ANOVA' },
-    { value:'rowRandomMixed', text:'Rows-random repeated-measures model' },
-    { value:'nestedRepeatedTwoWay', text:'Two-way mixed ANOVA (subjects nested within groups)' },
-    { value:'threeWayAnova', text:'Unreplicated three-factor ANOVA (ABC as error)' },
-    { value:'rowTTests', text:'Per-condition pairwise t-tests' },
-    { value:'multipleComparisons', text:'Grouped multiple comparisons' }
-  ];
-  const allowed=new Set(options.map(opt=>opt.value));
-  if(!allowed.has(state.groupedStats.analysis)){
-    state.groupedStats.analysis='twoWayAnova';
-  }
-  options.forEach(opt=>{
-    const option=document.createElement('option');
-    option.value=opt.value;
-    option.textContent=opt.text;
-    if(state.groupedStats.analysis===opt.value) option.selected=true;
-    select.appendChild(option);
-  });
-  select.addEventListener('change',()=>{
-    state.groupedStats.analysis=normalizeGroupedAnalysisId(select.value) || 'twoWayAnova';
-    boxLog('Debug: grouped stats analysis changed',{ analysis: state.groupedStats.analysis });
-    requestStatsContextRefresh('grouped-analysis-change');
-    persistBoxStatsTabState('grouped-analysis-change');
-    renderStatsControls(traces);
-  });
-  analysisWrap.appendChild(label);
-  analysisWrap.appendChild(select);
-  controls.appendChild(analysisWrap);
-  if(state.groupedStats.analysis==='multipleComparisons'){
-    const scopeWrap=document.createElement('div');
-    scopeWrap.className='box-grouped-stats-control-row';
-    const scopeLabel=document.createElement('label');
-    scopeLabel.className='stats-analysis-field-label';
-    scopeLabel.textContent='Comparison scope';
-    const scopeSel=document.createElement('select');
-    scopeSel.id='boxGroupedComparisonScope';
-    scopeSel.dataset.boxStatsControl='grouped-comparison-scope';
-    [
-      ['groupsWithinCondition','Groups within each condition'],
-      ['conditionsWithinGroup','Conditions within each group'],
-      ['groupMarginals','Group marginal means'],
-      ['conditionMarginals','Condition marginal means'],
-      ['cellMeans','All cell means']
-    ].forEach(([value,text])=>{
-      const option=document.createElement('option');
-      option.value=value;
-      option.textContent=text;
-      if(state.groupedStats.comparisonScope===value){
-        option.selected=true;
+  function renderGroupedStatsControls(traces,controls,prepared){
+    const owner=getActiveBoxSessionForState();
+    const settings=state.groupedStats;
+    const plan=resolveBoxStatsModel().resolveGroupedAnalysisPlan(settings,prepared,state.statsCorrection);
+    const summary=document.createElement('div');
+    summary.className='stats-table-lead';
+    const entered=prepared.inputKind==='summary';
+    const count=entered
+      ? (prepared.cellMoments||[]).flat().reduce((n,cell)=>n+(cell?.n||0),0)
+      : (prepared.observedCellData||[]).flat().reduce((n,cell)=>n+cell.length,0);
+    summary.textContent=[prepared.groupsCount+' groups',prepared.conditionsCount+' conditions',
+      count+(entered?' observations represented by summaries':' included measurements')].join(' \u00b7 ');
+    controls.appendChild(summary);
+    if(!plan.model){summary.textContent=plan.message;return;}
+    const {optionWrap,designColumn,testColumn,appendInline}=createBoxStatsForm();
+    function commit(next,reason,extra={}){
+      if(!owner?.state||!isBoxSessionActiveForModuleState(owner))return;
+      if(!commitBoxStatsStateToSession({groupedStats:next,...extra},owner,{reason}).changed)return;
+      requestStatsContextRefresh(reason,owner);
+      persistBoxStatsTabState(reason,owner);
+      renderStatsControls(traces,owner);
+    }
+    function changeModel(modelId,design,requestedScope){
+      const candidate={...settings,analysis:modelId};
+      delete candidate.comparisonDesign;
+      if(modelId==='multipleComparisons'||modelId==='rowTTests')candidate.comparisonDesign=design;
+      const preview=resolveBoxStatsModel().resolveGroupedAnalysisPlan(candidate,prepared,state.statsCorrection);
+      const model=preview.model;
+      let scope=requestedScope;
+      if(model.postHoc){
+        if(scope&&scope!=='none'&&model.scopes.includes(scope))candidate.analysis=model.postHoc;
+        else scope='none';
+      }else if(model.scopes){
+        if(!preview.scopes.includes(scope))scope=preview.scopes[0];
+      }else scope='none';
+      if(scope!=='none')candidate.comparisonScope=scope;
+      if(model.fixedFamily)candidate.multiplicityFamily='global';
+      const correction=model.corrections&&!model.corrections.includes(state.statsCorrection)
+        ? (modelId==='mixedEffectsREML'?'holm':'sidak'):state.statsCorrection;
+      commit(candidate,'grouped-analysis-change',{statsCorrection:correction});
+    }
+    function selectField(id,label,entries,value,change,column=designColumn){
+      const input=document.createElement('select');
+      input.id=id;
+      input.dataset.boxStatsControl=id;
+      for(const [key,text] of entries){
+        const option=document.createElement('option');
+        option.value=key;option.textContent=text;input.appendChild(option);
       }
-      scopeSel.appendChild(option);
+      input.value=value;
+      input.addEventListener('change',()=>{
+        if(input.isConnected&&isBoxSessionActiveForModuleState(owner))change(input.value);
+      });
+      const labelNode=document.createElement('label');
+      labelNode.textContent=label;
+      appendInline(labelNode,input,column);
+      return input;
+    }
+    const designs=plan.designs.some(([id])=>id===plan.design)?plan.designs:
+      [...plan.designs,[plan.design,'Unavailable saved design']];
+    selectField('boxGroupedStatsDesign','Experimental design',designs,plan.design,design=>{
+      const id=design==='independent'?'twoWayAnova':design==='nested'?'mixedEffectsREML':
+        design==='crossed'?'rowRandomMixed':'threeWayAnova';
+      changeModel(id,design,'none');
+    }).disabled=entered&&plan.design==='independent';
+    selectField('boxGroupedStatsAnalysis','Statistical model',plan.models.map(([id,m])=>[id,m.label]),plan.modelId,
+      id=>changeModel(id,plan.design,plan.scope));
+    if(plan.scopes.length){
+      selectField('boxGroupedComparisonScope','Comparison scope',plan.scopes.map(id=>[id,plan.scopeLabels[id]]),
+        plan.scope,scope=>changeModel(plan.modelId,plan.design,scope)).disabled=!!plan.model.fixedFamily;
+    }
+    if(plan.comparing){
+      const familyText=plan.scope==='groupsWithinCondition'?'One family per condition':
+        plan.scope==='conditionsWithinGroup'?'One family per group':
+        plan.scope==='simpleEffects'?'Separate families by group and condition':'Within selected scope';
+      const family=selectField('boxGroupedMultiplicityFamily','Comparison families',
+        [['within-scope',familyText],['global','All comparisons together']],plan.familyMode,
+        value=>commit({...settings,multiplicityFamily:value},'grouped-multiplicity-family-change'),testColumn);
+      family.disabled=!!plan.model.fixedFamily||plan.naturalFamilyCount<=1;
+      const correctionOptions=getAvailableCorrections().filter(o=>!plan.model.corrections||plan.model.corrections.includes(o.value));
+      const correction=selectField('boxGroupedStatsCorrection','Multiplicity control',
+        plan.familySizes.some(n=>n>1)?correctionOptions.map(o=>[o.value,o.label]):[['none','Not applicable']],
+        plan.familySizes.some(n=>n>1)?state.statsCorrection:'none',
+        value=>commit(settings,'grouped-correction-change',{statsCorrection:value}),testColumn);
+      correction.disabled=!plan.familySizes.some(n=>n>1);
+      if(correction.disabled)correction.title='Each comparison family contains at most one comparison.';
+    }
+    if((plan.comparing&&!plan.model.fixedFamily)||plan.modelId==='mixedEffectsREML'){
+      const input=document.createElement('input');
+      input.id='boxGroupedStatsCiLevel';input.type='number';input.step='0.01';input.min='0.50';input.max='0.999';
+      input.value=String(sanitizeStatsCiLevel(state.statsCiLevel,.95));
+      const label=document.createElement('label');label.textContent='CI level';
+      appendInline(label,input,testColumn);
+      bindBoxStatsEditableInput(input,{
+        session:owner,stateKey:'statsCiLevel',reason:'stats-cilevel-change',
+        readLive:raw=>readBoxStatsNumericDraft(raw,{min:.5,max:.9999,exclusiveMin:true,exclusiveMax:true}),
+        readFinal:raw=>{const value=sanitizeStatsCiLevel(raw,.95);return {valid:true,value,displayValue:value};}
+      });
+    }
+    optionWrap.append(designColumn,testColumn);
+    controls.appendChild(optionWrap);
+    if(plan.inferenceLabel){
+      const inference=document.createElement('div');
+      inference.className='stats-help-text box-grouped-inference-label';
+      inference.textContent=plan.inferenceLabel;
+      controls.appendChild(inference);
+    }
+    const assumptions=document.createElement('details');
+    assumptions.className='box-stats-advanced box-grouped-model-assumptions';
+    assumptions.id='boxStatsAdvancedParameters';
+    assumptions.open=!!state.statsAdvancedOpen;
+    assumptions.addEventListener('toggle',()=>{
+      if(!assumptions.isConnected||!isBoxSessionActiveForModuleState(owner)||
+        assumptions.open===!!owner.state.stats.statsAdvancedOpen)return;
+      commitBoxStatsStateToSession({statsAdvancedOpen:assumptions.open},owner,{reason:'stats-advanced-toggle'});
+      persistBoxStatsTabState('stats-advanced-toggle',owner);
     });
-    scopeSel.addEventListener('change',()=>{
-      state.groupedStats.comparisonScope=sanitizeGroupedComparisonScope(scopeSel.value);
-      boxLog('Debug: grouped comparison scope changed',{ scope:state.groupedStats.comparisonScope });
-      requestStatsContextRefresh('grouped-comparison-scope-change');
-      persistBoxStatsTabState('grouped-comparison-scope-change');
-    });
-    scopeWrap.appendChild(scopeLabel);
-    scopeWrap.appendChild(scopeSel);
-    controls.appendChild(scopeWrap);
+    const title=document.createElement('summary');title.textContent='Model assumptions';
+    const note=document.createElement('div');note.className='box-stats-advanced__body box-stats-advanced__body--text stats-help-text';
+    note.textContent=plan.models.find(([id])=>id===plan.modelId)?.[1].assumptions||plan.model.assumptions;
+    assumptions.append(title,note);controls.appendChild(assumptions);
+    if(plan.eligibilityMessage||!plan.ok){
+      const warning=document.createElement('div');
+      warning.className='stats-help-text';
+      warning.textContent=plan.message||plan.eligibilityMessage;
+      controls.appendChild(warning);
+    }
+    if(plan.legacyMarginal||plan.legacyPairwise){
+      const warning=document.createElement('div');warning.className='stats-help-text';
+      warning.textContent=plan.legacyMarginal
+        ? 'Saved marginal comparison uses its original row-based method. Choose an explicit cell comparison or a model-based marginal comparison for new analyses.'
+        : 'Existing comparison design restored from the saved analysis. Confirm that it matches your experiment.';
+      controls.appendChild(warning);
+    }
+    if(prepared.partialRowsSkipped>0&&['rowTTests','rowRandomMixed','nestedRepeatedTwoWay','threeWayAnova'].includes(plan.modelId)){
+      const warning=document.createElement('div');warning.className='stats-help-text';
+      warning.textContent=prepared.partialRowsSkipped+' incomplete rows. This model requires or uses complete rows.';
+      controls.appendChild(warning);
+    }
+    updateGroupedCorrectionSummary(plan);
+  }
 
-    const familyWrap=document.createElement('div');
-    familyWrap.className='box-grouped-stats-control-row';
-    const familyLabel=document.createElement('label');
-    familyLabel.className='stats-analysis-field-label';
-    familyLabel.textContent='Multiplicity family';
-    const familySel=document.createElement('select');
-    familySel.id='boxGroupedMultiplicityFamily';
-    familySel.dataset.boxStatsControl='grouped-multiplicity-family';
-    [
-      ['within-scope','Within displayed scope'],
-      ['global','Global across all rows']
-    ].forEach(([value,text])=>{
-      const option=document.createElement('option');
-      option.value=value;
-      option.textContent=text;
-      if(state.groupedStats.multiplicityFamily===value){
-        option.selected=true;
+  function updateGroupedCorrectionSummary(plan,result=null){
+    const note=els.statsCorrectionNote||getBoxNodeById('statsCorrectionNote');
+    if(!note)return;
+    if(!plan?.comparing){note.textContent='';note.dataset.method='';note.dataset.correctionLabel='';return;}
+    const rows=result?.tables?.filter(t=>t.section==='comparisons').flatMap(t=>t.rows||[]);
+    const families=rows?.length?new Map():null;
+    if(families){
+      for(const row of rows){
+        const key=plan.familyMode==='global'?'global':row.familyKey||'global';
+        families.set(key,(families.get(key)||0)+1);
       }
-      familySel.appendChild(option);
-    });
-    familySel.addEventListener('change',()=>{
-      state.groupedStats.multiplicityFamily=sanitizeGroupedMultiplicityFamily(familySel.value);
-      boxLog('Debug: grouped multiplicity family changed',{ family:state.groupedStats.multiplicityFamily });
-      requestStatsContextRefresh('grouped-multiplicity-family-change');
-      persistBoxStatsTabState('grouped-multiplicity-family-change');
-    });
-    familyWrap.appendChild(familyLabel);
-    familyWrap.appendChild(familySel);
-    controls.appendChild(familyWrap);
+    }
+    const sizes=families?[...families.values()]:plan.familySizes;
+    const total=sizes.reduce((a,b)=>a+b,0);
+    const method=result?.effectiveComparisonMethod??plan.method;
+    const label=method==='none'?'No multiplicity adjustment':resolveCorrectionMeta(method,total).label+' adjustment within each family';
+    const description=sizes.length===1?'1 family of '+sizes[0]:
+      sizes.every(n=>n===sizes[0])?sizes.length+' families of '+sizes[0]:sizes.length+' families ('+sizes.join(', ')+')';
+    note.textContent=total?total+' comparison'+(total===1?'':'s')+' \u00b7 '+description+' \u00b7 '+label:'No planned comparisons.';
+    note.dataset.method=method;note.dataset.correctionLabel=label;
   }
-  const correctionWrap=document.createElement('div');
-  correctionWrap.className='box-grouped-stats-control-row';
-  const correctionLabel=document.createElement('label');
-  correctionLabel.className='stats-analysis-field-label';
-  correctionLabel.textContent='Multiplicity control';
-  const correctionSel=document.createElement('select');
-  correctionSel.id='boxGroupedStatsCorrection';
-  correctionSel.dataset.boxStatsControl='grouped-correction';
-  const correctionOptions=getAvailableCorrections();
-  correctionOptions.forEach(opt=>{
-    const option=document.createElement('option');
-    option.value=opt.value;
-    option.textContent=opt.label;
-    if(opt.value===state.statsCorrection) option.selected=true;
-    correctionSel.appendChild(option);
-  });
-  correctionSel.addEventListener('change',()=>{
-    const value=ensureValidCorrectionValue(correctionSel.value);
-    state.statsCorrection=value;
-    boxLog('Debug: box statsCorrection changed',{ value, source:'grouped-controls' });
-    updateStatsCorrectionSummary(0);
-    requestStatsContextRefresh('grouped-correction-change');
-    persistBoxStatsTabState('grouped-correction-change');
-  });
-  const correctionRelevant=state.groupedStats.analysis==='rowTTests' || state.groupedStats.analysis==='multipleComparisons';
-  correctionSel.disabled=!correctionRelevant;
-  if(correctionRelevant){
-    correctionSel.removeAttribute('title');
-  }else{
-    correctionSel.title='Multiplicity correction is applied for grouped pairwise comparison workflows.';
-  }
-  correctionWrap.appendChild(correctionLabel);
-  correctionWrap.appendChild(correctionSel);
-  controls.appendChild(correctionWrap);
-  const analysisHelp=document.createElement('div');
-  analysisHelp.className='stats-help-text';
-  if(state.groupedStats.analysis==='rowTTests'){
-    analysisHelp.textContent='Per-condition pairwise tests use Welch t-statistics, then apply the selected multiplicity correction.';
-  }else if(state.groupedStats.analysis==='multipleComparisons'){
-    analysisHelp.textContent='See Methods for the selected comparisons and multiplicity family.';
-  }else if(state.groupedStats.analysis==='rowRandomMixed'){
-    analysisHelp.textContent='Complete subjects are required; see Methods for the model and corrections.';
-  }else if(state.groupedStats.analysis==='nestedRepeatedTwoWay'){
-    analysisHelp.textContent='Requires complete, balanced data with two conditions; see Methods.';
-  }else{
-    analysisHelp.textContent='ANOVA models assume approximately normal residuals and balanced, complete rows.';
-  }
-  controls.appendChild(analysisHelp);
-  boxLog('Debug: renderGroupedStatsControls summary',{ analysis: state.groupedStats.analysis, rowsWithData: prepared.rowsWithData });
-  const groupedPairCount=state.groupedStats.analysis==='rowTTests'
-    ? (prepared.groupsCount>=2
-      ? prepared.conditionsCount * (prepared.groupsCount * (prepared.groupsCount - 1) / 2)
-      : 0)
-    : (state.groupedStats.analysis==='multipleComparisons'
-      ? estimateGroupedMultiplicityFamilySize(prepared,{
-        comparisonScope:state.groupedStats.comparisonScope,
-        multiplicityFamily:state.groupedStats.multiplicityFamily
-      })
-      : 0);
-  updateStatsCorrectionSummary(groupedPairCount);
-}
+
 		  function buildSignificanceBracketGeometry(options){
 		    const opts = options || {};
 		    const orientation = opts.orientation === 'horizontal' ? 'horizontal' : 'vertical';
@@ -24241,14 +25705,14 @@ function renderGroupedStatsControls(traces, controls, precomputed){
 		    const fontSize = Number.isFinite(fontSizeCandidate) && fontSizeCandidate > 0
 		      ? fontSizeCandidate
 		      : 12;
-		    const mode = modeCandidate === 'p' ? 'p' : 'decision';
+		    const mode = sanitizeSignificanceLabelMode(modeCandidate);
 		    const scientific = sanitizeSignificancePScientific(options?.scientific);
 		    const decimals = sanitizeSignificancePDecimals(options?.decimals);
-		    const samples = mode === 'p'
+		    const samples = typeof options.label === 'string' ? [options.label] : mode === 'p'
 		      ? (scientific
 		        ? [`1.${'0'.repeat(Math.max(0, decimals))}e-10`, `1.${'0'.repeat(Math.max(0, decimals))}e-4`]
 		        : [`0.${'0'.repeat(Math.max(0, decimals))}`, `<0.${'0'.repeat(Math.max(0, Math.max(1, decimals) - 1))}1`])
-		      : ['NS', 'ND'];
+		      : mode === 'stars' ? ['ns', '****'] : ['NS', 'ND'];
 		    const doc = global.document;
 		    let maxWidth = 0;
 		    if(doc && typeof doc.createElement === 'function'){
@@ -24271,7 +25735,7 @@ function renderGroupedStatsControls(traces, controls, precomputed){
 		    }
 		    if(maxWidth <= 0){
 		      const fallbackChars = samples.reduce((best, sample) => Math.max(best, String(sample || '').length), 0);
-		      maxWidth = Math.max(fontSize * 1.8, fallbackChars * fontSize * 0.62);
+		      maxWidth = fallbackChars * fontSize * 0.62;
 		    }
 		    return maxWidth;
 		  }
@@ -24941,6 +26405,10 @@ function renderGroupedStatsControls(traces, controls, precomputed){
 	    }
 	    path.setAttribute('data-box-viewport-exclude', '1');
 	    path.setAttribute('data-sig-orientation', orientation);
+		    if(Array.isArray(opts.comparisonCells)){
+		      path.setAttribute('data-sig-cell-a',String(opts.comparisonCells[0]));
+		      path.setAttribute('data-sig-cell-b',String(opts.comparisonCells[1]));
+		    }
 	    if(Number.isFinite(Number(opts.annotationLevel))){
 	      path.setAttribute('data-sig-level', String(Number(opts.annotationLevel)));
 	    }
@@ -25156,7 +26624,8 @@ function renderGroupedStatsControls(traces, controls, precomputed){
     }
 	    const labelText = formatSignificanceLabel(p, state.significanceLabelMode, {
 	      scientific: opts.pScientific,
-	      decimals: opts.pDecimals
+	      decimals: opts.pDecimals,
+	      comparisonMethod: opts.comparisonMethod
 	    });
 		    let labelBottomTarget = NaN;
 		    if(orientation==='horizontal'){
@@ -25299,10 +26768,23 @@ function renderGroupedStatsControls(traces, controls, precomputed){
     }
     boxLog('Debug: box annotateOverall scaling',{baseOffset,levelGap,fontSize,orientation,color});
   }
-  function buildBoxStatsSummaryTableModel(traces){
+  function buildBoxStatsSummaryTableModel(traces, session = null){
     const sourceTraces = Array.isArray(traces) ? traces : [];
+    if(sourceTraces.some(trace=>trace.enteredSummary)){
+      const format=value=>Number.isFinite(value)?String(Number(value.toPrecision(8))):'—';
+      return createDefaultBoxStatsTableModel({
+        columns:createBoxStatsTableColumns().filter(column=>['name','n','mean','sd'].includes(column.key)),
+        rows:sourceTraces.map(trace=>({name:trace.name,n:format(trace.enteredSummary.sampleCount),
+          mean:trace.enteredSummary.centerKind==='mean'?format(trace.enteredSummary.centerValue):'—',
+          sd:trace.summaryMoments?format(Math.sqrt(trace.summaryMoments.M2/(trace.summaryMoments.n-1))):'—'})),
+        footnotes:['Entered means and sample sizes; sample SD obtained directly or calculated from SEM and N. No observation-level distribution statistics inferred.']
+      });
+    }
+    const quartileMethod = session?.state?.quartileMethod === 'prism' ? 'prism' : 'linear';
     const rows = sourceTraces.map(t=>{
-      const summary = (t.summary && Number.isFinite(t.summary.count))
+      const summary = quartileMethod === 'prism'
+        ? computeTraceSummary(Array.isArray(t.rawY) ? t.rawY : [], { requireSorted: false, quartileMethod })
+        : (t.summary && Number.isFinite(t.summary.count))
         ? t.summary
         : (t.summary = computeTraceSummary(Array.isArray(t.rawY) ? t.rawY : [], { requireSorted: false }));
       if(!summary.count){
@@ -25337,7 +26819,12 @@ function renderGroupedStatsControls(traces, controls, precomputed){
         max:Number.isFinite(max)?max.toFixed(2):'—'
       };
     });
-    return createDefaultBoxStatsTableModel({ rows });
+    return createDefaultBoxStatsTableModel({
+      rows,
+      footnotes: [quartileMethod === 'prism'
+        ? 'Quartiles and IQR use Hyndman–Fan type 6 (Prism compatibility; plotting positions k/(n + 1)).'
+        : 'Quartiles and IQR use Hyndman–Fan type 7 (linear interpolation; plotting positions (k − 1)/(n − 1)).']
+    });
   }
 
   function renderBoxStatsTableFallback(target, model){
@@ -25395,7 +26882,7 @@ function renderGroupedStatsControls(traces, controls, precomputed){
   }
 
   function renderStatsTableForSession(session, traces, options = {}){
-    const model = buildBoxStatsSummaryTableModel(traces);
+    const model = buildBoxStatsSummaryTableModel(traces, session || getActiveBoxSessionForState());
     return renderBoxStatsTableModel(model, {
       ...options,
       session: session || getActiveBoxSessionForState()
@@ -25416,6 +26903,7 @@ function renderGroupedStatsControls(traces, controls, precomputed){
 
   function clearStatsOutputs(message, options = {}){
     const placeholder = message || 'Statistics (and significance bars) will appear after calculation.';
+    const owner = options.session || getActiveBoxSessionForState();
     if(options.preservePresentation === true){
       Shared.statsReporting?.markPanelStale?.(els.statsResults);
       Shared.statsReporting?.markPanelStale?.(els.statsTable);
@@ -25428,11 +26916,14 @@ function renderGroupedStatsControls(traces, controls, precomputed){
       }
       clearBoxStatsReportHost();
     }
-    updateBoxSignificanceResultsState(getBoxProjectionSession({ reason: 'box-projection-mutation' }), next => {
-      next.significanceMaxLevel = null;
+    if(options.preserveSignificance !== false){
+      updateBoxSignificanceResultsState(owner, next => {
+        next.significanceMaxLevel = null;
+      });
+    }
+    clearBoxStatsResultsState(message || 'clear-stats-outputs', owner, {
+      preserveSignificance: options.preserveSignificance
     });
-    setBoxStatsLastReportState(null, getBoxProjectionSession({ reason: 'box-projection-mutation' }));
-    clearBoxStatsResultsState(message || 'clear-stats-outputs', getActiveBoxSessionForState());
   }
 
   function resetStatsComputationState(options = {}){
@@ -25473,7 +26964,7 @@ function renderGroupedStatsControls(traces, controls, precomputed){
       }, { mirrorActive: false });
     }
     setStatsStatus('');
-    updateStatsButtonState({ disabled: false, label: 'Calculate statistics' });
+    updateStatsButtonState({ disabled: false });
     updateSignificanceControlState({ statsReady: false });
   }
 
@@ -25500,18 +26991,26 @@ function renderGroupedStatsControls(traces, controls, precomputed){
       ? tab.payload.data.reduce((max, row) => Math.max(max, Array.isArray(row) ? row.length : 0), 0)
       : 0;
     const maxIndex = columnCount > 0 ? columnCount - 1 : Number.POSITIVE_INFINITY;
+    const restoreTraces = tab?.payload?.config?.tableFormat === 'grouped'
+      ? []
+      : buildBoxStatsTracesFromMatrix(getBoxIncludedStatsMatrix(tab?.payload?.data, tab?.payload?.exclusions), {
+        forceGrouped: false, startRow: 1
+      });
     let restoredSelection = Array.isArray(stats?.selectedColumns)
       ? stats.selectedColumns
           .map(idx => Number(idx))
-          .filter(idx => Number.isInteger(idx) && idx >= 0 && idx <= maxIndex)
+          .filter(idx => Number.isInteger(idx) && idx >= 0 && (stats.selectedColumnIndexing === 'source-column-v1' || idx <= maxIndex))
       : [];
-    if(!restoredSelection.length && stats?.annotationModel && Array.isArray(stats.annotationModel.indices)){
+    if(stats?.selectionInitialized !== true && !restoredSelection.length && stats?.annotationModel && Array.isArray(stats.annotationModel.indices)){
       restoredSelection = stats.annotationModel.indices
         .map(idx => Number(idx))
         .filter(idx => Number.isInteger(idx) && idx >= 0 && idx <= maxIndex);
     }
-    if(restoredSelection.length){
-      commitBoxSelectionStateToSession({ selectedCols: restoredSelection }, session);
+    if(stats?.selectedColumnIndexing !== 'source-column-v1' && restoreTraces.length){
+      restoredSelection = migrateBoxCompactIndexesToSourceColumns(restoredSelection, restoreTraces);
+    }
+    if(restoredSelection.length || stats?.selectionInitialized === true){
+      commitBoxSelectionStateToSession({ selectedCols: restoredSelection, selectionInitialized: true }, session, { origin: 'hydrate' });
     }
     if(!sessionResults.deferredModel && stats?.deferredModel){
       const staleRowRandom=isLegacyRowRandomStatsResult({
@@ -25744,13 +27243,17 @@ function renderGroupedStatsControls(traces, controls, precomputed){
 
   function buildStatsAnalysisSpec(extra){
     const selectedColumns=Array.from(state.selectedCols || []).sort((a,b)=>a-b);
+    const inferenceOptions = state.tableFormat === 'grouped'
+      ? { runOmnibus: state.statsRunOmnibus, runPairwise: state.statsRunPairwise }
+      : resolveBoxSingleInferenceOptions({selectedCount: selectedColumns.length});
     return {
-      schemaVersion:'box-stats-spec-v7',
+      schemaVersion:'box-stats-spec-v9',
       inference:buildBoxInferenceSnapshot(),
       alpha:resolveStatsAlpha(),
       targetFdr:resolveStatsTargetFdr(),
       ciLevel:sanitizeStatsCiLevel(state.statsCiLevel,0.95),
       alternative:sanitizeStatsAlternative(state.statsAlternative),
+      ciAlternative:state.statsCiAlternative == null ? null : sanitizeStatsAlternative(state.statsCiAlternative),
       normalityMethod:sanitizeNormalityMethod(state.statsNormalityMethod),
       varianceMethod:sanitizeVarianceMethod(state.statsVarianceMethod),
       distributionDiagnostic:sanitizeDistributionDiagnostic(state.statsDistributionDiagnostic),
@@ -25764,6 +27267,8 @@ function renderGroupedStatsControls(traces, controls, precomputed){
       testFamily:state.statsTest,
       paired:!!state.statsPaired,
       mode:state.statsMode,
+      runOmnibus:inferenceOptions.runOmnibus,
+      runPairwise:inferenceOptions.runPairwise,
       parametricVariant:resolveStatsParametricVariant(),
       nonParametricVariant:resolveStatsNonParametricVariant(),
       reportPScientific:getStatsPValueScientificPreference(),
@@ -25771,9 +27276,13 @@ function renderGroupedStatsControls(traces, controls, precomputed){
       groupedAnalysis:state.groupedStats?.analysis || null,
       groupedComparisonScope:sanitizeGroupedComparisonScope(state.groupedStats?.comparisonScope),
       groupedMultiplicityFamily:sanitizeGroupedMultiplicityFamily(state.groupedStats?.multiplicityFamily),
+      ...(state.groupedStats?.comparisonDesign?{groupedComparisonDesign:state.groupedStats.comparisonDesign}:{}),
       oneSampleNullValue:sanitizeOneSampleNullValue(state.statsOneSampleValue),
       referenceIndex:state.statsRef,
+      referenceIndexing:'source-column-v1',
       selectedColumns,
+      selectedColumnIndexing:'source-column-v1',
+      customPairIndexing:'source-column-v1',
       seed:sanitizeStatsSeed(state.statsSeed,1337),
       extra:extra || null
     };
@@ -25834,23 +27343,38 @@ ${report.resultsText}` : '');
       || reason.startsWith('stats-');
   }
 
-  function boxStatsHasOverallInference(){
-    if(state.tableFormat === 'grouped'){
-      const groupedAnalysis = normalizeGroupedAnalysisId(state.groupedStats?.analysis) || 'twoWayAnova';
-      return groupedAnalysis === 'twoWayAnova'
-        || groupedAnalysis === 'rowRandomMixed'
-        || groupedAnalysis === 'nestedRepeatedTwoWay'
-        || groupedAnalysis === 'threeWayAnova';
-    }
-    return state.statsMode === 'all' && Array.from(state.selectedCols || []).length > 2;
+  // Stored preferences belong to the tab; effective options belong to the
+  // current calculation. Returning to an eligible analysis restores the choices.
+  function resolveBoxSingleInferenceOptions(options = {}){
+    const mode = options.mode ?? state.statsMode;
+    const selectedCount = options.selectedCount ?? state.selectedCols?.size ?? 0;
+    const supportsOmnibus = selectedCount >= 3 && (mode === 'all' || mode === 'reference');
+    const runOmnibus = !supportsOmnibus && state.statsRunOmnibus === true
+      ? false : state.statsRunOmnibus;
+    const hasOverall = supportsOmnibus && (runOmnibus == null ? mode === 'all' : runOmnibus === true);
+    const runPairwise = !hasOverall && state.statsRunPairwise === false
+      ? true : state.statsRunPairwise;
+    return { supportsOmnibus, runOmnibus, runPairwise, hasOverall, hasComparisons: runPairwise !== false };
   }
 
-  function boxStatsHasComparisonInference(){
+  function boxStatsHasOverallInference(options = {}){
     if(state.tableFormat === 'grouped'){
       const groupedAnalysis = normalizeGroupedAnalysisId(state.groupedStats?.analysis) || 'twoWayAnova';
-      return groupedAnalysis === 'rowTTests' || groupedAnalysis === 'multipleComparisons';
+      return groupedAnalysis === 'twoWayAnova' || groupedAnalysis === 'twoWayAnovaPostHoc'
+        || groupedAnalysis === 'rowRandomMixed'
+        || groupedAnalysis === 'nestedRepeatedTwoWay'
+        || isMixedEffectsGroupedAnalysis(groupedAnalysis)
+        || groupedAnalysis === 'threeWayAnova';
     }
-    return true;
+    return resolveBoxSingleInferenceOptions(options).hasOverall;
+  }
+
+  function boxStatsHasComparisonInference(options = {}){
+    if(state.tableFormat === 'grouped'){
+      const groupedAnalysis = normalizeGroupedAnalysisId(state.groupedStats?.analysis) || 'twoWayAnova';
+      return groupedAnalysis === 'rowTTests' || groupedAnalysis === 'multipleComparisons' || groupedAnalysis === 'twoWayAnovaPostHoc' || groupedAnalysis==='mixedEffectsREMLPostHoc';
+    }
+    return resolveBoxSingleInferenceOptions(options).hasComparisons;
   }
 
   function ensureBoxStatsInferenceControls(){
@@ -25864,9 +27388,12 @@ ${report.resultsText}` : '');
       includeOverall: () => boxStatsHasOverallInference(),
       includeComparisons: () => boxStatsHasComparisonInference(),
       source: 'box-stats-inference',
-      onChange: ({ key }) => {
-        requestStatsContextRefresh(`stats-inference-${key}-change`);
-        persistBoxStatsTabState(`stats-inference-${key}-change`);
+      onChange: ({ key, tabId }) => {
+        const owner = getActiveBoxSessionForState();
+        if(owner?.tabId !== tabId || !isBoxSessionActiveForModuleState(owner)) return;
+        if(recordBoxNativeAnalysisEdit(owner)) projectBoxAnalysisRecipeControls(owner);
+        requestStatsContextRefresh(`stats-inference-${key}-change`, owner);
+        persistBoxStatsTabState(`stats-inference-${key}-change`, owner);
       }
     });
     return controller;
@@ -25993,37 +27520,29 @@ ${report.resultsText}` : '');
     });
   }
 
-  function updateStatsButtonState(config){
+  function updateStatsButtonState(config = {}){
+    const owner = getBoxProjectionSession({ reason: 'box-analysis-recipe-button-projection' });
     const activeButton = getBoxNodeById('boxComputeStats', { root: boxRoot, tabLike: getBoxProjectionTabId() || null }) || els.statsButton || null;
-    if(activeButton && els.statsButton !== activeButton){
-      els.statsButton = activeButton;
-    }
-    if(!els.statsButton){
-      return;
-    }
-    if(config && Object.prototype.hasOwnProperty.call(config,'disabled')){
-      els.statsButton.disabled = !!config.disabled;
-    }
-    if(config && typeof config.label === 'string' && config.label){
-      els.statsButton.textContent = config.label;
-    }
+    if(activeButton) els.statsButton = activeButton;
+    if(!els.statsButton) return;
+    const results = getBoxStatsResultsState(owner);
+    const current = results.hasResults && results.lastRunVersion > 0
+      && results.lastRunVersion === results.version && !results.rowRandomMethodStale;
+    const projection = {
+      ...config,
+      component: 'box', owner,
+      phase: config.phase || (current ? 'current' : undefined)
+    };
     const scopeRoot = resolveBoxRoot(getBoxProjectionTabId() || null) || boxRoot || null;
-    const mirrors = scopeRoot?.querySelectorAll?.('#boxComputeStats') || [];
-    mirrors.forEach(button => {
-      if(button === els.statsButton){
-        return;
-      }
-      if(config && Object.prototype.hasOwnProperty.call(config,'disabled')){
-        button.disabled = !!config.disabled;
-      }
-      if(config && typeof config.label === 'string' && config.label){
-        button.textContent = config.label;
-      }
-    });
+    const buttons = new Set([els.statsButton, ...Array.from(scopeRoot?.querySelectorAll?.('#boxComputeStats') || [])]);
+    buttons.forEach(button => Shared.statsReporting.projectCalculationAction(button, projection));
+    projectBoxAnalysisRecipeControls(owner);
   }
 
   function buildBoxStatsTracesFromMatrix(matrix, options = {}){
-    if(options.forceGrouped === true || state.tableFormat === 'grouped' || !Array.isArray(matrix)){
+    const grouped = options.forceGrouped === true
+      || (options.forceGrouped !== false && state.tableFormat === 'grouped');
+    if(grouped || !Array.isArray(matrix)){
       return [];
     }
     const startRow = Number.isInteger(options.startRow)
@@ -26053,24 +27572,71 @@ ${report.resultsText}` : '');
     }).filter(trace => trace.rawY.length);
   }
 
+  function boxTraceSourceColumnIndex(trace, fallbackIndex){
+    return Number.isInteger(trace?.columnIndex) && trace.columnIndex >= 0 ? trace.columnIndex : fallbackIndex;
+  }
+
+  function findBoxTraceIndexBySourceColumn(traces, sourceColumnIndex){
+    const requested = Number(sourceColumnIndex);
+    if(!Number.isInteger(requested) || requested < 0 || !Array.isArray(traces)) return -1;
+    return traces.findIndex((trace, index) => boxTraceSourceColumnIndex(trace, index) === requested);
+  }
+
+  function migrateBoxCompactIndexesToSourceColumns(indexes, traces){
+    return normalizeBoxOwnedSetArray(indexes).map(index => {
+      const trace = traces?.[index];
+      return trace ? boxTraceSourceColumnIndex(trace, index) : null;
+    }).filter(Number.isInteger);
+  }
+
+  function getBoxIncludedStatsMatrix(matrix, exclusions){
+    if(!Array.isArray(matrix)){
+      return null;
+    }
+    if(!(exclusions?.rows?.length || exclusions?.cols?.length || exclusions?.cells?.length)){
+      return matrix;
+    }
+    return Shared.hot.applyExclusionsToMatrix(matrix, exclusions);
+  }
+
   function getBoxStatsMatrixForTab(tab, options = {}){
-    if(Array.isArray(tab?.payload?.data)){
-      return tab.payload.data;
-    }
+    const ownerId = resolveBoxTabId(options.tabId || tab || null);
+    const owner = ownerId ? getBoxSession(ownerId, { reason: 'box-stats-schema' }, { create: false }) : null;
+    if(isBoxEnteredSummaryOwner(owner) || tab?.payload?.config?.inputData?.format?.kind === 'summary') return null;
+    // An explicit matrix is a caller-owned snapshot, including during payload
+    // hydration. Do not replace it with the active tab's table.
     if(Array.isArray(options.matrix)){
-      return options.matrix;
+      return getBoxIncludedStatsMatrix(options.matrix, options.exclusions);
     }
-    const activeHot = (typeof state.ensureHotForActiveTab === 'function' ? state.ensureHotForActiveTab() : null)
-      || getBoxActiveHotManager()
-      || state.hot
-      || null;
-    if(activeHot && typeof activeHot.getData === 'function'){
-      const liveData = activeHot.getData() || [];
-      if(Array.isArray(liveData)){
-        return liveData;
+    const requestedTabId = resolveBoxTabId(options.tabId || tab || null);
+    const activeTabId = getActiveBoxWorkspaceTabId();
+    // Following hydration, the owning HOT/DataView is canonical and can be
+    // newer than tab.payload.data. Never read a different Box owner's HOT.
+    if(requestedTabId && activeTabId === requestedTabId){
+      const owner = getBoxSession(requestedTabId, {
+        tabId: requestedTabId, reason: 'box-stats-live-matrix'
+      }, { create: false });
+      const liveHot = owner?.managers?.hot || null;
+      if(liveHot && isBoxHotOwnedBySession(liveHot, owner)
+        && typeof liveHot.getData === 'function'){
+        return getBoxAnalysis(liveHot).data;
       }
     }
-    return null;
+    if(Array.isArray(tab?.payload?.data)){
+      const payload = tab.payload;
+      return payload.config?.prismGraphPresentation
+        ? Shared.tableImport.projectPrismCategoricalAnalysis({ data: payload.data,
+          excluded: payload.exclusions }, payload.config.prismGraphPresentation).data
+        : getBoxIncludedStatsMatrix(payload.data, payload.exclusions);
+    }
+    // Legacy calls without a workspace still support an explicitly owner-
+    // stamped HOT. An inactive owner must never see the active tab's grid.
+    if(activeTabId && requestedTabId !== activeTabId) return null;
+    const liveHot = getBoxActiveHotManager();
+    if(!liveHot || typeof liveHot.getData !== 'function') return null;
+    const hotTabId = String(liveHot.__boxTabId || liveHot.__hotWorkspaceTabId || '');
+    if(!requestedTabId || hotTabId !== requestedTabId) return null;
+    return getBoxAnalysis(liveHot).data;
   }
 
   function restoreBoxStatsControlSurfaceFromTraces(traces, options = {}){
@@ -26098,6 +27664,9 @@ ${report.resultsText}` : '');
   }
 
   function primeBoxStatsContextFromMatrix(matrix, options = {}){
+    const ownerId = resolveBoxExplicitOrBoundTabId(options) || resolveBoxTabId(options.tabId || null);
+    const owner = ownerId ? getBoxSession(ownerId, { reason: 'box-stats-schema' }, { create: false }) : null;
+    if(isBoxEnteredSummaryOwner(owner)) return false;
     const traces = buildBoxStatsTracesFromMatrix(matrix, options);
     if(!traces.length){
       return false;
@@ -26129,14 +27698,24 @@ ${report.resultsText}` : '');
     const tab = resolveBoxWorkspaceTab(tabLike);
     const targetTabId = resolveBoxTabId(tab || tabLike || null);
     const contextSession = getBoxSession(targetTabId || null, { reason: 'box-active-data-context-read' }, { create: false }) || getActiveBoxSessionForState();
-    const currentContext = getBoxStatsContextState(contextSession, { syncFallbackFromState: true });
+    if(isBoxEnteredSummaryOwner(contextSession) && !supportsBoxSummaryInference(contextSession)) return false;
+    const currentContext = getBoxStatsContextState(contextSession);
     const currentContextTabId = currentContext?.tabId == null ? null : String(currentContext.tabId);
     const matchesTargetTab = !targetTabId || (currentContextTabId != null && currentContextTabId === String(targetTabId));
     if(currentContext && matchesTargetTab && Array.isArray(currentContext.traces) && currentContext.traces.length){
+      normalizeBoxStatsSelectionForContext(currentContext.traces, contextSession);
       updateStatsButtonState({
-        disabled: false,
-        label: 'Calculate statistics'
+        disabled: false
       });
+      return true;
+    }
+    if(supportsBoxSummaryInference(contextSession)){
+      const snapshot=contextSession.managers.hot.getSummarySourceSnapshot();
+      const traces=buildBoxEnteredSummaryModel(snapshot, 'interleaved',
+        Shared.summaryData.normalizeDisplaySettings(contextSession.state.summaryDisplay, snapshot.schema.format)).traces;
+      if(!traces.length) return false;
+      primeStatsComputation(traces, resolveActiveBoxSvg(targetTabId), {axisLabels:traces.map(trace=>trace.name)},
+        {tabId:targetTabId, reason:reason || 'summary-stats-context', viewOnly:true});
       return true;
     }
     const matrix = getBoxStatsMatrixForTab(tab, { tabId: targetTabId || null });
@@ -26146,8 +27725,7 @@ ${report.resultsText}` : '');
       viewOnly: true
     })){
       updateStatsButtonState({
-        disabled: false,
-        label: 'Calculate statistics'
+        disabled: false
       });
       return true;
     }
@@ -26163,14 +27741,20 @@ ${report.resultsText}` : '');
         viewOnly: true,
         reason: reason || 'cached-draw-stats-context'
       });
-      updateStatsButtonState({ disabled: false, label: 'Calculate statistics' });
+      updateStatsButtonState({ disabled: false });
       return true;
     }
     return false;
   }
 
-  function isPairwiseSignificanceSupported(){
-    return state.tableFormat !== 'grouped';
+  function isPairwiseSignificanceSupported(session = getActiveBoxSessionForState()){
+    if(isBoxEnteredSummaryOwner(session)&&!supportsBoxSummaryInference(session))return false;
+    if(state.tableFormat!=='grouped')return true;
+    if(state.groupLayout==='stacked')return false;
+    const analysis=state.groupedStats?.analysis;
+    if(analysis==='rowTTests')return true;
+    return ['multipleComparisons','twoWayAnovaPostHoc','mixedEffectsREMLPostHoc'].includes(analysis)
+      && ['groupsWithinCondition','conditionsWithinGroup','cellMeans','simpleEffects'].includes(state.groupedStats?.comparisonScope);
   }
 
   function updateSignificanceControlState(options){
@@ -26179,7 +27763,8 @@ ${report.resultsText}` : '');
     }
     const statsReady = !!options?.statsReady;
     const significanceSupported = isPairwiseSignificanceSupported();
-    els.boxShowSignificance.disabled = !statsReady || !significanceSupported;
+    const hasPairs=state.tableFormat!=='grouped'||!!state.statsLastAnnotationModel?.pairs?.length;
+    els.boxShowSignificance.disabled = !statsReady || !significanceSupported || !hasPairs;
     const label = (typeof els.boxShowSignificance.closest === 'function'
       ? els.boxShowSignificance.closest('label')
       : els.boxShowSignificance.parentElement) || null;
@@ -26187,12 +27772,16 @@ ${report.resultsText}` : '');
       syncBoxSignificanceControlsVisibility(els.boxSignificanceControls);
     }
     if(!significanceSupported){
-      const msg = 'Pairwise comparison bars are unavailable in grouped replicates mode.';
+      const msg = state.tableFormat === 'grouped'
+        ? (state.groupLayout==='stacked'?'Significance brackets require distinct plotted cells; use interleaved or separated bars.':'Select a cell-wise comparison analysis to display significance brackets.')
+        : BOX_SUMMARY_STATS_NOTICE;
       els.boxShowSignificance.title = msg;
       if(label){ label.title = msg; }
-      els.boxShowSignificance.checked = false;
-      state.showSignificanceBars = false;
-      state.pendingAutoShowSignificance = false;
+      return;
+    }
+    if(statsReady&&!hasPairs){
+      els.boxShowSignificance.title='No estimable cell-wise comparisons are available.';
+      if(label)label.title=els.boxShowSignificance.title;
       return;
     }
     if(!statsReady){
@@ -26212,10 +27801,10 @@ ${report.resultsText}` : '');
     if(!Array.isArray(traces) || !traces.length){
       return null;
     }
-    const selectedGroupCount=state.selectedCols instanceof Set && state.selectedCols.size
-      ? state.selectedCols.size
-      : traces.length;
-    const parametricVariant=resolveStatsParametricVariant();
+    const selection = state.tableFormat === 'grouped' ? state.selectedCols :
+      Shared.statsInference.resolveDatasetSelection(traces.map(boxTraceSourceColumnIndex), state.selectedCols, true).effective;
+    const selectedGroupCount=selection.size;
+    const parametricVariant=resolveStatsParametricVariant({selectedCount: selectedGroupCount});
     const procedureResolution = resolvedPostHoc
       && Object.prototype.hasOwnProperty.call(resolvedPostHoc, 'numericalCacheVersion')
       ? resolvedPostHoc
@@ -26238,13 +27827,22 @@ ${report.resultsText}` : '');
     const numericalCacheVersion = procedureResolution?.supported === true
       ? (procedureResolution.numericalCacheVersion || null)
       : null;
+    const inference = state.tableFormat === 'grouped'
+      ? { runOmnibus: state.statsRunOmnibus, runPairwise: state.statsRunPairwise }
+      : resolveBoxSingleInferenceOptions({selectedCount: selectedGroupCount});
     const versionTokens = [
+      'centered-moments-v4',
+      ...(state.tableFormat==='grouped'?['grouped-cell-comparisons-v1']:[]),
+      ...(state.tableFormat==='grouped'&&isMixedEffectsGroupedAnalysis(state.groupedStats?.analysis)
+        ?[Shared.mixedEffectsAnalysis.version]:[]),
+      ...(state.tableFormat==='grouped' && ['twoWayAnova','twoWayAnovaPostHoc'].includes(state.groupedStats?.analysis)?['ordinary-type-iii-v1']:[]),
       ...(state.tableFormat==='grouped' && normalizeGroupedAnalysisId(state.groupedStats?.analysis)==='rowRandomMixed'
         ? [BOX_ROW_RANDOM_SPHERICITY_VERSION]
         : []),
       ...(state.statsTest==='nonparametric' && (state.statsPaired || state.statsMode==='oneSample')?['rank-differences-decimal-v1']:[]),
       ...(state.statsPaired && state.statsEffectNonParametric==='rankBiserial'?['paired-rank-biserial-v2']:[]),
-      ...(state.statsPaired && state.statsTest==='nonparametric' && state.statsMode==='all' && selectedGroupCount>=3?['friedman-resampling-v2']:[]),
+      ...(state.statsPaired && state.statsTest==='nonparametric' && selectedGroupCount>=3
+        && (state.statsMode==='all' || inference.runOmnibus===true)?['friedman-resampling-v3']:[]),
       ...(['dunnett','dunnettT3'].includes(procedureResolution?.effectiveProcedure)?['control-sidak-v2']:[]),
       ...(state.statsOutlierMode!=='none'?['outlier-screening-v2']:[]),
       ...(['sidak','holm-sidak'].includes(state.statsCorrection) || procedureResolution?.effectiveProcedure==='tamhaneT2'?['stable-sidak-v1']:[]),
@@ -26253,6 +27851,10 @@ ${report.resultsText}` : '');
     const settings = [
       state.statsTest,
       state.statsMode,
+      String(inference.runOmnibus),
+      String(inference.runPairwise),
+      state.statsOmnibusParametricVariant,
+      state.statsSphericityCorrection,
       state.statsRef,
       state.statsPaired ? 'paired' : 'unpaired',
       String(state.statsOneSampleValue),
@@ -26260,6 +27862,7 @@ ${report.resultsText}` : '');
       String(resolveStatsTargetFdr()),
       String(state.statsCiLevel),
       state.statsAlternative,
+      String(state.statsCiAlternative),
       state.statsNormalityMethod,
       state.statsVarianceMethod,
       state.statsDistributionDiagnostic,
@@ -26276,17 +27879,25 @@ ${report.resultsText}` : '');
       resolveStatsParametricVariant(),
       resolveStatsNonParametricVariant(),
       getStatsPValueScientificPreference() ? 'scientific' : 'decimal',
-      state.statsPostHoc
+      state.statsPostHoc,
+      state.tableFormat !== 'grouped' && selectedGroupCount === 2
+        ? `contrast-v1:${resolveBoxContrastColumns(selection,state.statsContrastColumns).join(',')}`
+        : 'ordinary'
     ];
     const grouping = [
       state.tableFormat,
       JSON.stringify(state.grouped || {}),
       state.groupedStats?.analysis || 'twoWayAnova',
       state.groupedStats?.comparisonScope || 'groupsWithinCondition',
-      state.groupedStats?.multiplicityFamily || 'within-scope'
+      state.groupedStats?.multiplicityFamily || 'within-scope',
+      ...(state.tableFormat==='grouped'&&state.groupedStats?.comparisonDesign?['comparison-design:'+state.groupedStats.comparisonDesign]:[])
     ];
-    const selectionKey = Array.from(state.selectedCols).sort((a,b)=>a-b).join(',');
-    const traceParts = traces.map((trace, idx)=>{
+    const selectionKey = Array.from(selection).sort((a,b)=>a-b).join(',');
+    const reportLabels = state.tableFormat === 'grouped' ? null : boxStatisticalTraceLabels(traces);
+    const signatureTraces=state.tableFormat==='grouped'?traces.slice().sort((a,b)=>a.columnIndex-b.columnIndex):traces;
+    const traceParts = signatureTraces.map((trace, idx)=>{
+      const identityLabel = state.tableFormat==='grouped' ? JSON.stringify([trace.groupName,trace.categoryName]) : reportLabels?.[idx] ?? trace.name;
+      if(trace.enteredSummary) return { values:JSON.stringify(['summary-moments-v1',boxTraceSourceColumnIndex(trace,idx),identityLabel,trace.summaryMoments]),rows:'' };
       const summary = trace.summary && Number.isFinite(trace.summary.count)
         ? trace.summary
         : (trace.summary = computeTraceSummary(Array.isArray(trace.rawY) ? trace.rawY : [], { requireSorted: false }));
@@ -26294,10 +27905,14 @@ ${report.resultsText}` : '');
       const sum = Number.isFinite(summary.sum) ? summary.sum : 0;
       const sumSquares = Number.isFinite(summary.sumSquares) ? summary.sumSquares : 0;
       const dataSignature = ensureBoxTraceDataSignature(trace);
-      const rowSignature = state.statsPaired
-        ? computeBoxTraceDataSignature(Array.isArray(trace.rowIndices) ? trace.rowIndices : (trace.rawY || []).map((_,index)=>index))
-        : '';
-      return { values: `${trace.name || idx}:${count}:${sum}:${sumSquares}:${dataSignature}`, rows: rowSignature };
+      const groupedSubjectMatching=state.tableFormat==='grouped';
+      const rowSignature = groupedSubjectMatching
+        ? computeBoxTraceDataSignature(trace.rowIndices)
+        : state.statsPaired
+          ? computeBoxTraceDataSignature(Array.isArray(trace.rowIndices) ? trace.rowIndices : (trace.rawY || []).map((_,index)=>index))
+          : '';
+      const sourceColumnIndex = boxTraceSourceColumnIndex(trace, idx);
+      return { values: `${sourceColumnIndex}:${identityLabel || idx}:${count}:${sum}:${sumSquares}:${dataSignature}`, rows: rowSignature };
     });
     return { versionTokens, settings, numericalCacheVersion, pairsText: state.statsPairsText, customPairs: state.statsCustomPairs || [], grouping, selectionKey, traceParts };
   }
@@ -26323,7 +27938,7 @@ ${report.resultsText}` : '');
   }
 
   function reconcileStatsContextSignature(traces){
-    const ctx = getBoxStatsContextState(getActiveBoxSessionForState(), { syncFallbackFromState: true });
+    const ctx = getBoxStatsContextState(getActiveBoxSessionForState());
     if(!ctx){
       return;
     }
@@ -26331,6 +27946,7 @@ ${report.resultsText}` : '');
     if(!Array.isArray(referenceTraces) || !referenceTraces.length){
       return;
     }
+    normalizeBoxStatsSelectionForContext(referenceTraces, getActiveBoxSessionForState());
     const nextSignature=buildStatsSignature(referenceTraces);
     if(nextSignature && nextSignature!==state.statsContextSignature){
       const results = getBoxStatsResultsState(getActiveBoxSessionForState());
@@ -26393,7 +28009,7 @@ ${report.resultsText}` : '');
 
   function getBoxHistoricalSignatureOptions(signature, parts){
     if(typeof signature !== 'string' || !parts){ return []; }
-    const versionToken = /^(?:studentized-range-.+|rank-differences-decimal-v\d+|paired-rank-biserial-v\d+|box-statistical-inputs-v\d+|friedman-resampling-v\d+|control-sidak-v\d+|outlier-screening-v\d+|stable-sidak-v\d+|row-random-sphericity-v\d+)$/;
+    const versionToken = /^(?:centered-moments-v\d+|studentized-range-.+|rank-differences-decimal-v\d+|paired-rank-biserial-v\d+|box-statistical-inputs-v\d+|friedman-resampling-v\d+|friedman-dunn-v\d+|control-sidak-v\d+|outlier-screening-v\d+|stable-sidak-v\d+|row-random-sphericity-v\d+|ordinary-type-iii-v\d+|grouped-reml-kr-v\d+|grouped-cell-comparisons-v\d+)$/;
     const versionTokens = [];
     let offset = 0;
     for(;;){
@@ -26442,6 +28058,7 @@ ${report.resultsText}` : '');
 
   function isSupportedHistoricalStatsSignatureChange(previousSignature, parts){
     return getBoxHistoricalSignatureOptions(previousSignature, parts).some(options => {
+      if(parts.versionTokens.includes('grouped-cell-comparisons-v1')&&!options.versionTokens.includes('grouped-cell-comparisons-v1'))return false;
       const versionsChanged = options.versionTokens.join('|') !== parts.versionTokens.join('|')
         || options.numericalCacheVersion !== parts.numericalCacheVersion;
       return versionsChanged && serializeBoxStatsSignature(parts, options) === previousSignature;
@@ -26453,7 +28070,7 @@ ${report.resultsText}` : '');
     if(significanceState.storedSignificanceLayoutReapplyPending){
       return true;
     }
-    if(!state.showSignificanceBars || !state.statsLastAnnotationModel || typeof state.scheduleDraw !== 'function'){
+    if(!isPairwiseSignificanceSupported() || !state.showSignificanceBars || !state.statsLastAnnotationModel || typeof state.scheduleDraw !== 'function'){
       return false;
     }
     const tabId = context?.tabId || state.statsContextTabId || resolveBoxExplicitOrBoundTabId() || null;
@@ -26482,7 +28099,29 @@ ${report.resultsText}` : '');
     return true;
   }
 
+  // The owner retains requested source identities. Controls and computation
+  // consume the same effective selection projected from current analysis inputs.
+  function normalizeBoxStatsSelectionForContext(traces, owner){
+    if(!owner?.state || !Array.isArray(traces)) return;
+    const available = traces.map((trace, index) => boxTraceSourceColumnIndex(trace, index));
+    const selection = owner.state.selection || {};
+    const initialized = selection.selectionInitialized === true || selection.selectedCols?.length > 0;
+    const resolved = Shared.statsInference.resolveDatasetSelection(available, selection.selectedCols || [], initialized);
+    if(!initialized && available.length){
+      commitBoxSelectionStateToSession({ selectedCols: resolved.requested }, owner, { origin: 'hydrate' });
+    }
+    if(isBoxSessionActiveForModuleState(owner)) state.selectedCols = resolved.effective;
+    return resolved.effective;
+  }
+
   function primeStatsComputation(traces, svg, helpers, options = {}){
+    const ownerId = resolveBoxExplicitOrBoundTabId(options);
+    const owner = ownerId ? getBoxSession(ownerId, { reason: 'box-stats-schema' }, { create: false }) : getActiveBoxSessionForState();
+    if((isBoxEnteredSummaryOwner(owner) || traces?.some(trace => trace.enteredSummary)) && !supportsBoxSummaryInference(owner)){
+      suppressBoxObservationStatistics(owner);
+      return;
+    }
+    normalizeBoxStatsSelectionForContext(traces, owner);
     const hasTraces = Array.isArray(traces) && traces.length > 0;
     if(!hasTraces){
       setBoxStatsAssumptionDiagnosticsState(null, getBoxProjectionSession({ reason: 'box-projection-mutation' }));
@@ -26497,7 +28136,13 @@ ${report.resultsText}` : '');
       ? svg
       : resolveActiveBoxSvg(options?.tabId || null);
     const contextTabId = resolveBoxExplicitOrBoundTabId(options) || resolveBoxTabId(options?.tabId || null);
-    const previousContext = getBoxStatsContextState(getActiveBoxSessionForState(), { syncFallbackFromState: true });
+    if(supportsBoxSummaryInference(owner) && state.tableFormat==='grouped'){
+      ensureGroupedStatsDefaults();
+      const policy=resolveBoxStatsModel();
+      if(!policy.summaryGroupedAnalyses.includes(state.groupedStats.analysis)) state.groupedStats.analysis='twoWayAnova';
+      if(!policy.summaryGroupedScopes.includes(state.groupedStats.comparisonScope)) state.groupedStats.comparisonScope='groupsWithinCondition';
+    }
+    const previousContext = getBoxStatsContextState(getActiveBoxSessionForState());
     const signatureParts = buildBoxStatsSignatureParts(traces);
     if(options.restoreCustomPairs === true){
       const restored = readLegacyBoxStatsCustomPairs(options.legacyCustomPairsSignature, signatureParts);
@@ -26579,7 +28224,8 @@ ${report.resultsText}` : '');
     const stalePresentationPending = els.statsResults?.getAttribute('data-stats-stale') === 'true'
       || els.statsTable?.getAttribute('data-stats-stale') === 'true';
     const rawContextChanged = signature !== state.statsContextSignature;
-    const hasResults = !!(els.statsResults && els.statsResults.childNodes && els.statsResults.childNodes.length);
+    const hasResults = !stalePresentationPending
+      && !!(els.statsResults && els.statsResults.childNodes && els.statsResults.childNodes.length);
     const statsOwnerSession = getBoxSession(contextTabId || null, { reason: 'box-stats-context-owner' }, { create: false }) || getActiveBoxSessionForState();
     const storedResults = getBoxStatsResultsState(statsOwnerSession);
     const legacyRowRandomResults=isLegacyRowRandomStatsResult(storedResults,state.groupedStats?.analysis);
@@ -26606,7 +28252,9 @@ ${report.resultsText}` : '');
       && storedResults.signature === signature
       && !!state.showSignificanceBars
       && !!state.statsLastAnnotationModel;
-    const preserveHydratedResults = requestedReason === 'graph-load-input' && hasStoredResults;
+    const requiresExactHydratedSignature = traces.some(trace=>trace.enteredSummary)||state.tableFormat==='grouped';
+    const preserveHydratedResults = requestedReason === 'graph-load-input' && hasStoredResults
+      && (!requiresExactHydratedSignature || storedResults.signature===signature);
     const contextChanged = rawContextChanged
       && !canPreserveAnnotationsForViewRedraw
       && !canPreserveStoredResults
@@ -26672,20 +28320,20 @@ ${report.resultsText}` : '');
     }, contextSession);
     if(state.statsLastRunVersion === version && (hasResults || hasStoredResults)){
       setStatsStatus('Statistics up to date.');
-      updateStatsButtonState({ disabled: false, label: 'Calculate statistics' });
+      updateStatsButtonState({ disabled: false, phase: 'current' });
       updateSignificanceControlState({ statsReady: true });
     }else if(preserveHistoricalResults){
       setStatsStatus(STALE_BOX_CALCULATION_STATUS);
-      updateStatsButtonState({ disabled: false, label: 'Calculate statistics' });
+      updateStatsButtonState({ disabled: false });
       updateSignificanceControlState({ statsReady: false });
     }else{
       clearStatsOutputs('Statistics will appear after calculation.', {
         preservePresentation: options.preserveStalePresentation === true || stalePresentationPending
       });
       setStatsStatus(options.preserveStalePresentation === true || stalePresentationPending
-        ? 'Statistics settings changed. Calculate statistics to update the results.'
+        ? Shared.componentLifecycle.statsCalculation.invalidationMessage('box', contextSession)
         : 'Statistics ready to calculate.');
-      updateStatsButtonState({ disabled: false, label: 'Calculate statistics' });
+      updateStatsButtonState({ disabled: false });
       updateSignificanceControlState({ statsReady: false });
     }
     const significanceState = getBoxSignificanceResultsState(getBoxSession(contextTabId || null, { reason: 'box-significance-state-context-refresh' }, { create: false }) || getActiveBoxSessionForState());
@@ -26695,13 +28343,14 @@ ${report.resultsText}` : '');
       && effectiveSvg?.querySelector?.('.box-significance-annotation')
     );
     const statsPending = isBoxStatsComputationPending(getBoxSession(contextTabId || null, { reason: 'box-stats-context-pending-read' }, { create: false }) || getActiveBoxSessionForState());
-    const needsSvgReapply = annotationGeometryReady
+    const significanceSupported=isPairwiseSignificanceSupported(statsOwnerSession);
+    const needsSvgReapply = significanceSupported&&annotationGeometryReady
       && svgChanged
       && !deferAnnotationReapplyForResizeMove
       && (state.showSignificanceBars || significanceState.statsLastSignificanceEnabled)
       && !statsPending
       && !suppressSvgReapply;
-    const needsMissingStoredAnnotationReapply = annotationGeometryReady
+    const needsMissingStoredAnnotationReapply = significanceSupported&&annotationGeometryReady
       && !svgChanged
       && !deferAnnotationReapplyForResizeMove
       && !!state.showSignificanceBars
@@ -26710,7 +28359,7 @@ ${report.resultsText}` : '');
       && !statsPending
       && state.statsLastRunVersion === version
       && hasResults;
-    const needsViewRedrawAnnotationReapply = annotationGeometryReady
+    const needsViewRedrawAnnotationReapply = significanceSupported&&annotationGeometryReady
       && !svgChanged
       && !deferAnnotationReapplyForResizeMove
       && options?.viewOnly === true
@@ -26746,14 +28395,14 @@ ${report.resultsText}` : '');
       }else if(tryApplyStoredBoxStatsAnnotations(primedContext, { reason: 'svg-reapply' })){
         boxLog('Debug: box stats annotations restored for new svg',{ svgChanged, significance: state.showSignificanceBars, version });
         setStatsStatus('Statistics up to date.');
-        updateStatsButtonState({ disabled: false, label: 'Calculate statistics' });
+        updateStatsButtonState({ disabled: false, phase: 'current' });
         updateSignificanceControlState({ statsReady: true });
       }else{
         boxLog('Debug: box stored significance annotations could not be projected for new svg',{ svgChanged, significance: state.showSignificanceBars, version });
         setStatsStatus(storedResults.hasResults
           ? 'Saved statistics are available. Recalculate them to restore significance bars.'
           : 'Calculate statistics to show significance bars.');
-        updateStatsButtonState({ disabled: false, label: 'Calculate statistics' });
+        updateStatsButtonState({ disabled: false });
         updateSignificanceControlState({ statsReady: false });
       }
     }else if(needsViewRedrawAnnotationReapply || needsMissingStoredAnnotationReapply){
@@ -26765,7 +28414,7 @@ ${report.resultsText}` : '');
           version
         });
         setStatsStatus('Statistics up to date.');
-        updateStatsButtonState({ disabled: false, label: 'Calculate statistics' });
+        updateStatsButtonState({ disabled: false, phase: 'current' });
         updateSignificanceControlState({ statsReady: true });
       }else{
         boxLog('Debug: box stored significance annotations could not be projected for same svg redraw', {
@@ -26776,7 +28425,7 @@ ${report.resultsText}` : '');
         setStatsStatus(storedResults.hasResults
           ? 'Saved statistics are available. Recalculate them to restore significance bars.'
           : 'Calculate statistics to show significance bars.');
-        updateStatsButtonState({ disabled: false, label: 'Calculate statistics' });
+        updateStatsButtonState({ disabled: false });
         updateSignificanceControlState({ statsReady: false });
       }
     }
@@ -26785,6 +28434,7 @@ ${report.resultsText}` : '');
     if(
       annotationGeometryReady
       && refreshedSignificanceState.statsRestoredNeedsSignificanceReapply
+      && significanceSupported
       && state.showSignificanceBars
       && !statsPending
     ){
@@ -26798,7 +28448,7 @@ ${report.resultsText}` : '');
         }
       }else{
         setStatsStatus('Saved statistics are available. Recalculate them to restore significance bars.');
-        updateStatsButtonState({ disabled: false, label: 'Calculate statistics' });
+        updateStatsButtonState({ disabled: false });
       }
     }
   }
@@ -26845,44 +28495,74 @@ ${report.resultsText}` : '');
     return Number.isFinite(maxValue) ? maxValue : NaN;
   }
 
+  // Statistical labels identify physical datasets even when plot titles repeat.
+  // Keep display names untouched and use the same projection for local/worker
+  // input and result identity, so obsolete ambiguous reports cannot be reused.
+  function boxStatisticalTraceLabels(traces){
+    const names = traces.map((trace, index) => trace.name || `Column ${boxTraceSourceColumnIndex(trace,index) + 1}`);
+    if(new Set(names).size === names.length) return names;
+    return names.map((name,index) => `${name} (dataset ${boxTraceSourceColumnIndex(traces[index],index) + 1})`);
+  }
+
   function buildBoxStatsWorkerPayload(context, selectedIndices, preparedGrouped){
     const debug = typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled();
     if(state.tableFormat === 'grouped'){
       const groupedData = preparedGrouped || prepareGroupedStatsData(context.traces, context.helpers || {});
       return {
         mode: 'grouped',
+        ...(groupedData.inputKind==='summary' ? {inputKind:'summary'} : {}),
+        statsCiLevel:state.statsCiLevel,
         grouped: {
           analysis: state.groupedStats?.analysis || 'twoWayAnova',
           comparisonScope: sanitizeGroupedComparisonScope(state.groupedStats?.comparisonScope),
           multiplicityFamily: sanitizeGroupedMultiplicityFamily(state.groupedStats?.multiplicityFamily),
+          ...(state.groupedStats?.comparisonDesign?{comparisonDesign:state.groupedStats.comparisonDesign}:{}),
           data: groupedData
         },
         statsCorrection: state.statsCorrection,
         statsAlpha: resolveStatsAlpha({ tabId: resolveBoxExplicitOrBoundTabId() || null }),
         statsTargetFdr: resolveStatsTargetFdr({ tabId: resolveBoxExplicitOrBoundTabId() || null }),
-        inferenceSnapshot: buildBoxInferenceSnapshot({ tabId: resolveBoxExplicitOrBoundTabId() || null }),
+        inferenceSnapshot: buildBoxInferenceSnapshot({ tabId: resolveBoxExplicitOrBoundTabId() || null,groupedData }),
         debug
       };
     }
+    const enteredSummary=context.traces.some(trace=>trace.enteredSummary);
     const indices = Array.isArray(selectedIndices) ? selectedIndices : Array.from(state.selectedCols || []);
-    const selection = indices.map(idx => {
-      const trace = context.traces[idx];
+    const inference = resolveBoxSingleInferenceOptions({selectedCount: indices.length});
+    const reportLabels = boxStatisticalTraceLabels(context.traces);
+    const selection = indices.map(sourceIndex => {
+      const compactIndex = findBoxTraceIndexBySourceColumn(context.traces, sourceIndex);
+      const trace = context.traces[compactIndex];
+      if(!trace) throw new Error('Box analysis selection does not match its input context.');
       return {
-        index: idx,
-        label: trace?.name || `Group ${idx + 1}`,
-        values: Array.isArray(trace?.rawY) ? trace.rawY : [],
-        rowIndices: Array.isArray(trace?.rowIndices) ? trace.rowIndices : undefined
+        index: compactIndex,
+        label: reportLabels[compactIndex] || `Column ${sourceIndex + 1}`,
+        ...(enteredSummary ? {moments:trace?.summaryMoments || null} : {
+          values: Array.isArray(trace?.rawY) ? trace.rawY : [],
+          rowIndices: Array.isArray(trace?.rowIndices) ? trace.rowIndices : undefined
+        })
       };
     });
+    const projectedIndex = sourceIndex => {
+      const compactIndex = findBoxTraceIndexBySourceColumn(context.traces, sourceIndex);
+      return compactIndex;
+    };
     return {
       mode: 'single',
+      ...(enteredSummary ? {inputKind:'summary'} : {}),
       selection,
       statsTest: state.statsTest,
       statsMode: state.statsMode,
+      statsRunOmnibus: inference.runOmnibus,
+      statsRunPairwise: inference.runPairwise,
+      statsOmnibusParametricVariant: state.statsOmnibusParametricVariant,
+      statsSphericityCorrection: state.statsSphericityCorrection,
       statsPaired: state.statsPaired,
       statsOneSampleNull: sanitizeOneSampleNullValue(state.statsOneSampleValue),
-      statsRef: state.statsRef,
-      statsCustomPairs: Array.isArray(state.statsCustomPairs) ? state.statsCustomPairs : [],
+      statsRef: projectedIndex(state.statsRef),
+      statsCustomPairs: Array.isArray(state.statsCustomPairs) ? state.statsCustomPairs.map(pair => ({
+        ai: projectedIndex(pair?.ai), bi: projectedIndex(pair?.bi)
+      })) : [],
       statsAlpha: resolveStatsAlpha({ tabId: resolveBoxExplicitOrBoundTabId() || null }),
       statsTargetFdr: resolveStatsTargetFdr({ tabId: resolveBoxExplicitOrBoundTabId() || null }),
       inferenceSnapshot: buildBoxInferenceSnapshot({
@@ -26894,10 +28574,11 @@ ${report.resultsText}` : '');
       statsAdvancedOpen: !!state.statsAdvancedOpen,
       statsCiLevel: state.statsCiLevel,
       statsAlternative: state.statsAlternative,
+      statsCiAlternative: state.statsCiAlternative,
       statsNormalityMethod: state.statsNormalityMethod,
       statsVarianceMethod: sanitizeVarianceMethod(state.statsVarianceMethod),
       statsDistributionDiagnostic: sanitizeDistributionDiagnostic(state.statsDistributionDiagnostic),
-      statsTrendTest: resolveTrendTestEnabled(),
+      statsTrendTest: !enteredSummary && resolveTrendTestEnabled(),
       statsSeed: state.statsSeed,
       statsResamplingMode: state.statsResamplingMode,
       statsMonteCarloIterations: state.statsMonteCarloIterations,
@@ -26929,11 +28610,6 @@ ${report.resultsText}` : '');
       || { type:'pValue', value:numeric, fallback:String(formatP(numeric)) };
   }
 
-  function boxFigureNumeric(value){
-    const numeric = Number(value?.value ?? value?.raw ?? value);
-    return Number.isFinite(numeric) ? numeric : NaN;
-  }
-
   function boxFigureCellText(value){
     if(value == null) return '';
     if(typeof value === 'object'){
@@ -26944,12 +28620,8 @@ ${report.resultsText}` : '');
   }
 
   function boxFigureCorrectionLabel(value){
-    const key = String(value || 'none').trim().toLowerCase();
-    const labels = {
-      none:'none', holm:'Holm', bonferroni:'Bonferroni', bh:'Benjamini–Hochberg', by:'Benjamini–Yekutieli',
-      tukey:'Tukey HSD', 'games-howell':'Games–Howell', 'tamhane-t2':'Tamhane T2', 'dunnett-test':'Dunnett', 'dunnett-t3-test':'Dunnett T3', dunnett:'Pooled t + Sidak versus control', 'dunnett-t3':'Welch + Sidak versus control', nemenyi:'Nemenyi'
-    };
-    return labels[key] || String(value || 'none');
+    const key=String(value||'none').trim().toLowerCase();
+    return key==='none' ? 'none' : callBoxStatsModel('formatInferenceMethodLabel',key);
   }
 
   function buildBoxFigureSummary(model, report){
@@ -26968,8 +28640,15 @@ ${report.resultsText}` : '');
         && spec.rowRandomSphericityVersion===BOX_ROW_RANDOM_SPHERICITY_VERSION;
       analysisRows.push({
         label:'Analysis',
-        value:`${analysisLabel} · ${Number(spec.groupsCount)||0} groups × ${Number(spec.conditionsCount)||0} conditions · ${Number(spec.rowsWithData)||0} ${isRowRandomRepeated?'independent complete subject':'complete row'}${Number(spec.rowsWithData)===1?'':'s'}`
+        value:`${analysisLabel} · ${Number(spec.groupsCount)||0} groups × ${Number(spec.conditionsCount)||0} conditions · ${spec.inputKind==='entered-summary-moments-v1'
+          ? `${spec.totalN} independent observations (entered summaries)`
+          : spec.mixedEffectsModel ? `${spec.subjectCount} independent subjects; ${spec.totalN} measurements` : spec.factorialModel ? `${spec.totalN} included independent observations`
+          : `${Number(spec.rowsWithData)||0} ${isRowRandomRepeated?'independent complete subject':'complete row'}${Number(spec.rowsWithData)===1?'':'s'}`}`
       });
+      if(spec.mixedEffectsModel){
+        analysisRows.push({label:'Inference',value:'REML random intercept; Kenward–Roger small-sample adjustment.'});
+        analysisRows.push({label:'Missing measurements',value:String(spec.mixedEffects.missingSubjectCells)+' unobserved subject-condition cells; no imputation.'});
+      }
       if(Number(spec.partialRowsSkipped)>0){
         analysisRows.push({ label:'Missing data', value:`${Number(spec.partialRowsSkipped)} incomplete subject row${Number(spec.partialRowsSkipped)===1?' was':'s were'} excluded from complete-case factorial calculations.` });
       }
@@ -26994,7 +28673,7 @@ ${report.resultsText}` : '');
           figurePriority:75
         });
       }
-      analysisRows.push({ label:'Design', value:`${spec.paired ? 'Paired/repeated-measures' : 'Independent'} · ${String(spec.alternative || 'two-sided')} alternative · ${ciPercent} confidence intervals` });
+      analysisRows.push({ label:'Design', value:`${spec.mode === 'oneSample' ? 'One-sample against H₀' : (spec.paired ? 'Paired/repeated-measures' : 'Independent')} · ${String(spec.alternative || 'two-sided')} alternative · ${ciPercent} confidence intervals` });
     }
 
     const correction = String(spec.correction || 'none').toLowerCase();
@@ -27005,6 +28684,8 @@ ${report.resultsText}` : '');
         label:'Multiplicity',
         value: correction === 'none'
           ? `${comparisonCount} comparisons; p-values are unadjusted.`
+          : spec.mode==='grouped' && spec.multiplicityFamily==='within-scope'
+            ? `${boxFigureCorrectionLabel(correction)} correction within each family (${comparisonCount} comparisons total).`
           : `${boxFigureCorrectionLabel(correction)} correction across ${comparisonCount} comparison${comparisonCount===1?'':'s'}.`
       });
     }else if(comparisonCount === 1 && configuredCorrection !== 'none'){
@@ -27024,7 +28705,7 @@ ${report.resultsText}` : '');
       const statRow = rows.find(row => /^(?:t|f|h|q|u|w|d|statistic)$/i.test(String(row?.metric || '').trim()))
         || rows.find(row => /statistic/i.test(String(row?.metric || '')));
       const dfRow = rows.find(row => /^df$/i.test(String(row?.metric || '').trim()));
-      const diffRow = rows.find(row => /difference|geometric mean ratio/i.test(String(row?.metric || '')));
+      const diffRow = rows.find(row => /difference|geometric mean ratio|Hodges–Lehmann shift/i.test(String(row?.metric || '')));
       const ciRow = rows.find(row => /confidence interval|\bci\b/i.test(String(row?.metric || '')));
       const pRow = rows.find(row => /p(?:-value| \()/i.test(String(row?.metric || '')));
       const parts=[];
@@ -27086,7 +28767,7 @@ ${report.resultsText}` : '');
         const pToken=boxFigurePValueToken(row?.p);
         if(!Number.isFinite(f) || !pToken) return;
         const numeratorDf=Number(row?.df);
-        let denominatorDf=defaultErrorDf;
+        let denominatorDf=Number.isFinite(row.dfDenominator)?row.dfDenominator:defaultErrorDf;
         if(/Mixed Model/i.test(caption)){
           if(row.source === 'Group') denominatorDf=findDf('Group × Row');
           else if(row.source === 'Condition') denominatorDf=findDf('Condition × Row');
@@ -27095,33 +28776,48 @@ ${report.resultsText}` : '');
           denominatorDf=highestDf;
         }
         const dfText=Number.isFinite(numeratorDf) && Number.isFinite(denominatorDf)
-          ? `F(${formatFigureStatNumber(numeratorDf,0)}, ${formatFigureStatNumber(denominatorDf,0)})`
+          ? `F(${formatFigureStatNumber(numeratorDf,0)}, ${formatFigureStatNumber(denominatorDf,spec.mixedEffectsModel?2:0)})`
           : 'F';
         resultRows.push({ label:String(row.source || 'Effect'), valueParts:[`${dfText} = ${formatFigureStatNumber(f)}; p = `, pToken], figureRole:'effect' });
       });
     }
 
-    const rowLikeTables = tables.filter(table => table !== metricTable && table !== factorialTable && Array.isArray(table?.rows) && table.rows.length);
+    const rowLikeTables = tables.filter(table => table !== metricTable && table !== factorialTable
+      && (!spec.mixedEffectsModel||!['estimates','diagnostics'].includes(table.section))
+      && Array.isArray(table?.rows) && table.rows.length);
+    if(spec.mixedEffectsModel){
+      diagnosticRows.push({label:'Subject random-intercept variance',value:formatFigureStatNumber(spec.mixedEffects.subjectVariance)});
+      diagnosticRows.push({label:'Residual variance',value:formatFigureStatNumber(spec.mixedEffects.residualVariance)});
+    }
+    const comparisonTables = [];
     rowLikeTables.forEach(table => {
       const rows = table.rows || [];
-      const candidates = rows.map((row,index) => {
+      const columnLabel = key => String(table.columns?.find(column => column?.key === key)?.label || '');
+      const differenceLabel = columnLabel('difference') || columnLabel('differenceText')
+        || columnLabel('delta') || columnLabel('hlShift') || 'Difference';
+      const intervalLabel = columnLabel('ci') || columnLabel('ciText') || `${ciPercent} CI`;
+      const effectColumns = (table.columns || []).filter(column => /^Effect\b/i.test(String(column?.label || '')));
+      const isComparisonTable = String(table.section || '').toLowerCase() === 'comparisons'
+        || (!table.section && rows.some(row => row?.comparison != null || row?.padj != null || row?.padjust != null));
+      if(isComparisonTable){
+        comparisonTables.push({ caption:String(table.caption || 'Comparisons'), count:rows.length });
+      }
+      // Do not rank contrasts by p-value: a family is either shown in full
+      // (when small enough) or described as a whole. The detailed report
+      // retains every computed contrast in its original analysis order.
+      if(isComparisonTable && rows.length > 3){
+        resultRows.push({
+          label:String(table.caption || 'Comparisons'),
+          value:`${rows.length} comparisons evaluated; individual results in the complete statistical report.`,
+          figureRole:'comparison-family',
+          figureFamilyCount:rows.length
+        });
+        return;
+      }
+      rows.forEach((row,index) => {
         const label = row.comparison || (row.condition && row.group ? `${row.group} @ ${row.condition}` : row.condition || row.group || row.label || `Comparison ${index+1}`);
-        const decision = row.padjust ?? row.adjPText ?? row.padj ?? row.p ?? row.pText;
         const rawP = row.p ?? row.pText;
         const adjustedP = row.padjust ?? row.adjPText ?? row.padj;
-        return {row,label,index,decisionP:boxFigureNumeric(decision),rawP,adjustedP};
-      });
-      const maxRows=8;
-      let selected=candidates;
-      if(candidates.length>maxRows){
-        selected=candidates.slice().sort((a,b)=>{
-          const ap=Number.isFinite(a.decisionP)?a.decisionP:Infinity;
-          const bp=Number.isFinite(b.decisionP)?b.decisionP:Infinity;
-          return ap-bp || a.index-b.index;
-        }).slice(0,maxRows);
-      }
-      selected.forEach(item => {
-        const row=item.row;
         const parts=[];
         const method=row.method || (row.t != null ? 't-test' : null);
         if(method) parts.push(String(method));
@@ -27132,22 +28828,49 @@ ${report.resultsText}` : '');
         }
         const df=row.dfText ?? row.df;
         if(df != null && String(df)!=='-') parts.push(`; df = ${boxFigureCellText(df)}`);
-        const diff=row.differenceText ?? row.difference ?? row.delta;
-        if(diff != null && String(diff)!=='-') parts.push(`; difference = ${boxFigureCellText(diff)}`);
+        const diff=row.differenceText ?? row.difference ?? row.delta ?? row.hlShift;
+        if(diff != null && String(diff)!=='-') parts.push(`; ${differenceLabel} = ${boxFigureCellText(diff)}`);
+        effectColumns.forEach(column => {
+          const value = row[column.key];
+          if(value != null && String(value) !== '-' && String(value) !== ''){
+            parts.push(`; ${column.label} = ${boxFigureCellText(value)}`);
+          }
+        });
         const ci=row.ciText ?? row.ci;
-        if(ci != null && String(ci)!=='-') parts.push(`; ${ciPercent} CI ${boxFigureCellText(ci)}`);
-        const rawToken=boxFigurePValueToken(item.rawP);
-        const adjToken=boxFigurePValueToken(item.adjustedP);
-        if(rawToken && adjToken && item.rawP !== item.adjustedP){
+        if(ci != null && String(ci)!=='-') parts.push(`; ${intervalLabel} ${boxFigureCellText(ci)}`);
+        const rawToken=boxFigurePValueToken(rawP);
+        const adjToken=boxFigurePValueToken(adjustedP);
+        if(rawToken && adjToken && rawP !== adjustedP){
           parts.push('; raw p = ', rawToken, '; adjusted p = ', adjToken);
         }else if(adjToken){
           parts.push('; p = ', adjToken);
         }else if(rawToken){
           parts.push('; p = ', rawToken);
         }
-        if(parts.length) resultRows.push({ label:String(item.label), valueParts:parts });
+        if(parts.length) resultRows.push({
+          label:String(label),
+          valueParts:parts,
+          figureRole:isComparisonTable ? 'comparison' : 'effect'
+        });
       });
     });
+    if(comparisonTables.length > 1){
+      // Several comparison tables need not share the same family or correction.
+      // Describe their complete coverage without selecting the first table,
+      // merging their p-values, or claiming one common adjustment family.
+      const comparisonCount = comparisonTables.reduce((sum, table) => sum + table.count, 0);
+      for(let index = resultRows.length - 1; index >= 0; index--){
+        if(['comparison', 'comparison-family'].includes(resultRows[index].figureRole)){
+          resultRows.splice(index, 1);
+        }
+      }
+      resultRows.push({
+        label:'Comparison tables',
+        value:`${comparisonCount} comparisons across ${comparisonTables.length} distinct comparison tables evaluated; table-specific results in the complete statistical report.`,
+        figureRole:'comparison-family',
+        figureFamilyCount:comparisonCount
+      });
+    }
 
     const diagnostics=model.assumptionDiagnostics;
     if(diagnostics && typeof diagnostics === 'object'){
@@ -27276,7 +28999,8 @@ ${report.resultsText}` : '');
       const summary = model?.groupedSummary || {};
       const summaryRow = document.createElement('div');
       summaryRow.className = 'stats-table-lead';
-      summaryRow.textContent = `Groups: ${summary.groupsCount || 0} | Conditions: ${summary.conditionsCount || 0} | Rows with data: ${summary.rowsWithData || 0}`;
+      summaryRow.textContent = `Groups: ${summary.groupsCount || 0} | Conditions: ${summary.conditionsCount || 0} | ${summary.inputKind==='summary'
+        ? `Independent observations: ${summary.totalN} (entered summaries)` : summary.subjectCount!=null ? `Subjects: ${summary.subjectCount} | Measurements: ${summary.totalN}` : summary.totalN!=null ? `Independent observations: ${summary.totalN}` : `Rows with data: ${summary.rowsWithData || 0}`}`;
       statsDiv.appendChild(summaryRow);
       if(summary.partialRowsSkipped){
         const note = document.createElement('div');
@@ -27297,7 +29021,9 @@ ${report.resultsText}` : '');
       }
       if(model.report){
         const report = finalizeStatsReport(model.report, {
-          familyDescription: 'Grouped analyses report the selected factorial model as one prespecified family.'
+          familyDescription: model.report.analysisSpec?.multiplicityFamily==='within-scope'
+            ? 'Comparisons are adjusted separately within each selected family.'
+            : 'Grouped analyses report the selected model and its prespecified comparison family.'
         });
         report.figureSummary = buildBoxFigureSummary(model, report);
         setBoxStatsLastReportState(report, getBoxProjectionSession({ reason: 'box-projection-mutation' }));
@@ -27310,12 +29036,12 @@ ${report.resultsText}` : '');
     assumptionContainer = document.createElement('div');
     assumptionContainer.className = 'box-stats-assumption-container stats-assumption-container';
     assumptionContainer.setAttribute('data-stats-section', 'diagnostics');
-    statsDiv.appendChild(assumptionContainer);
+    if(model?.inputKind!=='summary') statsDiv.appendChild(assumptionContainer);
     resultsContainer = document.createElement('div');
     resultsContainer.className = 'stats-results-main';
     statsDiv.appendChild(resultsContainer);
     setBoxStatsAssumptionDiagnosticsState(model?.assumptionDiagnostics || null, getBoxProjectionSession({ reason: 'box-projection-mutation' }));
-    renderAssumptionSection(assumptionContainer, state.assumptionDiagnostics);
+    if(model?.inputKind!=='summary') renderAssumptionSection(assumptionContainer, state.assumptionDiagnostics);
     if(model?.message){
       setResultsMessage(model.message);
       return true;
@@ -27502,7 +29228,8 @@ ${report.resultsText}` : '');
       strokeWidth: annotationOpts.strokeWidth,
       labelMode: state.significanceLabelMode,
       pScientific: annotationOpts.pScientific,
-      pDecimals: annotationOpts.pDecimals
+      pDecimals: annotationOpts.pDecimals,
+      comparisonMethod: annotationOpts.comparisonMethod
     };
     const renderPairs = (pairsInput, options = {}) => {
       const pairList = (Array.isArray(pairsInput) ? pairsInput : []).map(pair => {
@@ -27575,7 +29302,7 @@ ${report.resultsText}` : '');
           Number.isFinite(geometry?.x2) ? geometry.x2 : categoryCenter(pair.bi),
           annotationCoord,
           resolvePairwiseSignificanceP(pair),
-          annotationStyle
+          {...annotationStyle,comparisonMethod:annotationOpts.comparisonMethod,comparisonCells:Number.isInteger(pair.cellA)?[pair.cellA,pair.cellB]:null}
         );
         const renderedGeometry = renderedAnnotation?.geometry || null;
         pair.annotationCoord = Number.isFinite(Number(renderedGeometry?.refOuter))
@@ -27636,20 +29363,26 @@ ${report.resultsText}` : '');
     const indices = Array.isArray(input.indices)
       ? input.indices.map(value => Number(value)).filter(value => Number.isInteger(value) && value >= 0)
       : [];
-    const overallP = normalizeBoxAnnotationPValue(input.overall?.p);
+    const grouped=input.mode==='grouped';
+    const sourceConditionCount=Number(input.sourceConditionCount);
+    if(grouped&&(!Number.isSafeInteger(sourceConditionCount)||sourceConditionCount<1))return null;
+    const overallP = grouped?null:normalizeBoxAnnotationPValue(input.overall?.p);
     const overall = overallP == null ? null : { p: overallP };
     if(!pairs.length && !(overall && indices.length > 2)){
       return null;
     }
     const version = Number(input.version ?? fallback.version);
     return {
-      mode: 'single',
+      mode: grouped?'grouped':'single',
+      ...(grouped?{sourceConditionCount}:{}),
+      ...(grouped && getAvailableCorrections().some(option => option.value === input.effectiveComparisonMethod)
+        ? { effectiveComparisonMethod: input.effectiveComparisonMethod } : {}),
       signature: typeof input.signature === 'string' && input.signature
         ? input.signature
         : (typeof fallback.signature === 'string' ? fallback.signature : null),
       version: Number.isFinite(version) && version > 0 ? version : null,
       pairs,
-      indices,
+      indices:grouped?[]:indices,
       groupCount: Number.isFinite(Number(input.groupCount))
         ? Number(input.groupCount)
         : indices.length,
@@ -27657,14 +29390,39 @@ ${report.resultsText}` : '');
     };
   }
 
+  function projectBoxStatsAnnotationModel(input,traces,center){
+    const model=normalizeBoxStatsAnnotationModel(input);
+    if(!model||model.mode!=='grouped')return {model,traces,order:null};
+    if(!Array.isArray(traces))return {model:null,traces:[],order:[]};
+    const order=traces.map((_,i)=>i);
+    if(typeof center==='function')order.sort((a,b)=>center(a)-center(b));
+    const indices=new Map();
+    const ambiguous=new Set();
+    order.forEach((index,position)=>{
+      const trace=traces[index],g=trace.groupIndex,c=trace.replicateIndex;
+      if(!Number.isInteger(g)||g<0||!Number.isInteger(c)||c<0||c>=model.sourceConditionCount||
+        (typeof center==='function'&&!Number.isFinite(center(index))))return;
+      const cell=g*model.sourceConditionCount+c;
+      if(indices.has(cell))ambiguous.add(cell);
+      else indices.set(cell,position);
+    });
+    const pairs=model.pairs.flatMap(pair=>{
+      if(ambiguous.has(pair.ai)||ambiguous.has(pair.bi)||!indices.has(pair.ai)||!indices.has(pair.bi))return [];
+      const ai=indices.get(pair.ai),bi=indices.get(pair.bi);
+      if(ai===bi)return [];
+      return [{...pair,ai,bi,cellA:pair.ai,cellB:pair.bi}];
+    });
+    return {model:{...model,pairs,groupCount:order.length},traces:order.map(i=>traces[i]),order};
+  }
+
   function estimateBoxStatsAnnotationMaxLevel(input, options = {}){
-    const model = normalizeBoxStatsAnnotationModel(input);
+    const model = options.traces ? projectBoxStatsAnnotationModel(input,options.traces).model : normalizeBoxStatsAnnotationModel(input);
     if(!model){
       return null;
     }
     if(Array.isArray(model.pairs) && model.pairs.length){
       const sorted = model.pairs
-        .map(pair => ({ ai: pair.ai, bi: pair.bi }))
+        .map(pair => ({ ...pair }))
         .filter(pair => Number.isInteger(pair.ai) && Number.isInteger(pair.bi))
         .sort(comparePairAnnotationSpan);
       if(!sorted.length){
@@ -27685,7 +29443,9 @@ ${report.resultsText}` : '');
         fontSize: options.fontSize,
         labelMode: options.labelMode,
         pScientific: options.pScientific,
-        pDecimals: options.pDecimals
+        pDecimals: options.pDecimals,
+        comparisonMethod: model.mode === 'grouped'
+          ? model.effectiveComparisonMethod ?? resolveBoxComparisonInferenceMethod() : undefined
       });
       const maxLevel = sorted.reduce((max, pair) => Math.max(max, Number(pair.level)), 0);
       return Number.isFinite(maxLevel) ? maxLevel : 0;
@@ -27760,7 +29520,7 @@ ${report.resultsText}` : '');
       && Number(state.statsLastRunVersion) === Number(state.statsContextVersion);
     if(hasFreshResults){
       setStatsStatus('Statistics up to date.');
-      updateStatsButtonState({ disabled: false, label: 'Calculate statistics' });
+      updateStatsButtonState({ disabled: false, phase: 'current' });
       updateSignificanceControlState({ statsReady: true });
     }
     if(boxDebugEnabled()){
@@ -27776,7 +29536,7 @@ ${report.resultsText}` : '');
   }
 
   function applyBoxStatsAnnotationsFromModel(model, context, options = {}){
-    if(!model || model.mode !== 'single'){
+    if(!model || model.mode!==state.tableFormat || !isPairwiseSignificanceSupported()){
       return false;
     }
     if(model.message){
@@ -27790,7 +29550,14 @@ ${report.resultsText}` : '');
       });
       return false;
     }
-    const { svg, helpers, categoryCenter, valueToCoord } = renderContext;
+    const {svg,valueToCoord}=renderContext;
+    const projection=projectBoxStatsAnnotationModel(model,context?.traces,renderContext.categoryCenter);
+    if(!projection.model)return false;
+    model=projection.model;
+    const categoryCenter=projection.order ? index=>renderContext.categoryCenter(projection.order[index]) : renderContext.categoryCenter;
+    const helpers=projection.order ? {...renderContext.helpers,
+      annotationMaxByTrace:projection.order.map(i=>renderContext.helpers.annotationMaxByTrace?.[i])}
+      : renderContext.helpers;
     const transient = options.transient === true;
     const significanceEnabled = !!state.showSignificanceBars || !!helpers?.significance?.enabled;
     const currentSignificanceState = transient ? null : getBoxSignificanceResultsState(getActiveBoxSessionForState());
@@ -27799,7 +29566,8 @@ ${report.resultsText}` : '');
         next.statsLastSignificanceEnabled = !!significanceEnabled;
       });
     }
-    const annotationOpts = helpers?.annotationStyle || {};
+    const annotationOpts = { ...helpers?.annotationStyle,
+      ...(model.mode === 'grouped' ? { comparisonMethod: model.effectiveComparisonMethod ?? resolveBoxComparisonInferenceMethod() } : {}) };
     const orientation = annotationOpts.orientation === 'horizontal' ? 'horizontal' : 'vertical';
     clearBoxSignificanceAnnotations(svg);
     const baseOffset = Number.isFinite(annotationOpts.baseOffset) ? annotationOpts.baseOffset : ANN_BASE_OFFSET;
@@ -27815,7 +29583,7 @@ ${report.resultsText}` : '');
     const annotationRuntime = buildBoxPairAnnotationRuntime({
       svg,
       helpers,
-      traces: context?.traces,
+      traces: projection.traces,
       significanceEnabled,
       annotationOpts,
       orientation,
@@ -27845,6 +29613,7 @@ ${report.resultsText}` : '');
       }
       return false;
     }
+    if(model.mode==='grouped')return false;
     const overallRangeMax = resolveBoxStatsAnnotationRangeMax(context, model.indices);
     if(significanceEnabled && !state.statsPaired && model.groupCount > 2 && model.overall && Number.isFinite(overallRangeMax)){
       const indices = Array.isArray(model.indices) ? model.indices : [];
@@ -27870,7 +29639,7 @@ ${report.resultsText}` : '');
       signature: state.statsContextSignature,
       version: state.statsContextVersion
     });
-    if(!model || !state.showSignificanceBars){
+    if(!model || !state.showSignificanceBars || !isPairwiseSignificanceSupported()){
       return false;
     }
     if(!resolveBoxStatsAnnotationRenderContext(context)){
@@ -27918,6 +29687,20 @@ ${report.resultsText}` : '');
     return rendered;
   }
 
+  function rejectUnavailableBoxStatsResult(model, owner){
+    if(model?.ok !== false) return false;
+    const message = model.message || 'Inference unavailable.';
+    state.statsLastRunVersion = 0;
+    state.pendingAutoShowSignificance = false;
+    clearBoxSignificanceAnnotations(resolveActiveBoxSvg(owner));
+    clearStatsOutputs(message, {session: owner, preserveSignificance:false});
+    setStatsStatus(message);
+    updateSignificanceControlState({statsReady:false});
+    updateStatsButtonState({disabled:false,phase: undefined});
+    persistBoxStatsTabState('stats-inference-unavailable',owner);
+    return true;
+  }
+
   function applyBoxStatsModel(model, context){
     if(!model){
       return false;
@@ -27925,11 +29708,12 @@ ${report.resultsText}` : '');
     if(typeof model.correctionCount === 'number'){
       updateStatsCorrectionSummary(model.correctionCount,model);
     }
-    storeBoxStatsAnnotationModel(model);
+    const annotationModel=storeBoxStatsAnnotationModel(model);
     renderBoxStatsFromModel(model, context);
     Shared.statsReporting?.markPanelCurrent?.(els.statsResults);
     Shared.statsReporting?.markPanelCurrent?.(els.statsTable);
-    applyBoxStatsAnnotationsFromModel(model, context);
+    if(annotationModel)applyBoxStatsAnnotationsFromModel(annotationModel, context);
+    else clearBoxSignificanceAnnotations(context?.svg);
     refreshSharedStatsReportingPanels('box-stats-model', { synchronous: true });
     return true;
   }
@@ -27974,13 +29758,6 @@ ${report.resultsText}` : '');
         shaped.cache.statsContext = cached;
         return syncBoxStatsContextMirror(cached, shaped, options);
       }
-      if(options.syncFallbackFromState === true && isBoxSessionActiveForModuleState(shaped)){
-        const mirrored = normalizeBoxStatsContextState(state.statsContext || null);
-        if(mirrored){
-          shaped.cache.statsContext = mirrored;
-          return syncBoxStatsContextMirror(mirrored, shaped, options);
-        }
-      }
       return null;
     }
     return syncBoxStatsContextMirror(state.statsContext || null, null, options);
@@ -28007,22 +29784,39 @@ ${report.resultsText}` : '');
     return syncBoxStatsContextMirror(null, null, options);
   }
 
-  function requestBoxStatsComputeAfterContextReady(reason, options = {}){
-    const session = (options.session || getActiveBoxSessionForState());
-    updateBoxStatsRuntimeState(session, statsRuntime => {
-      statsRuntime.computeAfterContextReady = true;
-    });
-    // User-triggered statistics should not be dropped merely because the draw
-    // pipeline has not yet primed a stats context. Queue the request, force one
-    // data-collecting draw, then consume it from primeStatsComputation().
-    if(options.preservePendingAutoShow !== false && state.pendingAutoShowSignificance){
-      setStatsStatus('Preparing significance bars…');
-    }else{
-      setStatsStatus('Preparing statistics…');
+  // A calculation awaiting its first render is an owner-scoped intent, not
+  // a result or an in-flight worker. Result invalidation must not consume it.
+  function readBoxStatsRequestSource(owner){
+    return Shared.componentLifecycle.captureStatsRequestSource(owner, resolveBoxWorkspaceTabForSession(owner));
+  }
+
+  function getCurrentBoxStatsRequest(owner){
+    const request = owner?.cache?.statsComputeRequest;
+    if(!request) return null;
+    const source = readBoxStatsRequestSource(owner);
+    if(!Shared.componentLifecycle.matchesStatsRequestSource(request, source)){
+      owner.cache.statsComputeRequest = null;
+      return null;
     }
-    scheduleBoxDrawForSession(session, {
-      force: true,
-      renderImpact: 'analysis',
+    return request;
+  }
+
+  function requestBoxStatsComputeAfterContextReady(reason, options = {}){
+    const owner = options.session || getActiveBoxSessionForState();
+    const source = readBoxStatsRequestSource(owner);
+    if(!owner?.cache || !source) return false;
+    owner.cache.statsComputeRequest = {
+      ...source,
+      userInitiated: options.userInitiated === true,
+      autoShowSignificance: options.preservePendingAutoShow !== false
+        && isBoxSessionActiveForModuleState(owner) && state.pendingAutoShowSignificance === true
+    };
+    if(isBoxSessionActiveForModuleState(owner)){
+      setStatsStatus(owner.cache.statsComputeRequest.autoShowSignificance
+        ? 'Preparing significance bars…' : 'Preparing statistics…');
+    }
+    scheduleBoxDrawForSession(owner, {
+      force: true, renderImpact: 'analysis',
       reason: reason || 'stats-context-request',
       source: 'box-stats-context-request'
     });
@@ -28030,23 +29824,27 @@ ${report.resultsText}` : '');
   }
 
   function consumeBoxStatsComputeAfterContextReady(context){
-    const session = (getBoxSession(context?.tabId || state.statsContextTabId || getBoxProjectionTabId() || null, { reason: 'box-stats-context-ready-session' }, { create: false }) || getActiveBoxSessionForState());
-    const statsRuntime = getBoxStatsRuntimeState(session);
-    if(statsRuntime.computeAfterContextReady !== true || statsRuntime.pending){
-      return false;
-    }
-    if(!context || !Array.isArray(context.traces) || !context.traces.length){
-      return false;
-    }
-    updateBoxStatsRuntimeState(session, runtime => {
-      runtime.computeAfterContextReady = false;
-    });
+    const session = context?.tabId
+      ? getBoxSession(context.tabId, { reason: 'box-stats-context-ready-session' }, { create: false })
+      : null;
+    if(!session || !isBoxSessionActiveForModuleState(session)
+      || isBoxStatsComputationPending(session)
+      || !Array.isArray(context.traces) || !context.traces.length) return false;
+    const request = getCurrentBoxStatsRequest(session);
+    if(!request) return false;
+    // Leave the request on its owner until the frame actually executes.
+    // Switching tabs can cancel the frame; a later owner draw may consume it.
     scheduleBoxAsyncFrame('box-stats-context-ready-compute', () => {
-      if(getBoxStatsRuntimeState(session).pending){
-        return;
-      }
-      handleStatsComputeClickForSession(session, { __boxAutoStatsContextReady: true });
-    }, { tabId: context.tabId || state.statsContextTabId || null });
+      if(!isBoxSessionActiveForModuleState(session)
+        || getCurrentBoxStatsRequest(session) !== request
+        || isBoxStatsComputationPending(session)) return;
+      session.cache.statsComputeRequest = null;
+      state.pendingAutoShowSignificance = request.autoShowSignificance;
+      handleStatsComputeClickForSession(session, {
+        __boxAutoStatsContextReady: true,
+        __boxDeferredUserInitiated: request.userInitiated
+      });
+    }, { tabId: session.tabId });
     return true;
   }
 
@@ -28055,8 +29853,75 @@ ${report.resultsText}` : '');
     return handleStatsComputeClickForSession(session, evt);
   }
 
+  Shared.componentLifecycle?.statsCalculation?.register('box', {
+    buttonId: 'boxComputeStats',
+    replaysSource: payload => payload?.config?.prismAnalysisBridge?.engine === 'dataViews',
+    afterProjection(tabId){
+      const owner = getActiveBoxSessionForState();
+      if(owner?.tabId === tabId) projectBoxAnalysisRecipeControls(owner);
+    },
+    run(tabId){
+      const owner = getActiveBoxSessionForState();
+      if(owner?.tabId !== tabId) return false;
+      return handleStatsComputeClickForSession(owner, null);
+    }
+  });
+
   function handleStatsComputeClickForSession(session = null, evt = null){
     const statsSession = bindBoxInvocationSession(session || getActiveBoxSessionForState(), 'box-stats-compute-session', { preserveCurrent: true, applyEphemera: true }) || getActiveBoxSessionForState();
+    if(isBoxEnteredSummaryOwner(statsSession) && !supportsBoxSummaryInference(statsSession)){
+      suppressBoxObservationStatistics(statsSession);
+      return false;
+    }
+    const selectedRecipeId = String(statsSession?.state?.prismImportedAnalysisId || '').trim();
+    const selectedNativeDefinition = selectedRecipeId
+      ? (statsSession.state.prismAnalyses || []).map(definition => Shared.prismAnalyses?.parameterOnlyDefinition?.(definition))
+        .find(definition => definition?.id === selectedRecipeId) || null
+      : null;
+    if(selectedNativeDefinition?.engine === 'dataViews'){
+      Object.assign(statsSession.state, normalizeBoxPrismAnalysisSelection({
+        ...statsSession.state, tabId: statsSession.tabId
+      }));
+      if(statsSession.state.prismAnalysisBridge?.engine !== 'dataViews'){
+        projectBoxAnalysisRecipeControls(statsSession);
+        setStatsStatus('The source data for this imported analysis are unavailable.');
+        return false;
+      }
+      const receipt = publishBoxPrismComputedAnalysis(statsSession, {
+        reason: 'prism-analysis-user-calculate'
+      });
+      if(receipt?.payloadPatch){
+        setStatsStatus('Imported statistics calculated from the current source data and exclusions.');
+      }else{
+        setStatsStatus('Imported statistics could not be calculated from the current source.');
+      }
+      return !!receipt;
+    }
+    if(selectedNativeDefinition?.engine === 'box' && !statsSession.state.prismAnalysisEdit){
+      const mapped = resolveBoxPrismAnalysisDefinitions(statsSession)
+        .find(definition => definition.id === selectedRecipeId && definition.status === 'supported'
+          && definition.engine === 'box');
+      if(!mapped){
+        projectBoxAnalysisRecipeControls(statsSession);
+        setStatsStatus('The source data for this imported analysis are unavailable.');
+        return false;
+      }
+      const manager = statsSession.managers?.dataViews;
+      const raw = manager?.getView?.('raw');
+      const summarySnapshot = statsSession.managers?.hot?.getSummarySourceSnapshot?.();
+      const validInput = summarySnapshot
+        ? Shared.prismAnalyses.validateImportedBoxInput(mapped, summarySnapshot.matrix, null, summarySnapshot)
+        : manager?.getActiveViewId?.() === 'raw'
+          && Shared.prismAnalyses?.validateImportedBoxInput?.(mapped, raw?.data, raw?.exclusions,null,
+            {groupedConditions:getBoxGroupedReplicateCount({hotInstance:statsSession.managers?.hot})});
+      if(!validInput){
+        setStatsStatus(summarySnapshot
+          ? 'The imported analysis requires valid included means, positive sample SD or SEM, and integer N ≥ 2 for every selected dataset.'
+          : 'The imported analysis requires its original, numerically valid source observations and supported exclusions.');
+        return false;
+      }
+
+    }
     const statsRuntime = getBoxStatsRuntimeState(statsSession, { syncFallbackFromState: true });
     if(statsRuntime.pending){
       const activeTabId = getActiveBoxWorkspaceTabId();
@@ -28075,29 +29940,34 @@ ${report.resultsText}` : '');
         return;
       }
     }
-    const userInitiated = !!(evt && evt.isTrusted);
+    const userInitiated = evt?.isTrusted === true || evt?.__boxDeferredUserInitiated === true;
     if(userInitiated){
       clearRestoredBoxSignificanceGeometryLock('stats-compute-user', statsSession);
     }
     const canShowSignificance = isPairwiseSignificanceSupported();
-    const shouldAutoEnableSignificance = userInitiated && canShowSignificance && !state.showSignificanceBars;
+    // Calculation must not implicitly change the appearance of a retained
+    // native graph. Its ordinary visibility control is still editable;
+    // new/unlinked Box graphs retain the existing auto-show behavior.
+    const nativeGraphLinked = !!resolveBoxWorkspaceTabForSession(statsSession)?.prismBinding?.graphId;
+    const shouldAutoEnableSignificance = userInitiated && canShowSignificance
+      && !nativeGraphLinked && !state.showSignificanceBars;
     if(shouldAutoEnableSignificance){
       state.pendingAutoShowSignificance = true;
       setStatsStatus('Preparing significance bars…');
     }
     const autoShowSignificanceRequested = canShowSignificance && state.pendingAutoShowSignificance === true;
-    let context = getBoxStatsContextState(statsSession, { syncFallbackFromState: true });
+    let context = getBoxStatsContextState(statsSession);
     if((!context || !Array.isArray(context.traces) || !context.traces.length)
       && ensureBoxStatsContextForActiveData(getActiveBoxWorkspaceTabId() || null, 'stats-compute-click')){
-      context = getBoxStatsContextState(statsSession, { syncFallbackFromState: true });
+      context = getBoxStatsContextState(statsSession);
     }
     if((!context || !Array.isArray(context.traces) || !context.traces.length)
       && hydrateBoxStatsSurfaceFromTabPayload(getActiveBoxWorkspaceTabId() || null, 'stats-compute-click-bootstrap')){
-      context = getBoxStatsContextState(statsSession, { syncFallbackFromState: true });
+      context = getBoxStatsContextState(statsSession);
     }
     if(!context || !Array.isArray(context.traces) || !context.traces.length){
       requestBoxStatsComputeAfterContextReady('stats-compute-context-missing', {
-        preservePendingAutoShow: true,
+        userInitiated, preservePendingAutoShow: true,
         session: statsSession
       });
       return;
@@ -28107,7 +29977,7 @@ ${report.resultsText}` : '');
       : resolveActiveBoxSvg(getActiveBoxWorkspaceTabId() || null);
     if(!contextSvg){
       requestBoxStatsComputeAfterContextReady('stats-compute-svg-missing', {
-        preservePendingAutoShow: true,
+        userInitiated, preservePendingAutoShow: true,
         session: statsSession
       });
       boxLog('Debug: box stats compute deferred (missing svg)', {
@@ -28124,6 +29994,7 @@ ${report.resultsText}` : '');
         reason: 'context-svg-rebind'
       });
     }
+    normalizeBoxStatsSelectionForContext(context.traces, statsSession);
     const currentSignature = buildStatsSignature(context.traces);
     if(currentSignature && currentSignature !== context.signature){
       const nextVersion = (Number(state.statsContextVersion) || Number(context.version) || 0) + 1;
@@ -28144,15 +30015,18 @@ ${report.resultsText}` : '');
     }
     const previousSignificanceState = getBoxSignificanceResultsState(statsSession);
     const previousSignificanceMaxLevel = normalizeBoxSignificanceMaxLevel(previousSignificanceState.significanceMaxLevel);
+    // An immediate invocation supersedes the same owner's deferred request.
+    if(statsSession?.cache) statsSession.cache.statsComputeRequest = null;
     const computationRuntime = updateBoxStatsRuntimeState(statsSession, runtime => {
       runtime.pending = true;
       // The invocation session is the statistics owner. Never relabel owner-scoped
       // work from whichever Box tab happens to be projected at this instant.
       runtime.ownerTabId = statsSession?.tabId || null;
       runtime.ownerPayloadSignature = getBoxTabPayloadSignature(runtime.ownerTabId);
-      runtime.computeAfterContextReady = false;
     });
     const computationOwnerTabId = computationRuntime.ownerTabId || null;
+    const publicationApi = global.Main?.session;
+    const publicationOwner = publicationApi?.captureDerivedPublicationOwner?.(computationOwnerTabId);
     let statsAsyncScope = null;
     let statsAsyncMeta = null;
     if(computationOwnerTabId && Shared.componentLifecycle?.createAsyncScope){
@@ -28197,9 +30071,10 @@ ${report.resultsText}` : '');
           currentContextVersion: currentContext?.version || 0
         });
       }
-      return !!ownerSession && asyncCurrent && contextCurrent;
+      return !!ownerSession && asyncCurrent && contextCurrent
+        && (!publicationOwner || publicationApi.isDerivedPublicationCurrent(publicationOwner));
     };
-    updateStatsButtonState({ disabled: true, label: 'Calculating…' });
+    updateStatsButtonState({ disabled: true, phase: 'calculating' });
     setStatsStatus('Calculating statistics…');
     const perfApi = Shared.Performance;
     const statsPerf = perfApi?.start('box.stats', { component: 'box', mode: state.tableFormat });
@@ -28230,7 +30105,7 @@ ${report.resultsText}` : '');
         ? (state.statsLastRunVersion === context.version && state.statsLastRunVersion > 0)
         : (Number(ownerResults.lastRunVersion) === Number(context.version) && ownerResults.lastRunVersion > 0);
       if(ownerActive && stillCurrent && hasFreshResultsForContext && state.showSignificanceBars && state.statsLastAnnotationModel){
-        const latestContext = getBoxStatsContextState(statsSession, { syncFallbackFromState: true });
+        const latestContext = getBoxStatsContextState(statsSession);
         const projectionContext = latestContext
           && latestContext.signature === context.signature
           && latestContext.version === context.version
@@ -28251,7 +30126,7 @@ ${report.resultsText}` : '');
         }
       }
       if(ownerActive){
-        updateStatsButtonState({ disabled: false, label: 'Calculate statistics' });
+        updateStatsButtonState({ disabled: false });
         if(!stillCurrent){
           updateSignificanceControlState({ statsReady: false });
         }
@@ -28268,7 +30143,15 @@ ${report.resultsText}` : '');
       // Persist the tab payload immediately if the computed results belong to the current context
       try{
         if(ownerActive && stillCurrent && state.statsLastRunVersion === context.version){
-          persistBoxStatsTabState('stats-computed', statsSession);
+          if(userInitiated){
+            persistBoxStatsTabState('stats-computed', statsSession);
+          }else{
+            // Derived import results do not advance the genuine user revision.
+            global.Main?.session?.persistActiveTabState?.(statsSession.tabId, {
+              reason:'stats-computed', origin:'lifecycle',
+              snapshotIntent:{captureLivePayload:true,allowSkipLivePayloadCapture:false}
+            });
+          }
         }
       }catch(e){
         boxLog('Debug: persistActiveTabState after stats compute failed', { err: e?.message || String(e) });
@@ -28279,6 +30162,10 @@ ${report.resultsText}` : '');
     };
 
     const publishStatsSuccess = (model, refreshReason) => {
+      if(rejectUnavailableBoxStatsResult(model, statsSession)){
+        statsOutcome='unavailable';
+        return;
+      }
       const computedSignature = buildStatsSignature(context.traces, model?.postHocResolution, {
         varianceConcern: model?.assumptionDiagnostics?.varianceConcern === true
       });
@@ -28293,13 +30180,10 @@ ${report.resultsText}` : '');
         }
       }
       state.pendingAutoShowSignificance = false;
-      updateBoxStatsRuntimeState(statsSession, runtime => {
-        runtime.computeAfterContextReady = false;
-      });
       updateBoxSignificanceResultsState(statsSession, next => {
         next.suppressNextStatsSvgReapply = false;
       });
-      const latestContext = getBoxStatsContextState(statsSession, { syncFallbackFromState: true });
+      const latestContext = getBoxStatsContextState(statsSession);
       const projectionContext = latestContext
         && latestContext.signature === context.signature
         && latestContext.version === context.version
@@ -28316,29 +30200,13 @@ ${report.resultsText}` : '');
     };
 
     const persistDeferredStatsToOwnerPayload = (ownerSession, deferredState, reason = 'box-stats-deferred') => {
-      const owner = ownerSession;
-      const ownerTabId = String(owner?.tabId || '').trim();
-      const sessionApi = global.Main?.session || null;
-      if(!ownerTabId || typeof sessionApi?.updateTabPayload !== 'function'){
-        return false;
-      }
-      return sessionApi.updateTabPayload(ownerTabId, draft => {
-        const next = draft && typeof draft === 'object' ? draft : { type: 'box', config: {} };
-        next.config = next.config && typeof next.config === 'object' ? next.config : {};
-        const previousStats = next.config.stats && typeof next.config.stats === 'object' ? next.config.stats : {};
-        next.config.stats = {
-          ...previousStats,
-          deferredModel: cloneSimple(deferredState.deferredModel) || null,
-          deferredContextSignature: deferredState.deferredContextSignature || null,
-          deferredContextVersion: Number(deferredState.deferredContextVersion) || 0,
-          deferredAutoShowSignificance: deferredState.deferredAutoShowSignificance === true
-        };
-        return next;
-      }, {
-        reason,
-        origin: 'system',
-        renderEquivalent: true
-      });
+      if(!ownerSession || !publicationOwner || publicationOwner.tab.id !== ownerSession.tabId) return false;
+      return publicationApi.publishDerivedTabPayload(publicationOwner, {
+        'config.stats.deferredModel': cloneSimple(deferredState.deferredModel) || null,
+        'config.stats.deferredContextSignature': deferredState.deferredContextSignature || null,
+        'config.stats.deferredContextVersion': Number(deferredState.deferredContextVersion) || 0,
+        'config.stats.deferredAutoShowSignificance': deferredState.deferredAutoShowSignificance === true
+      }, { reason, renderEquivalent: true });
     };
 
     const storeDeferredStatsModel = model => {
@@ -28352,7 +30220,9 @@ ${report.resultsText}` : '');
       results.deferredContextVersion = Number(context.version) || 0;
       results.deferredAutoShowSignificance = autoShowSignificanceRequested;
       setBoxStatsResultsState(results, owner, { mirrorActive: false });
-      persistDeferredStatsToOwnerPayload(owner, results, 'box-stats-worker-deferred');
+      if(persistDeferredStatsToOwnerPayload(owner, results, 'box-stats-worker-deferred')){
+        Shared.componentLifecycle?.statsCalculation?.succeeded('box', owner);
+      }
       boxLog('Debug: box stats worker result stored for inactive owner', {
         ownerTabId: owner.tabId || null,
         contextSignature: results.deferredContextSignature,
@@ -28374,31 +30244,19 @@ ${report.resultsText}` : '');
       publishStatsSuccess(model, 'box-stats-local');
     };
 
-    let selectedIndices = Array.from(state.selectedCols || [])
-      .map(idx => Number(idx))
-      .filter(idx => Number.isInteger(idx) && idx >= 0 && idx < context.traces.length);
-    if(!selectedIndices.length){
-      const annotationFallback = Array.isArray(state.statsLastAnnotationModel?.indices)
-        ? state.statsLastAnnotationModel.indices
-            .map(idx => Number(idx))
-            .filter(idx => Number.isInteger(idx) && idx >= 0 && idx < context.traces.length)
-        : [];
-      if(annotationFallback.length){
-        selectedIndices = annotationFallback;
-        state.selectedCols = new Set(annotationFallback);
-        commitBoxSelectionStateToSession({ selectedCols: state.selectedCols }, statsSession);
-        boxLog('Debug: box stats compute selection fallback from annotation model', {
-          count: annotationFallback.length,
-          reason: 'manual'
-        });
-      }else if(Array.isArray(context.traces) && context.traces.length){
-        selectedIndices = context.traces.map((_, idx) => idx);
-        state.selectedCols = new Set(selectedIndices);
-        commitBoxSelectionStateToSession({ selectedCols: state.selectedCols }, statsSession);
-        boxLog('Debug: box stats compute selection fallback from traces', {
-          count: selectedIndices.length,
-          reason: 'manual'
-        });
+    const selectedIndices = state.tableFormat === 'grouped'
+      ? Array.from(state.selectedCols)
+      : resolveBoxContrastColumns(state.selectedCols, state.statsContrastColumns);
+    if(state.tableFormat !== 'grouped'){
+      const selected = new Set(selectedIndices);
+      const invalidReference = state.statsMode === 'reference' && !selected.has(state.statsRef);
+      const invalidPair = state.statsMode === 'custom' && state.statsCustomPairs.some(pair => !selected.has(pair.ai) || !selected.has(pair.bi));
+      if(invalidReference || invalidPair){
+        publishStatsSuccess({ ok: false, message: invalidReference
+          ? 'Select an available reference among the chosen groups.'
+          : 'One or more custom comparisons reference unavailable or unselected groups.' }, 'box-stats-invalid-selection');
+        finalizeStatsComputation();
+        return;
       }
     }
     let valueCount = 0;
@@ -28406,19 +30264,21 @@ ${report.resultsText}` : '');
     if(state.tableFormat === 'grouped'){
       groupedPrepared = prepareGroupedStatsData(context.traces, context.helpers);
       if(groupedPrepared?.ok){
-        valueCount = (groupedPrepared.rowsWithData || 0) * (groupedPrepared.groupsCount || 0) * (groupedPrepared.conditionsCount || 0);
+        valueCount = groupedPrepared.inputKind==='summary'
+          ? groupedPrepared.cellMoments.flat().length
+          : (groupedPrepared.observedCellData || groupedPrepared.cellData).flat().reduce((total,cell)=>total+cell.length,0);
       }
     }else{
-      valueCount = selectedIndices.reduce((sum, idx) => sum + ((context.traces[idx]?.rawY || []).length), 0);
+      valueCount = selectedIndices.reduce((sum, idx) => sum + ((context.traces[findBoxTraceIndexBySourceColumn(context.traces, idx)]?.rawY || []).length), 0);
     }
     statsValueCount = valueCount;
     const selectedGroupCount = groupedPrepared?.ok
       ? Math.max(selectedIndices.length, Number(groupedPrepared.groupsCount) || 0)
       : selectedIndices.length;
     const requestedPostHoc = String(state.statsPostHoc || '').trim();
-    const usesStudentizedRange = ['tukey', 'gamesHowell', 'nemenyi'].includes(requestedPostHoc)
+    const usesStudentizedRange = state.tableFormat !== 'grouped' && (['tukey', 'gamesHowell', 'nemenyi'].includes(requestedPostHoc)
       || (requestedPostHoc === 'auto'
-        && (state.statsTest !== 'nonparametric' || state.statsPaired === true));
+        && (state.statsTest !== 'nonparametric' || state.statsPaired === true)));
     const studentizedRangePairCount = usesStudentizedRange
       ? (selectedGroupCount * (selectedGroupCount - 1)) / 2
       : 0;
@@ -28446,7 +30306,7 @@ ${report.resultsText}` : '');
             });
             return;
           }
-          const currentContext = getBoxStatsContextState(statsSession, { syncFallbackFromState: true });
+          const currentContext = getBoxStatsContextState(statsSession);
           if(!currentContext || currentContext.signature !== context.signature || currentContext.version !== contextVersion){
             boxLog('Debug: box stats worker result ignored',{ reason: 'stale-context', contextVersion, current: state.statsContextVersion });
             return;
@@ -28528,7 +30388,7 @@ ${report.resultsText}` : '');
       persistBoxStatsTabState(`${reason}-discard-old-row-random-method`,owner);
       return false;
     }
-    let context = getBoxStatsContextState(owner, { syncFallbackFromState: true });
+    let context = getBoxStatsContextState(owner);
     if(!context || !Array.isArray(context.traces) || !context.traces.length){
       return false;
     }
@@ -28554,6 +30414,7 @@ ${report.resultsText}` : '');
       persistBoxStatsTabState(`${reason}-discard-stale`, owner);
       return false;
     }
+    if(rejectUnavailableBoxStatsResult(model, owner)) return false;
     const computedSignature = buildStatsSignature(context.traces, model?.postHocResolution, {
       varianceConcern: model?.assumptionDiagnostics?.varianceConcern === true
     });
@@ -28575,7 +30436,7 @@ ${report.resultsText}` : '');
     state.statsContextVersion = context.version;
     state.statsContextSignature = context.signature || null;
     setStatsStatus('Statistics up to date.');
-    updateStatsButtonState({ disabled: false, label: 'Calculate statistics' });
+    updateStatsButtonState({ disabled: false, phase: 'current' });
     updateSignificanceControlState({ statsReady: true });
     const captured = captureBoxStatsResultsState(reason, owner, { captureLivePanel: true, computed: true });
     updateBoxStatsResultsFields(owner, next => {
@@ -28610,6 +30471,7 @@ ${report.resultsText}` : '');
         'stats-advanced-toggle'
       ]).has(reasonText);
     if(statsConfigChanged){
+      Shared.componentLifecycle?.statsCalculation?.settingsChanged('box', requestedOwner);
       state.statsLastRunVersion = 0;
       const ownerSession = requestedOwner || getBoxProjectionSession({ reason: 'box-projection-mutation' }) || getActiveBoxSessionForState();
       // Analysis settings define the result model. Invalidate the durable result snapshot
@@ -28629,7 +30491,7 @@ ${report.resultsText}` : '');
         clearBoxSignificanceAnnotations(activeSvg);
       }
     }
-    const ctx = getBoxStatsContextState(requestedOwner || getActiveBoxSessionForState(), { syncFallbackFromState: true });
+    const ctx = getBoxStatsContextState(requestedOwner || getActiveBoxSessionForState());
     const hasContext = ctx && Array.isArray(ctx.traces) && ctx.traces.length > 0;
     const hasRestoredStatsOutputs = !!(
       (els.statsResults && els.statsResults.childNodes && els.statsResults.childNodes.length)
@@ -28653,15 +30515,16 @@ ${report.resultsText}` : '');
       });
       if(preserveSavedStatsWithoutContext){
         setStatsStatus('Statistics up to date.');
-        updateStatsButtonState({ disabled: false, label: 'Calculate statistics' });
+        updateStatsButtonState({ disabled: false, phase: 'current' });
         updateSignificanceControlState({ statsReady: true });
         return false;
       }
       if(statsConfigChanged){
         Shared.statsReporting?.markPanelStale?.(els.statsResults);
         Shared.statsReporting?.markPanelStale?.(els.statsTable);
-        setStatsStatus('Statistics settings changed. Calculate statistics when the graph is ready to update the results.');
-        updateStatsButtonState({ disabled: true, label: 'Calculate statistics' });
+        setStatsStatus(Shared.componentLifecycle.statsCalculation.invalidationMessage('box', requestedOwner,
+          'Statistics settings changed. Calculate statistics when the graph is ready to update the results.'));
+        updateStatsButtonState({ disabled: true });
         updateSignificanceControlState({ statsReady: false });
         return false;
       }
@@ -28696,12 +30559,60 @@ ${report.resultsText}` : '');
   // Legacy in-component computeStats() was removed after worker/local parity tests passed.
 
 
+  function renderBoxDraggableAxisTitle({
+    axis, semanticAxis = axis, text, fontSize, defaultPosition, storedPosition, metrics, svg, addAxisElement, drawSession
+  }){
+    const key = `${axis}Label`;
+    const role = `${semanticAxis}Title`;
+    let { x, y } = defaultPosition;
+    if(storedPosition?.relX !== undefined && storedPosition?.relY !== undefined){
+      x = metrics.xOrigin + storedPosition.relX * metrics.xScale;
+      y = metrics.yOrigin + storedPosition.relY * metrics.yScale;
+    }else if(storedPosition?.x !== undefined && storedPosition?.y !== undefined){
+      ({ x, y } = storedPosition);
+    }
+    const element = addAxisElement('text', {
+      x, y, ...(axis === 'y' ? { transform: `rotate(-90 ${x} ${y})` } : {}),
+      'text-anchor': 'middle', 'font-size': fontSize, fill: chartStyle.TEXT_COLOR
+    });
+    element.setAttribute('data-box-axis-title', axis);
+    element.textContent = text;
+    markFontEditable(element, role, role);
+    bindBoxInlineTextInteraction(element, drawSession, semanticAxis + 'Label');
+    const commit = pos => {
+      const labels = normalizeBoxLabelState(drawSession.state.labels, drawSession.state);
+      const positions = {
+        ...labels.labelPositions,
+        [key]: {
+          x: pos.x, y: pos.y,
+          relX: (pos.x - metrics.xOrigin) / metrics.xScale,
+          relY: (pos.y - metrics.yOrigin) / metrics.yScale
+        }
+      };
+      commitBoxLabelStateToSession({ labelPositions: positions }, drawSession);
+      if(isBoxSessionActiveForModuleState(drawSession)){
+        state.labelPositions = positions;
+      }
+    };
+    Shared.enableLabelDrag?.(element, svg, {
+      owner: drawSession,
+      positionKey: key,
+      positionMetrics: {
+        ...metrics, xScale: Math.max(metrics.xScale, 1), yScale: Math.max(metrics.yScale, 1)
+      },
+      deferInitialConstraint: true,
+      onDragEnd: commit
+    });
+    return { element, commit, requiresBoundaryConstraint: hasBoxExplicitLabelPosition(storedPosition) };
+  }
+
   async function renderBoxVerticalFrame(context = {}){
     const {
       H,
       W,
       add,
       addGrid,
+      addShade,
       addReference,
       annotationBaseOffset,
       annotationBracketSize,
@@ -28718,7 +30629,6 @@ ${report.resultsText}` : '');
       borderWidthPx,
       buildAxisElementAppender,
       buildAxisScale,
-      buildManualTicks,
       buildOrientationTraceRenderContext,
       cartesianRenderGeometry,
       checkpoint,
@@ -28728,6 +30638,7 @@ ${report.resultsText}` : '');
       createOrientationSwarmRenderer,
       debugEnabled,
       drawSession,
+      resolveTraceColor,
       ymin,
       ymax,
       ensureNegativeAutoAxisLowerPadding,
@@ -28739,10 +30650,12 @@ ${report.resultsText}` : '');
       getAdditionalLineStyle,
       graphTypeRaw,
       gridLayer,
+      axisLayer,
       gridStrokeAttrs,
       gridStrokeStyle,
       hasExplicitPointSize,
       individualSummaryMode,
+      categorySummaryTraces,
       isGroupedMode,
       isNearZeroScaleValue,
       isResizeLiveCanvasPreview,
@@ -28757,6 +30670,7 @@ ${report.resultsText}` : '');
       pointRadius: fallbackPointRadius,
       previousBoxSvg2d,
       registerAdditionalLineControlElement,
+      renderCategoricalSeparators,
       registerAxisHitLine,
       renderOrientationBarTrace,
       renderOrientationBoxOrNotchedTrace,
@@ -28771,6 +30685,7 @@ ${report.resultsText}` : '');
       scaleDataMin,
       shouldRenderZeroReferenceLine,
       showFrame,
+      axisPresentation2d,
       showGrid,
       showSignificance,
       significanceStyle,
@@ -28778,6 +30693,7 @@ ${report.resultsText}` : '');
       token,
       traces,
       xTickMeasureProfile,
+      xTitleMeasureProfile,
       yTickMeasureProfile,
     } = context;
     const tickFont = yTickMeasureProfile.fontSpec;
@@ -28832,7 +30748,7 @@ ${report.resultsText}` : '');
         reserveRotatedLabelSpace: true,
         bottomReserveMode: 'projected-tick-label',
         preservePlotRail: true,
-        includeAxisTitleReserve: false,
+        includeAxisTitleReserve: !!String(state.xLabelText || '').trim(),
         labelRotationAngleDeg: 45,
         manualLabelRotationAngleDeg: manualXAxisLabelAngle,
         labelReserveMarginPx: compactLabelMargin,
@@ -28975,8 +30891,11 @@ ${report.resultsText}` : '');
         applyLogTickOverride(yScale);
         ensureNegativeAutoAxisLowerPadding(yScale);
       }
+      if(getBrokenAxisEnabled('y',drawSession)) yScale.ticks=chartStyle.resolveBrokenAxisMajorTicks(yScale,getBrokenAxisSegments('y',drawSession));
       updateAxisTickFormatter(yScale.ticks.map(t => logScale ? invertBoxLogValue(t, logBase) : t));
-      tickLabels = yScale.ticks.map(t => formatTick(logScale ? invertBoxLogValue(t, logBase) : t));
+      tickLabels = getBrokenAxisEnabled('y',drawSession)&&!logScale
+        ?chartStyle.resolveBrokenAxisTickLabels(yScale,getBrokenAxisSegments('y',drawSession),getAxisAdditionalTicks('y',drawSession),formatTick,Number)
+        :yScale.ticks.map(t => formatTick(logScale ? invertBoxLogValue(t, logBase) : t));
       tickWidths = tickLabels.map(lbl => chartStyle.measureText(lbl, tickFont));
       maxTickWidth = Math.max(...tickWidths, 0);
       yLabelGap = maxTickWidth + yMajorTickLength + tickGap;
@@ -29051,8 +30970,8 @@ ${report.resultsText}` : '');
       : 0;
     const topReservePx = Math.max(0, Number(marginLocal.top) || 0);
     const bottomReservePx = Math.max(0, Number(marginLocal.bottom) || 0);
-    const minPlotHeightPx = Math.max(120, Math.round((fs || 12) * 6));
-    updateBoxGraphGeometry({
+    const minPlotHeightPx = resolveBoxMinimumPlotDimensions(drawSession, fs).height;
+    const measuredGeometry = {
       frame: resolveBoxFrameGeometry(els.svgBox, { width: canvasWidthLocal, height: canvasHeightLocal }),
       reserves: {
         topPx: topReservePx,
@@ -29080,7 +30999,7 @@ ${report.resultsText}` : '');
         maxLevel: Number.isFinite(Number(maxLevelEstimate)) ? Number(maxLevelEstimate) : null,
         requiredTopPx: Math.max(0, Number(topExtra) || 0)
       }
-    }, { session: drawSession, svgBox: els.svgBox, reason: 'vertical-layout' });
+    };
     boxLog('Debug: box layout',{
       margin: marginLocal,
       baselineMargins,
@@ -29162,21 +31081,40 @@ ${report.resultsText}` : '');
     const brokenScale = valueAxis.brokenScale;
     const isYValueVisible = valueAxis.isValueVisible;
     const y2px = valueAxis.projectValue;
+    const dataValueToPixel = value => {
+      if(!logScale) return y2px(value);
+      const projected = chartStyle.projectLogCoordinate(value, logBase, getBoxLogDisplayPolicy(drawSession));
+      return y2px(projected ?? yScale.min);
+    };
     const minorTickStyle = chartStyle.resolveMinorTickStyle({ tickLength: tickLen, strokeWidth: axisStrokeWidth });
     const minorTicksY = valueAxis.minorTicks;
     const localBandWidthForTrace = categoricalLayout.resolveLocalBandSize;
     const xCenter = categoricalLayout.resolveCenter;
     const stripMinCenterPitch = runtime.stripMinCenterPitch;
-    const addAxisElement = buildAxisElementAppender(axisStrokeWidth);
+    let axisDrawingRole = 'y';
+    const axisPresentationPlan = Shared.cartesianAxisPresentation.plan(axisPresentation2d, {
+      plotRect: { x: yAxisX, y: marginLocal.top, width: plotRightX - yAxisX, height: plotHLocal },
+      xTicks: categoricalLayout.tickCenters,
+      yTicks: yScale.ticks.map(y2px),
+      xMinorTicks: [], yMinorTicks: minorTicksY.map(y2px),
+      xMinorTickLength: 0, yMinorTickLength: minorTickStyle.length,
+      numericX: false, numericY: true,
+      xTickLength: xMajorTickLength, yTickLength: yMajorTickLength
+    });
+    const axisRoleGroups = Shared.cartesianAxisPresentation.createRoleGroups(axisLayer || svg, axisPresentation2d,
+      { gap: axisPresentationPlan?.offsets.x });
+    const addAxisElement = buildAxisElementAppender(axisStrokeWidth, () => axisRoleGroups?.[axisDrawingRole]);
     const shouldAutoRenderZeroReferenceLine = shouldRenderZeroReferenceLine(yScale) && isYValueVisible(0);
-    const additionalYTicks = syncAutoZeroAxisAdditionalTick('y', shouldAutoRenderZeroReferenceLine);
-    syncAutoZeroAxisAdditionalTick('x', false);
+    const additionalYTicks = syncAutoZeroAxisAdditionalTick('y', shouldAutoRenderZeroReferenceLine,drawSession);
+    syncAutoZeroAxisAdditionalTick('x', false,drawSession);
     const showZeroReferenceLine = additionalYTicks.some(entry => isAxisValueNearZero(entry?.value) && entry?.showLine !== false);
     let stackOffsets = null;
     // Keep categorical and value axes joined at the lower plot boundary for every
     // vertical graph type. Bars still originate at the zero reference through
     // renderOrientationBarTrace; the zero line is a separate visual reference.
     const xAxisY = marginLocal.top + plotHLocal;
+    renderCategoricalSeparators('x',categoricalLayout,marginLocal.top,xAxisY,
+      brokenScale?.isBroken ? brokenScale.segments.map(segment => [y2px(segment.start),y2px(segment.end)]) : null);
     const stripAutoSizeRadiusConstrained = runtime.stripAutoSizeRadiusConstrained;
 
     const displayedPointSharedRadiusProfile = runtime.displayedPointSharedRadiusProfile;
@@ -29200,9 +31138,9 @@ ${report.resultsText}` : '');
       addGrid('path', Object.assign({ d: gridPathData, fill: 'none', 'data-grid-control': '1' }, gridStrokeAttrs));
     }
     boxLog('Debug: box grid stroke scaled',{ horizontal: yScale.ticks.length, gridStrokeStyle, visible: showGrid });
-    const yTickPositions = yScale.ticks.map(t => y2px(t));
-    let axisYStart = yTickPositions.length ? Math.min(...yTickPositions) : marginLocal.top;
-    let axisYEnd = yTickPositions.length ? Math.max(...yTickPositions) : marginLocal.top + plotHLocal;
+    const yFrameSpan = chartStyle.axisTicks?.resolveFrameSpan?.(yScale, y2px) || null;
+    let axisYStart = yFrameSpan ? yFrameSpan.start : marginLocal.top;
+    let axisYEnd = yFrameSpan ? yFrameSpan.end : marginLocal.top + plotHLocal;
     if(axisYStart === axisYEnd){
       axisYStart = marginLocal.top;
       axisYEnd = marginLocal.top + plotHLocal;
@@ -29325,7 +31263,8 @@ ${report.resultsText}` : '');
           y2: y,
           stroke: axisStroke,
           'stroke-width': minorTickStyle.strokeWidth,
-          'stroke-linecap': 'round',
+          'stroke-linecap': minorTickStyle.strokeLinecap,
+          'data-axis-minor-tick':'y',
           opacity: minorTickStyle.opacity
         });
       });
@@ -29335,7 +31274,7 @@ ${report.resultsText}` : '');
         return; // Skip ticks that fall in gaps
       }
       const y = y2px(t);
-      const yMajorTick = addAxisElement('line',{ x1: yAxisX - yMajorTickLength, y1: y, x2: yAxisX, y2: y, stroke: axisStroke, 'stroke-width': axisStrokeWidth });
+      const yMajorTick = addAxisElement('line',{ x1: yAxisX + (axisPresentation2d.frameStyle === 'inward' ? yMajorTickLength : -yMajorTickLength), y1: y, x2: yAxisX, y2: y, stroke: axisStroke, 'stroke-width': axisStrokeWidth });
       yMajorTick?.setAttribute?.('data-box-major-tick-axis', 'y');
       const txt = addAxisElement('text',{ x: yAxisX - (yMajorTickLength + tickGap), y, 'font-size': fs, 'text-anchor': 'end', 'dominant-baseline': 'middle', fill: chartStyle.TEXT_COLOR });
       txt.setAttribute('data-box-axis-tick', 'y');
@@ -29343,6 +31282,16 @@ ${report.resultsText}` : '');
       markFontEditable(txt,'yTick');
       yTickFontCount += 1;
       yMajorTickLabels.push({ pixel: y, node: txt });
+    });
+    axisExtras?.renderShading?.({
+      entries: additionalYTicks, axis: 'y', logScale,
+      toScaleValue: value => logScale ? chartStyle.projectLogCoordinate(value, logBase, getBoxLogDisplayPolicy(drawSession)) : Number(value),
+      axisMin: yScale.min, axisMax: yScale.max, toPixel: y2px,
+      plotStart: yAxisX, plotEnd: plotRightX,
+      visibleSegments: brokenScale?.isBroken ? brokenScale.segments : null,
+      addRect: attrs => {
+        addShade('rect', attrs);
+      }
     });
     if(additionalYTicks.length){
       const renderExtras = axisExtras && typeof axisExtras.renderLinearExtras === 'function'
@@ -29352,6 +31301,7 @@ ${report.resultsText}` : '');
         renderExtras({
           entries: additionalYTicks,
           logScale,
+          toScaleValue: value => logScale ? chartStyle.projectLogCoordinate(value, logBase, getBoxLogDisplayPolicy(drawSession)) : Number(value),
           axisMin: yScale.min,
           axisMax: yScale.max,
           majorTicks: yScale.ticks,
@@ -29421,13 +31371,14 @@ ${report.resultsText}` : '');
         });
       }
     }
+    axisDrawingRole = 'x';
     const xIntervalSetting = getAxisTickInterval('x');
     const xInterval = Number.isFinite(xIntervalSetting) && xIntervalSetting > 1 ? Math.max(1, Math.round(xIntervalSetting)) : null;
     const axisXEnd = plotRightX;
     addAxisElement('line',{ x1: yAxisX, y1: xAxisY, x2: axisXEnd, y2: xAxisY, stroke: axisStroke, 'stroke-linecap': 'square', 'stroke-width': axisStrokeWidth, 'data-box-primary-axis': 'x' });
     registerAxisHitLine(addAxisElement, { x1: yAxisX, y1: xAxisY, x2: axisXEnd, y2: xAxisY }, axisControlConfig('x'));
     boxLog('Debug: box axes stroke scaled',{ axisStrokeWidth });
-    renderSharedPlotFrame({ margin: { ...marginLocal, left: yAxisX }, plotW: plotWUsed, plotH: plotHLocal, showFrame, sides: ['top', 'right'] });
+    renderSharedPlotFrame({ margin: { ...marginLocal, left: yAxisX }, plotW: plotWUsed, plotH: plotHLocal, showFrame, sides: ['top', 'right'], presentationPlan: axisPresentationPlan });
     const xLabelOffset = xMajorTickLength + tickGap;
     const xLabels = [];
     let xTickFontCount = 0;
@@ -29437,7 +31388,7 @@ ${report.resultsText}` : '');
         return;
       }
       const x = categoricalLayout.tickCenters[i];
-      const xMajorTick = addAxisElement('line',{ x1: x, y1: xAxisY, x2: x, y2: xAxisY + xMajorTickLength, stroke: axisStroke, 'stroke-width': axisStrokeWidth });
+      const xMajorTick = addAxisElement('line',{ x1: x, y1: xAxisY, x2: x, y2: xAxisY + (axisPresentation2d.frameStyle === 'inward' ? -xMajorTickLength : xMajorTickLength), stroke: axisStroke, 'stroke-width': axisStrokeWidth });
       xMajorTick?.setAttribute?.('data-box-major-tick-axis', 'x');
       const labelText = lab || `Category ${i + 1}`;
       const extra = Shared.computeAxisLabelYOffset ? Shared.computeAxisLabelYOffset(fs, xMajorTickLength, tickGap) : 0;
@@ -29494,60 +31445,31 @@ ${report.resultsText}` : '');
     if(xInterval && axisLabels.length){
       boxLog('Debug: box x-axis tick filter',{ interval: xInterval, rendered: renderedXTicks, total: axisLabels.length });
     }
-    const yLabelOffsetSpan = (maxTickWidth + yMajorTickLength + tickGap + axisMetrics.axisTitleGap + fs * 0.5);
-    const defaultYX = yAxisX - yLabelOffsetSpan;
-    const defaultYY = marginLocal.top + plotHLocal / 2;
-    const yLabelPos = state.labelPositions?.yLabel;
-
-    // Convert relative positions to absolute if needed for yLabel
-    let absoluteYTextX = defaultYX;
-    let absoluteYTextY = defaultYY;
-    if (yLabelPos) {
-      if (yLabelPos.relX !== undefined && yLabelPos.relY !== undefined) {
-        // Use relative positioning
-        absoluteYTextX = yAxisX + yLabelPos.relX * yLabelOffsetSpan;
-        absoluteYTextY = marginLocal.top + yLabelPos.relY * plotHLocal;
-      } else if (yLabelPos.x !== undefined && yLabelPos.y !== undefined) {
-        // Use absolute positioning (backward compatibility)
-        absoluteYTextX = yLabelPos.x;
-        absoluteYTextY = yLabelPos.y;
-      }
-    }
-
-    const yText = addAxisElement('text',{ x: absoluteYTextX, y: absoluteYTextY, transform: `rotate(-90 ${absoluteYTextX} ${absoluteYTextY})`, 'text-anchor': 'middle', 'font-size': fs, fill: chartStyle.TEXT_COLOR });
-    yText.setAttribute('data-box-axis-title', 'y');
-    yText.textContent = state.yLabelText;
-    markFontEditable(yText,'yTitle','yTitle');
-    bindBoxInlineTextInteraction(yText, drawSession, 'yLabel');
-    const commitYLabelPosition = pos => {
-      const relX = (pos.x - yAxisX) / yLabelOffsetSpan;
-      const relY = (pos.y - marginLocal.top) / plotHLocal;
-      state.labelPositions.yLabel = {
-        x: pos.x,
-        y: pos.y,
-        relX: relX,
-        relY: relY
-      };
-      commitBoxLabelStateToSession({ labelPositions: state.labelPositions }, drawSession);
-      boxLog('Debug: box y-label position saved', { absolute: pos, relative: { relX, relY } });
-    };
-    // Enable drag for y-axis label
-    if(typeof Shared.enableLabelDrag === 'function'){
-      Shared.enableLabelDrag(yText, svg, {
-        positionKey: 'yLabel',
-        positionMetrics: {
-          xOrigin: yAxisX,
-          xScale: Math.max(yLabelOffsetSpan, 1),
-          yOrigin: marginLocal.top,
-          yScale: Math.max(plotHLocal, 1)
-        },
-        deferInitialConstraint: true,
-        onDragEnd: commitYLabelPosition
+    if(String(state.xLabelText || '').trim()){
+      const xTitle = addAxisElement('text', {
+        x: yAxisX + plotWLocal / 2,
+        y: xAxisY + bottomLayout.titleOffset,
+        'text-anchor': 'middle',
+        'font-size': xTitleMeasureProfile?.fontSizePx || fs,
+        fill: chartStyle.TEXT_COLOR
       });
+      xTitle.setAttribute('data-box-axis-title', 'x');
+      xTitle.textContent = state.xLabelText;
+      markFontEditable(xTitle, 'xTitle', 'xTitle');
+      bindBoxInlineTextInteraction(xTitle, drawSession, 'xLabel');
     }
+    const yLabelOffsetSpan = maxTickWidth + yMajorTickLength + tickGap + axisMetrics.axisTitleGap + fs * 0.5;
+    axisDrawingRole = 'y';
+    const axisTitleBinding = renderBoxDraggableAxisTitle({
+      axis: 'y', text: state.yLabelText, fontSize: fs,
+      defaultPosition: { x: yAxisX - yLabelOffsetSpan, y: marginLocal.top + plotHLocal / 2 },
+      storedPosition: state.labelPositions?.yLabel,
+      metrics: { xOrigin: yAxisX, xScale: yLabelOffsetSpan, yOrigin: marginLocal.top, yScale: plotHLocal },
+      svg, addAxisElement, drawSession
+    });
     const renderSwarmPointsVertical = createOrientationSwarmRenderer({
       orientation: 'vertical',
-      coordProjector: value => y2px(value),
+      coordProjector: value => dataValueToPixel(value),
       nextMarginLeft: marginLocal.left,
       nextMarginTop: marginLocal.top,
       nextPlotW: plotWLocal,
@@ -29565,6 +31487,12 @@ ${report.resultsText}` : '');
     const connectionMapsByTrace = connectPointsActive ? new Array(traces.length).fill(null) : null;
     const annotationMaxByTrace = new Array(traces.length).fill(null);
     let annotationObstaclePaddingPx = annotationDataObstaclePadding;
+    const categorySummaryDrawn = renderBoxCategorySummaries({
+      drawSession, individualSummaryMode, categorySummaryTraces,
+      traces, categoricalLayout, orientation: 'vertical', valueToPixel: dataValueToPixel,
+      add, resolveTraceColor, borderWidthPx, errorBarWidthPx, pointRadius,
+      onClick: handleBoxSummaryClick
+    });
     for(let i = 0; i < traces.length; i++){
       if(!isBoxDrawTokenCurrent(drawSession, token)){
         boxLog('boxplot draw cancelled during render loop',{ token });
@@ -29579,11 +31507,12 @@ ${report.resultsText}` : '');
         traceIndex: i,
         resolveCenter: xCenter,
         resolveLocalBand: localBandWidthForTrace,
-        valueToPixel: y2px
+        valueToPixel: dataValueToPixel
       });
       if(!traceContext){
         continue;
       }
+      const tracePointMode = resolveBoxTracePointMode(traces[i], i, pointMode, drawSession);
       const {
         trace: t,
         summary,
@@ -29628,12 +31557,12 @@ ${report.resultsText}` : '');
           baseValue: wMax,
           summary,
           outliers,
-          pointMode
+          pointMode: tracePointMode
         });
-        if(pointMode === 'overlay' || pointMode === 'side' || (pointMode === 'outliers' && outliers.length)){
-          const defaultDisplayedRadius = pointMode === 'overlay'
+        if(tracePointMode === 'overlay' || tracePointMode === 'side' || (tracePointMode === 'outliers' && outliers.length)){
+          const defaultDisplayedRadius = tracePointMode === 'overlay'
             ? resolveDisplayedPointRadiusFallback(displayedPointSharedRadiusProfile, 'overlay')
-            : resolveDisplayedPointRadiusFallback(displayedPointSharedRadiusProfile, pointMode);
+            : resolveDisplayedPointRadiusFallback(displayedPointSharedRadiusProfile, tracePointMode);
           annotationObstaclePaddingPx = Math.max(annotationObstaclePaddingPx, resolveConfiguredPointRadiusForAnnotation(i, defaultDisplayedRadius));
         }
         renderOrientationBoxOrNotchedTrace({
@@ -29646,7 +31575,7 @@ ${report.resultsText}` : '');
           iqr,
           sampleCount,
           valuePixels,
-          valueToPixel: y2px,
+          valueToPixel: dataValueToPixel,
           valueScale: yScale,
           centerCoord: cx,
           boxSpan: boxW,
@@ -29668,7 +31597,7 @@ ${report.resultsText}` : '');
           summary,
           sampleCount,
           mean,
-          valueToPixel: y2px,
+          valueToPixel: dataValueToPixel,
           centerCoord: cx,
           boxSpan: boxW,
           spanStart: x0,
@@ -29700,7 +31629,7 @@ ${report.resultsText}` : '');
           wMax,
           outliers,
           valuePixels,
-          valueToPixel: y2px,
+          valueToPixel: dataValueToPixel,
           valueScale: yScale,
           centerCoord: cx,
           boxSpan: boxW,
@@ -29709,6 +31638,8 @@ ${report.resultsText}` : '');
           strokeWidthEffective,
           opacityOverride,
           colorInfo,
+          overlayStroke,
+          whiskerAnnotation,
           annotationMaxByTrace,
           annotationObstaclePaddingPx,
           displayedPointSharedRadiusProfile
@@ -29717,13 +31648,14 @@ ${report.resultsText}` : '');
         violinPointBounds = violinResult.pointBounds;
         violinPointMaxHalfWidth = violinResult.pointMaxHalfSpan;
       }else if(graphTypeRaw === 'strip'){
-        annotationMaxByTrace[i] = resolveAnnotationDisplayedMaxValue({ baseValue: summary.max, summary, pointMode: 'overlay' });
+        annotationMaxByTrace[i] = resolveAnnotationDisplayedMaxValue({ baseValue: t.enteredSummary?.highValue ?? summary?.max, summary, pointMode: 'overlay' });
         annotationObstaclePaddingPx = Math.max(annotationObstaclePaddingPx, resolveConfiguredPointRadiusForAnnotation(i, Number(stripAutoSizeRadiusConstrained) > 0 ? Number(stripAutoSizeRadiusConstrained) : pointRadius));
         const useGlobalAutoSize = stripAutoSizeRadiusConstrained != null;
         const overrideRadius = useGlobalAutoSize && !hasExplicitPointSize(i)
           ? stripAutoSizeRadiusConstrained
           : null;
-        const swarmResult = await renderSwarmPointsVertical({
+        const showObservations = resolveBoxCategoricalPresentation(drawSession,drawSession?.state?.controls?.graphType || 'strip',individualSummaryMode).observations;
+        const swarmResult = t.enteredSummary || !showObservations ? {} : await renderSwarmPointsVertical({
           valueList: pointValueList,
           cx,
           localBand,
@@ -29734,7 +31666,7 @@ ${report.resultsText}` : '');
           tooltipGroupName,
           fillColor,
           borderColor,
-          groupAttrs: { 'data-individual': 'true', 'data-color-index': colorInfo.colorIndex },
+          groupAttrs: { 'data-individual': 'true', 'data-color-index': colorInfo.colorIndex, ...(colorInfo.plotObjectId ? { 'data-plot-object-id': colorInfo.plotObjectId } : {}) },
           opacityMultiplier: 1,
           debugLabel: 'individual',
           mean,
@@ -29756,10 +31688,10 @@ ${report.resultsText}` : '');
         if(connectPointsActive && swarmResult?.collectPointsByRow instanceof Map && swarmResult.collectPointsByRow.size){
           connectionMapsByTrace[i] = swarmResult.collectPointsByRow;
         }
-        if(individualSummaryMode !== 'none'){
+        if(shouldDrawStripSummaryOverlay(individualSummaryMode, t, categorySummaryDrawn, sampleCount, showObservations ? pointSampleCount : 0)){
           const reusedSummaryGroup = isResizeLiveCanvasPreview && hasReusableBoxSummaryGroup(previousBoxSvg2d, i)
             ? tryReuseBoxSummaryGroupDuringLiveResize({
-                targetGroup: add('g',{ 'data-trace': i, 'data-style-trace': colorInfo.styleIndex, 'data-summary': individualSummaryMode, 'data-color-index': colorInfo.colorIndex }),
+                targetGroup: add('g',{ 'data-trace': i, 'data-style-trace': colorInfo.styleIndex, 'data-summary': individualSummaryMode, 'data-color-index': colorInfo.colorIndex, ...(colorInfo.plotObjectId ? { 'data-plot-object-id': colorInfo.plotObjectId } : {}) }),
                 previousSvg: previousBoxSvg2d,
                 traceIndex: i,
                 nextMargin: { left: marginLocal.left, top: marginLocal.top },
@@ -29769,41 +31701,38 @@ ${report.resultsText}` : '');
             : false;
           if(!reusedSummaryGroup){
             const summaryContext = prepareStripIndividualSummaryOverlay({
-              createGroup: () => add('g',{ 'data-trace': i, 'data-style-trace': colorInfo.styleIndex, 'data-summary': individualSummaryMode, 'data-color-index': colorInfo.colorIndex }),
+              createGroup: () => add('g',{ 'data-trace': i, 'data-style-trace': colorInfo.styleIndex, 'data-summary': individualSummaryMode, 'data-color-index': colorInfo.colorIndex, ...(colorInfo.plotObjectId ? { 'data-plot-object-id': colorInfo.plotObjectId } : {}) }),
               onClick: handleBoxSummaryClick,
               localBand,
               traceIndex: i,
               styleTraceIndex: colorInfo.styleIndex,
-              getSummaryStyle,
+              getSummaryStyle: styleIndex => getSummaryStyle(styleIndex, traces[i], drawSession),
+              ownerSession: drawSession,
+              pointRadius,
+              pointStyle: getPointStyle(resolveBoxTraceStyleIndex(t,i),t,drawSession),
               fillColor,
               borderColor,
               errorBarWidthPx,
               borderWidthPx,
               mergeStrokeAttrsOnShape: true
             });
-            const { summaryCap, summaryPointHalfSpan, summaryStrokeWidth, summaryIntervalWidth, summaryStrokeAttrs, summaryAdd } = summaryContext;
             const summaryOps = createStripIndividualSummaryOps({
               orientation: 'vertical',
               centerCoord: cx,
-              valueToPixel: y2px,
-              summaryCap,
-              summaryPointHalfSpan,
-              summaryStrokeWidth,
-              summaryIntervalWidth,
-              summaryStrokeAttrs,
-              summaryAdd,
+              valueToPixel: dataValueToPixel,
+              ...summaryContext,
               summarySpec: t.__summarySpec,
               debugEnabled
             });
-            applyIndividualSummaryOverlay(individualSummaryMode, summary, valueList, summaryOps);
+            applyIndividualSummaryOverlay(t.__summarySpec, summaryOps);
           }
         }
       }
-      if(pointMode !== 'none' && graphTypeRaw !== 'strip'){
+      if(tracePointMode !== 'none' && graphTypeRaw !== 'strip'){
         const renderedPoints = await renderBoxTracePointsShared({
           orientation: 'vertical',
           graphTypeRaw,
-          pointMode,
+          pointMode: tracePointMode,
           traceIndex: i,
           colorIndex: colorInfo.colorIndex,
           drawToken: token,
@@ -29883,6 +31812,7 @@ ${report.resultsText}` : '');
       return categoricalLayout.tickCenters[idx];
     };
     return {
+      measuredGeometry,
       margin: marginLocal,
       baselineMargins,
       requiredMargins,
@@ -29894,17 +31824,14 @@ ${report.resultsText}` : '');
       minimumPlotHeight: minPlotHeightPx,
       plotW: plotWUsed,
       plotH: plotHLocal,
+      axisFrameSpans: { x: { axis: plotWUsed, frame: plotWLocal }, y: { axis: plotHLocal, frame: plotHLocal } },
       categoryCenter: traceCenter,
       valueToCoord: y2px,
       annotationMaxByTrace,
       annotationObstaclePaddingPx,
       titleX: categoricalPlotStart + plotWUsed / 2,
       titleY: Number.isFinite(titleBaselineY) ? titleBaselineY : (marginLocal.top / 2),
-      boundaryLabelBindings: [{
-        element: yText,
-        commit: commitYLabelPosition,
-        requiresBoundaryConstraint: hasBoxExplicitLabelPosition(yLabelPos)
-      }],
+      boundaryLabelBindings: [axisTitleBinding],
       flipAxisTargetApplied: flipAxisLayout.applied,
       baseCanvasHeight,
       significanceViewportExtension: unresolvedDownShift,
@@ -29923,6 +31850,7 @@ ${report.resultsText}` : '');
       W,
       add,
       addGrid,
+      addShade,
       addReference,
       annotationBaseOffset,
       annotationBracketSize,
@@ -29949,6 +31877,7 @@ ${report.resultsText}` : '');
       createOrientationSwarmRenderer,
       debugEnabled,
       drawSession,
+      resolveTraceColor,
       ymin,
       ymax,
       ensureNegativeAutoAxisLowerPadding,
@@ -29960,10 +31889,12 @@ ${report.resultsText}` : '');
       getAdditionalLineStyle,
       graphTypeRaw,
       gridLayer,
+      axisLayer,
       gridStrokeAttrs,
       gridStrokeStyle,
       hasExplicitPointSize,
       individualSummaryMode,
+      categorySummaryTraces,
       isGroupedMode,
       isNearZeroScaleValue,
       isResizeLiveCanvasPreview,
@@ -29978,6 +31909,7 @@ ${report.resultsText}` : '');
       pointRadius: fallbackPointRadius,
       previousBoxSvg2d,
       registerAdditionalLineControlElement,
+      renderCategoricalSeparators,
       registerAxisHitLine,
       renderOrientationBarTrace,
       renderOrientationBoxOrNotchedTrace,
@@ -29992,6 +31924,7 @@ ${report.resultsText}` : '');
       scaleDataMin,
       shouldRenderZeroReferenceLine,
       showFrame,
+      axisPresentation2d,
       showGrid,
       showSignificance,
       significanceStyle,
@@ -30127,7 +32060,7 @@ ${report.resultsText}` : '');
         targetTickCount: chartStyle.estimateTickCount(Math.max(plotWLocal, 40), { axis: 'x', fallback: 6 })
       });
       if(xIntervalSetting){
-        const manual = buildManualTicks(scaleDataMin, scaleDataMax, xIntervalSetting);
+        const manual = buildManualTicks(nextScale.min, nextScale.max, xIntervalSetting);
         if(manual){
           ensureNegativeAutoAxisLowerPadding(manual);
           nextScale = manual;
@@ -30137,11 +32070,14 @@ ${report.resultsText}` : '');
         applyLogTickOverride(nextScale);
         ensureNegativeAutoAxisLowerPadding(nextScale);
       }
+      if(getBrokenAxisEnabled('x',drawSession)) nextScale.ticks=chartStyle.resolveBrokenAxisMajorTicks(nextScale,getBrokenAxisSegments('x',drawSession));
       return nextScale;
     };
     let yScale = buildHorizontalValueScale();
     updateAxisTickFormatter(yScale.ticks.map(t => logScale ? invertBoxLogValue(t, logBase) : t));
-    const horizontalValueTickLabels = yScale.ticks.map(t => formatTick(logScale ? invertBoxLogValue(t, logBase) : t));
+    const horizontalValueTickLabels = getBrokenAxisEnabled('x',drawSession)&&!logScale
+      ?chartStyle.resolveBrokenAxisTickLabels(yScale,getBrokenAxisSegments('x',drawSession),getAxisAdditionalTicks('x',drawSession),formatTick,Number)
+      :yScale.ticks.map(t => formatTick(logScale ? invertBoxLogValue(t, logBase) : t));
     const horizontalEndpointMargins = chartStyle.computeXAxisEndpointLabelMargins({
       labels: horizontalValueTickLabels,
       labelMeasureFont: yTickMeasureProfile.fontSpec,
@@ -30169,11 +32105,15 @@ ${report.resultsText}` : '');
     requiredMargins.bottom = Math.max(requiredMargins.bottom, horizontalBottomLayout.requiredBottom || marginLocal.bottom);
     const topReservePx = Math.max(0, Number(marginLocal.top) || 0);
     const bottomReservePx = Math.max(0, Number(marginLocal.bottom) || 0);
+    const plotMinimum = resolveBoxMinimumPlotDimensions(drawSession, fs);
+    const importedMinimumHeight = Number(getBoxGraphGeometryForOwner(drawSession)?.plot?.importedMinimumPlotPx?.y);
     const minPlotHeightPx = flipAxisLayout.applied
-      ? Math.max(40, Math.round(plotHLocal))
-      : Math.max(120, Math.round((fs || 12) * 6));
-    const minPlotWidthPx = Math.max(120, Math.round((fs || 12) * 8));
-    updateBoxGraphGeometry({
+      ? Math.max(40, Number.isFinite(importedMinimumHeight) && importedMinimumHeight > 0
+        ? Math.min(Math.round(plotHLocal), importedMinimumHeight)
+        : Math.round(plotHLocal))
+      : plotMinimum.height;
+    const minPlotWidthPx = plotMinimum.width;
+    const measuredGeometry = {
       frame: resolveBoxFrameGeometry(els.svgBox, { width: canvasWidthLocal, height: canvasHeightLocal }),
       reserves: {
         topPx: topReservePx,
@@ -30201,7 +32141,7 @@ ${report.resultsText}` : '');
         maxLevel: Number.isFinite(Number(maxLevelEstimate)) ? Number(maxLevelEstimate) : null,
         requiredTopPx: 0
       }
-    }, { session: drawSession, svgBox: els.svgBox, reason: 'horizontal-layout' });
+    };
     if(debugEnabled){
       boxLog('Debug: box horizontal layout reserves', {
         baseCanvasWidth,
@@ -30231,7 +32171,7 @@ ${report.resultsText}` : '');
           const seg = brokenScale.segments[i];
           if(value >= seg.start && value <= seg.end){
             const fraction = (value - seg.start) / (seg.dataRange || 1);
-            return marginStart + seg.pixelStart + fraction * seg.heightPx;
+            return marginStart + seg.pixelStart + fraction * seg.lengthPx;
           }
         }
         if(value < brokenScale.segments[0].start){
@@ -30277,11 +32217,16 @@ ${report.resultsText}` : '');
     const brokenScaleX = valueAxis.brokenScale;
     const isXValueVisible = valueAxis.isValueVisible;
     const valueToX = valueAxis.projectValue;
+    const dataValueToPixel = value => {
+      if(!logScale) return valueToX(value);
+      const projected = chartStyle.projectLogCoordinate(value, logBase, getBoxLogDisplayPolicy(drawSession));
+      return valueToX(projected ?? yScale.min);
+    };
     const minorTickStyle = chartStyle.resolveMinorTickStyle({ tickLength: tickLen, strokeWidth: axisStrokeWidth });
     const minorTicksX = valueAxis.minorTicks;
     const renderSwarmPointsHorizontal = createOrientationSwarmRenderer({
       orientation: 'horizontal',
-      coordProjector: value => valueToX(value),
+      coordProjector: value => dataValueToPixel(value),
       nextMarginLeft: marginLocal.left,
       nextMarginTop: marginLocal.top,
       nextPlotW: plotWLocal,
@@ -30308,16 +32253,30 @@ ${report.resultsText}` : '');
 
     const displayedPointSharedRadiusProfile = runtime.displayedPointSharedRadiusProfile;
     const displayedPointSharedRadius = runtime.displayedPointSharedRadius;
-    const addAxisElement = buildAxisElementAppender(axisStrokeWidth);
+    let axisDrawingRole = 'y';
+    const axisPresentationPlan = Shared.cartesianAxisPresentation.plan(axisPresentation2d, {
+      plotRect: { x: marginLocal.left, y: plotTopY, width: plotWLocal, height: plotBottomY - plotTopY },
+      xTicks: yScale.ticks.map(valueToX),
+      yTicks: categoricalLayout.tickCenters,
+      xMinorTicks: minorTicksX.map(valueToX), yMinorTicks: [],
+      xMinorTickLength: minorTickStyle.length, yMinorTickLength: 0,
+      numericX: true, numericY: false,
+      xTickLength: xMajorTickLength, yTickLength: yMajorTickLength
+    });
+    const axisRoleGroups = Shared.cartesianAxisPresentation.createRoleGroups(axisLayer || svg, axisPresentation2d,
+      { gap: axisPresentationPlan?.offsets.x });
+    const addAxisElement = buildAxisElementAppender(axisStrokeWidth, () => axisRoleGroups?.[axisDrawingRole]);
     const shouldAutoRenderZeroReferenceLine = shouldRenderZeroReferenceLine(yScale) && isXValueVisible(0);
-    const additionalXTicks = syncAutoZeroAxisAdditionalTick('x', shouldAutoRenderZeroReferenceLine);
-    syncAutoZeroAxisAdditionalTick('y', false);
+    const additionalXTicks = syncAutoZeroAxisAdditionalTick('x', shouldAutoRenderZeroReferenceLine,drawSession);
+    syncAutoZeroAxisAdditionalTick('y', false,drawSession);
     const showZeroReferenceLine = additionalXTicks.some(entry => isAxisValueNearZero(entry?.value) && entry?.showLine !== false);
     let stackOffsets = null;
     if(gridLayer){
       gridLayer.style.display = showGrid ? '' : 'none';
     }
     const xAxisBottom = plotBottomY;
+    renderCategoricalSeparators('y',categoricalLayout,marginLocal.left,marginLocal.left+plotWLocal,
+      brokenScaleX?.isBroken ? brokenScaleX.segments.map(segment => [valueToX(segment.start),valueToX(segment.end)]) : null);
     const gridSegments = [];
     yScale.ticks.forEach(t => {
       if(showZeroReferenceLine && isNearZeroScaleValue(t)){
@@ -30358,7 +32317,7 @@ ${report.resultsText}` : '');
         return;
       }
       const y = categoryTickCenters[i];
-      const yMajorTick = addAxisElement('line',{ x1: yAxisLeft, y1: y, x2: yAxisLeft - yMajorTickLength, y2: y, stroke: axisStroke, 'stroke-width': axisStrokeWidth });
+      const yMajorTick = addAxisElement('line',{ x1: yAxisLeft, y1: y, x2: yAxisLeft + (axisPresentation2d.frameStyle === 'inward' ? yMajorTickLength : -yMajorTickLength), y2: y, stroke: axisStroke, 'stroke-width': axisStrokeWidth });
       yMajorTick?.setAttribute?.('data-box-major-tick-axis', 'y');
       const labelText = lab || `Category ${i + 1}`;
       const labelAnchorX = yAxisLeft - categoryMargin.labelOffset;
@@ -30400,6 +32359,7 @@ ${report.resultsText}` : '');
     if(yInterval && axisLabels.length){
       boxLog('Debug: box y-axis tick filter',{ interval: yInterval, rendered: renderedYTicks, total: axisLabels.length });
     }
+    axisDrawingRole = 'x';
     if(minorTicksX.length){
       minorTicksX.forEach(value => {
         const x = valueToX(value);
@@ -30410,7 +32370,8 @@ ${report.resultsText}` : '');
           y2: xAxisBottom + minorTickStyle.length,
           stroke: axisStroke,
           'stroke-width': minorTickStyle.strokeWidth,
-          'stroke-linecap': 'round',
+          'stroke-linecap': minorTickStyle.strokeLinecap,
+          'data-axis-minor-tick':'x',
           opacity: minorTickStyle.opacity
         });
       });
@@ -30422,7 +32383,7 @@ ${report.resultsText}` : '');
         return;
       }
       const x = valueToX(t);
-      const xMajorTick = addAxisElement('line',{ x1: x, y1: xAxisBottom, x2: x, y2: xAxisBottom + xMajorTickLength, stroke: axisStroke, 'stroke-width': axisStrokeWidth });
+      const xMajorTick = addAxisElement('line',{ x1: x, y1: xAxisBottom, x2: x, y2: xAxisBottom + (axisPresentation2d.frameStyle === 'inward' ? -xMajorTickLength : xMajorTickLength), stroke: axisStroke, 'stroke-width': axisStrokeWidth });
       xMajorTick?.setAttribute?.('data-box-major-tick-axis', 'x');
       const extra = Shared.computeAxisLabelYOffset ? Shared.computeAxisLabelYOffset(valueTickFontSize, xMajorTickLength, tickGap) : 0;
       const txt = addAxisElement('text',{ x, y: xAxisBottom + xMajorTickLength + tickGap + extra, 'font-size': valueTickFontSize, 'text-anchor': 'middle', fill: chartStyle.TEXT_COLOR });
@@ -30433,6 +32394,16 @@ ${report.resultsText}` : '');
       xMajorTickLabels.push({ pixel: x, node: txt });
       xTickNodes.push(txt);
     });
+    axisExtras?.renderShading?.({
+      entries: additionalXTicks, axis: 'x', logScale,
+      toScaleValue: value => logScale ? chartStyle.projectLogCoordinate(value, logBase, getBoxLogDisplayPolicy(drawSession)) : Number(value),
+      axisMin: yScale.min, axisMax: yScale.max, toPixel: valueToX,
+      plotStart: marginLocal.top, plotEnd: xAxisBottom,
+      visibleSegments: brokenScaleX?.isBroken ? brokenScaleX.segments : null,
+      addRect: attrs => {
+        addShade('rect', attrs);
+      }
+    });
     if(additionalXTicks.length){
       const renderExtras = axisExtras && typeof axisExtras.renderLinearExtras === 'function'
         ? axisExtras.renderLinearExtras
@@ -30441,6 +32412,7 @@ ${report.resultsText}` : '');
         renderExtras({
           entries: additionalXTicks,
           logScale,
+          toScaleValue: value => logScale ? chartStyle.projectLogCoordinate(value, logBase, getBoxLogDisplayPolicy(drawSession)) : Number(value),
           axisMin: yScale.min,
           axisMax: yScale.max,
           majorTicks: yScale.ticks,
@@ -30583,7 +32555,7 @@ ${report.resultsText}` : '');
       addAxisElement('line',{ x1: yAxisLeft, y1: xAxisBottom, x2: marginLocal.left + plotWLocal, y2: xAxisBottom, stroke: axisStroke, 'stroke-linecap': 'square', 'stroke-width': axisStrokeWidth, 'data-box-primary-axis': 'x' });
       registerAxisHitLine(addAxisElement, { x1: yAxisLeft, y1: xAxisBottom, x2: marginLocal.left + plotWLocal, y2: xAxisBottom }, axisControlConfig('x', { min: yScale.min, max: yScale.max, step: yScale.step }));
     }
-    renderSharedPlotFrame({ margin: marginLocal, plotW: plotWLocal, plotH: plotHLocal, showFrame, sides: ['top', 'right'] });
+    renderSharedPlotFrame({ margin: marginLocal, plotW: plotWLocal, plotH: plotHLocal, showFrame, sides: ['top', 'right'], presentationPlan: axisPresentationPlan });
     const defaultXLabelX = marginLocal.left + plotWLocal / 2;
     const defaultXLabelY = horizontalBottomLayout
       ? xAxisBottom + horizontalBottomLayout.titleOffset
@@ -30593,58 +32565,23 @@ ${report.resultsText}` : '');
         + valueTickFontSize
         + axisMetrics.axisTitleGap
         + valueTitleFontSize;
-    const xLabelPos = state.labelPositions?.xLabel;
-
-    // Convert relative positions to absolute if needed for xLabel
-    let absoluteXLabelX = defaultXLabelX;
-    let absoluteXLabelY = defaultXLabelY;
-    if (xLabelPos) {
-      if (xLabelPos.relX !== undefined && xLabelPos.relY !== undefined) {
-        // Use relative positioning
-        absoluteXLabelX = marginLocal.left + xLabelPos.relX * plotWLocal;
-        absoluteXLabelY = xAxisBottom + xLabelPos.relY * (plotHLocal + marginLocal.top);
-      } else if (xLabelPos.x !== undefined && xLabelPos.y !== undefined) {
-        // Use absolute positioning (backward compatibility)
-        absoluteXLabelX = xLabelPos.x;
-        absoluteXLabelY = xLabelPos.y;
-      }
-    }
-
-    const xLabel = addAxisElement('text',{ x: absoluteXLabelX, y: absoluteXLabelY, 'text-anchor': 'middle', 'font-size': valueTitleFontSize, fill: chartStyle.TEXT_COLOR });
-    xLabel.setAttribute('data-box-axis-title', 'x');
-    xLabel.textContent = state.yLabelText;
-    markFontEditable(xLabel, 'yTitle', 'yTitle');
-    bindBoxInlineTextInteraction(xLabel, drawSession, 'xLabel');
-    const commitXLabelPosition = pos => {
-      const relX = (pos.x - marginLocal.left) / plotWLocal;
-      const relY = (pos.y - xAxisBottom) / (plotHLocal + marginLocal.top);
-      state.labelPositions.xLabel = {
-        x: pos.x,
-        y: pos.y,
-        relX: relX,
-        relY: relY
-      };
-      commitBoxLabelStateToSession({ labelPositions: state.labelPositions }, drawSession);
-      boxLog('Debug: box x-label position saved', { absolute: pos, relative: { relX, relY } });
-    };
-    // Enable drag for x-axis label (flipped mode)
-    if(typeof Shared.enableLabelDrag === 'function'){
-      Shared.enableLabelDrag(xLabel, svg, {
-        positionKey: 'xLabel',
-        positionMetrics: {
-          xOrigin: marginLocal.left,
-          xScale: Math.max(plotWLocal, 1),
-          yOrigin: xAxisBottom,
-          yScale: Math.max(plotHLocal + marginLocal.top, 1)
-        },
-        deferInitialConstraint: true,
-        onDragEnd: commitXLabelPosition
-      });
-    }
+    const axisTitleBinding = renderBoxDraggableAxisTitle({
+      axis: 'x', semanticAxis: 'y', text: state.yLabelText, fontSize: valueTitleFontSize,
+      defaultPosition: { x: defaultXLabelX, y: defaultXLabelY },
+      storedPosition: state.labelPositions?.xLabel,
+      metrics: { xOrigin: marginLocal.left, xScale: plotWLocal, yOrigin: xAxisBottom, yScale: plotHLocal + marginLocal.top },
+      svg, addAxisElement, drawSession
+    });
     const stackedErrorQueue = [];
     const connectionMapsByTrace = connectPointsActive ? new Array(traces.length).fill(null) : null;
     const annotationMaxByTrace = new Array(traces.length).fill(null);
     let annotationObstaclePaddingPx = annotationDataObstaclePadding;
+    const categorySummaryDrawn = renderBoxCategorySummaries({
+      drawSession, individualSummaryMode, categorySummaryTraces,
+      traces, categoricalLayout, orientation: 'horizontal', valueToPixel: dataValueToPixel,
+      add, resolveTraceColor, borderWidthPx, errorBarWidthPx, pointRadius,
+      onClick: handleBoxSummaryClick
+    });
     for(let i = 0; i < traces.length; i++){
       if(!isBoxDrawTokenCurrent(drawSession, token)){
         boxLog('boxplot draw cancelled during render loop',{ token });
@@ -30659,11 +32596,12 @@ ${report.resultsText}` : '');
         traceIndex: i,
         resolveCenter: categoryCenter,
         resolveLocalBand: localBandHeightForTrace,
-        valueToPixel: valueToX
+        valueToPixel: dataValueToPixel
       });
       if(!traceContext){
         continue;
       }
+      const tracePointMode = resolveBoxTracePointMode(traces[i], i, pointMode, drawSession);
       const {
         trace: t,
         summary,
@@ -30707,12 +32645,12 @@ ${report.resultsText}` : '');
           baseValue: wMax,
           summary,
           outliers,
-          pointMode
+          pointMode: tracePointMode
         });
-        if(pointMode === 'overlay' || pointMode === 'side' || (pointMode === 'outliers' && outliers.length)){
-          const defaultDisplayedRadius = pointMode === 'overlay'
+        if(tracePointMode === 'overlay' || tracePointMode === 'side' || (tracePointMode === 'outliers' && outliers.length)){
+          const defaultDisplayedRadius = tracePointMode === 'overlay'
             ? resolveDisplayedPointRadiusFallback(displayedPointSharedRadiusProfile, 'overlay')
-            : resolveDisplayedPointRadiusFallback(displayedPointSharedRadiusProfile, pointMode);
+            : resolveDisplayedPointRadiusFallback(displayedPointSharedRadiusProfile, tracePointMode);
           annotationObstaclePaddingPx = Math.max(annotationObstaclePaddingPx, resolveConfiguredPointRadiusForAnnotation(i, defaultDisplayedRadius));
         }
         renderOrientationBoxOrNotchedTrace({
@@ -30725,7 +32663,7 @@ ${report.resultsText}` : '');
           iqr,
           sampleCount,
           valuePixels,
-          valueToPixel: valueToX,
+          valueToPixel: dataValueToPixel,
           valueScale: yScale,
           centerCoord: cy,
           boxSpan: boxH,
@@ -30747,7 +32685,7 @@ ${report.resultsText}` : '');
           summary,
           sampleCount,
           mean,
-          valueToPixel: valueToX,
+          valueToPixel: dataValueToPixel,
           centerCoord: cy,
           boxSpan: boxH,
           spanStart: y0,
@@ -30779,7 +32717,7 @@ ${report.resultsText}` : '');
           wMax,
           outliers,
           valuePixels,
-          valueToPixel: valueToX,
+          valueToPixel: dataValueToPixel,
           valueScale: yScale,
           centerCoord: cy,
           boxSpan: boxH,
@@ -30788,6 +32726,8 @@ ${report.resultsText}` : '');
           strokeWidthEffective: strokeWidthEffectiveH,
           opacityOverride,
           colorInfo: colorInfoH,
+          overlayStroke,
+          whiskerAnnotation,
           annotationMaxByTrace,
           annotationObstaclePaddingPx,
           displayedPointSharedRadiusProfile
@@ -30796,7 +32736,7 @@ ${report.resultsText}` : '');
         violinPointBounds = violinResult.pointBounds;
         violinPointMaxHalfHeight = violinResult.pointMaxHalfSpan;
       }else if(graphTypeRaw === 'strip'){
-        annotationMaxByTrace[i] = resolveAnnotationDisplayedMaxValue({ baseValue: summary.max, summary, pointMode: 'overlay' });
+        annotationMaxByTrace[i] = resolveAnnotationDisplayedMaxValue({ baseValue: t.enteredSummary?.highValue ?? summary?.max, summary, pointMode: 'overlay' });
         annotationObstaclePaddingPx = Math.max(annotationObstaclePaddingPx, resolveConfiguredPointRadiusForAnnotation(i, Number(stripAutoSizeRadiusConstrained) > 0 ? Number(stripAutoSizeRadiusConstrained) : pointRadius));
         const useGlobalAutoSize = stripAutoSizeRadiusConstrained != null;
         const overrideRadius = useGlobalAutoSize && !hasExplicitPointSize(i)
@@ -30812,7 +32752,8 @@ ${report.resultsText}` : '');
             fallbackPointRadius: pointRadius
           });
         }
-        const swarmResult = await renderSwarmPointsHorizontal({
+        const showObservations = resolveBoxCategoricalPresentation(drawSession,drawSession?.state?.controls?.graphType || 'strip',individualSummaryMode).observations;
+        const swarmResult = t.enteredSummary || !showObservations ? {} : await renderSwarmPointsHorizontal({
           valueList: pointValueList,
           cy,
           localBand,
@@ -30823,7 +32764,7 @@ ${report.resultsText}` : '');
           tooltipGroupName,
           fillColor,
           borderColor,
-          groupAttrs: { 'data-individual': 'true', 'data-color-index': colorInfoH.colorIndex },
+          groupAttrs: { 'data-individual': 'true', 'data-color-index': colorInfoH.colorIndex, ...(colorInfoH.plotObjectId ? { 'data-plot-object-id': colorInfoH.plotObjectId } : {}) },
           opacityMultiplier: 1,
           debugLabel: 'individual',
           mean,
@@ -30845,10 +32786,10 @@ ${report.resultsText}` : '');
         if(connectPointsActive && swarmResult?.collectPointsByRow instanceof Map && swarmResult.collectPointsByRow.size){
           connectionMapsByTrace[i] = swarmResult.collectPointsByRow;
         }
-        if(individualSummaryMode !== 'none'){
+        if(shouldDrawStripSummaryOverlay(individualSummaryMode, t, categorySummaryDrawn, sampleCount, showObservations ? pointSampleCount : 0)){
           const reusedSummaryGroup = isResizeLiveCanvasPreview && hasReusableBoxSummaryGroup(previousBoxSvg2d, i)
             ? tryReuseBoxSummaryGroupDuringLiveResize({
-                targetGroup: add('g',{ 'data-trace': i, 'data-style-trace': colorInfoH.styleIndex, 'data-summary': individualSummaryMode, 'data-color-index': colorInfoH.colorIndex }),
+              targetGroup: add('g',{ 'data-trace': i, 'data-style-trace': colorInfoH.styleIndex, 'data-summary': individualSummaryMode, 'data-color-index': colorInfoH.colorIndex, ...(colorInfoH.plotObjectId ? { 'data-plot-object-id': colorInfoH.plotObjectId } : {}) }),
                 previousSvg: previousBoxSvg2d,
                 traceIndex: i,
                 nextMargin: { left: marginLocal.left, top: marginLocal.top },
@@ -30858,42 +32799,39 @@ ${report.resultsText}` : '');
             : false;
           if(!reusedSummaryGroup){
             const summaryContext = prepareStripIndividualSummaryOverlay({
-              createGroup: () => add('g',{ 'data-trace': i, 'data-style-trace': colorInfoH.styleIndex, 'data-summary': individualSummaryMode, 'data-color-index': colorInfoH.colorIndex }),
+              createGroup: () => add('g',{ 'data-trace': i, 'data-style-trace': colorInfoH.styleIndex, 'data-summary': individualSummaryMode, 'data-color-index': colorInfoH.colorIndex, ...(colorInfoH.plotObjectId ? { 'data-plot-object-id': colorInfoH.plotObjectId } : {}) }),
               onClick: handleBoxSummaryClick,
               localBand,
               traceIndex: i,
               styleTraceIndex: colorInfoH.styleIndex,
-              getSummaryStyle,
+              getSummaryStyle: styleIndex => getSummaryStyle(styleIndex, traces[i], drawSession),
+              ownerSession: drawSession,
+              pointRadius,
+              pointStyle: getPointStyle(resolveBoxTraceStyleIndex(t,i),t,drawSession),
               fillColor,
               borderColor,
               errorBarWidthPx,
               borderWidthPx,
               mergeStrokeAttrsOnShape: false
             });
-            const { summaryCap, summaryPointHalfSpan, summaryStrokeWidth, summaryIntervalWidth, summaryStrokeAttrs, summaryAdd } = summaryContext;
             const summaryOps = createStripIndividualSummaryOps({
               orientation: 'horizontal',
               centerCoord: cy,
-              valueToPixel: valueToX,
-              summaryCap,
-              summaryPointHalfSpan,
-              summaryStrokeWidth,
-              summaryIntervalWidth,
-              summaryStrokeAttrs,
-              summaryAdd,
+              valueToPixel: dataValueToPixel,
+              ...summaryContext,
               summarySpec: t.__summarySpec,
               debugEnabled
             });
-            applyIndividualSummaryOverlay(individualSummaryMode, summary, valueList, summaryOps);
+            applyIndividualSummaryOverlay(t.__summarySpec, summaryOps);
           }
         }
       }
 
-      if(pointMode !== 'none' && graphTypeRaw !== 'strip'){
+      if(tracePointMode !== 'none' && graphTypeRaw !== 'strip'){
         const renderedPoints = await renderBoxTracePointsShared({
           orientation: 'horizontal',
           graphTypeRaw,
-          pointMode,
+          pointMode: tracePointMode,
           traceIndex: i,
           colorIndex: colorInfoH.colorIndex,
           drawToken: token,
@@ -30973,6 +32911,7 @@ ${report.resultsText}` : '');
       return categoricalLayout.tickCenters[idx];
     };
     return {
+      measuredGeometry,
       margin: marginLocal,
       baselineMargins,
       requiredMargins,
@@ -30984,6 +32923,7 @@ ${report.resultsText}` : '');
       minimumPlotHeight: minPlotHeightPx,
       plotW: plotWLocal,
       plotH: plotHLocal,
+      axisFrameSpans: { x: { axis: plotWLocal, frame: plotWLocal }, y: { axis: categoricalLayout.plotUsed, frame: plotHLocal } },
       categoryCenter: traceCenter,
       valueToCoord: valueToX,
       annotationMaxByTrace,
@@ -30991,11 +32931,7 @@ ${report.resultsText}` : '');
       flipAxisTargetApplied: flipAxisLayout.applied,
       titleX: marginLocal.left + plotWLocal / 2,
       titleY: marginLocal.top / 2,
-      boundaryLabelBindings: [{
-        element: xLabel,
-        commit: commitXLabelPosition,
-        requiresBoundaryConstraint: hasBoxExplicitLabelPosition(xLabelPos)
-      }],
+      boundaryLabelBindings: [axisTitleBinding],
       significanceViewportExtension: 0,
       bottomViewportExtension: 0,
       leftViewportExtension: leftLabelReservePx,
@@ -31022,12 +32958,14 @@ ${report.resultsText}` : '');
       annotateWithTitle,
       violinState,
       defaultBorder,
+      useBlackStripFill,
       borderWidthRaw,
       showSignificance,
       activeSignificanceState,
       fs,
       styleScaleInfo,
       xTickMeasureProfile,
+      xTitleMeasureProfile,
       yTickMeasureProfile,
       yTitleMeasureProfile,
       axisStrokeWidth,
@@ -31053,10 +32991,12 @@ ${report.resultsText}` : '');
       axisMetrics,
       showGrid,
       showFrame,
+      axisPresentation2d,
       logScale,
       logBase,
       graphTypeRaw,
       individualSummaryMode,
+      categorySummaryTraces,
       pointMode,
       connectPointsActive,
       showCaps,
@@ -31067,7 +33007,6 @@ ${report.resultsText}` : '');
       resolveTraceColor,
       isGroupedMode,
       usesGroupedSpacing,
-      groupedGroups,
       isStackedLayout,
       pointLayoutCache,
       previousBoxSvg2d,
@@ -31075,6 +33014,7 @@ ${report.resultsText}` : '');
       H,
       isResizeLiveCanvasPreview,
       gridLayer,
+      shadeLayer,
       referenceLayer,
       dataLayer,
       axisLayer,
@@ -31104,7 +33044,8 @@ ${report.resultsText}` : '');
     const axisFormatOptions = {
       notation: numericAxisKey === 'x' ? boxAxisNotationX : boxAxisNotationY,
       maxDecimals: 2,
-      logScale
+      logScale,
+      logBase
     };
     let axisTickFormatter = chartStyle.createAxisTickFormatter([], axisFormatOptions);
     const updateAxisTickFormatter = values => {
@@ -31124,12 +33065,14 @@ ${report.resultsText}` : '');
     };
     const add = (tag, attrs) => appendToLayer(dataLayer || svg, tag, attrs);
     const addGrid = (tag, attrs) => appendToLayer(gridLayer || svg, tag, attrs);
+    const addShade = (tag, attrs) => appendToLayer(shadeLayer || svg, tag, attrs);
     const addReference = (tag, attrs) => appendToLayer(referenceLayer || dataLayer || svg, tag, attrs);
     const drawBoxPointConnectionsFromTraceMaps = (tracePointMaps, options = {}) => {
       if(!connectPointsActive){
         return { drawn: false, segmentCount: 0, rowCount: 0 };
       }
-      const pathInfo = buildBoxConnectedPointPathFromTraceMaps(tracePointMaps);
+      const pathInfo = buildBoxConnectedPointPathFromTraceMaps(tracePointMaps,
+        state.connectionGroups);
       if(!pathInfo.d){
         return { drawn: false, segmentCount: 0, rowCount: 0 };
       }
@@ -31237,13 +33180,14 @@ ${report.resultsText}` : '');
         annotationMargins.left = Math.max(annotationMargins.left, fs * 0.5);
       }
       const annotationModel = normalizeBoxStatsAnnotationModel(state.statsLastAnnotationModel);
-      const annotationCategoryCount = Math.max(1, Number(annotationModel?.groupCount) || selectionCount);
+      const annotationCategoryCount = Math.max(1, annotationModel?.mode==='grouped'?traces.length:Number(annotationModel?.groupCount) || selectionCount);
       const annotationCategoryPitch = Math.max(
         20,
         W - (Number(annotationMargins.left) || 0) - (Number(annotationMargins.right) || 0)
       ) / annotationCategoryCount;
       const annotationModelMaxLevel = estimateBoxStatsAnnotationMaxLevel(state.statsLastAnnotationModel, {
         orientation: isFlipped ? 'horizontal' : 'vertical',
+        traces,
         categoryPitch: annotationCategoryPitch,
         fontSize: annotationLabelFontSize,
         labelMode: state.significanceLabelMode,
@@ -31346,6 +33290,29 @@ ${report.resultsText}` : '');
     }
 
     const axisControlConfig = (axis, axisBounds = null) => buildBoxAxisControlConfig(axis, axisBounds, drawSession);
+
+    function renderCategoricalSeparators(axis,layout,plotStart,plotEnd,visibleSegments){
+      if(!isBoxCategoricalSeparatorSource(drawSession)) return;
+      const model = axisExtras.categoricalSeparators;
+      const gaps = new Map(model.gaps(getBoxCategoricalCategories(drawSession)).map(gap => [gap.key,gap]));
+      getBoxCategoricalSeparators(drawSession).forEach((entry,index) => {
+        const gap = gaps.get(model.key(entry));
+        if(!gap) return;
+        const pixel = (layout.tickCenters[gap.index] + layout.tickCenters[gap.index+1])/2;
+        if(!Number.isFinite(pixel)) return;
+        const style = getAdditionalLineStyle(entry);
+        const ranges = visibleSegments?.length ? visibleSegments : [[plotStart,plotEnd]];
+        for(const [start,end] of ranges){
+          const coords = axis === 'x' ? {x1:pixel,x2:pixel,y1:start,y2:end}
+            : {x1:start,x2:end,y1:pixel,y2:pixel};
+          const line = addReference('line',{...coords,stroke:style.stroke,'stroke-width':style.strokeWidth,
+            opacity:style.opacity,'stroke-linecap':style.strokeLinecap,
+            ...(style.strokeDasharray ? {'stroke-dasharray':style.strokeDasharray} : {}),
+            'data-box-category-separator':'1'});
+          additionalLineControls.registerAdditionalLineElement(line,buildBoxCategoricalLineControlConfig(axis,index,drawSession));
+        }
+      });
+    }
 
 
     async function resolveDisplayedPointSharedRadiusShared(config = {}){
@@ -31480,7 +33447,7 @@ ${report.resultsText}` : '');
         }
         if(hasExplicitPointSize(i)){
           if(debugEnabled){
-            const explicitSize = state.pointStyles && state.pointStyles[i] ? state.pointStyles[i]?.size : null;
+        const explicitSize = getPointStyle(resolveBoxTraceStyleIndex(traces[i], i), traces[i], drawSession)?.size ?? null;
             boxLog('Debug: box strip auto size trace skipped explicit size',{
               orientation,
               traceIndex: i,
@@ -31591,85 +33558,16 @@ ${report.resultsText}` : '');
       }
       return { pts, maxOffsetUsed };
     }
-    function buildSwarmPointNode(doc, shape, pointX, pointY, effectiveRadius){
-      let node = null;
-      if(shape === 'circle'){
-        node = doc.createElementNS(NS, 'circle');
-        node.setAttribute('cx', pointX);
-        node.setAttribute('cy', pointY);
-        node.setAttribute('r', effectiveRadius);
-      }else if(shape === 'square'){
-        node = doc.createElementNS(NS, 'rect');
-        const size = effectiveRadius * 2;
-        node.setAttribute('x', String(pointX - effectiveRadius));
-        node.setAttribute('y', String(pointY - effectiveRadius));
-        node.setAttribute('width', String(size));
-        node.setAttribute('height', String(size));
-      }else if(shape === 'triangle' || shape === 'triangle-down'){
-        node = doc.createElementNS(NS, 'path');
-        const top = shape === 'triangle-down' ? pointY - effectiveRadius : pointY + effectiveRadius;
-        const apex = shape === 'triangle-down' ? pointY + effectiveRadius : pointY - effectiveRadius;
-        const d = `M ${pointX - effectiveRadius} ${top} L ${pointX + effectiveRadius} ${top} L ${pointX} ${apex} Z`;
-        node.setAttribute('d', d);
-      }else if(shape === 'diamond'){
-        node = doc.createElementNS(NS, 'path');
-        const d = `M ${pointX} ${pointY - effectiveRadius} L ${pointX + effectiveRadius} ${pointY} L ${pointX} ${pointY + effectiveRadius} L ${pointX - effectiveRadius} ${pointY} Z`;
-        node.setAttribute('d', d);
-      }else if(shape === 'cross'){
-        node = doc.createElementNS(NS, 'path');
-        const size = Math.max(effectiveRadius * 2, 2);
-        const half = size / 2;
-        const bar = Math.max(size / 3, 2);
-        const hb = bar / 2;
-        const top = pointY - half;
-        const bottom = pointY + half;
-        const left = pointX - half;
-        const right = pointX + half;
-        const d = [
-          `M ${left} ${top + hb}`,
-          `L ${left + hb} ${top}`,
-          `L ${pointX} ${pointY - hb}`,
-          `L ${right - hb} ${top}`,
-          `L ${right} ${top + hb}`,
-          `L ${pointX + hb} ${pointY}`,
-          `L ${right} ${bottom - hb}`,
-          `L ${right - hb} ${bottom}`,
-          `L ${pointX} ${pointY + hb}`,
-          `L ${left + hb} ${bottom}`,
-          `L ${left} ${bottom - hb}`,
-          `L ${pointX - hb} ${pointY}`,
-          'Z'
-        ].join(' ');
-        node.setAttribute('d', d);
-      }else if(shape === 'plus'){
-        node = doc.createElementNS(NS, 'path');
-        const size = Math.max(effectiveRadius * 2, 2);
-        const half = size / 2;
-        const bar = Math.max(size / 3, 2);
-        const hb = bar / 2;
-        const d = `M ${pointX - hb} ${pointY - half} H ${pointX + hb} V ${pointY - hb} H ${pointX + half} V ${pointY + hb} H ${pointX + hb} V ${pointY + half} H ${pointX - hb} V ${pointY + hb} H ${pointX - half} V ${pointY - hb} H ${pointX - hb} Z`;
-        node.setAttribute('d', d);
-      }else if(shape === 'star'){
-        node = doc.createElementNS(NS, 'path');
-        const innerRadius = Math.max(effectiveRadius * 0.45, 1);
-        const starPoints = [];
-        for(let k = 0; k < 5; k += 1){
-          const a = (Math.PI * 2 * k) / 5 - Math.PI / 2;
-          starPoints.push({ x: pointX + Math.cos(a) * effectiveRadius, y: pointY + Math.sin(a) * effectiveRadius });
-          const b = a + Math.PI / 5;
-          starPoints.push({ x: pointX + Math.cos(b) * innerRadius, y: pointY + Math.sin(b) * innerRadius });
-        }
-        const d = starPoints.map((ptVal, pointIndex) => `${pointIndex === 0 ? 'M' : 'L'} ${ptVal.x} ${ptVal.y}`).join(' ') + ' Z';
-        node.setAttribute('d', d);
-      }else{
-        node = doc.createElementNS(NS, 'circle');
-        node.setAttribute('cx', pointX);
-        node.setAttribute('cy', pointY);
-        node.setAttribute('r', effectiveRadius);
-      }
-      return node;
-    }
     async function renderSwarmPointsShared(config = {}){
+      const sourceValues = Array.isArray(config.valueList) ? config.valueList : [];
+      const visibleIndices = sourceValues.flatMap((value, index) => Number.isFinite(value) ? [index] : []);
+      if(visibleIndices.length !== sourceValues.length){
+        config = { ...config,
+          valueList: visibleIndices.map(index => sourceValues[index]),
+          rowIndices: visibleIndices.map(index => config.rowIndices?.[index] ?? index)
+        };
+      }
+
       const {
         valueList,
         centerCoord = 0,
@@ -31752,7 +33650,7 @@ ${report.resultsText}` : '');
           const fallbackPreviewRadiusBase = Number.isFinite(fallbackPreviewRadiusRaw) && fallbackPreviewRadiusRaw > 0
             ? fallbackPreviewRadiusRaw
             : pointRadius;
-          const fallbackPreviewShape = previousRenderState?.shape || getPointStyle?.(styleTraceIndex)?.shape || 'circle';
+          const fallbackPreviewShape = previousRenderState?.shape || getPointStyle?.(styleTraceIndex, traces?.[traceIndex])?.shape || 'circle';
           const fallbackPreviewRadius = symbolGeometry.resolveEqualAreaHalfExtent(fallbackPreviewShape, fallbackPreviewRadiusBase);
           const scaledMaxOffset = Number.isFinite(previousMaxOffsetUsed) && previousMaxOffsetUsed >= 0
             ? Math.max(0, previousMaxOffsetUsed * reuseSpreadScale)
@@ -31765,6 +33663,7 @@ ${report.resultsText}` : '');
               ? previousPointRadius * reuseRadiusScale
               : fallbackPreviewRadius;
           }
+          recordBoxSymbolClipPadding(group, scaledEffectiveRadius, Number(previousRenderState?.strokeWidth) || 0);
           if(debugEnabled && debugLabel === 'individual'){
             boxLog('Debug: box resize canvas preview reused during move', {
               orientation,
@@ -31794,7 +33693,7 @@ ${report.resultsText}` : '');
         valueList,
         traceIndex,
         styleTraceIndex,
-        getPointStyle,
+        getPointStyle: styleIndex => getPointStyle(styleIndex, traces?.[traceIndex], drawSession),
         hasExplicitPointSize,
         pointRadius,
         pointRadiusOverride,
@@ -31903,12 +33802,17 @@ ${report.resultsText}` : '');
       const themedPointDefaults = useClassicStripDefaults
         ? resolveIndividualPointThemeDefaults({ fillColor, borderColor, colorIndex: traceIndex, schemeId: activeColorSchemeId, tableFormat: state.tableFormat })
         : null;
+      const defaultPaint = resolveBoxPointColors(
+        themedPointDefaults?.fill ?? fillColor,
+        themedPointDefaults?.stroke ?? borderColor,
+        debugLabel === 'individual' && useBlackStripFill
+      );
       const effectiveFill = (traceStyle && traceStyle.fill)
         ? traceStyle.fill
-        : (themedPointDefaults ? themedPointDefaults.fill : fillColor);
+        : defaultPaint.fill;
       const traceStrokeColor = traceStyle && (traceStyle.stroke || traceStyle.borderColor)
         ? (traceStyle.stroke || traceStyle.borderColor)
-        : (themedPointDefaults ? themedPointDefaults.stroke : borderColor);
+        : defaultPaint.stroke;
       if(useClassicStripDefaults && debugEnabled){
         boxLog('Debug: box strip theme point defaults applied',{
           traceIndex,
@@ -31930,8 +33834,13 @@ ${report.resultsText}` : '');
       const effectiveStroke = traceStrokeColor && traceStrokeColor !== 'none'
         ? traceStrokeColor
         : 'none';
-      const baseOpacity = traceStyle && traceStyle.opacity != null ? Number(traceStyle.opacity) : 1;
-      const effectiveOpacity = Math.max(0, Math.min(1, baseOpacity * (opacityMultiplier != null ? opacityMultiplier : 1)));
+      // The plot clip pads itself by this half-extent so a symbol that overlaps
+      // the frame is drawn whole instead of being sliced by the rail.
+      recordBoxSymbolClipPadding(group, effectiveRadius, effectiveStrokeWidth);
+      const paint = resolveBoxPointPaint(traceStyle);
+      const multiplier = opacityMultiplier ?? 1;
+      const effectiveOpacity = Math.max(0, Math.min(1, paint.fillOpacity * multiplier));
+      const effectiveOutlineOpacity = Math.max(0, Math.min(1, paint.strokeOpacity * multiplier));
       const spreadScale = !approximateLayout && useStrictStripSpacing
         ? computeStripSpreadScale({
             minCenterPitch,
@@ -32024,7 +33933,7 @@ ${report.resultsText}` : '');
           style: {
             fill: effectiveFill,
             fillOpacity: effectiveOpacity,
-            strokeOpacity: effectiveOpacity,
+            strokeOpacity: effectiveOutlineOpacity,
             stroke: effectiveStroke,
             strokeWidth: Math.max(0, effectiveStrokeWidth || 0)
           },
@@ -32090,7 +33999,7 @@ ${report.resultsText}` : '');
             style: {
               fill: effectiveFill,
               fillOpacity: effectiveOpacity,
-              strokeOpacity: effectiveOpacity,
+              strokeOpacity: effectiveOutlineOpacity,
               stroke: effectiveStroke,
               strokeWidth: Math.max(0, effectiveStrokeWidth || 0)
             },
@@ -32112,6 +34021,7 @@ ${report.resultsText}` : '');
           const pathNode = createBatchedPointPath(document, pts, Math.max(0.2, effectiveRadius * 2), {
             fill: effectiveFill,
             fillOpacity: effectiveOpacity,
+            strokeOpacity: effectiveOutlineOpacity,
             stroke: effectiveStroke,
             strokeWidth: Math.max(0, effectiveStrokeWidth || 0),
             dataTrace: traceIndex,
@@ -32140,6 +34050,7 @@ ${report.resultsText}` : '');
                 node.setAttribute('stroke-width', String(Math.max(0, effectiveStrokeWidth || 0)));
               }
               node.setAttribute('fill-opacity', String(effectiveOpacity));
+              node.setAttribute('stroke-opacity', String(effectiveOutlineOpacity));
               node.setAttribute('data-shape', effectiveShape);
               node.setAttribute('data-point-size', String(effectiveRadius * 2));
               node.setAttribute('data-point-cx', String(pointX));
@@ -32167,9 +34078,9 @@ ${report.resultsText}` : '');
       return { swarm, maxOffsetUsed: Math.max(maxOffsetUsed, swarm?.maxOffsetUsed || 0), effectiveRadius, collectPointsByRow };
     }
 
-    const buildAxisElementAppender = axisStrokeWidthLocal => (tag, attrs) => {
+    const buildAxisElementAppender = (axisStrokeWidthLocal, resolveRoleGroup = null) => (tag, attrs) => {
       const attrMap = attrs && typeof attrs === 'object' ? attrs : {};
-      const node = appendToLayer(axisLayer || svg, tag, attrMap);
+      const node = appendToLayer(resolveRoleGroup?.() || axisLayer || svg, tag, attrMap);
       const strokeValue = typeof attrMap.stroke === 'string' ? attrMap.stroke : '';
       if(strokeValue && strokeValue !== 'transparent'){
         if(strokeValue === axisStroke){
@@ -32203,7 +34114,10 @@ ${report.resultsText}` : '');
       const plotW = Number(config?.plotW);
       const plotH = Number(config?.plotH);
       const sides = Array.isArray(config?.sides) ? config.sides : ['top', 'right'];
-      const frameVisible = config?.showFrame !== false;
+      const presentationPlan = config?.presentationPlan || null;
+      const frameVisible = presentationPlan
+        ? presentationPlan.frameSides.length > 0 || presentationPlan.scaleBars.x > 0 || presentationPlan.scaleBars.y > 0
+        : config?.showFrame !== false;
       boxLog('Debug: box frame request',{ stroke: axisStroke, showFrame: frameVisible, axisStrokeWidth });
       const doc = svg.ownerDocument || global.document;
       const frameGroup = doc?.createElementNS ? doc.createElementNS(NS, 'g') : null;
@@ -32221,13 +34135,17 @@ ${report.resultsText}` : '');
         frameGroup.setAttribute('data-box-frame-base-bottom', String(Number(margin.top) + plotH));
         frameGroup.style.display = frameVisible ? '' : 'none';
         (axisLayer || svg).appendChild(frameGroup);
-        const previousChildCount = frameGroup.children.length;
-        chartStyle.drawPlotFrame({ svg, group: frameGroup, margin, plotW, plotH, stroke: axisStroke, strokeWidth: axisStrokeWidth, sides });
-        Array.from(frameGroup.children).slice(previousChildCount).forEach((line, index) => {
-          if(sides[index]){
-            line.setAttribute('data-box-frame-side', sides[index]);
-          }
-        });
+        if(presentationPlan){
+          Shared.cartesianAxisPresentation.paint(presentationPlan, {
+            parent: frameGroup, stroke: axisStroke, strokeWidth: axisStrokeWidth
+          });
+        }else{
+          const previousChildCount = frameGroup.children.length;
+          chartStyle.drawPlotFrame({ svg, group: frameGroup, margin, plotW, plotH, stroke: axisStroke, strokeWidth: axisStrokeWidth, sides });
+          Array.from(frameGroup.children).slice(previousChildCount).forEach((line, index) => {
+            if(sides[index]) line.setAttribute('data-box-frame-side', sides[index]);
+          });
+        }
         boxLog('Debug: box frame stroke scaled',{ axisStrokeWidth, visible: frameVisible });
       }else if(frameVisible){
         chartStyle.drawPlotFrame({ svg, margin, plotW, plotH, stroke: axisStroke, strokeWidth: axisStrokeWidth, sides, group: axisLayer || svg });
@@ -32258,7 +34176,12 @@ ${report.resultsText}` : '');
       const axisCountLocal = Math.max(Number(config?.axisCount) || 0, 1);
       const categoricalAxis = config?.categoricalAxis === 'y' ? 'y' : 'x';
       const grouped = config?.usesGroupedSpacing === true;
-      const groupedList = Array.isArray(config?.groupedGroups) ? config.groupedGroups : [];
+      // Only groups with plotted traces occupy categorical slots. Grouped
+      // tables may retain empty placeholder groups for editing; reserving a
+      // bar slot for one of those shifts the visible bars off their ticks.
+      const activeGroupIndices = Array.isArray(config?.activeGroupIndices)
+        ? config.activeGroupIndices : [];
+      const groupSlots = new Map(activeGroupIndices.map((groupIndex, index) => [groupIndex, index]));
       const separatedUnits = config?.separatedCategoryUnits || null;
       // A category pitch owns both edge reserves and symbol widths. No pixel
       // caps: these proportions must survive every resize and orientation.
@@ -32272,16 +34195,20 @@ ${report.resultsText}` : '');
         : plotUsed / (axisCountLocal - 1 + 2 * BOX_CATEGORY_EDGE_PITCH_FRACTION);
       const edgeInset = bandSize * BOX_CATEGORY_EDGE_PITCH_FRACTION;
       const plotEnd = marginStart + plotUsed;
-      const groupCountLocal = grouped ? Math.max(1, groupedList.length) : 1;
-      const clusterGap = grouped ? bandSize * 0.25 : 0;
-      const perGroupBand = grouped ? (bandSize - clusterGap) / groupCountLocal : bandSize;
-      const groupOffset = grouped ? -perGroupBand * groupCountLocal / 2 : 0;
-      const resolveCenter = (trace, traceIndex) => {
+      const toScreen = config.bottomUp ? center => marginStart + plotEnd - center : center => center;
+      const groupCountLocal = grouped ? Math.max(1, groupSlots.size) : 1;
+      // A single plotted group uses the identical pitch and body width as
+      // Single mode. Multiple groups share the band with consistent spacing.
+      const multipleGroups = grouped && groupCountLocal > 1;
+      const clusterGap = multipleGroups ? bandSize * 0.25 : 0;
+      const perGroupBand = multipleGroups ? (bandSize - clusterGap) / groupCountLocal : bandSize;
+      const resolveNativeCenter = (trace, traceIndex) => {
         const categoryIdx = Number.isFinite(trace?.categoryIndex) ? trace.categoryIndex : traceIndex;
         if(grouped){
-          const groupIdx = Number.isFinite(trace?.groupIndex) ? trace.groupIndex : 0;
-          const bandStart = marginStart + edgeInset + categoryIdx * bandSize + groupOffset;
-          return bandStart + (groupIdx + 0.5) * perGroupBand;
+          const groupIdx = Number.isInteger(trace?.groupIndex) ? trace.groupIndex : 0;
+          const groupSlot = groupSlots.get(groupIdx) ?? 0;
+          const categoryCenter = marginStart + edgeInset + categoryIdx * bandSize;
+          return categoryCenter + (groupSlot - (groupCountLocal - 1) / 2) * perGroupBand;
         }
         if(separatedSpacing && categoryIdx >= 0 && categoryIdx < separatedSpacing.centers.length){
           return separatedSpacing.centers[categoryIdx];
@@ -32297,9 +34224,9 @@ ${report.resultsText}` : '');
         separatedSpacing,
         plotUsed,
         plotEnd,
-        resolveCenter,
+        resolveCenter: (trace, index) => toScreen(resolveNativeCenter(trace, index)),
         resolveLocalBandSize,
-        tickCenters
+        tickCenters: tickCenters.map(toScreen)
       };
     };
     const buildValueAxisProjectionShared = (config = {}) => {
@@ -32309,14 +34236,15 @@ ${report.resultsText}` : '');
       const marginStart = Number.isFinite(Number(config?.marginStart)) ? Number(config.marginStart) : 0;
       const dataMin = Number.isFinite(Number(config?.dataMin)) ? Number(config.dataMin) : Number(scale?.min);
       const dataMax = Number.isFinite(Number(config?.dataMax)) ? Number(config.dataMax) : Number(scale?.max);
-      const brokenAxisEnabledLocal = getBrokenAxisEnabled(axis);
-      const brokenAxisSegmentsLocal = brokenAxisEnabledLocal ? getBrokenAxisSegments(axis) : [];
+      const brokenAxisEnabledLocal = getBrokenAxisEnabled(axis,drawSession);
+      const brokenAxisSegmentsLocal = brokenAxisEnabledLocal ? getBrokenAxisSegments(axis,drawSession) : [];
       const brokenScaleLocal = brokenAxisEnabledLocal && brokenAxisSegmentsLocal.length > 0
-        ? computeBrokenAxisScale({
+        ? chartStyle.computeBrokenAxisScale({
             dataMin: scale.min,
             dataMax: scale.max,
             segments: brokenAxisSegmentsLocal,
-            plotHeight: plotLength
+            plotLength,
+            orientation: axis === 'x' ? 'horizontal' : 'vertical'
           })
         : null;
       boxLog('Debug: box broken axis',{ axis, enabled: brokenAxisEnabledLocal, segments: brokenAxisSegmentsLocal, isBroken: brokenScaleLocal?.isBroken });
@@ -32340,12 +34268,16 @@ ${report.resultsText}` : '');
           return scale.max;
         }
         return v;
-      };
+      };      // Values outside the scale extrapolate past the plot rail and are clipped by
+      // the data layer. Pinning them onto the nearest bound would draw a 34 as if
+      // it were a 4; broken axes keep the clamp because their projector only
+      // defines pixels inside the declared segments.
       const projectValue = value => {
-        const safeV = clampToScaleLocal(value);
-        if(brokenScaleLocal && brokenScaleLocal.isBroken && typeof config?.brokenProjector === 'function'){
+        const numeric = Number(value);
+        const safeV = Number.isFinite(numeric) ? numeric : scale.min;
+        if(brokenScaleLocal && brokenScaleLocal.isBroken && typeof config?.brokenProjector === 'function') {
           return config.brokenProjector({
-            value: safeV,
+            value: clampToScaleLocal(safeV),
             brokenScale: brokenScaleLocal,
             marginStart,
             plotLength,
@@ -32361,9 +34293,9 @@ ${report.resultsText}` : '');
           valueRange
         });
       };
-      const minorSubdivisions = getAxisMinorTickSubdivisions(axis);
-      const minorTicks = getAxisMinorTicksEnabled(axis)
-        ? chartStyle.computeMinorTickPositions({
+      const minorSettings=getOwnedMinorTickSettings(axis,drawSession);
+      const minorTicks = minorSettings?.minorTicks===true
+        ? chartStyle.computeBrokenAxisMinorTicks({
             majorTicks: scale.ticks,
             min: Number.isFinite(scale.min) ? scale.min : dataMin,
             max: Number.isFinite(scale.max) ? scale.max : dataMax,
@@ -32371,15 +34303,16 @@ ${report.resultsText}` : '');
             domainMin: logScale ? dataMin : null,
             domainMax: logScale ? dataMax : null,
             logBase,
-            subdivisions: minorSubdivisions
-          }).filter(value => isValueVisible(value))
+            subdivisions: clampMinorTickSubdivisions(minorSettings.minorTickSubdivisions),
+            spacing: minorSettings.minorTickSpacing,
+            notation: minorSettings.notation
+          },brokenScaleLocal).filter(value => isValueVisible(value))
         : [];
       return {
         brokenAxisEnabled: brokenAxisEnabledLocal,
         brokenAxisSegments: brokenAxisSegmentsLocal,
         brokenScale: brokenScaleLocal,
         isValueVisible,
-        clampToScale: clampToScaleLocal,
         projectValue,
         minorTicks,
         valueRange
@@ -32394,9 +34327,12 @@ ${report.resultsText}` : '');
         marginStart: config?.categoricalMarginStart,
         axisCount: axisLabels.length,
         categoricalAxis,
+        bottomUp: orientation === 'horizontal' && drawSession?.state?.layout?.axisSettings?.categoriesBottomUp === true,
         separatedCategoryUnits,
         usesGroupedSpacing,
-        groupedGroups
+        activeGroupIndices: usesGroupedSpacing
+          ? [...new Set(traces.map(trace => trace.groupIndex).filter(Number.isInteger))].sort((a, b) => a - b)
+          : []
       });
       const valueAxis = buildValueAxisProjectionShared({
         axis: valueAxisId,
@@ -32612,12 +34548,16 @@ ${report.resultsText}` : '');
       const resolveCenter = typeof config?.resolveCenter === 'function' ? config.resolveCenter : () => 0;
       const resolveLocalBand = typeof config?.resolveLocalBand === 'function' ? config.resolveLocalBand : () => 0;
       const valueToPixel = typeof config?.valueToPixel === 'function' ? config.valueToPixel : value => value;
-      const summary = trace?.__distribution || computeTraceSummary(trace?.y, { requireSorted: graphTypeRaw === 'violin' });
-      if(!summary || !summary.count){
-        return null;
-      }
-      const valueList = summary.sortedValues || trace.y;
-      const pointValueList = Array.isArray(trace?.y) ? trace.y : valueList;
+      const entered = trace?.enteredSummary;
+      const summary = entered ? null : (trace?.__distribution || computeTraceSummary(trace?.y, { requireSorted: graphTypeRaw === 'violin',
+        quartileMethod: drawSession?.state?.quartileMethod, includePercentileWhiskers: whiskerMetaGlobal.mode === 'percentile' }));
+      if(!entered && !summary?.count) return null;
+      const valueList = summary?.sortedValues || trace.y;
+      const pointValueList = (Array.isArray(trace?.y) ? trace.y : valueList).map(value =>
+        logScale && chartStyle.projectLogCoordinate(value, logBase, getBoxLogDisplayPolicy(drawSession)) == null ? null : value);
+      if(logScale && (entered
+        ? chartStyle.projectLogCoordinate(entered.centerValue, logBase, getBoxLogDisplayPolicy(drawSession)) == null
+        : !pointValueList.some(Number.isFinite))) return null;
       const pointRowIndices = Array.isArray(trace?.rowIndices) ? trace.rowIndices : null;
       const tooltipSeriesName = trace?.name || `Trace ${traceIndex + 1}`;
       const tooltipCategoryName = trace?.categoryName || axisLabels?.[traceIndex] || tooltipSeriesName;
@@ -32627,31 +34567,30 @@ ${report.resultsText}` : '');
       const boxSpan = resolveBoxCategoricalBodySpan(localBand, pointMode);
       const spanStart = centerCoord - boxSpan / 2;
       const spanEnd = centerCoord + boxSpan / 2;
-      const q1 = summary.q1;
-      const med = summary.median;
-      const q3 = summary.q3;
-      const iqr = summary.iqr;
-      const sampleCount = summary.count;
-      const pointSampleCount = Array.isArray(pointValueList) ? pointValueList.length : sampleCount;
-      const mean = summary.mean;
-      const sdForRule = whiskerNeedsSd ? summary.sd : 0;
-      const whiskerInfo = computeWhiskerFences({
+      const q1 = summary?.q1;
+      const med = summary?.median;
+      const q3 = summary?.q3;
+      const iqr = summary?.iqr;
+      const sampleCount = entered ? entered.sampleCount : summary.count;
+      const pointSampleCount = pointValueList.length;
+      const mean = entered?.centerValue ?? summary?.mean;
+      const sdForRule = whiskerNeedsSd ? summary?.sd : 0;
+      const whiskerInfo = entered ? {} : computeWhiskerFences({
         q1,
         q3,
         iqr,
         mean,
         sd: sdForRule,
+        percentileWhiskers: summary?.percentileWhiskers,
         rule: whiskerRuleCurrent,
         customMultiplier: whiskerCustomValue,
         debugEnabled,
         meta: whiskerMetaGlobal
       });
-      const lowerFence = whiskerInfo.lowerFence;
-      const upperFence = whiskerInfo.upperFence;
       const whiskerAnnotation = whiskerInfo.annotation;
       const outlierAnnotation = whiskerAnnotation ? `${whiskerAnnotation} Outlier.` : null;
-      const whiskerExtents = resolveWhiskerExtents(valueList,
-        { lowerFence, upperFence, q1, q3 },
+      const whiskerExtents = entered ? { outliers: [] } : resolveWhiskerExtents(valueList,
+        { ...whiskerInfo, q1, q3 },
         {
           debugEnabled,
           label: trace?.name || `Trace ${traceIndex + 1}`,
@@ -32667,7 +34606,7 @@ ${report.resultsText}` : '');
       const borderColor = trace.borderColor || colorInfo.borderColor || defaultBorder || '#000';
       const pointFillColor = trace.pointFillColor || colorInfo.pointFillColor || fillColor;
       const pointBorderColor = trace.pointBorderColor || colorInfo.pointBorderColor || defaultBorder || '#000';
-      const strokeOverrideRaw = Number.isFinite(Number(colorInfo.strokeWidth))
+      const strokeOverrideRaw = colorInfo.strokeWidth != null && Number.isFinite(Number(colorInfo.strokeWidth))
         ? Number(colorInfo.strokeWidth)
         : (Number.isFinite(borderWidthPx) ? borderWidthPx : null);
       const bodyStrokeStyle = resolveBoxBodyStrokeStyle(strokeOverrideRaw, borderWidthPx, borderColor);
@@ -32686,10 +34625,13 @@ ${report.resultsText}` : '');
         });
       }
       const selectedSchemeId = getBoxSelectedColorSchemeId();
-      const defaultOverlayColor = resolveBoxOverlayDefaultColor(fillColor, borderColor, { schemeId: selectedSchemeId });
+      const defaultOverlayColor = graphTypeRaw === 'violin' ? borderColor
+        : resolveBoxOverlayDefaultColor(fillColor, borderColor, { schemeId: selectedSchemeId });
       const overlayStroke = buildBoxOverlayStrokeHelper({
         traceIndex,
         styleTraceIndex: colorInfo.styleIndex,
+        trace,
+        ownerSession: drawSession,
         colorIndex: colorInfo.colorIndex,
         groupIndex: trace?.groupIndex,
         fillColor,
@@ -32767,8 +34709,17 @@ ${report.resultsText}` : '');
       }
       return attrs;
     };
-    const addBoxBodyShape = (tag, attrs, whiskerAnnotation) => {
+    const applyBoxTraceFillPattern = (shape, attrs, trace = null) => {
+      if(!['bar','box','notched'].includes(graphTypeRaw) || !Shared.fillPatterns){return;}
+      const index = Number(attrs?.['data-style-trace']);
+      const identity = { ...trace, plotObjectId: attrs?.['data-plot-object-id'] ?? trace?.plotObjectId };
+      const style = Number.isInteger(index) ? getTraceShapeStyle(index, identity, drawSession)
+        : (drawSession?.state?.styles?.traceShapeGlobalStyle || drawSession?.state?.visual?.traceShapeGlobalStyle || null);
+      Shared.fillPatterns.apply(svg, shape, style?.fillPattern, {color:style?.fillPatternColor});
+    };
+    const addBoxBodyShape = (tag, attrs, whiskerAnnotation, trace = null) => {
       const shape = add(tag, attrs);
+      applyBoxTraceFillPattern(shape, attrs, trace);
       attachBoxShapeHandler(shape);
       annotateWithTitle(shape, whiskerAnnotation);
       return shape;
@@ -32795,6 +34746,12 @@ ${report.resultsText}` : '');
         'data-style-trace': config.colorInfo?.styleIndex,
         'data-color-index': colorIndex
       };
+      const plotObjectId = String(
+        config.trace?.plotObjectId ?? config.colorInfo?.plotObjectId ?? ''
+      ).trim();
+      if(plotObjectId){
+        attrs['data-plot-object-id'] = plotObjectId;
+      }
       const groupIndex = Number(config.trace?.groupIndex);
       if(Number.isInteger(groupIndex) && groupIndex >= 0){
         attrs['data-group-index'] = groupIndex;
@@ -32840,7 +34797,7 @@ ${report.resultsText}` : '');
             height: Math.max(1, config.valuePixels.q1 - config.valuePixels.q3)
           };
       applyShapeOpacityAttrs(rectAttrs, config.opacityOverride, config.strokeWidthEffective);
-      addBoxBodyShape('rect', rectAttrs, config.whiskerAnnotation);
+      addBoxBodyShape('rect', rectAttrs, config.whiskerAnnotation, config.trace);
       const medianStrokeAttrs = config.overlayStroke.attrs(config.overlayStroke.baseStroke, { 'data-box-overlay-kind': 'box-median' });
       const medianStrokeWidth = Number(medianStrokeAttrs['stroke-width']);
       const medianBounds = insetBoxOverlaySegment(
@@ -32940,7 +34897,7 @@ ${report.resultsText}` : '');
         ...getBoxTraceDataAttributes(config, colorIndex),
         'data-box-shape': 'body'
       }, config.opacityOverride, config.strokeWidthEffective);
-      addBoxBodyShape('path', notchAttrs, config.whiskerAnnotation);
+      addBoxBodyShape('path', notchAttrs, config.whiskerAnnotation, config.trace);
       const medianStrokeAttrs = config.overlayStroke.attrs(config.overlayStroke.baseStroke, { 'data-box-overlay-kind': 'notched-median' });
       const medianStrokeWidth = Number(medianStrokeAttrs['stroke-width']);
       const medianBounds = insetBoxOverlaySegment({ start: medianSpanStart, end: medianSpanEnd }, medianStrokeWidth, config.strokeWidthEffective);
@@ -33160,11 +35117,16 @@ ${report.resultsText}` : '');
       const trace = config.trace;
       const traceIndex = config.traceIndex;
       const stats = trace.__barStats;
-      const summarySpec = trace.__summarySpec || resolveBoxSummaryConfig(individualSummaryMode, trace.__distribution, trace.y);
+      const summarySpec = trace.__summarySpec || resolveBoxSummaryConfig(individualSummaryMode, trace.__distribution, trace.y, {
+        confidenceLevel: boxSummaryConfidence(drawSession), quartileMethod: drawSession?.state?.quartileMethod
+      });
       trace.__summarySpec = summarySpec;
       const sampleCountBar = summarySpec?.sampleCount ?? stats?.sampleCount ?? config.sampleCount;
       const hasSpread = !!summarySpec?.hasInterval;
-      const centerValue = summarySpec?.centerValue ?? stats?.mean ?? config.mean;
+      const centerValue = summarySpec.centerValue;
+      if(!Number.isFinite(centerValue)) return {
+        stackOffsets: config.stackOffsets, annotationObstaclePaddingPx: config.annotationObstaclePaddingPx
+      };
       const lowerError = summarySpec?.lowerError ?? 0;
       const upperError = summarySpec?.upperError ?? 0;
       const stackSegment = resolveBarStackSegment({
@@ -33195,8 +35157,7 @@ ${report.resultsText}` : '');
         'data-box-shape': 'body'
       };
       applyShapeOpacityAttrs(barAttrs, config.opacityOverride, config.strokeWidthEffective);
-      const barShape = add('path', barAttrs);
-      attachBoxShapeHandler(barShape);
+      addBoxBodyShape('path', barAttrs, null, config.trace);
       let maxVisualValue = Math.max(barStartValue, barEndValue);
       if(hasSpread){
         if(isStackedLayout){
@@ -33269,8 +35230,10 @@ ${report.resultsText}` : '');
       const violinRenderState = computeViolinTraceRenderStateShared({
         summary: config.summary,
         valueList: config.valueList,
-        scaleMin: config.valueScale?.min,
-        scaleMax: config.valueScale?.max,
+        scaleMin: logScale ? chartStyle.invertLogValue(config.valueScale?.min, logBase)
+          - (getBoxLogDisplayPolicy(drawSession) === 'offset' ? 1 : 0) : config.valueScale?.min,
+        scaleMax: logScale ? chartStyle.invertLogValue(config.valueScale?.max, logBase)
+          - (getBoxLogDisplayPolicy(drawSession) === 'offset' ? 1 : 0) : config.valueScale?.max,
         sampleCount: violinState.sampleCount,
         localBand: config.localBand
       });
@@ -33329,34 +35292,28 @@ ${report.resultsText}` : '');
       attachBoxShapeHandler(violinPath);
       const insetBoxSpan = Math.max(3, Math.min(halfSpan * 0.175, config.boxSpan * 0.1));
       const insetStrokeWidth = Math.max(0.6, (config.strokeWidthEffective || borderWidthPx || 1) * 0.6);
-      const whiskerStrokeWidth = Math.max(0.6, (config.strokeWidthEffective != null ? config.strokeWidthEffective : (errorBarWidthPx || insetStrokeWidth)));
-      if(isHorizontal){
-        const insetY0 = config.centerCoord - insetBoxSpan / 2;
-        const insetY1 = insetY0 + insetBoxSpan;
-        const insetLeft = Math.min(config.valuePixels.q1, config.valuePixels.q3);
-        const insetWidth = Math.max(1, Math.abs(config.valuePixels.q3 - config.valuePixels.q1));
-        const violinWhisker = add('line',{ x1: config.valuePixels.wMin, y1: config.centerCoord, x2: config.valuePixels.wMax, y2: config.centerCoord, stroke: config.borderColor, 'stroke-width': whiskerStrokeWidth, ...commonAttrs });
-        attachBoxShapeHandler(violinWhisker);
-        const violinRect = add('rect',{ x: insetLeft, y: insetY0, width: insetWidth, height: insetBoxSpan, fill: '#fff', 'stroke-width': insetStrokeWidth, 'data-box-violin-summary': '1', ...commonAttrs });
-        attachBoxShapeHandler(violinRect);
-        const violinMedian = add('line',{ x1: config.valuePixels.med, y1: insetY0, x2: config.valuePixels.med, y2: insetY1, stroke: config.borderColor, 'stroke-width': insetStrokeWidth, ...commonAttrs });
-        attachBoxShapeHandler(violinMedian);
-        if(debugEnabled){
-          boxLog('Debug: box violin horizontal render',{ index: traceIndex, points: config.sampleCount, peak, halfHeight: halfSpan, insetBoxHeight: insetBoxSpan });
-        }
-      }else{
-        const insetX0 = config.centerCoord - insetBoxSpan / 2;
-        const insetX1 = insetX0 + insetBoxSpan;
-        const violinWhisker = add('line',{ x1: config.centerCoord, y1: config.valuePixels.wMax, x2: config.centerCoord, y2: config.valuePixels.wMin, stroke: config.borderColor, 'stroke-width': whiskerStrokeWidth, ...commonAttrs });
-        attachBoxShapeHandler(violinWhisker);
-        const violinRect = add('rect',{ x: insetX0, y: config.valuePixels.q3, width: insetBoxSpan, height: Math.max(1, config.valuePixels.q1 - config.valuePixels.q3), fill: '#fff', 'stroke-width': insetStrokeWidth, 'data-box-violin-summary': '1', ...commonAttrs });
-        attachBoxShapeHandler(violinRect);
-        const violinMedian = add('line',{ x1: insetX0, y1: config.valuePixels.med, x2: insetX1, y2: config.valuePixels.med, stroke: config.borderColor, 'stroke-width': insetStrokeWidth, ...commonAttrs });
-        attachBoxShapeHandler(violinMedian);
-        if(debugEnabled){
-          boxLog('Debug: box violin vertical render',{ index: traceIndex, points: config.sampleCount, peak, halfWidth: halfSpan, insetBoxWidth: insetBoxSpan });
-        }
-      }
+      const whiskerStrokeWidth = Math.max(0.6, config.strokeWidthEffective ?? (errorBarWidthPx || insetStrokeWidth));
+      const { q1, q3, med, wMin, wMax } = config.valuePixels;
+      const center = config.centerCoord;
+      const start = center - insetBoxSpan / 2, end = start + insetBoxSpan;
+      const valueStart = Math.min(q1, q3), valueSpan = Math.max(1, Math.abs(q1 - q3));
+      const summaryAttrs = (width, kind, geometry) => config.overlayStroke.attrs(width, {
+        ...getBoxTraceDataAttributes(config, config.colorInfo?.colorIndex),
+        ...geometry, 'data-box-overlay-kind': kind
+      });
+      addBoxOverlayLine(summaryAttrs(whiskerStrokeWidth, 'violin-whiskers', isHorizontal
+        ? { x1: wMin, y1: center, x2: wMax, y2: center }
+        : { x1: center, y1: wMin, x2: center, y2: wMax }), config.whiskerAnnotation);
+      const inset = add('rect', summaryAttrs(insetStrokeWidth, 'violin-inset', {
+        ...(isHorizontal ? { x: valueStart, y: start, width: valueSpan, height: insetBoxSpan }
+          : { x: start, y: valueStart, width: insetBoxSpan, height: valueSpan }),
+        fill: '#fff', 'data-box-violin-summary': '1'
+      }));
+      attachBoxOverlayHandler(inset);
+      annotateWithTitle(inset, config.whiskerAnnotation);
+      addBoxOverlayLine(summaryAttrs(insetStrokeWidth, 'violin-median', isHorizontal
+        ? { x1: med, y1: start, x2: med, y2: end }
+        : { x1: start, y1: med, x2: end, y2: med }), config.whiskerAnnotation);
       return {
         annotationObstaclePaddingPx,
         pointBounds,
@@ -33374,6 +35331,7 @@ ${report.resultsText}` : '');
       activeSignificanceState,
       add,
       addGrid,
+      addShade,
       addReference,
       annotationBaseOffset,
       annotationBracketSize,
@@ -33401,6 +35359,7 @@ ${report.resultsText}` : '');
       debugEnabled,
       drawOpts,
       drawSession,
+      resolveTraceColor,
       ensureNegativeAutoAxisLowerPadding,
       errorBarWidthPx,
       finalizeOrientationTraceLayers,
@@ -33410,10 +35369,12 @@ ${report.resultsText}` : '');
       getAdditionalLineStyle,
       graphTypeRaw,
       gridLayer,
+      axisLayer,
       gridStrokeAttrs,
       gridStrokeStyle,
       hasExplicitPointSize,
       individualSummaryMode,
+      categorySummaryTraces,
       isGroupedMode,
       isNearZeroScaleValue,
       isResizeLiveCanvasPreview,
@@ -33430,6 +35391,7 @@ ${report.resultsText}` : '');
       pointRadius,
       previousBoxSvg2d,
       registerAdditionalLineControlElement,
+      renderCategoricalSeparators,
       registerAxisHitLine,
       renderOrientationBarTrace,
       renderOrientationBoxOrNotchedTrace,
@@ -33444,6 +35406,7 @@ ${report.resultsText}` : '');
       scaleDataMin,
       shouldRenderZeroReferenceLine,
       showFrame,
+      axisPresentation2d,
       showGrid,
       showSignificance,
       significanceStyle,
@@ -33451,6 +35414,7 @@ ${report.resultsText}` : '');
       token,
       traces,
       xTickMeasureProfile,
+      xTitleMeasureProfile,
       yTickMeasureProfile,
       yTitleMeasureProfile,
     };
@@ -33482,8 +35446,26 @@ ${report.resultsText}` : '');
   function buildBoxCartesianLayoutPlan(options = {}){
     const orientationResult = options.orientationResult || {};
     const isFlipped = options.isFlipped === true;
+    const prismAxisTargetPx = options.prismAxisTargetPx || null;
+    const importedMinimumPlotPx = options.importedMinimumPlotPx || null;
+    const importedFrameLayout = Shared.cartesianLayout?.resolveEditableFrameLayout?.(
+      options.cartesianFrameLayout || options.prismFrameGeometry
+    );
+    // The native frame describes Prism's text rails; Graphitix paints its axes
+    // using the current renderer's rails. Derive the frame-to-axis relationship
+    // from that same renderer so the plan and the published SVG agree.
+    const renderedAxisFrameModel = importedFrameLayout && orientationResult.axisFrameSpans
+      ? Object.fromEntries(['x', 'y'].map(axis => {
+        const span = orientationResult.axisFrameSpans[axis];
+        const length = Number(span?.axis);
+        const frameSpan = Number(span?.frame);
+        const frameSize = Number(options.userFrame?.[axis === 'x' ? 'width' : 'height']);
+        return [axis, { count: length > 0 ? frameSpan / length : 1,
+          fixed: Math.max(0, frameSize - frameSpan), minimum: 20 }];
+      })) : null;
     const baselineMargins = {
-      ...(orientationResult.baselineMargins || orientationResult.margin || {})
+      ...(orientationResult.baselineMargins || orientationResult.margin || {}),
+      ...(importedFrameLayout?.baselineMargins || {})
     };
     const measuredRequirements = orientationResult.requiredMargins || baselineMargins;
     const semantic = orientationResult.semanticReserves || {};
@@ -33530,6 +35512,7 @@ ${report.resultsText}` : '');
       // Box's variable bands are represented above with semantic composition;
       // do not also stack the same deltas through requiredMargins.
       requiredMargins: baselineMargins,
+      axisFrameModel: renderedAxisFrameModel || undefined,
       auxiliaryReserves,
       titleBlocks: options.titleBlocks || null,
       externalExtensions: {
@@ -33544,24 +35527,194 @@ ${report.resultsText}` : '');
           : (els.svgBox?.dataset?.resizerLastAxis === 'y' ? 'height' : 'both')
       },
       minimumPlot: {
-        width: Math.max(20, Number(orientationResult?.minimumPlotWidth) || 20),
-        height: Math.max(20, Number(orientationResult?.minimumPlotHeight) || 20)
+        // An imported Prism frame is an explicit plot-size choice. Let it
+        // override Box's readability minimum so narrow native categorical
+        // plots can retain their axis length; labels are measured separately
+        // and extend the frame as needed.
+        width: resolveImportedBoxPlotMinimum(orientationResult?.minimumPlotWidth, importedMinimumPlotPx?.x, prismAxisTargetPx?.x),
+        height: resolveImportedBoxPlotMinimum(orientationResult?.minimumPlotHeight, importedMinimumPlotPx?.y, prismAxisTargetPx?.y)
       },
       contentBounds: options.contentBounds || null,
       rounding: { mode: 'none', precision: 6 }
     }) || null;
   }
 
-  function applyBoxCartesianPlotTranslation(svg, plan, isFlipped){
-    if(!svg || !plan?.plotTranslation) return false;
+  function resolveImportedBoxPlotMinimum(normalMinimum, importedMinimum, targetMinimum){
+    const normal = Math.max(20, Number(normalMinimum) || 20);
+    const imported = Number(importedMinimum);
+    const target = Number(targetMinimum);
+    const candidates = [normal];
+    if(Number.isFinite(imported) && imported > 0) candidates.push(Math.max(20, imported));
+    if(Number.isFinite(target) && target > 0) candidates.push(Math.max(20, target));
+    return Math.min(...candidates);
+  }
+
+  // Marks are clipped to the plot rail rather than pinned onto a manual axis
+  // bound: a value beyond the bound must never render as if it were the bound.
+  // Point symbols are the one exception: a symbol that overlaps the rail is a
+  // partial observation at the frame edge, so the clip pads itself by the
+  // symbol half-extent and the mark is drawn whole. Marks centred farther out
+  // than that padding stay hidden, so a distant outlier never paints in the
+  // margins or enlarges the figure. The rect stays in the data layer's local
+  // space so the layer translation keeps the clip aligned with the plot rect.
+  function isBoxMarkClipLayer(node){
+    const exportLayer = String(node?.getAttribute?.('data-export-layer') || '');
+    return exportLayer === 'box-points' || exportLayer === 'box-point-connections';
+  }
+
+  function resolveBoxMarkClipPadding(layer){
+    // Point groups are direct children of the data layer, so the scan stays
+    // proportional to trace count rather than to observation count.
+    let padding = 0;
+    Array.from(layer.children).forEach(child => {
+      const declared = Number(child.getAttribute?.(BOX_SYMBOL_CLIP_PAD_ATTR));
+      if(Number.isFinite(declared) && declared > padding){
+        padding = declared;
+      }
+    });
+    // The cap is applied where the attribute is written, so this stays a read.
+    return padding;
+  }
+
+  function ensureBoxPlotClipRect(doc, defs, selector, markerAttr, id){
+    let clipPath = defs.querySelector(`clipPath${selector}`);
+    if(!clipPath){
+      clipPath = doc.createElementNS(NS, 'clipPath');
+      clipPath.setAttribute('clipPathUnits', 'userSpaceOnUse');
+      clipPath.appendChild(doc.createElementNS(NS, 'rect'));
+      defs.appendChild(clipPath);
+    }
+    clipPath.setAttribute(markerAttr, '1');
+    clipPath.setAttribute('id', id);
+    return clipPath.firstElementChild;
+  }
+
+  function applyBoxDataClip(svg, plotRect, shiftX, shiftY){
+    const layer = svg?.querySelector?.('g[data-layer="box-data"]');
+    const doc = svg?.ownerDocument;
+    if(!layer || !doc){
+      return false;
+    }
+    const resolveInnerStrokeClip = child => {
+      const width = Number(child?.getAttribute?.('data-inner-stroke-width'));
+      const clipId = child?.getAttribute?.('data-inner-stroke-clip');
+      if(!(Number.isFinite(width) && width > 0) || !clipId){
+        return null;
+      }
+      const clip = doc.getElementById(clipId);
+      return clip?.firstElementChild ? { clip, geometry: clip.firstElementChild, width } : null;
+    };
+    const clearChildClips = () => {
+      Array.from(layer.children).forEach(child => {
+        if(child.getAttribute?.('data-box-rail-clip') === '1'){
+          child.removeAttribute('clip-path');
+          child.removeAttribute('data-box-rail-clip');
+        }
+        const inner = resolveInnerStrokeClip(child);
+        if(inner?.geometry?.getAttribute?.('data-box-inner-rail-clip') === '1'){
+          inner.geometry.removeAttribute('clip-path');
+          inner.geometry.removeAttribute('data-box-inner-rail-clip');
+        }
+        if(inner){
+          child.setAttribute('clip-path', `url(#${child.getAttribute('data-inner-stroke-clip')})`);
+        }
+      });
+    };
+    const applyRailClipToChild = (child, railId) => {
+      const inner = resolveInnerStrokeClip(child);
+      if(inner){
+        // The rail and the inward border are separate clip owners. Keep the
+        // body pointed at its own clip and intersect the rail inside it.
+        inner.geometry.setAttribute('clip-path', `url(#${railId})`);
+        inner.geometry.setAttribute('data-box-inner-rail-clip', '1');
+        child.setAttribute('clip-path', `url(#${child.getAttribute('data-inner-stroke-clip')})`);
+        child.removeAttribute('data-box-rail-clip');
+        return;
+      }
+      child.setAttribute('clip-path', `url(#${railId})`);
+      child.setAttribute('data-box-rail-clip', '1');
+    };
+    const x = Number(plotRect?.x);
+    const y = Number(plotRect?.y);
+    const width = Number(plotRect?.width);
+    const height = Number(plotRect?.height);
+    if(!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)
+      || width <= 0 || height <= 0){
+      layer.removeAttribute('clip-path');
+      clearChildClips();
+      return false;
+    }
+    const dx = Number(shiftX) || 0;
+    const dy = Number(shiftY) || 0;
+    let defs = null;
+    for(let node = svg.firstElementChild; node; node = node.nextElementSibling){
+      if(node.tagName === 'defs' && node.getAttribute('data-box-plot-clip') === '1'){
+        defs = node;
+        break;
+      }
+    }
+    if(!defs){
+      defs = doc.createElementNS(NS, 'defs');
+      defs.setAttribute('data-box-plot-clip', '1');
+      svg.insertBefore(defs, svg.firstChild);
+    }
+    const suffix = svg.dataset?.boxTabId || svg.dataset?.workspaceTabId || 'active';
+    const railId = `box-plot-area-${suffix}`;
+    const railRect = ensureBoxPlotClipRect(doc, defs, '[data-box-plot-area="1"]', 'data-box-plot-area', railId);
+    railRect.setAttribute('x', String(x - dx));
+    railRect.setAttribute('y', String(y - dy));
+    railRect.setAttribute('width', String(width));
+    railRect.setAttribute('height', String(height));
+    const markPadding = resolveBoxMarkClipPadding(layer);
+    if(markPadding > 0){
+      const markId = `box-mark-area-${suffix}`;
+      const markRect = ensureBoxPlotClipRect(doc, defs, '[data-box-mark-area="1"]', 'data-box-mark-area', markId);
+      markRect.setAttribute('x', String(x - dx - markPadding));
+      markRect.setAttribute('y', String(y - dy - markPadding));
+      markRect.setAttribute('width', String(width + markPadding * 2));
+      markRect.setAttribute('height', String(height + markPadding * 2));
+      layer.setAttribute('clip-path', `url(#${markId})`);
+      // Glyphs (boxes, violins, bars, summary lines) keep the exact rail: only
+      // point symbols are allowed to cross it.
+      Array.from(layer.children).forEach(child => {
+        if(isBoxMarkClipLayer(child)){
+          child.removeAttribute?.('clip-path');
+          child.removeAttribute?.('data-box-rail-clip');
+        }else{
+          applyRailClipToChild(child, railId);
+        }
+      });
+      return true;
+    }
+    layer.setAttribute('clip-path', `url(#${railId})`);
+    clearChildClips();
+    return true;
+  }
+
+  function applyBoxCartesianPlotTranslation(svg, plan, isFlipped, renderedFrame){
+    if(!svg || !plan?.plotTranslation || !renderedFrame) return false;
     const dx = Number(plan.plotTranslation.x) || 0;
     const dy = Number(plan.plotTranslation.y) || 0;
-    svg.dataset.boxPlotLeft = String(Number(plan.plotRect?.x) || 0);
-    svg.dataset.boxPlotTop = String(Number(plan.plotRect?.y) || 0);
-    svg.dataset.boxPlotW = String(Number(plan.plotRect?.width) || 0);
-    svg.dataset.boxPlotH = String(Number(plan.plotRect?.height) || 0);
+    // The axes and bars were drawn using the orientation frame. The Cartesian
+    // plan owns viewport reserves/translation, not the painted data boundary.
+    // Clipping against its independently solved plotRect can erase the bottom
+    // of bars when the two geometries differ (for example after Prism import).
+    const plotRect = {
+      x: renderedFrame.margin.left + dx,
+      y: renderedFrame.margin.top + dy,
+      width: renderedFrame.plotW,
+      height: renderedFrame.plotH
+    };
+    svg.dataset.boxPlotLeft = String(plotRect.x);
+    svg.dataset.boxPlotTop = String(plotRect.y);
+    svg.dataset.boxPlotW = String(plotRect.width);
+    svg.dataset.boxPlotH = String(plotRect.height);
+    applyBoxDataClip(svg, plotRect, dx, dy);
     if(dx === 0 && dy === 0) return true;
-    ['box-grid', 'box-reference', 'box-data', 'box-axis', 'box-significance'].forEach(layerName => {
+    // Every plotted layer shares the same Cartesian translation, including the
+    // two reference backgrounds created by axisExtras. Excluding the shading
+    // layer would detach filled regions from their boundary lines.
+    ['axis-reference-shading', 'axis-reference-lines', 'box-grid', 'box-data', 'box-axis', 'box-significance'].forEach(layerName => {
       const layer = svg.querySelector(`g[data-layer="${layerName}"]`);
       if(!layer) return;
       const prior = String(layer.getAttribute('transform') || '').trim();
@@ -33652,8 +35805,7 @@ ${report.resultsText}` : '');
       || Math.abs(Number(frame.width) - targetWidth) > 0.75
       || Math.abs(Number(frame.height) - targetHeight) > 0.75;
     if(!changed){
-      clearBoxPrismAxisLengthTarget(session);
-      return { applied: false, alreadyCorrect: true, targetWidth, targetHeight };
+      return { applied: false, reason: 'axis-length-frame-did-not-converge', targetWidth, targetHeight };
     }
     if(typeof Shared.applyResizableBoxSize !== 'function'){
       return { applied: false, reason: 'missing-shared-resizer' };
@@ -33768,14 +35920,7 @@ ${report.resultsText}` : '');
       annotationStyle,
       orientationResult
     } = context;
-    if(!orientationResult){
-      applyBoxViewportExtensions({ significance: 0, bottom: 0 }, { session: drawSession, svgBox: els.svgBox, reason: 'orientation-missing', resizeContainer: false });
-      applyBoxHorizontalViewportExtensions({ left: 0, right: 0 }, { session: drawSession, svgBox: els.svgBox, reason: 'orientation-missing', resizeContainer: false });
-      ensureBoxViewport(svg, { padding: Math.max(fs || 14, 16), debugLabel: 'box-graph' });
-      getBoxSessionLayoutManager(drawSession)?.syncPanels?.({ skipSchedule: true });
-      return;
-    }
-    if(!isBoxDrawTokenCurrent(drawSession, token)){
+    if(!orientationResult || !isBoxDrawTokenCurrent(drawSession, token)){
       boxLog('boxplot draw cancelled before finalize',{ token });
       return;
     }
@@ -33805,15 +35950,23 @@ ${report.resultsText}` : '');
       component: 'box',
       generation: Number(token) || 0
     };
+    const importedAxisTarget = getBoxGraphGeometryForOwner(drawSession)?.plot?.prismAxisTargetPx || null;
+    const importedMinimumPlotPx = getBoxGraphGeometryForOwner(drawSession)?.plot?.importedMinimumPlotPx || null;
+    const plotFrame = getBoxGraphGeometryForOwner(drawSession)?.plot || {};
+    const importedFrameGeometry = Shared.cartesianLayout?.resolveEditableFrameLayout?.(
+      plotFrame.cartesianFrameLayout || plotFrame.prismFrameGeometry
+    ) || null;
     let boxCartesianPlan = buildBoxCartesianLayoutPlan({
       owner: boxCartesianOwner,
       userFrame: { width: viewportWidth, height: viewportHeight },
       orientationResult,
       isFlipped,
+      prismAxisTargetPx: importedAxisTarget,
+      importedMinimumPlotPx,
+      cartesianFrameLayout: importedFrameGeometry,
       legendExtension: legendViewportExtension,
       titleBlocks
     });
-    const importedAxisTarget = getBoxGraphGeometryForOwner(drawSession)?.plot?.prismAxisTargetPx || null;
     if(importedAxisTarget){
       const resize = applyBoxPrismAxisLengthTarget({
         session: drawSession,
@@ -33827,17 +35980,7 @@ ${report.resultsText}` : '');
         return { traceCount: traces.length, axisLengthResizeQueued: true };
       }
     }
-    // Preserve reserve values as owner-scoped runtime diagnostics for the stats
-    // overlay and tests, but never use them as frame or persistence authority.
-    applyBoxViewportExtensions({
-      significance: Math.max(0, Number(orientationResult.significanceViewportExtension) || 0),
-      bottom: Math.max(0, Number(orientationResult.bottomViewportExtension) || 0)
-    }, { session: drawSession, svgBox: els.svgBox, reason: 'cartesian-derived-reserves' });
-    applyBoxHorizontalViewportExtensions({
-      left: Math.max(0, Number(orientationResult.leftViewportExtension) || 0),
-      right: Math.max(0, Number(orientationResult.rightViewportExtension) || 0)
-    }, { session: drawSession, svgBox: els.svgBox, reason: 'cartesian-derived-reserves' });
-    applyBoxCartesianPlotTranslation(svg, boxCartesianPlan, isFlipped);
+    applyBoxCartesianPlotTranslation(svg, boxCartesianPlan, isFlipped, orientationResult);
     const boxPlotShiftX = Number(boxCartesianPlan?.plotTranslation?.x) || 0;
     const boxPlotShiftY = Number(boxCartesianPlan?.plotTranslation?.y) || 0;
 
@@ -34016,6 +36159,9 @@ ${report.resultsText}` : '');
           userFrame: boxCartesianPlan.userFrame,
           orientationResult,
           isFlipped,
+          prismAxisTargetPx: importedAxisTarget,
+          importedMinimumPlotPx,
+          cartesianFrameLayout: importedFrameGeometry,
           legendExtension: legendViewportExtension,
           titleBlocks,
           contentBounds: measuredViewport.renderedContentBounds || {
@@ -34027,6 +36173,15 @@ ${report.resultsText}` : '');
         });
       }
     }
+    // Bind the derived reserve decomposition to the exact rendered frame.
+    // Cache capture may run later, after runtime state has changed.
+    const viewportReserves = {
+      xLabelPx: normalizeBoxViewportExtensionPx(orientationResult.bottomViewportExtension),
+      significancePx: normalizeBoxViewportExtensionPx(orientationResult.significanceViewportExtension),
+      leftPx: normalizeBoxViewportExtensionPx(orientationResult.leftViewportExtension),
+      rightPx: normalizeBoxViewportExtensionPx(orientationResult.rightViewportExtension)
+    };
+    svg.dataset.boxViewportReserves = JSON.stringify(viewportReserves);
     const boxLayoutPublished = boxCartesianPlan
       ? Shared.cartesianLayout?.publishCartesianLayout?.(els.svgBox, boxCartesianPlan, {
           tabId: boxCartesianOwner.tabId,
@@ -34035,7 +36190,7 @@ ${report.resultsText}` : '');
           resizePhase: drawOpts?.resizePhase || null,
           canCommit: () => isBoxDrawTokenCurrent(drawSession, token),
           projectionTarget: svg,
-          commitFrame: () => { commitPendingPlotFrame(); return true; },
+          commitFrame: commitPendingPlotFrame,
           commitPresentation: plan => boxViewportProjection?.commit?.(plan)
         })
       : false;
@@ -34043,9 +36198,19 @@ ${report.resultsText}` : '');
       return;
     }
     if(!boxCartesianPlan){
-      commitPendingPlotFrame();
+      if(!commitPendingPlotFrame()) return;
       applyBoxCanvasViewport(svg, viewportWidth + Math.max(0, Number(legendViewportExtension) || 0), viewportHeight, { baseWidth: viewportWidth });
     }
+    // The previous frame remains authoritative until the replacement publishes.
+    // Neither an asynchronous measurement nor a cancelled draw may replace its geometry.
+    updateBoxGraphGeometry({
+      ...orientationResult.measuredGeometry,
+      reserves: { ...orientationResult.measuredGeometry.reserves, ...viewportReserves }
+    }, { session: drawSession, reason: 'box-frame-published' });
+    // Plot overlays can be larger than the graph on compact imports. Keep the
+    // full title hit box above them so the SVG text remains directly editable.
+    titleText.setAttribute('pointer-events', 'bounding-box');
+    svg.appendChild(titleText);
     state.layout?.syncPanels?.({ skipSchedule: true });
     if(orientationResult.flipAxisTargetApplied === true){
       // The orientation renderer already drew against the target transposed
@@ -34071,6 +36236,78 @@ ${report.resultsText}` : '');
     }) || getActiveBoxSessionForState();
     const guardedOptions = withBoxSessionDrawOptions(shaped, options);
     return draw(guardedOptions);
+  }
+
+  function boxSummaryHeaderState(source, matrix){
+    const reader = Shared.summaryData.createSourceReader(source);
+    if(reader.schema.layout !== 'grouped') return null;
+    return { replicatesPerGroup: reader.schema.conditionsPerGroup,
+      groups: reader.columnGroups.map((group, i) => normalizeBoxGroupHeaderAnchor(matrix[0][group.startCol], i)),
+      conditions: reader.blocks.slice(0, reader.schema.conditionsPerGroup).map((block, i) =>
+        normalizeBoxGroupedConditionLabel(matrix[1][block.firstColumn], i)) };
+  }
+
+  function buildBoxEnteredSummaryModel(snapshot, layoutMode, settings){
+    const reader = Shared.summaryData.createSourceReader(snapshot.schema);
+    if(!reader.categorical) throw new RangeError('Box requires a categorical summary source.');
+    const { matrix } = snapshot;
+    const projection = Shared.summaryData.projectDisplay(reader.schema, matrix, { ...snapshot,
+      display: settings.metric, confidenceLevel: settings.confidenceLevel });
+    const grouped = reader.schema.layout === 'grouped';
+    const groupNames = grouped ? reader.columnGroups.map((group, index) =>
+      String(matrix[0][group.startCol] ?? '').trim() || `Group ${index + 1}`) : [];
+    const conditionNames = grouped ? projection.series.slice(0, reader.schema.conditionsPerGroup).map((series, index) =>
+      series.name.trim() || `Condition ${index + 1}`) : [];
+    const ordered = grouped && layoutMode !== 'separated'
+      ? projection.series.slice().sort((a,b) => a.condition - b.condition || a.group - b.group)
+      : projection.series;
+    const momentsByColumn = new Map(Array.from(reader.records(matrix, snapshot.isExcluded), item =>
+      [item.firstColumn, Shared.summaryData.meanMoments(item.record)]));
+    const traces = [], axisLabels = [], axisGroupIndices = [];
+    const categories = new Map();
+    for(const series of ordered){
+      const point = series.points[0];
+      if(!point) continue;
+      const condition = series.name.trim() || (grouped ? `Condition ${series.condition + 1}` : `Col ${series.dataset + 1}`);
+      const group = grouped ? groupNames[series.group] : null;
+      // A shared axis category must have the same entered label in each
+      // group. Distinct labels at the same position must not be mislabelled
+      // with the first group's title. Preserve repeated names at other positions.
+      const key = grouped && layoutMode !== 'separated' ? JSON.stringify([series.condition, condition]) : series.dataset;
+      if(!categories.has(key)){
+        categories.set(key, axisLabels.length);
+        axisLabels.push(condition);
+        axisGroupIndices.push(grouped && layoutMode === 'separated' ? series.group : null);
+      }
+      const hasInterval = Shared.summaryData.hasDisplayInterval(point);
+      const lowValue = hasInterval ? point.lower : point.y;
+      const highValue = hasInterval ? point.upper : point.y;
+      const enteredSummary = { mode: 'entered', centerValue: point.y, lowValue, highValue,
+        hasInterval, lowerError: point.y - lowValue, upperError: highValue - point.y,
+        sampleCount: point.n, metric: point.metric, centerKind: point.centerKind };
+      traces.push({ name: grouped && layoutMode !== 'separated' ? `${group} – ${condition}` : condition,
+        categoryName: condition, categoryIndex: categories.get(key), columnIndex: series.firstColumn,
+        datasetId: series.id, datasetIndex: series.dataset, enteredSummary,
+        summaryMoments: momentsByColumn.get(series.firstColumn) || null, rawY: [], rowIndices: [],
+        ...(grouped ? { groupName: group, groupIndex: series.group, replicateIndex: series.condition } : {}) });
+    }
+    return { traces, axisLabels, axisGroupIndices, groupNames, conditionNames };
+  }
+
+  function supportsBoxSummaryInference(session){
+    return Shared.summaryData.supportsIndependentMeanInference('box', session?.managers?.hot?.getSummarySourceSchema?.());
+  }
+
+  function isBoxEnteredSummaryOwner(session){
+    return !!session?.managers?.hot?.getSummarySourceSchema?.();
+  }
+
+  const BOX_SUMMARY_STATS_NOTICE = 'Independent mean inference requires a row-oriented summary table with Mean, SD or SEM, and N.';
+
+  function suppressBoxObservationStatistics(session){
+    if(!session || !isBoxSessionActiveForModuleState(session)) return;
+    resetStatsComputationState({ session, placeholder: BOX_SUMMARY_STATS_NOTICE });
+    updateStatsButtonState({ disabled: true });
   }
 
   async function executeBoxDrawPipeline(drawOpts = {}){
@@ -34139,7 +36376,8 @@ ${report.resultsText}` : '');
     const borderWidthRaw = Number(getBoxBorderWidthValue());
     const errorBarWidthInput = Number(getBoxErrorBarWidthValue());
     const errorBarWidthRaw = Number.isFinite(errorBarWidthInput) ? errorBarWidthInput : borderWidthRaw;
-    const showSignificance = isPairwiseSignificanceSupported() && !!state.showSignificanceBars;
+    const summarySnapshot = drawSession?.managers?.hot?.getSummarySourceSnapshot?.() || null;
+    const showSignificance = isPairwiseSignificanceSupported(drawSession) && !!state.showSignificanceBars;
     const activeSignificanceState = getBoxSignificanceResultsState(drawSession);
     const containerRect = els.svgBox?.getBoundingClientRect?.();
     // Legacy viewport extensions are now interpreted only as internal reserves.
@@ -34194,6 +36432,9 @@ ${report.resultsText}` : '');
           fontStyle: 'normal',
           fontWeight: 'normal'
         };
+    const xTitleMeasureProfile = (chartStyle && typeof chartStyle.resolveScopedLabelMeasureFont === 'function')
+      ? chartStyle.resolveScopedLabelMeasureFont({ styles: scopedFontStyles, role: 'xTitle', fallbackPx: fs })
+      : yTitleMeasureProfile;
     if(debugEnabled){
       boxLog('Debug: box xTick measurement profile', {
         fontSpec: xTickMeasureProfile.fontSpec,
@@ -34235,7 +36476,7 @@ ${report.resultsText}` : '');
     const overlayPointRadius = resolveResponsivePointRadius(BOX_POINT_AUTO_OVERLAY_BASE_RADIUS, pointFrameScaleInfo, { context: 'box-point-overlay', min: 0.5 });
     const resolvePointSizeSpecForTrace = (traceIndex) => {
       const styleIndex = traceIndex == null ? null : resolveBoxTraceStyleIndex(traces?.[traceIndex], traceIndex);
-      const localStyle = styleIndex != null ? state.pointStyles?.[styleIndex] : null;
+      const localStyle = styleIndex != null ? getPointStyle(styleIndex, traces?.[traceIndex], drawSession) : null;
       return resolveBoxPointSizeSpec(state.pointGlobalStyle, localStyle);
     };
     const hasExplicitPointSize = (traceIndex) => {
@@ -34278,6 +36519,7 @@ ${report.resultsText}` : '');
       : DEFAULT_SIGNIFICANCE_THICKNESS;
     const annotationStrokeWidth = chartStyle.scaleStrokeWidth(annotationStrokeWidthBase, styleScaleInfo, { context: 'box-annotation', min: 0.5 });
     const activeColorSchemeId = getBoxSelectedColorSchemeId();
+    const useBlackStripFill = colorMode !== 'individual' && isBoxGrayscaleScheme(activeColorSchemeId);
     normalizeBoxStoredColorsForScheme({
       schemeId: activeColorSchemeId,
       colorMode,
@@ -34328,13 +36570,22 @@ ${report.resultsText}` : '');
     const axisMetrics = chartStyle.createAxisMetrics(fontInfo.px, styleScaleInfo);
     if(debugEnabled){ boxLog('Debug: box axis metrics', axisMetrics); }
     const showGrid = !!els.boxShowGrid?.checked;
-    const showFrame = !!els.boxShowFrame?.checked;
+    const axisPresentation2d = resolveBoxAxisPresentation(drawSession);
+    const showFrame = Shared.cartesianAxisPresentation.toLegacyShowFrame(axisPresentation2d);
     if(debugEnabled){ boxLog('Debug: box showFrame state',{ showFrame }); }
     const showLegend = !!els.boxShowLegend?.checked;
     if(debugEnabled){ boxLog('Debug: box showLegend state',{ showLegend }); }
     const logScale = !!els.boxLogScale?.checked;
     const logBase = normalizeBoxLogBase(drawSession?.state?.controls?.logBase ?? els.boxLogBase?.value);
-    const graphTypeRaw = els.boxGraphType?.value || 'strip';
+    const graphType = normalizeBoxGraphType(drawSession?.state?.controls?.graphType || els.boxGraphType?.value || 'strip');
+    const graphTypeRaw = boxUsesStripRenderer(graphType) ? 'strip' : graphType;
+    if(summarySnapshot && (!['bar', 'point'].includes(graphType)
+      || (summarySnapshot.schema.layout === 'grouped' && state.groupLayout === 'stacked'))){
+      Shared.renderPlotNotice(els.plotDiv || getBoxNodeById('boxPlot'),
+        'Entered summaries require a bar or categorical point plot with non-stacked layout.');
+      suppressBoxObservationStatistics(drawSession);
+      return;
+    }
     const annotationClearanceMin = Math.max(
       6,
       (fs || 12) * 0.35,
@@ -34355,11 +36606,14 @@ ${report.resultsText}` : '');
     const usesSummarySelector = isIndividualValues || graphTypeRaw === 'bar';
     let individualSummaryMode = 'none';
     if(usesSummarySelector){
-      individualSummaryMode = syncBoxSummaryControlForGraphType(graphTypeRaw);
+      individualSummaryMode = summarySnapshot ? 'entered' : syncBoxSummaryControlForGraphType(graphType,{owner:drawSession});
     }
     if(debugEnabled){ boxLog('Debug: box summary selector mode',{ graphTypeRaw, individualSummaryMode }); }
-    const pointMode = els.boxPointMode?.value || state.pointMode || 'all';
-    const connectPointsRequested = !!state.connectPointsAcrossDatasets;
+    const pointMode = summarySnapshot ? 'none' : (els.boxPointMode?.value || state.pointMode || 'all');
+    projectBoxSummaryCenterControls(drawSession,graphType,individualSummaryMode);
+    const presentation = resolveBoxCategoricalPresentation(drawSession,graphType,individualSummaryMode);
+    const stripObservations = graphTypeRaw !== 'strip' || presentation.observations;
+    const connectPointsRequested = !summarySnapshot && stripObservations && !!state.connectPointsAcrossDatasets;
     const connectPointsEligible = isBoxPointConnectionModeEligible(graphTypeRaw, pointMode);
     const connectPointsActive = connectPointsRequested && connectPointsEligible;
     if(debugEnabled){
@@ -34376,9 +36630,6 @@ ${report.resultsText}` : '');
     const isFlipped = resolveBoxOwnedFlipAxes(drawSession?.state, false);
     state.flipAxes = isFlipped;
     syncBoxFlipTransitionOrientationFromState('draw-orientation-sync');
-    if(els.boxLogScaleLabel){
-      els.boxLogScaleLabel.textContent = isFlipped ? 'Log scale (values)' : 'Log scale (Y)';
-    }
     boxLog('Debug: box draw orientation',{ isFlipped });
     let legendRenderer = chartStyle.createLegendRenderer({ entries: [], fontSize: chartStyle.resolveLegendFontSize ? chartStyle.resolveLegendFontSize(fs, styleScaleInfo) : fs, strokeWidth: borderWidthPx });
     let legendLayout = null;
@@ -34386,29 +36637,48 @@ ${report.resultsText}` : '');
     let legendWidthForMargin = 0;
     boxLog('Debug: box legend initial state',{ legendWidthForMargin, legendGapPx, entryCount: legendRenderer.entries.length });
     const traces = [];
+    const prismDatasetPresentation = normalizeBoxPrismDatasetPresentation(
+      drawSession?.state?.prismDatasetPresentation
+    );
     let traceLabels = [];
     let axisLabels = [];
     let axisGroupIndices = [];
     const groupColorAssignments = new Map();
-    const recordGroupColorAssignment = (groupName, colors) => {
-      if(!isGroupedMode || !groupName){
-        return;
-      }
+    const categoricalSummaryLegend = graphTypeRaw === 'strip' && individualSummaryMode !== 'none'
+      && presentation.center !== 'line';
+    const recordGroupColorAssignment = (groupName, colors, style, trace) => {
+      const graphPresentation = drawSession?.state?.prismGraphPresentation;
+      const isNativeColumn = graphPresentation?.kind === 'column-row-bars';
+      const occurrence = colors.plotObjectId == null ? null
+        : prismDatasetPresentation?.find(item => String(item.plotObjectId) === String(colors.plotObjectId));
+      if(!isGroupedMode && !isNativeColumn && !occurrence?.legendLabel && !categoricalSummaryLegend){ return; }
+      const legendName = occurrence?.legendLabel || groupName || (categoricalSummaryLegend ? trace?.name : '');
+      const legendKey = !isGroupedMode && categoricalSummaryLegend ? 'summary:' + colors.styleIndex : legendName;
+      if(!legendName) return;
       const effectiveStrokeWidth = resolveBoxBodyStrokeStyle(
         colors.strokeWidth,
         borderWidthPx,
         colors.border
       ).width;
-      const existing = groupColorAssignments.get(groupName);
+      const existing = groupColorAssignments.get(legendKey);
       if(!existing){
-        groupColorAssignments.set(groupName, {
+        groupColorAssignments.set(legendKey, {
+          legendName,
           fill: colors.fill,
           border: colors.border,
-          colorIndex: colors.colorIndex,
+          styleIndex: colors.styleIndex,
+          plotObjectId: colors.plotObjectId ?? null,
+          fillPattern: style?.fillPattern,
+          fillPatternColor: style?.fillPatternColor,
           strokeWidth: effectiveStrokeWidth,
           strokeWidthMixed: false
         });
         return;
+      }
+      const nextPlotObjectId = String(colors.plotObjectId ?? '').trim() || null;
+      if(existing.plotObjectId !== nextPlotObjectId){
+        existing.plotObjectId = null;
+        existing.plotObjectIdMixed = true;
       }
       if(Math.abs(existing.strokeWidth - effectiveStrokeWidth) > 1e-9){
         existing.strokeWidthMixed = true;
@@ -34416,10 +36686,12 @@ ${report.resultsText}` : '');
     };
     const resolveTraceColor = (trace, index) => {
       const styleIndex = resolveBoxTraceStyleIndex(trace, index);
-      const rawColorIndex = isGroupedMode && Number.isInteger(trace?.groupIndex) ? trace.groupIndex : styleIndex;
+      const rawColorIndex = isGroupedMode && Number.isInteger(trace?.groupIndex) ? trace.groupIndex
+        : trace?.enteredSummary ? trace.datasetIndex : styleIndex;
       const colorIndex = Number.isInteger(rawColorIndex) && rawColorIndex >= 0 ? rawColorIndex : 0;
       boxLog('Debug: box resolveTraceColor',{ traceIndex: index, styleIndex, colorIndex, rawColorIndex, columnIndex: trace?.columnIndex, groupName: trace?.groupName, grouped: isGroupedMode });
-      const styleOverride = normalizeTraceStyleColorOverridesForScheme(getTraceShapeStyle(styleIndex), { schemeId: activeColorSchemeId });
+      const styleOverride = normalizeTraceStyleColorOverridesForScheme(
+        getTraceShapeStyle(styleIndex, trace, drawSession), { schemeId: activeColorSchemeId });
       if(colorMode === 'individual'){
         let fillColor = state.fillColors[colorIndex];
         if(!fillColor || isBoxThemeNeutralColorToken(fillColor, { schemeId: activeColorSchemeId })){
@@ -34459,9 +36731,10 @@ ${report.resultsText}` : '');
         recordGroupColorAssignment(trace?.groupName, {
           fill: fillResolved,
           border: borderResolved,
-          colorIndex,
+          styleIndex,
+          plotObjectId: trace?.plotObjectId ?? null,
           strokeWidth
-        });
+        }, styleOverride, trace);
         return {
           fillColor: fillResolved,
           borderColor: borderResolved,
@@ -34469,6 +36742,7 @@ ${report.resultsText}` : '');
           pointBorderColor: borderColor,
           colorIndex,
           styleIndex,
+          plotObjectId: trace?.plotObjectId ?? null,
           strokeWidth,
           opacity
         };
@@ -34490,9 +36764,10 @@ ${report.resultsText}` : '');
       recordGroupColorAssignment(trace?.groupName, {
         fill: fillResolved,
         border: borderResolved,
-        colorIndex,
+        styleIndex,
+        plotObjectId: trace?.plotObjectId ?? null,
         strokeWidth
-      });
+      }, styleOverride, trace);
       return {
         fillColor: fillResolved,
         borderColor: borderResolved,
@@ -34500,12 +36775,13 @@ ${report.resultsText}` : '');
         pointBorderColor: borderColor,
         colorIndex,
         styleIndex,
+          plotObjectId: trace?.plotObjectId ?? null,
         strokeWidth,
         opacity
       };
     };
-    const isGroupedMode = state.tableFormat === 'grouped';
-    if(isGroupedMode){
+    const isGroupedMode = summarySnapshot ? summarySnapshot.schema.layout === 'grouped' : state.tableFormat === 'grouped';
+    if(isGroupedMode && !summarySnapshot){
       ensureGroupedDefaults();
     }
     let layoutMode = typeof state.groupLayout === 'string' ? state.groupLayout : 'interleaved';
@@ -34515,7 +36791,7 @@ ${report.resultsText}` : '');
     if(graphTypeRaw !== 'bar' && layoutMode === 'stacked'){
       layoutMode = 'interleaved';
     }
-    if(layoutMode !== state.groupLayout){
+    if(!summarySnapshot && layoutMode !== state.groupLayout){
       boxLog('Debug: box layout normalized',{ previous: state.groupLayout, applied: layoutMode, graphType: graphTypeRaw });
       state.groupLayout = layoutMode;
       if(els.boxLayoutMode && els.boxLayoutMode.value !== layoutMode){
@@ -34532,13 +36808,28 @@ ${report.resultsText}` : '');
     let cachedDrawInput = state.cachedDrawInput;
     let pointLayoutCache = null;
     const canUseCachedDrawInput = !!(
-      viewOnly
+      !summarySnapshot
+      && viewOnly
       && !state.dataDirty
       && cachedDrawInput
       && cachedDrawInput.tableFormat === state.tableFormat
       && cachedDrawInput.layoutMode === layoutMode
     );
-    if(canUseCachedDrawInput){
+    if(summarySnapshot){
+      const model = buildBoxEnteredSummaryModel(summarySnapshot, layoutMode,
+        Shared.summaryData.normalizeDisplaySettings(drawSession.state.summaryDisplay, summarySnapshot.schema.format));
+      traces.push(...model.traces);
+      axisLabels = model.axisLabels;
+      axisGroupIndices = model.axisGroupIndices;
+      traceLabels = traces.map(trace => trace.name);
+      groupedGroups = model.groupNames;
+      groupedConditionLabels = model.conditionNames;
+      groupedReplicates = groupedConditionLabels.length || 1;
+      nRows = summarySnapshot.matrix.length;
+      nCols = summarySnapshot.matrix[0].length;
+      hasNonPositiveRaw = traces.some(trace => trace.enteredSummary.centerValue <= 0);
+      cachedDrawInput = null;
+    }else if(canUseCachedDrawInput){
       nRows = Number(cachedDrawInput.nRows) || 0;
       nCols = Number(cachedDrawInput.nCols) || 0;
       groupedReplicates = Number(cachedDrawInput.groupedReplicates) || 1;
@@ -34815,6 +37106,13 @@ ${report.resultsText}` : '');
         }
         finalizeCollect({ traces: traces.length, labels: axisLabels.length, outcome: 'success' });
       }
+      traces.forEach(trace => {
+        if(!trace.plotObjectId){
+          trace.plotObjectId = resolveBoxTracePlotObjectId(
+            trace, prismDatasetPresentation, drawSession?.state?.prismGraphPresentation
+          );
+        }
+      });
       const nextCachedDrawInput = {
         tableFormat: state.tableFormat,
         layoutMode,
@@ -34848,6 +37146,13 @@ ${report.resultsText}` : '');
       }
       pointLayoutCache = cachedDrawInput.pointLayoutCache;
     }
+    traces.forEach(trace => {
+      if(!trace.plotObjectId){
+        trace.plotObjectId = resolveBoxTracePlotObjectId(
+          trace, prismDatasetPresentation, drawSession?.state?.prismGraphPresentation
+        );
+      }
+    });
     if(!isBoxDrawTokenCurrent(drawSession, token)){
       boxLog('boxplot draw cancelled before traces ready',{ token });
       return;
@@ -34855,8 +37160,11 @@ ${report.resultsText}` : '');
     if(!(await checkpoint('traces-ready'))){
       return;
     }
+    if(!summarySnapshot || supportsBoxSummaryInference(drawSession)) normalizeBoxStatsSelectionForContext(traces, drawSession);
     if(!traces.length){
       state.lastAxisLabels = [];
+      updateBoxSummaryNotice(drawSession, '');
+      drawSession.cache.categoricalSeparatorCategories = [];
       renderStatsControls([]);
       if(els.boxColorPerBox){
         els.boxColorPerBox.innerHTML='';
@@ -34867,7 +37175,8 @@ ${report.resultsText}` : '');
       }else if(boxPlotEl){
         boxPlotEl.innerHTML='<i>Add data to the input table to generate a plot.</i>';
       }
-      resetStatsComputationState({ placeholder: 'Add data to enable statistics.' });
+      if(summarySnapshot) suppressBoxObservationStatistics(drawSession);
+      else resetStatsComputationState({ placeholder: 'Add data to enable statistics.' });
       applyBoxViewportExtensions({ significance: 0, bottom: 0 }, { session: drawSession, svgBox: els.svgBox, reason: 'no-traces', resizeContainer: false });
       applyBoxHorizontalViewportExtensions({ left: 0, right: 0 }, { session: drawSession, svgBox: els.svgBox, reason: 'no-traces', resizeContainer: false });
       return;
@@ -34896,9 +37205,13 @@ ${report.resultsText}` : '');
     const colorPickerLabels = isGroupedMode ? groupedGroups : traceLabels;
     const colorPickerIndices = isGroupedMode
       ? colorPickerLabels.map((_, index) => index)
-      : traces.map((trace, index) => resolveBoxTraceStyleIndex(trace, index));
+      : traces.map((trace, index) => trace.enteredSummary ? trace.datasetIndex : resolveBoxTraceStyleIndex(trace, index));
     boxLog('Debug: box color picker labels resolved',{ isGroupedMode, labelCount: colorPickerLabels.length, labels: colorPickerLabels, colorIndices: colorPickerIndices });
     state.lastAxisLabels = Array.isArray(axisLabels) ? axisLabels.slice() : [];
+    drawSession.cache.categoricalSeparatorCategories = buildBoxCategoricalCategories(traces,axisLabels);
+    if(isBoxSessionActiveForModuleState(drawSession)){
+      axisControls?.refreshActivePanel?.({scopeId:'box',reason:'box-categorical-separator-categories'});
+    }
     const refreshSupportingUi = viewOnly !== true;
     if(refreshSupportingUi){
       if(getBoxColorMode()==='individual'){
@@ -34906,7 +37219,7 @@ ${report.resultsText}` : '');
       }else if(els.boxColorPerBox){
         els.boxColorPerBox.innerHTML='';
       }
-      renderStatsControls(traces);
+      renderStatsControls(traces, drawSession);
     }else if(debugEnabled){
       boxLog('Debug: box supporting UI refresh skipped for view-only draw', {
         reason: drawOpts?.reason || null,
@@ -34917,75 +37230,11 @@ ${report.resultsText}` : '');
       return;
     }
     const needSortedValues = graphTypeRaw === 'violin';
+    const logDisplayPolicy = getBoxLogDisplayPolicy(drawSession);
     const transformModeKey = logScale
-      ? `${state.logPlusOne ? 'log-plus-one' : 'log'}:${logBase}`
+      ? `${logDisplayPolicy}:${logBase}`
       : 'linear';
-    const canReuseTransformCache = !!(
-      canUseCachedDrawInput
-      && cachedDrawInput
-      && cachedDrawInput.transformCache
-      && cachedDrawInput.transformCache.key === transformModeKey
-      && Array.isArray(cachedDrawInput.transformCache.yByTrace)
-      && cachedDrawInput.transformCache.yByTrace.length === traces.length
-    );
-    if(logScale){
-      const logPlusOne = !!state.logPlusOne;
-      const hasNonPos = hasNonPositiveRaw === true
-        || traces.some(t => Array.isArray(t?.rawY) && t.rawY.some(v => Number.isFinite(v) && v <= 0));
-      if(hasNonPos && !logPlusOne){
-        const plotEl = els.plotDiv || getBoxNodeById('boxPlot');
-        const statsEl = els.statsResults || getBoxNodeById('statsResults');
-        const tableEl = els.statsTable || getBoxNodeById('statsTable');
-        if(plotEl){
-          plotEl.innerHTML='<i>Log scale requires positive values.</i>';
-        }
-        if(statsEl){
-          statsEl.innerHTML='';
-        }
-        clearBoxStatsReportHost();
-        if(tableEl){
-          tableEl.innerHTML='';
-        }
-        applyBoxViewportExtensions({ significance: 0, bottom: 0 }, { session: drawSession, svgBox: els.svgBox, reason: 'log-scale-invalid', resizeContainer: false });
-        applyBoxHorizontalViewportExtensions({ left: 0, right: 0 }, { session: drawSession, svgBox: els.svgBox, reason: 'log-scale-invalid', resizeContainer: false });
-        return;
-      }
-      if(canReuseTransformCache){
-        const cachedY = cachedDrawInput.transformCache.yByTrace;
-        traces.forEach((t, idx) => {
-          t.y = Array.isArray(cachedY[idx]) ? cachedY[idx] : [];
-        });
-      }else if(logPlusOne){
-        const transformed = new Array(traces.length);
-        traces.forEach((t, idx) => {
-          const nextY = Array.isArray(t?.rawY) ? t.rawY.map(v => Number.isFinite(v) ? transformBoxLogValue(v, logBase, true) : v) : [];
-          t.y = nextY;
-          transformed[idx] = nextY;
-        });
-        if(cachedDrawInput){
-          cachedDrawInput.transformCache = { key: transformModeKey, yByTrace: transformed };
-        }
-        boxLog('Debug: box log+1 transform applied');
-      }else{
-        const transformed = new Array(traces.length);
-        traces.forEach((t, idx) => {
-          const nextY = Array.isArray(t?.rawY) ? t.rawY.map(v => Number.isFinite(v) ? transformBoxLogValue(v, logBase) : v) : [];
-          t.y = nextY;
-          transformed[idx] = nextY;
-        });
-        if(cachedDrawInput){
-          cachedDrawInput.transformCache = { key: transformModeKey, yByTrace: transformed };
-        }
-      }
-    }else{
-      traces.forEach(t => { t.y = Array.isArray(t?.rawY) ? t.rawY : []; });
-      if(cachedDrawInput){
-        cachedDrawInput.transformCache = {
-          key: 'linear',
-          yByTrace: traces.map(t => (Array.isArray(t?.rawY) ? t.rawY : []))
-        };
-      }
-    }
+    traces.forEach(trace => { trace.y = Array.isArray(trace.rawY) ? trace.rawY : []; });
     if(!(await checkpoint('data-transform'))){
       return;
     }
@@ -35013,26 +37262,6 @@ ${report.resultsText}` : '');
       next.significanceBasePlotHeightPx = significanceBasePlotHeight;
       next.significanceBasePlotWidthPx = significanceBasePlotWidth;
     });
-    updateBoxGraphGeometry({
-      frame: resolveBoxFrameGeometry(els.svgBox, { width: W, height: H }),
-      reserves: {
-        topPx: 0,
-        bottomPx: 0,
-        significancePx: 0,
-        xLabelPx: 0,
-        leftPx: 0,
-        rightPx: 0
-      },
-      plot: {
-        x: 0,
-        y: 0,
-        widthPx: W,
-        heightPx: H,
-        minHeightPx: Math.max(120, Math.round((fs || 12) * 6)),
-        minWidthPx: Math.max(120, Math.round((fs || 12) * 8))
-      },
-      significance: { enabled: showSignificance, requiredTopPx: 0 }
-    }, { session: drawSession, svgBox: els.svgBox, reason: drawOpts?.reason || 'draw-start-frame' });
     if(debugEnabled){
       boxLog('Debug: box significance baseline height', {
         showSignificance,
@@ -35042,6 +37271,7 @@ ${report.resultsText}` : '');
     }
     els.plotDiv.style.position = 'relative';
     svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('data-box-category-anchors',JSON.stringify(getBoxCategoricalCategories(drawSession)));
     if(renderTabId){
       svg.dataset.boxTabId = renderTabId;
     }
@@ -35104,24 +37334,23 @@ ${report.resultsText}` : '');
       return true;
     };
     const doc = svg.ownerDocument || global.document;
-    const gridLayer = doc?.createElementNS ? doc.createElementNS(NS, 'g') : null;
-    const referenceLayer = doc?.createElementNS ? doc.createElementNS(NS, 'g') : null;
-    const dataLayer = doc?.createElementNS ? doc.createElementNS(NS, 'g') : null;
-    const axisLayer = doc?.createElementNS ? doc.createElementNS(NS, 'g') : null;
-    const significanceLayer = doc?.createElementNS ? doc.createElementNS(NS, 'g') : null;
-    if(gridLayer){
-      gridLayer.dataset.layer = 'box-grid';
-      try{
-        gridLayer.style.pointerEvents = showGrid ? 'auto' : 'none';
-      }catch(e){}
-      svg.appendChild(gridLayer);
-    }
-    if(referenceLayer){
-      referenceLayer.dataset.layer = 'box-reference';
-      svg.appendChild(referenceLayer);
-    }
+    // Box uses the same SVG reference backgrounds as Scatter and Line.
+    // Grid visibility must never hide shading, and reference lines must stay
+    // below grid, data, and annotations in every component.
+    const { shadingLayer: shadeLayer, lineLayer: referenceLayer } = axisExtras.createReferenceBackgroundLayers(svg);
+    const gridLayer = doc.createElementNS(NS, 'g');
+    const dataLayer = doc.createElementNS(NS, 'g');
+    const axisLayer = doc.createElementNS(NS, 'g');
+    const significanceLayer = doc.createElementNS(NS, 'g');
+    gridLayer.dataset.layer = 'box-grid';
+    gridLayer.style.pointerEvents = showGrid ? 'auto' : 'none';
+    svg.appendChild(gridLayer);
     if(dataLayer){
       dataLayer.dataset.layer = 'box-data';
+      // Marks are clipped to the plot rail, so they never define the canvas:
+      // a value far outside the axis must not stretch the figure.
+      dataLayer.setAttribute('data-box-viewport-exclude', '1');
+      dataLayer.setAttribute('data-graph-viewport-exclude', '1');
       svg.appendChild(dataLayer);
     }
     if(axisLayer){
@@ -35136,7 +37365,9 @@ ${report.resultsText}` : '');
     }
     let ymin = Infinity;
     let ymax = -Infinity;
-    const distributionModeKey = `${transformModeKey}:${needSortedValues ? 'sorted' : 'unsorted'}`;
+    const quartileMethod = drawSession?.state?.quartileMethod === 'prism' ? 'prism' : 'linear';
+    const includePercentileWhiskers = whiskerMetaGlobal.mode === 'percentile';
+    const distributionModeKey = `${transformModeKey}:${needSortedValues ? 'sorted' : 'unsorted'}:${quartileMethod}:${includePercentileWhiskers ? 'percentiles' : 'quartiles'}`;
     const cachedDistribution = canUseCachedDrawInput
       && cachedDrawInput
       && cachedDrawInput.distributionCache
@@ -35145,7 +37376,13 @@ ${report.resultsText}` : '');
       && cachedDrawInput.distributionCache.summaries.length === traces.length
       ? cachedDrawInput.distributionCache
       : null;
-    if(cachedDistribution){
+    if(summarySnapshot){
+      for(const trace of traces){
+        trace.__summarySpec = trace.enteredSummary;
+        ymin = Math.min(ymin, trace.enteredSummary.centerValue);
+        ymax = Math.max(ymax, trace.enteredSummary.centerValue);
+      }
+    }else if(cachedDistribution){
       ymin = Number(cachedDistribution.ymin);
       ymax = Number(cachedDistribution.ymax);
       traces.forEach((trace, traceIndex) => {
@@ -35165,13 +37402,13 @@ ${report.resultsText}` : '');
         reason: drawOpts?.reason || null
       });
     }
-    if(!cachedDistribution || !Number.isFinite(ymin) || !Number.isFinite(ymax)){
+    if(!summarySnapshot && (!cachedDistribution || !Number.isFinite(ymin) || !Number.isFinite(ymax))){
       const summaries = new Array(traces.length);
       ymin = Infinity;
       ymax = -Infinity;
       for(let traceIndex = 0; traceIndex < traces.length; traceIndex += 1){
         const trace = traces[traceIndex];
-        const summary = computeTraceSummary(trace.y, { requireSorted: needSortedValues });
+        const summary = computeTraceSummary(trace.y, { requireSorted: needSortedValues, quartileMethod, includePercentileWhiskers });
         summaries[traceIndex] = summary;
         trace.__distribution = summary;
         if(summary.count){
@@ -35259,13 +37496,16 @@ ${report.resultsText}` : '');
       const stackedPreview = isStackedLayout ? new Map() : null;
       traces.forEach((t, traceIndex) => {
         const stats = t.__barStats;
-        const summarySpec = resolveBoxSummaryConfig(individualSummaryMode, t.__distribution, t.y);
+        const summarySpec = t.enteredSummary || resolveBoxSummaryConfig(individualSummaryMode, t.__distribution, t.y, {
+          confidenceLevel: boxSummaryConfidence(drawSession), quartileMethod
+        });
         t.__summarySpec = summarySpec;
         const sampleCount = summarySpec?.sampleCount ?? stats?.sampleCount ?? t.y.length;
-        if(!sampleCount){
+        if(!t.enteredSummary && !sampleCount){
           return;
         }
-        const centerValue = summarySpec?.centerValue ?? stats?.mean ?? 0;
+        const centerValue = summarySpec.centerValue;
+        if(!Number.isFinite(centerValue)) return;
         const hasSpread = !!summarySpec?.hasInterval;
         const lowerError = summarySpec?.lowerError ?? 0;
         const upperError = summarySpec?.upperError ?? 0;
@@ -35314,8 +37554,12 @@ ${report.resultsText}` : '');
         boxLog('Debug: box stacked extent',{ categories: stackedPreview.size, ymin, ymax });
       }
     }
+    const categorySummaryTraces = resolveBoxCategorySummaryTraces({ drawSession, graphTypeRaw, individualSummaryMode, isGroupedMode, traces, axisLabels });
     if(graphTypeRaw === 'strip'){
-      const summaryDomain = resolveBoxSummaryOverlayDomain(traces, individualSummaryMode, { min: ymin, max: ymax }, { logScale });
+      const summaryOnly = graphType === 'point' && !stripObservations;
+      const summaryDomain = resolveBoxSummaryOverlayDomain(categorySummaryTraces || traces,individualSummaryMode,
+        summaryOnly ? {min:Infinity,max:-Infinity} : {min:ymin,max:ymax},
+        {logScale,summaryOnly,errorMode:presentation.errorMode,confidenceLevel:boxSummaryConfidence(drawSession),quartileMethod});
       ymin = summaryDomain.min;
       ymax = summaryDomain.max;
     }
@@ -35350,13 +37594,13 @@ ${report.resultsText}` : '');
         });
       }
     }
-    if(!Number.isFinite(userYMax) && shouldAutoScaleBoxAxisToVisibleFeature(graphTypeRaw, pointMode)){
+    if(!Number.isFinite(userYMax) && !summarySnapshot && shouldAutoScaleBoxAxisToVisibleFeature(graphTypeRaw, pointMode)){
       let visibleAutoYMax = null;
       if(graphTypeRaw === 'bar'){
         visibleAutoYMax = Number.isFinite(barErrorMax) ? barErrorMax : null;
       }else{
         traces.forEach((trace, traceIndex) => {
-          const summary = trace.__distribution || computeTraceSummary(trace.y, { requireSorted: graphTypeRaw === 'violin' });
+          const summary = trace.__distribution || computeTraceSummary(trace.y, { requireSorted: graphTypeRaw === 'violin', quartileMethod, includePercentileWhiskers });
           const visibleUpperBound = resolveTraceVisibleUpperBoundForAutoAxis({
             graphType: graphTypeRaw,
             summary,
@@ -35390,10 +37634,28 @@ ${report.resultsText}` : '');
         });
       }
     }
-    if(isFinite(userYMin)) ymin = logScale ? transformBoxLogValue(userYMin, logBase) : userYMin;
-    if(isFinite(userYMax)) ymax = logScale ? transformBoxLogValue(userYMax, logBase) : userYMax;
+    const projectDisplayValue = value => logScale
+      ? chartStyle.projectLogCoordinate(value, logBase, logDisplayPolicy) : value;
+    const drawableValues = traces.flatMap(trace => trace.enteredSummary
+      ? [trace.enteredSummary.centerValue] : (trace.rawY || []))
+      .map(projectDisplayValue).filter(Number.isFinite);
+    const allLogValuesHidden = logScale && drawableValues.length === 0;
+    if(logScale){
+      ymin = projectDisplayValue(ymin) ?? (drawableValues.length ? drawableValues.reduce((min, value) => Math.min(min, value), Infinity) : 0);
+      ymax = projectDisplayValue(ymax) ?? (drawableValues.length ? drawableValues.reduce((max, value) => Math.max(max, value), -Infinity) : 1);
+    }
+    if(isFinite(userYMin)) ymin = projectDisplayValue(userYMin) ?? ymin;
+    if(isFinite(userYMax)) ymax = projectDisplayValue(userYMax) ?? ymax;
     boxLog('boxplot axis override',{ userYMin, userYMax, ymin, ymax });
     boxLog('boxplot range',{ ymin, ymax });
+    const clippedObservationAxisLabel = resolveBoxOwnedFlipAxes(drawSession?.state, state.flipAxes) ? 'Values' : 'Y';
+    updateBoxClippedObservationsWarning(traces, {
+      lower: userYMin,
+      upper: userYMax,
+      axisLabel: clippedObservationAxisLabel,
+      logDisplayPolicy: logScale ? logDisplayPolicy : null,
+      session: drawSession
+    });
     if(graphTypeRaw === 'bar' && !logScale){
       const beforeYMin = ymin;
       const beforeYMax = ymax;
@@ -35401,20 +37663,25 @@ ${report.resultsText}` : '');
       ymax = Math.max(ymax, 0);
       boxLog('Debug: box bar axis zero clamp',{ beforeYMin, beforeYMax, ymin, ymax });
     }
-    const manualYMinValue = Number.isFinite(userYMin) ? (logScale ? transformBoxLogValue(userYMin, logBase) : userYMin) : null;
-    const manualYMaxValue = Number.isFinite(userYMax) ? (logScale ? transformBoxLogValue(userYMax, logBase) : userYMax) : null;
+    const manualYMinValue = Number.isFinite(userYMin) ? projectDisplayValue(userYMin) : null;
+    const manualYMaxValue = Number.isFinite(userYMax) ? projectDisplayValue(userYMax) : null;
     const drawAxisSettings = drawSession?.state?.layout?.axisSettings || ensureAxisSettings();
-    const normalizedAutoRangeHint = chartStyle.axisTicks?.normalizeAutoRangeHint?.(drawAxisSettings.y?.autoRangeHint) || null;
+    const valueAxisSettings = drawAxisSettings[isFlipped ? 'x' : 'y'];
+    const savedAutoRangeHint = chartStyle.axisTicks?.normalizeAutoRangeHint?.(valueAxisSettings?.autoRangeHint);
+    const normalizedAutoRangeHint = savedAutoRangeHint?.logBase == null
+      || savedAutoRangeHint.logBase === (logScale ? logBase : 0) ? savedAutoRangeHint : null;
     const boxAutoRangeHint = normalizedAutoRangeHint
       ? (logScale
         ? {
             ...normalizedAutoRangeHint,
-            min: transformBoxLogValue(normalizedAutoRangeHint.min, logBase),
-            max: transformBoxLogValue(normalizedAutoRangeHint.max, logBase)
+            min: projectDisplayValue(normalizedAutoRangeHint.min),
+            max: projectDisplayValue(normalizedAutoRangeHint.max),
+            tickStart: normalizedAutoRangeHint.tickStart == null
+              ? null : projectDisplayValue(normalizedAutoRangeHint.tickStart)
           }
         : normalizedAutoRangeHint)
       : null;
-    const configuredBoxTickStart = normalizeBoxAxisTickStart(drawAxisSettings.y?.tickStart);
+    const configuredBoxTickStart = normalizeBoxAxisTickStart(valueAxisSettings?.tickStart);
     const boxAutoRangeTickStart = configuredBoxTickStart ?? boxAutoRangeHint?.tickStart;
     const shouldAutoClampPositiveNonBarAxisToZero = (
       graphTypeRaw !== 'bar'
@@ -35454,11 +37721,14 @@ ${report.resultsText}` : '');
       if(!logScale || !scale || !axisTickTools?.applyLogTicks){
         return false;
       }
+      if(boxAutoRangeHint && scale.min === boxAutoRangeHint.min && scale.max === boxAutoRangeHint.max){
+        return false;
+      }
       const applied = axisTickTools.applyLogTicks(scale, {
         manualMin: Number.isFinite(manualYMinValue) ? manualYMinValue : null,
         manualMax: Number.isFinite(manualYMaxValue) ? manualYMaxValue : null,
-        fallbackMin: boxAutoRangeHint ? null : ymin,
-        fallbackMax: boxAutoRangeHint ? null : ymax
+        fallbackMin: ymin,
+        fallbackMax: ymax
       });
       if(applied && Shared.isDebugEnabled?.()){
         boxLog('Debug: box log tick override',{ tickCount: scale.ticks.length, orientation: state.flipAxes ? 'horizontal' : 'vertical' });
@@ -35533,30 +37803,63 @@ ${report.resultsText}` : '');
     const separatedCategoryUnits = (isGroupedMode && layoutMode === 'separated' && axisLabels.length)
       ? computeSeparatedCategoryUnits(axisGroupIndices)
       : null;
-    if(isGroupedMode && groupColorAssignments.size && showLegend){
+    if(groupColorAssignments.size && showLegend){
       const legendStrokeWidth = Math.max(0, borderWidthPx);
+      const showFillPattern = ['bar', 'box', 'notched'].includes(graphTypeRaw);
       const fallbackLegendStrokeWidth = chartStyle.scaleStrokeWidth(
         1,
         styleScaleInfo,
         { context: 'box-legend-fallback-border', min: 0.5 }
       );
-      const legendEntries = Array.from(groupColorAssignments.entries()).map(([name, colors]) => ({
-        label: name,
-        fill: colors.fill,
-        stroke: colors.border,
-        strokeWidth: (colors.strokeWidthMixed || !Number.isFinite(Number(colors.strokeWidth)))
-          ? fallbackLegendStrokeWidth
-          : Math.max(0, Number(colors.strokeWidth)),
-        shape: 'rectangle'
-      }));
+      const importedLegendRecords = Array.isArray(prismDatasetPresentation)
+        ? prismDatasetPresentation.filter(item => item.legendLabel && item.plotObjectId != null) : [];
+      let legendAssignments = Array.from(groupColorAssignments.entries());
+      if(importedLegendRecords.length){
+        const recordsByPlot = new Map(importedLegendRecords.map(item => [String(item.plotObjectId), item]));
+        legendAssignments = legendAssignments.filter(([, colors]) => recordsByPlot.has(String(colors.plotObjectId)))
+          .sort((left, right) => {
+            const leftRecord = recordsByPlot.get(String(left[1].plotObjectId));
+            const rightRecord = recordsByPlot.get(String(right[1].plotObjectId));
+            return Number(leftRecord?.order ?? 0) - Number(rightRecord?.order ?? 0);
+          });
+      }
+      const legendEntries = legendAssignments.map(([name, colors]) => {
+        const defaultPaint = resolveBoxPointColors(colors.fill, colors.border,
+          graphTypeRaw === 'strip' && useBlackStripFill);
+        const pointStyle = (graphTypeRaw === 'strip' || drawSession?.state?.prismGraphPresentation?.kind === 'column-row-bars') && !colors.plotObjectIdMixed
+          ? getPointStyle(colors.styleIndex, { plotObjectId: colors.plotObjectId }, drawSession)
+        : null;
+        const markerOnlyLegend = graphTypeRaw === 'strip'
+          || (drawSession?.state?.prismGraphPresentation?.kind === 'column-row-bars'
+            && pointStyle?.shape && pointStyle?.visible !== false);
+        return {
+          label: importedLegendRecords.find(item => String(item.plotObjectId) === String(colors.plotObjectId))?.legendLabel || colors.legendName || name,
+          plotObjectId: colors.plotObjectId ?? null,
+          fill: pointStyle?.fill || defaultPaint.fill,
+          stroke: pointStyle?.stroke || pointStyle?.borderColor || defaultPaint.stroke,
+          strokeWidth: pointStyle
+            ? Math.max(0, Number(pointStyle.borderWidth ?? pointStyle.strokeWidth) || 0)
+            : (colors.strokeWidthMixed || !Number.isFinite(Number(colors.strokeWidth)))
+              ? fallbackLegendStrokeWidth : Math.max(0, Number(colors.strokeWidth)),
+          fillPattern: showFillPattern ? colors.fillPattern : null,
+          fillPatternColor: colors.fillPatternColor,
+          ...(markerOnlyLegend ? { swatch: {
+            type: 'line-marker', line: { visible: false }, marker: {
+              shape: pointStyle?.shape || 'circle', fill: pointStyle?.fill || defaultPaint.fill,
+              stroke: pointStyle?.stroke || pointStyle?.borderColor || defaultPaint.stroke,
+              strokeWidth: Math.max(0, Number(pointStyle?.borderWidth ?? pointStyle?.strokeWidth) || 0),
+              ...resolveBoxPointPaint(pointStyle)
+            }
+          } } : {})
+        };
+      });
       legendLayout = chartStyle.computeLegendLayout({
         entries: legendEntries,
         fontSize: fs,
         viewportHeight: H,
         scaleInfo: styleScaleInfo,
         strokeWidth: legendStrokeWidth,
-        swatchWidth: Math.max(12, Math.round(fs * 1.15)),
-        swatchHeight: Math.max(6, Math.round(fs * 0.55))
+        swatchShape: 'rectangle'
       });
       legendRenderer = legendLayout.renderer;
       legendGapPx = legendLayout.legendGapPx;
@@ -35573,6 +37876,7 @@ ${report.resultsText}` : '');
     const boxAxisNotationX = getAxisNotation('x');
     const boxAxisNotationY = getAxisNotation('y');
     const numericAxisKey = state.flipAxes ? 'x' : 'y';
+    const summaryNotice = ['bar','strip'].includes(graphTypeRaw) ? buildBoxSummaryNotice(categorySummaryTraces || traces) : '';
     const renderedFrame = await renderBoxPreparedFrame({
       drawOpts,
       drawSession,
@@ -35587,12 +37891,14 @@ ${report.resultsText}` : '');
       annotateWithTitle,
       violinState,
       defaultBorder,
+      useBlackStripFill,
       borderWidthRaw,
       showSignificance,
       activeSignificanceState,
       fs,
       styleScaleInfo,
       xTickMeasureProfile,
+      xTitleMeasureProfile,
       yTickMeasureProfile,
       yTitleMeasureProfile,
       axisStrokeWidth,
@@ -35618,10 +37924,12 @@ ${report.resultsText}` : '');
       axisMetrics,
       showGrid,
       showFrame,
+      axisPresentation2d,
       logScale,
       logBase,
       graphTypeRaw,
       individualSummaryMode,
+      categorySummaryTraces,
       pointMode,
       connectPointsActive,
       showCaps,
@@ -35633,7 +37941,6 @@ ${report.resultsText}` : '');
       resolveTraceColor,
       isGroupedMode,
       usesGroupedSpacing,
-      groupedGroups,
       isStackedLayout,
       pointLayoutCache,
       previousBoxSvg2d,
@@ -35641,6 +37948,7 @@ ${report.resultsText}` : '');
       H,
       isResizeLiveCanvasPreview,
       gridLayer,
+      shadeLayer,
       referenceLayer,
       dataLayer,
       axisLayer,
@@ -35711,6 +38019,16 @@ ${report.resultsText}` : '');
         gridLayer
       }
     });
+    if(allLogValuesHidden && renderedFrame?.finalization){
+      const notice = svg.ownerDocument.createElementNS(NS, 'text');
+      notice.setAttribute('data-log-empty', '1');
+      notice.setAttribute('x', '50%');
+      notice.setAttribute('y', '50%');
+      notice.setAttribute('text-anchor', 'middle');
+      notice.setAttribute('font-size', String(fs));
+      notice.textContent = 'No values can be displayed on this log axis.';
+      svg.appendChild(notice);
+    }
     if(renderedFrame?.finalization?.axisLengthResizeQueued === true){
       drawOutcome = 'cancelled';
       return false;
@@ -35719,6 +38037,7 @@ ${report.resultsText}` : '');
       drawOutcome = 'cancelled';
       return false;
     }
+    updateBoxSummaryNotice(drawSession, summaryNotice);
     if(Number.isFinite(Number(renderedFrame?.finalization?.traceCount))){
       traceCount = Number(renderedFrame.finalization.traceCount);
     }
@@ -35788,114 +38107,83 @@ ${report.resultsText}` : '');
     return `${rows}x${cols}:${h.toString(16)}`;
   }
 
-  function resolveBoxUserFrameSize(svgBox, graphGeometry){
-    const node = svgBox || els.svgBox || els.graphPanel?.querySelector?.('.svgbox') || null;
-    const physical = resolveBoxSvgBoxBaseSize(node);
-    const fallbackWidth = parseBoxPositivePx(node?.dataset?.graphWidthPx)
-      || Number(graphGeometry?.frame?.widthPx);
-    const fallbackHeight = parseBoxPositivePx(node?.dataset?.graphHeightPx)
-      || Number(graphGeometry?.frame?.heightPx);
-    const measuredWidth = Number(physical?.width);
-    const measuredHeight = Number(physical?.height);
-    const width = Number.isFinite(measuredWidth) && measuredWidth > 0 ? measuredWidth : fallbackWidth;
-    const height = Number.isFinite(measuredHeight) && measuredHeight > 0 ? measuredHeight : fallbackHeight;
+  function normalizeBoxPointSizingBaseline(source){
     return {
-      widthPx: Number.isFinite(width) && width > 0 ? Math.round(width) : null,
-      heightPx: Number.isFinite(height) && height > 0 ? Math.round(height) : null
+      baseCategorySpanPx: normalizeBoxPointSizingSpan(source?.baseCategorySpanPx),
+      baseValueSpanPx: normalizeBoxPointSizingSpan(source?.baseValueSpanPx)
     };
   }
 
-  function normalizeBoxPayloadLayoutGeometry(viewportGeometry, graphGeometry){
-    const viewportSource = cloneSimple(viewportGeometry) || {};
-    const sourceGraph = graphGeometry && typeof graphGeometry === 'object' ? graphGeometry : {};
-    const baseWidth = normalizeBoxNullableSignificancePx(
-      viewportSource.userFrameWidthPx
-      ?? viewportSource.panelWidthPx
-      ?? viewportSource.basePlotWidthPx
-      ?? sourceGraph.frame?.widthPx
-    );
-    const baseHeight = normalizeBoxNullableSignificancePx(
-      viewportSource.userFrameHeightPx
-      ?? viewportSource.panelHeightPx
-      ?? viewportSource.basePlotHeightPx
-      ?? sourceGraph.frame?.heightPx
-    );
-    const viewport = {
-      authorityVersion: 2,
-      userFrameWidthPx: baseWidth,
-      userFrameHeightPx: baseHeight,
-      // Retain the old canonical aliases for the current file schema, but do
-      // not persist any measured reserve. They all refer to the same user frame.
-      panelWidthPx: baseWidth,
-      panelHeightPx: baseHeight,
-      basePlotWidthPx: baseWidth,
-      basePlotHeightPx: baseHeight
-    };
-    const aspectRatio = Number(sourceGraph.frame?.aspectRatio);
-    const sourcePointSizing = sourceGraph.pointSizing && typeof sourceGraph.pointSizing === 'object'
-      ? sourceGraph.pointSizing
-      : {};
-    const graph = {
-      version: 2,
-      frame: {
-        widthPx: baseWidth || 0,
-        heightPx: baseHeight || 0,
-        aspectLocked: sourceGraph.frame?.aspectLocked === true,
-        aspectRatio: Number.isFinite(aspectRatio) && aspectRatio > 0
-          ? aspectRatio
-          : (baseWidth && baseHeight ? baseWidth / baseHeight : 1),
-        zoomScale: Number.isFinite(Number(sourceGraph.frame?.zoomScale)) && Number(sourceGraph.frame.zoomScale) > 0
-          ? Number(sourceGraph.frame.zoomScale)
-          : 1
-      },
-      // Point sizing is a semantic baseline, not a derived reserve. Preserve
-      // its sanitized values so resize behavior remains identical after reopen.
-      pointSizing: {
-        baseCategorySpanPx: normalizeBoxPointSizingSpan(sourcePointSizing.baseCategorySpanPx),
-        baseValueSpanPx: normalizeBoxPointSizingSpan(sourcePointSizing.baseValueSpanPx)
+  function normalizeBoxAxisLengthPair(value){
+    const x = Number(value?.x);
+    const y = Number(value?.y);
+    return Number.isFinite(x) && x > 0 && Number.isFinite(y) && y > 0 ? { x, y } : null;
+  }
+
+  function resolveBoxSavedGeometrySettings(config, legacyGeometry){
+    const axis = config.axis || {};
+    const legacy = legacyGeometry?.plot || {};
+    const pending = normalizeBoxAxisLengthPair(axis.prismAxisTargetPx);
+    const minimum = Object.hasOwn(axis, 'importedMinimumPlotPx')
+      ? axis.importedMinimumPlotPx : legacy.importedMinimumPlotPx || pending;
+    const frameLayout = Object.hasOwn(axis, 'cartesianFrameLayout')
+      ? axis.cartesianFrameLayout : legacy.cartesianFrameLayout || legacy.prismFrameGeometry;
+    return {
+      pointSizing: normalizeBoxPointSizingBaseline(Object.hasOwn(config, 'pointSizing')
+        ? config.pointSizing : legacyGeometry?.pointSizing),
+      plot: {
+        importedMinimumPlotPx: normalizeBoxAxisLengthPair(minimum),
+        prismAxisTargetPx: pending,
+        cartesianFrameLayout: Shared.cartesianLayout.resolveEditableFrameLayout(frameLayout)
       }
     };
-    return { viewportGeometry: viewport, graphGeometry: graph };
   }
 
-  function getPayload(){
-    const activeHot = state.ensureHotForActiveTab?.() || getBoxActiveHotManager();
-    if(!activeHot){
+  function getPayload(context = {}){
+    const captureContext = Shared.componentLifecycle?.resolvePayloadCaptureContext?.('box', context, {
+      component: box,
+      projectedSession: projectedBoxSession,
+      root: boxRoot
+    }) || null;
+    const requestedTabId = captureContext?.requestedTabId
+      || (typeof context?.tabId === 'string' && context.tabId.trim() ? context.tabId.trim() : null);
+    if(requestedTabId && captureContext?.canCaptureLive !== true){
+      const canonicalPayload = cloneSimple(captureContext?.requestedTab?.payload || context?.tab?.payload);
+      if(canonicalPayload && typeof canonicalPayload === 'object'){
+        canonicalPayload.type = 'box';
+        return canonicalPayload;
+      }
       return null;
     }
-    const payloadStatsContext = getBoxStatsContextState(getActiveBoxSessionForState(), {
-      syncFallbackFromState: true
-    });
+    const payloadSession = requestedTabId
+      ? getBoxSession(requestedTabId, { tabId: requestedTabId, reason: 'box-payload-owner-session' }, { create: false })
+      : getActiveBoxSessionForState();
+    // Use the owner's existing table. ensureHotForActiveTab can reapply grid
+    // settings during AG Grid editor teardown triggered by the same cell edit.
+    const hotCandidate = payloadSession?.managers?.hot
+      || (captureContext?.canCaptureLive === true || !requestedTabId
+        ? getBoxActiveHotManager(payloadSession)
+        : null);
+    const activeHot = payloadSession && hotCandidate && !isBoxHotOwnedBySession(hotCandidate, payloadSession)
+      ? null
+      : hotCandidate;
+    if(!activeHot){
+      const canonicalPayload = cloneSimple(captureContext?.requestedTab?.payload || context?.tab?.payload);
+      return canonicalPayload && typeof canonicalPayload === 'object' ? canonicalPayload : null;
+    }
+    const payloadStatsContext = getBoxStatsContextState(payloadSession);
     if(Array.isArray(payloadStatsContext?.traces) && payloadStatsContext.traces.length){
       reconcileStatsContextSignature(payloadStatsContext.traces);
     }
-    const selectedColumns = Array.from(state.selectedCols || [])
-      .map(idx => Number(idx))
-      .filter(idx => Number.isInteger(idx));
-    if(!selectedColumns.length){
-      const fallbackSelection = Array.isArray(state.statsLastAnnotationModel?.indices)
-        ? state.statsLastAnnotationModel.indices
-            .map(idx => Number(idx))
-            .filter(idx => Number.isInteger(idx) && idx >= 0)
-        : [];
-      if(fallbackSelection.length){
-        selectedColumns.push(...fallbackSelection);
-        boxLog('Debug: box payload selectedColumns fallback from annotation model', {
-          count: fallbackSelection.length
-        });
-      }
-    }
-    selectedColumns.sort((a,b)=>a-b);
-    const activeManager = ensureBoxDataViewsForHot(activeHot, {
-      wrapper: getBoxNodeById('hotWrapper') || null,
-      container: activeHot.__boxHostContainer || els.hotContainer || getBoxNodeById('hot') || null
-    });
-    syncBoxActiveDataViewFromHot(activeHot, 'payload');
+    const requestedSelection = payloadSession?.state?.selection || {};
+    const selectedColumns = normalizeBoxOwnedSetArray(requestedSelection.selectedCols).sort((a,b)=>a-b);
+    const summaryInput = activeHot.getSummarySourcePayload?.();
+    const summaryGroupedHeaders = summaryInput && boxSummaryHeaderState(summaryInput.schema, summaryInput.matrix);
+    const activeManager = summaryInput ? null : (payloadSession?.managers?.dataViews || activeHot.__boxDataViewsManager || null);
     const dataViewsPayload = activeManager?.serialize?.({ includeData: true }) || null;
-    const includeDataViews = !!(dataViewsPayload && Array.isArray(dataViewsPayload.views) && dataViewsPayload.views.length > 1);
+    const includeDataViews = Shared.dataViewPersistence.shouldPersistDataViews(dataViewsPayload);
     const payloadSourceData = Shared.dataViews?.resolveRawDataForPersistence?.(dataViewsPayload, activeHot.getData())
       || activeHot.getData();
-    const payloadSession = getBoxSessionForHot(activeHot, { reason: 'box-payload-hot-owner' }, { create: false }) || getActiveBoxSessionForState();
     const indexedStyles = getBoxIndexedDatasetStateBundle(payloadSession);
     const controlSnapshot = readBoxOwnedRuntimeControls(payloadSession);
     const axisSnapshot = ensureAxisSettings();
@@ -35906,32 +38194,19 @@ ${report.resultsText}` : '');
     const payloadStatsResults = getBoxStatsResultsState(payloadSession);
     const payloadStatsAdvisor = getAdvisorState(payloadSession);
     const payloadStatsPanelModel = normalizeBoxStatsPanelModel(payloadStatsResults.panelModel);
-    if(state.tableFormat === 'grouped'){
+    if(!summaryInput && state.tableFormat === 'grouped'){
       commitBoxGroupedHeaderStateToSession(activeHot, payloadSession, {
         reason: 'box-payload-grouped-header-capture',
         minGroupCount: 2
       });
     }
-    const payloadData = includeDataViews
+    const payloadData = summaryInput?.matrix || (includeDataViews
       ? payloadSourceData
-      : Shared.hot.trimTrailingEmptyCols(payloadSourceData);
+      : Shared.hot.trimTrailingEmptyCols(payloadSourceData));
     if (Array.isArray(payloadData) && payloadData.length > 0) {
       payloadData.__graphitixMatrixSignature = computeBoxDataSignature(payloadData);
     }
-    const capturedBoxGraphGeometry = cloneSimple(getBoxRenderRuntime(payloadSession, { mirrorActive: false })?.graphGeometry || state.graphGeometry) || null;
-    const capturedBoxUserFrame = resolveBoxUserFrameSize(els.svgBox, capturedBoxGraphGeometry);
-    const capturedBoxViewportGeometry = {
-      authorityVersion: 2,
-      userFrameWidthPx: capturedBoxUserFrame.widthPx,
-      userFrameHeightPx: capturedBoxUserFrame.heightPx,
-      panelWidthPx: capturedBoxUserFrame.widthPx,
-      panelHeightPx: capturedBoxUserFrame.heightPx,
-      basePlotHeightPx: capturedBoxUserFrame.heightPx,
-      basePlotWidthPx: capturedBoxUserFrame.widthPx
-    };
-    const normalizedBoxLayoutGeometry = normalizeBoxPayloadLayoutGeometry(capturedBoxViewportGeometry, capturedBoxGraphGeometry);
-    const boxLayoutViewportGeometry = normalizedBoxLayoutGeometry.viewportGeometry;
-    const boxLayoutGraphGeometry = normalizedBoxLayoutGeometry.graphGeometry;
+    const capturedBoxGraphGeometry = getBoxGraphGeometryForOwner(payloadSession);
     const payload = {
       type:'box',
       version:5,
@@ -35940,14 +38215,24 @@ ${report.resultsText}` : '');
       filters: activeHot?.exportFilters?.() || Shared.hot.exportFilters(activeHot),
       dataViews: includeDataViews ? dataViewsPayload : undefined,
       activeDataViewId: includeDataViews ? (dataViewsPayload?.activeViewId || null) : undefined,
-      layout: {
-        boxGeometry: {
-          viewportGeometry: boxLayoutViewportGeometry,
-          graphGeometry: boxLayoutGraphGeometry
-        }
-      },
       config: {
+        // Frame dimensions belong to the shared tab layout, not the payload.
+        pointSizing: normalizeBoxPointSizingBaseline(capturedBoxGraphGeometry.pointSizing),
+        ...(summaryInput ? { inputData: summaryInput.schema,
+          summaryDisplay: Shared.summaryData.normalizeDisplaySettings(payloadSession.state.summaryDisplay, summaryInput.schema.format) } : {}),
+        ...(Array.isArray(payloadSession?.state?.prismDatasetPresentation) ? {
+          prismDatasetPresentation: normalizeBoxPrismDatasetPresentation(
+            payloadSession.state.prismDatasetPresentation
+          )
+        } : {}),
+        ...(payloadSession?.state?.prismGraphPresentation ? {
+          prismGraphPresentation: cloneSimple(payloadSession.state.prismGraphPresentation)
+        } : {}),
+        ...(payloadSession?.state?.quartileMethod === 'prism' ? { quartileMethod: 'prism' } : {}),
+        ...normalizeBoxPrismAnalysisSelection(payloadSession?.state
+          ? { ...payloadSession.state, tabId: payloadSession.tabId } : {}),
         title:state.titleText,
+        xLabel:state.xLabelText,
         yLabel:state.yLabelText,
         colorScheme: controlSnapshot.colorScheme,
         colorMode: controlSnapshot.colorMode,
@@ -35960,18 +38245,25 @@ ${report.resultsText}` : '');
         showGrid: controlSnapshot.showGrid,
         gridStyle: getGridStyle(axisSnapshot.strokeWidth),
         showFrame: controlSnapshot.showFrame,
+        axisPresentation2d: controlSnapshot.axisPresentation2d,
         showLegend: els.boxShowLegend ? controlSnapshot.showLegend : getDefaultBoxShowLegend(state.tableFormat),
         logScale: controlSnapshot.logScale,
         logBase: controlSnapshot.logBase,
-        logPlusOne:!!state.logPlusOne,
+        logDisplayPolicy: { y: payloadSession?.state?.visual?.logDisplayPolicy?.y ?? null },
         graphType: controlSnapshot.graphType,
+        styleIndexing: 'column-v1',
         groupLayout: state.groupLayout,
         individualSummary: state.individualSummary,
+        summaryCenter: controlSnapshot.summaryCenter,
+        summaryScope: controlSnapshot.summaryScope,
+        stripObservations: controlSnapshot.stripObservations,
+        pointPlot: controlSnapshot.pointPlot,
         barSummary: state.barSummary,
         borderWidths: ensureBoxBorderWidthState(),
         pointMode: controlSnapshot.pointMode,
         connectPointsAcrossDatasets: !!state.connectPointsAcrossDatasets,
         connectionLineStyle: state.connectionLineStyle || null,
+        connectionGroups: cloneSimple(state.connectionGroups) || null,
         showCaps: controlSnapshot.showCaps,
         showSignificanceBars: state.showSignificanceBars,
         significanceLabelMode: sanitizeSignificanceLabelMode(state.significanceLabelMode),
@@ -35987,16 +38279,25 @@ ${report.resultsText}` : '');
         colors: indexedStyles.fillColors,
         borderColors: indexedStyles.borderColors,
         shapeStyles: indexedStyles.traceShapeStyles,
-        shapeGlobalStyle: state.traceShapeGlobalStyle || null,
+        ...(Object.keys(indexedStyles.plotStyles).length ? { plotStyles: indexedStyles.plotStyles } : {}),
+        ...(payloadSession?.state?.styles?.distributionBorderMode === 'coupled'
+          ? { distributionBorderMode: 'coupled' } : {}),
+        shapeGlobalStyle: cloneSimple(payloadSession?.state?.styles?.traceShapeGlobalStyle) || null,
         pointStyles: indexedStyles.pointStyles,
         pointGlobalStyle: state.pointGlobalStyle || null,
         summaryStyles: indexedStyles.summaryStyles,
-        summaryGlobalStyle: state.summaryGlobalStyle || null,
+        ...(Object.keys(indexedStyles.traceShapeStylesByType).length ? { traceShapeStylesByType: indexedStyles.traceShapeStylesByType } : {}),
+        ...(Object.keys(indexedStyles.summaryStylesByType).length ? { summaryStylesByType: indexedStyles.summaryStylesByType } : {}),
+        ...(Object.keys(payloadSession?.state?.styles?.traceShapeGlobalStylesByType || {}).length
+          ? { traceShapeGlobalStylesByType: cloneSimple(payloadSession.state.styles.traceShapeGlobalStylesByType) } : {}),
+        ...(Object.keys(payloadSession?.state?.styles?.summaryGlobalStylesByType || {}).length
+          ? { summaryGlobalStylesByType: cloneSimple(payloadSession.state.styles.summaryGlobalStylesByType) } : {}),
+        summaryGlobalStyle: cloneSimple(payloadSession?.state?.styles?.summaryGlobalStyle) || null,
         yMin: controlSnapshot.yMin,
         yMax: controlSnapshot.yMax,
         flipAxes: controlSnapshot.flipAxes,
-        tableFormat: state.tableFormat,
-        grouped: {
+        tableFormat: summaryInput ? (summaryInput.schema.layout === 'grouped' ? 'grouped' : 'single') : state.tableFormat,
+        grouped: summaryGroupedHeaders || {
           replicatesPerGroup: state.grouped?.replicatesPerGroup,
           groups: Array.isArray(state.grouped?.groups) ? state.grouped.groups.slice() : undefined,
           conditions: Array.isArray(state.grouped?.conditions) ? state.grouped.conditions.slice() : undefined
@@ -36011,11 +38312,15 @@ ${report.resultsText}` : '');
             ? violinState.bandwidth
             : null,
           sampleCount: violinState.sampleCount,
-          extentMode: sanitizeViolinExtentMode(violinState.extentMode)
+          extentMode: sanitizeViolinExtentMode(violinState.extentMode),
+          lastUsedBandwidth: violinState.lastUsedBandwidth
         },
         axis: {
           strokeWidth: axisSnapshot.strokeWidth,
+          categoriesBottomUp: axisSnapshot.categoriesBottomUp === true,
           color: axisSnapshot.color,
+          categoricalSeparators: getBoxCategoricalSeparators(payloadSession),
+          ...serializeBoxCartesianFrameSettings(capturedBoxGraphGeometry),
           tickInterval: {
             x: axisSnapshot.x?.tickInterval ?? null,
             y: axisSnapshot.y?.tickInterval ?? null
@@ -36045,6 +38350,10 @@ ${report.resultsText}` : '');
             x: clampMinorTickSubdivisions(axisSnapshot.x?.minorTickSubdivisions),
             y: clampMinorTickSubdivisions(axisSnapshot.y?.minorTickSubdivisions)
           },
+          minorTickSpacing:{
+            x:chartStyle.normalizeMinorTickSpacing(axisSnapshot.x?.minorTickSpacing),
+            y:chartStyle.normalizeMinorTickSpacing(axisSnapshot.y?.minorTickSpacing)
+          },
           notation: {
             x: axisSnapshot.x?.notation ?? 'auto',
             y: axisSnapshot.y?.notation ?? 'auto'
@@ -36066,14 +38375,18 @@ ${report.resultsText}` : '');
           mode: state.statsMode,
           oneSampleNullValue: sanitizeOneSampleNullValue(state.statsOneSampleValue),
           referenceIndex: state.statsRef,
+          referenceIndexing: 'source-column-v1',
           pairsText: state.statsPairsText,
           customPairs: normalizeBoxStatsCustomPairs(state.statsCustomPairs),
+          customPairIndexing: 'source-column-v1',
+          contrastColumns: normalizeBoxContrastColumns(state.statsContrastColumns),
           postHoc: state.statsPostHoc,
           correction: state.statsCorrection,
           correctionExplicit: !!state.statsCorrectionExplicit,
           advancedOpen: !!state.statsAdvancedOpen,
           ciLevel: state.statsCiLevel,
           alternative: state.statsAlternative,
+          ciAlternative: state.statsCiAlternative,
           normalityMethod: state.statsNormalityMethod,
           varianceMethod: sanitizeVarianceMethod(state.statsVarianceMethod),
           distributionDiagnostic: sanitizeDistributionDiagnostic(state.statsDistributionDiagnostic),
@@ -36087,7 +38400,10 @@ ${report.resultsText}` : '');
           effectParametric: state.statsEffectParametric,
           effectNonParametric: state.statsEffectNonParametric,
           parametricVariant: resolveStatsParametricVariant(),
+          runOmnibus:state.statsRunOmnibus,
+          runPairwise:state.statsRunPairwise,
           omnibusParametricVariant: sanitizeStatsParametricVariant(state.statsOmnibusParametricVariant, 'classic'),
+          sphericityCorrection: sanitizeBoxSphericityCorrection(state.statsSphericityCorrection),
           pairwiseParametricVariant: sanitizeStatsParametricVariant(state.statsPairwiseParametricVariant, 'classic'),
           nonParametricVariant: resolveStatsNonParametricVariant(),
           reportPScientific: getStatsPValueScientificPreference(),
@@ -36097,7 +38413,10 @@ ${report.resultsText}` : '');
           rowRandomMethodStale: payloadStatsResults.rowRandomMethodStale===true,
           groupedComparisonScope: sanitizeGroupedComparisonScope(state.groupedStats?.comparisonScope),
           groupedMultiplicityFamily: sanitizeGroupedMultiplicityFamily(state.groupedStats?.multiplicityFamily),
+          ...(state.groupedStats?.comparisonDesign?{groupedComparisonDesign:state.groupedStats.comparisonDesign}:{}),
           selectedColumns,
+          selectionInitialized: requestedSelection.selectionInitialized === true,
+          selectedColumnIndexing: 'source-column-v1',
           assumptions: serializeAssumptions(state.assumptionDiagnostics),
           // The owner session is canonical after statistics computation. Do not walk and
           // serialize the live results DOM during routine payload capture or tab switching.
@@ -36279,6 +38598,10 @@ ${report.resultsText}` : '');
     payload.config = payload.config && typeof payload.config === 'object' ? payload.config : {};
     const tableFormat = normalizeBoxTableFormat(payload.config.tableFormat || 'single');
     payload.config.tableFormat = tableFormat;
+    payload.config.summaryCenter = 'line';
+    payload.config.stripObservations = true;
+    payload.config.pointPlot = normalizeBoxPointPlot();
+    payload.config.summaryScope = 'series';
     if(typeof payload.config.colorScheme !== 'string' || !payload.config.colorScheme.trim()){
       payload.config.colorScheme = getBoxDefaultColorSchemeId(tableFormat);
       if(typeof payload.config.colorMode !== 'string' || !payload.config.colorMode.trim()){
@@ -36323,7 +38646,9 @@ ${report.resultsText}` : '');
     payload.config.stats.groupedAnalysis = 'twoWayAnova';
     payload.config.stats.groupedComparisonScope = 'groupsWithinCondition';
     payload.config.stats.groupedMultiplicityFamily = 'within-scope';
+    delete payload.config.stats.groupedComparisonDesign;
     payload.config.stats.selectedColumns = [];
+    payload.config.stats.selectionInitialized = false;
     payload.config.stats.assumptions = null;
     payload.config.stats.lastRunVersion = 0;
     payload.config.stats.contextSignature = null;
@@ -36332,12 +38657,21 @@ ${report.resultsText}` : '');
     payload.config.showLegend = getDefaultBoxShowLegend(tableFormat);
     payload.config.connectPointsAcrossDatasets = false;
     payload.config.connectionLineStyle = null;
+    payload.config.connectionGroups = null;
     payload.config.shapeStyles = null;
     payload.config.shapeGlobalStyle = null;
     payload.config.pointStyles = null;
-    payload.config.pointGlobalStyle = null;
+    payload.config.pointGlobalStyle = createDefaultBoxPointGlobalStyle();
+    payload.config.graphType = 'bar';
+    payload.config.pointMode = 'overlay';
+    payload.config.barSummary = BAR_SUMMARY_DEFAULT;
+    payload.config.errorMode = 'upper';
+    payload.config.borderWidth = DEFAULT_BOX_BORDER_WIDTH;
+    payload.config.borderWidths = normalizeBoxBorderWidthByGraphTypeMap(null);
+    payload.config.errorBarWidth = '1';
     payload.config.summaryStyles = null;
     payload.config.summaryGlobalStyle = null;
+    payload.config.whisker = { rule: DEFAULT_WHISKER_RULE, customMultiplier: DEFAULT_WHISKER_MULTIPLIER };
     payload.config.violin = {
       autoBandwidth: true,
       bandwidth: null,
@@ -36425,7 +38759,12 @@ ${report.resultsText}` : '');
     if(state.hot){
       suppressPayloadSyncForHot(state.hot);
     }
-    const c=obj.config||{};
+    let c=obj.config||{};
+    if(!styleOnly && payloadSession?.state){
+      payloadSession.state.prismDatasetPresentation = normalizeBoxPrismDatasetPresentation(c.prismDatasetPresentation);
+      payloadSession.state.prismGraphPresentation = cloneSimple(c.prismGraphPresentation) || null;
+      payloadSession.state.quartileMethod = c.quartileMethod === 'prism' ? 'prism' : 'linear';
+    }
     if(styleOnly){
       const applied = applyBoxStyleOnlyPayload(c, {
         publicationStyle: meta?.publicationStyle === true,
@@ -36441,7 +38780,15 @@ ${report.resultsText}` : '');
       return applied;
     }
     const rawDataMatrix = Array.isArray(obj.data) ? obj.data : [];
-    const incomingTableFormat = resolveBoxPayloadTableFormat(obj, rawDataMatrix, meta, hot || state.hot || null);
+    const summarySchema = !skipDataLoad ? Shared.hot.validateOwnerSourcePayload(hot || state.hot, obj, 'box') : null;
+    if(!skipDataLoad && payloadSession?.state){
+      payloadSession.state.summaryDisplay = summarySchema
+        ? Shared.summaryData.normalizeDisplaySettings(c.summaryDisplay, summarySchema.format) : undefined;
+    }
+    const incomingTableFormat = summarySchema ? (summarySchema.layout === 'grouped' ? 'grouped' : 'single')
+      : resolveBoxPayloadTableFormat(obj, rawDataMatrix, meta, hot || state.hot || null);
+    c = summarySchema ? { ...c, tableFormat: incomingTableFormat, styleIndexing: 'column-v1' }
+      : boxIndexedStylesModel.normalizePayloadConfig({ ...c, tableFormat: incomingTableFormat }, rawDataMatrix, obj.exclusions);
     commitBoxTableFormatStateToSession(incomingTableFormat, getBoxProjectionSession({ reason: 'box-projection-mutation' }), {
       hotInstance: hot || state.hot || null,
       reason: 'payload-load-table-format-prebind'
@@ -36478,7 +38825,7 @@ ${report.resultsText}` : '');
     if(!skipDataLoad && state.hot && typeof state.hot.loadData === 'function'){
       markBoxDrawDataDirty('payload-load', getBoxProjectionSession({ reason: 'box-projection-mutation' }));
       suppressPayloadSyncForHot(state.hot);
-      state.hot.loadData(dataToLoad, { source: 'payload-load', skipUndo: true });
+      state.hot.loadData(dataToLoad, { source: 'payload-load', structureOperation: 'hydrate', skipUndo: true });
       if(exclusionsToApply){
         state.hot.applyExclusions?.(exclusionsToApply);
       }
@@ -36523,9 +38870,11 @@ ${report.resultsText}` : '');
     }else{
       state.titleText = getDefaultBoxGraphTitle(payloadGraphType);
     }
+    state.xLabelText = typeof c.xLabel === 'string' ? c.xLabel : '';
     state.yLabelText = typeof c.yLabel === 'string' ? c.yLabel : 'Value';
     commitBoxLabelStateToSession({
       titleText: state.titleText,
+      xLabelText: state.xLabelText,
       yLabelText: state.yLabelText
     }, getActiveBoxSessionForState());
     if(typeof c.fill === 'string' && c.fill.trim()){
@@ -36560,7 +38909,20 @@ ${report.resultsText}` : '');
     chartStyle.renderFontSizeLabel({ element: els.boxFontSizeVal, pt: Number(els.boxFontSize.value), input: els.boxFontSize, manual: true });
     els.boxShowGrid.checked=!!c.showGrid;
     setGridStyle(c.gridStyle, c.axis?.strokeWidth, c.colorScheme);
-    if(els.boxShowFrame) els.boxShowFrame.checked=!!c.showFrame;
+    if(payloadSession?.state){
+      payloadSession.state.controls = payloadSession.state.controls || {};
+      payloadSession.state.controls.summaryCenter = normalizeBoxSummaryCenter(c.summaryCenter);
+      payloadSession.state.controls.summaryScope = normalizeBoxSummaryScope((meta?.unmergedConfig ?? c).summaryScope,c.prismGraphPresentation);
+      payloadSession.state.controls.stripObservations = c.stripObservations !== false;
+      payloadSession.state.controls.pointPlot = normalizeBoxPointPlot(c.pointPlot);
+      payloadSession.state.controls.axisPresentation2d = Shared.cartesianAxisPresentation.normalize(c.axisPresentation2d, {
+        showFrame: !!c.showFrame
+      });
+      payloadSession.state.controls.showFrame = Shared.cartesianAxisPresentation.toLegacyShowFrame(payloadSession.state.controls.axisPresentation2d);
+    }
+    if(els.boxShowFrame) els.boxShowFrame.checked = !!payloadSession?.state?.controls?.showFrame;
+    Shared.cartesianAxisPresentationControls.project(getBoxAxisPresentationHost(payloadSession?.tabId),
+      payloadSession?.state?.controls?.axisPresentation2d, { showFrame: c.showFrame });
     if(els.boxShowLegend){
       els.boxShowLegend.checked = Object.prototype.hasOwnProperty.call(c, 'showLegend')
         ? c.showLegend !== false
@@ -36568,40 +38930,19 @@ ${report.resultsText}` : '');
     }
     els.boxLogScale.checked=!!c.logScale;
     syncBoxLogBaseControl(!!c.logScale, c.logBase);
-    state.logPlusOne=!!c.logPlusOne;
+    setBoxLogDisplayPolicy(c.logDisplayPolicy?.y ?? (c.logPlusOne ? 'offset' : (c.logScale ? 'hide' : null)), payloadSession);
     els.boxGraphType.value=c.graphType||els.boxGraphType.value;
     state.currentGraphType = normalizeBoxGraphType(els.boxGraphType.value);
-    if(shouldAutoSyncBoxGraphTitle(state.titleText)){
-      state.titleText = getDefaultBoxGraphTitle(state.currentGraphType);
-      commitBoxLabelStateToSession({ titleText: state.titleText }, getBoxProjectionSession({ reason: 'box-projection-mutation' }));
-    }
-    const violinConfig = c.violin || {};
-    const violinState = ensureViolinState();
-    violinState.extentMode = Object.prototype.hasOwnProperty.call(violinConfig, 'extentMode')
-      ? sanitizeViolinExtentMode(violinConfig.extentMode)
-      : VIOLIN_EXTENT_EXTENDED;
-    violinState.autoBandwidth = violinConfig.autoBandwidth === false ? false : true;
-    if(violinState.autoBandwidth){
-      violinState.bandwidth = null;
-    }else{
-      const manualCandidate = Number(violinConfig.bandwidth);
-      violinState.bandwidth = Number.isFinite(manualCandidate) && manualCandidate > 0 ? manualCandidate : null;
-    }
-    const restoredSamples = clampViolinSampleCount(violinConfig.sampleCount ?? violinState.sampleCount);
-    violinState.sampleCount = restoredSamples;
-    violinState.lastSampleCount = restoredSamples;
-    violinState.lastUsedBandwidth = violinState.bandwidth && violinState.bandwidth > 0 ? violinState.bandwidth : null;
+    // The incoming label state already distinguishes a missing title from
+    // an explicit title (including empty). Do not re-default it on restore.
+    // Hydration reads only the incoming owner payload. A missing legacy violin
+    // field means the default, not the previous tab's last projected setting.
+    state.violin = normalizeBoxViolinState(c.violin);
     syncViolinControlsFromState();
     if(typeof els.updateGraphTypeControls === 'function'){
       els.updateGraphTypeControls();
     }
-    if(typeof c.groupLayout === 'string'){
-      const allowedLayouts = new Set(['interleaved','separated','stacked']);
-      const requestedLayout = allowedLayouts.has(c.groupLayout) ? c.groupLayout : 'interleaved';
-      state.groupLayout = requestedLayout;
-    }else if(typeof state.groupLayout !== 'string'){
-      state.groupLayout = 'interleaved';
-    }
+    state.groupLayout = normalizeBoxGroupLayout(c.groupLayout);
     if(els.boxLayoutMode){
       let uiLayout = state.groupLayout;
       if(uiLayout === 'stacked' && els.boxGraphType.value !== 'bar'){
@@ -36622,10 +38963,15 @@ ${report.resultsText}` : '');
     }
     const restoredSummary = typeof c.individualSummary === 'string'
       ? normalizeIndividualSummaryValue(c.individualSummary)
-      : normalizeIndividualSummaryValue(state.individualSummary);
+      : getBoxSummaryForGraphType('strip', payloadSession);
     const restoredBarSummary = typeof c.barSummary === 'string'
       ? normalizeIndividualSummaryValue(c.barSummary)
-      : normalizeIndividualSummaryValue(state.barSummary || BAR_SUMMARY_DEFAULT);
+      : getBoxSummaryForGraphType('bar', payloadSession);
+    if(payloadSession?.state){
+      const summaries = { individualSummary: restoredSummary, barSummary: restoredBarSummary };
+      Object.assign(payloadSession.state.controls, summaries);
+      Object.assign(payloadSession.state.visual, summaries);
+    }
     state.individualSummary = restoredSummary;
     state.barSummary = restoredBarSummary;
     if(els.boxIndividualSummary){
@@ -36639,6 +38985,8 @@ ${report.resultsText}` : '');
     }else{
       state.connectPointsAcrossDatasets = false;
     }
+    state.connectionGroups = Array.isArray(c.connectionGroups)
+      ? cloneSimple(c.connectionGroups) : null;
     if(els.boxConnectPointsAcrossDatasets){
       els.boxConnectPointsAcrossDatasets.checked = !!state.connectPointsAcrossDatasets;
     }
@@ -36690,15 +39038,8 @@ ${report.resultsText}` : '');
       els.boxShowSignificance.checked = !!state.showSignificanceBars;
     }
     els.boxErrorMode.value=c.errorMode||els.boxErrorMode.value;
-    if(c.whisker){
-      if(c.whisker.customMultiplier != null){
-        state.whiskerCustomMultiplier = clampWhiskerMultiplier(c.whisker.customMultiplier);
-      }
-      const metaWhisker = ensureWhiskerState(c.whisker.rule);
-      state.whiskerRule = metaWhisker.key;
-    }else{
-      ensureWhiskerState();
-    }
+    state.whiskerCustomMultiplier = clampWhiskerMultiplier(c.whisker?.customMultiplier ?? DEFAULT_WHISKER_MULTIPLIER);
+    state.whiskerRule = resolveWhiskerMeta(c.whisker?.rule || DEFAULT_WHISKER_RULE).key;
     syncWhiskerControlsFromState();
     if(typeof Shared.isDebugEnabled==='function' && Shared.isDebugEnabled()){
       boxLog('Debug: box whisker config restored',{ rule: state.whiskerRule, multiplier: state.whiskerCustomMultiplier });
@@ -36708,10 +39049,10 @@ ${report.resultsText}` : '');
       els.boxErrorModeCtl.hidden = graphTypeValue !== 'bar';
     }
     if(els.boxIndividualSummaryCtl){
-      els.boxIndividualSummaryCtl.hidden = !(graphTypeValue==='strip' || graphTypeValue==='bar');
+      els.boxIndividualSummaryCtl.hidden = !(boxUsesStripRenderer(graphTypeValue) || graphTypeValue==='bar');
     }
     if(els.boxPointModeCtl){
-      els.boxPointModeCtl.hidden = graphTypeValue==='strip';
+      els.boxPointModeCtl.hidden = boxUsesStripRenderer(graphTypeValue);
     }
     syncBoxPointConnectionControlState({
       graphType: graphTypeValue,
@@ -36721,10 +39062,19 @@ ${report.resultsText}` : '');
     state.fillColors=c.colors||[];
     state.borderColors=c.borderColors||[];
     state.traceShapeStyles = cloneSimple(c.shapeStyles) || {};
+    state.plotStyles = cloneSimple(c.plotStyles) || {};
     state.traceShapeGlobalStyle = cloneSimple(c.shapeGlobalStyle) || null;
     state.pointStyles = cloneSimple(c.pointStyles) || {};
     state.pointGlobalStyle = cloneSimple(c.pointGlobalStyle) || null;
     state.summaryStyles = cloneSimple(c.summaryStyles) || {};
+    if(payloadSession?.state?.styles){
+      payloadSession.state.styles.distributionBorderMode = c.distributionBorderMode === 'coupled' ? 'coupled' : 'independent';
+      payloadSession.state.styles.plotStyles = cloneSimple(c.plotStyles) || {};
+      payloadSession.state.styles.traceShapeGlobalStyle = cloneSimple(c.shapeGlobalStyle) || null;
+      payloadSession.state.styles.summaryGlobalStyle = cloneSimple(c.summaryGlobalStyle) || null;
+      payloadSession.state.styles.traceShapeGlobalStylesByType = cloneSimple(c.traceShapeGlobalStylesByType) || {};
+      payloadSession.state.styles.summaryGlobalStylesByType = cloneSimple(c.summaryGlobalStylesByType) || {};
+    }
     if(Object.prototype.hasOwnProperty.call(c, 'summaryGlobalStyle')){
       state.summaryGlobalStyle = cloneSimple(c.summaryGlobalStyle) || null;
     }else{
@@ -36739,8 +39089,11 @@ ${report.resultsText}` : '');
       fillColors: state.fillColors,
       borderColors: state.borderColors,
       traceShapeStyles: state.traceShapeStyles,
+      plotStyles: state.plotStyles,
       pointStyles: state.pointStyles,
-      summaryStyles: state.summaryStyles
+      summaryStyles: state.summaryStyles,
+      traceShapeStylesByType: cloneSimple(c.traceShapeStylesByType) || {},
+      summaryStylesByType: cloneSimple(c.summaryStylesByType) || {}
     }, payloadSession, getBoxActiveHotManager(payloadSession), 'box-payload-indexed-styles', {
       updateColumnOrder: false,
       persistUserState: false,
@@ -36760,7 +39113,18 @@ ${report.resultsText}` : '');
       }
     }
     toggleColorMode();
-    if(!styleOnly){
+    if(summarySchema){
+      const grouped = boxSummaryHeaderState(summarySchema, dataToLoad);
+      if(grouped){
+        state.grouped = cloneSimple(grouped);
+        if(payloadSession?.state){
+          payloadSession.state.visual.grouped = cloneSimple(grouped);
+          payloadSession.state.visual.groupedHeaders = cloneSimple(grouped);
+          payloadSession.state.controls.groupedReplicates = grouped.replicatesPerGroup;
+        }
+      }
+      updateTableFormatUI(hot || state.hot);
+    }else if(!styleOnly){
       const restoredFormat = normalizeBoxTableFormat(c.tableFormat);
       let restoredGroupedLabels = [];
       let restoredConditionLabels = [];
@@ -36857,9 +39221,12 @@ ${report.resultsText}` : '');
     });
     state.flipAxes = restoredFlipAxes;
     syncBoxFlipTransitionOrientationFromState('config-load');
+    state.axisSettings = createDefaultAxisSettings();
     if(c.axis && typeof c.axis === 'object'){
       const axisCfg = c.axis;
       const axisState = ensureAxisSettings();
+      axisState.categoriesBottomUp = axisCfg.categoriesBottomUp === true;
+      axisState.categoricalSeparators = axisExtras.categoricalSeparators.normalize(axisCfg.categoricalSeparators);
       if(axisCfg.strokeWidth !== undefined){
         const numeric = Number(axisCfg.strokeWidth);
         axisState.strokeWidth = Number.isFinite(numeric) && numeric > 0 ? numeric : 1;
@@ -36911,6 +39278,7 @@ ${report.resultsText}` : '');
         axisState.x.minorTickSubdivisions = clampMinorTickSubdivisions(axisState.x.minorTickSubdivisions);
         axisState.y.minorTickSubdivisions = clampMinorTickSubdivisions(axisState.y.minorTickSubdivisions);
       }
+      for(const axis of ['x','y']) axisState[axis].minorTickSpacing=chartStyle.normalizeMinorTickSpacing(axisCfg.minorTickSpacing?.[axis]);
       if(axisCfg.additionalTicks !== undefined){
         if(Array.isArray(axisCfg.additionalTicks)){
           axisState.x.additionalTicks = sanitizeAxisAdditionalTicksList(axisCfg.additionalTicksX);
@@ -36928,6 +39296,8 @@ ${report.resultsText}` : '');
         axisState.y.additionalTicks = sanitizeAxisAdditionalTicksList(axisState.y.additionalTicks);
       }
 
+      hydrateAxisAdditionalTicks(axisState, getBoxAutoZeroAxes());
+
       // Restore notation settings
       if(axisCfg.notation){
         axisState.x.notation = sanitizeBoxAxisNotation(axisCfg.notation.x);
@@ -36939,11 +39309,7 @@ ${report.resultsText}` : '');
         const brokenY = axisCfg.brokenAxis.y;
         axisState.y.brokenAxis = {
           enabled: !!brokenY.enabled,
-          segments: Array.isArray(brokenY.segments) ? brokenY.segments.filter(seg => {
-            return seg && typeof seg === 'object' &&
-                   Number.isFinite(seg.start) && Number.isFinite(seg.end) &&
-                   seg.start < seg.end;
-          }).map(seg => ({ start: Number(seg.start), end: Number(seg.end) })) : []
+          segments: chartStyle.normalizeBrokenAxisSegments(brokenY.segments)
         };
       }
 
@@ -36960,14 +39326,13 @@ ${report.resultsText}` : '');
         segmentCount: axisState.y?.brokenAxis?.segments?.length || 0
       });
     } else {
-      state.axisSettings = createDefaultAxisSettings();
       state.gridStyle = null;
       boxLog('Debug: box axis settings reset to default from payload');
     }
     let labels = Array.isArray(state.lastAxisLabels) ? state.lastAxisLabels.slice() : [];
     if(!styleOnly){
       const statsAnalysis = getBoxAnalysis(state.hot);
-      const canonicalHeader = incomingTableFormat === 'single' && Array.isArray(rawDataMatrix?.[0])
+      const canonicalHeader = incomingTableFormat === 'single' && !payloadSession?.state?.prismGraphPresentation && Array.isArray(rawDataMatrix?.[0])
         ? rawDataMatrix[0]
         : (statsAnalysis.data?.[0] || []);
       labels=canonicalHeader.map(value=>value === null ? '' : value);
@@ -36992,10 +39357,13 @@ ${report.resultsText}` : '');
       }
       const allowedModes=new Set(['all','reference','custom','oneSample']);
       state.statsMode=allowedModes.has(statsConfig.mode)?statsConfig.mode:'all';
+      state.statsRunOmnibus=typeof statsConfig.runOmnibus==='boolean' ? statsConfig.runOmnibus : null;
+      state.statsRunPairwise=typeof statsConfig.runPairwise==='boolean' ? statsConfig.runPairwise : null;
       state.statsOneSampleValue=sanitizeOneSampleNullValue(statsConfig.oneSampleNullValue ?? state.statsOneSampleValue);
       state.statsAdvancedOpen=!!statsConfig.advancedOpen;
       state.statsCiLevel=sanitizeStatsCiLevel(statsConfig.ciLevel ?? state.statsCiLevel, 0.95);
       state.statsAlternative=sanitizeStatsAlternative(statsConfig.alternative ?? state.statsAlternative);
+      state.statsCiAlternative=statsConfig.ciAlternative == null ? null : sanitizeStatsAlternative(statsConfig.ciAlternative);
       state.statsNormalityMethod=sanitizeNormalityMethod(statsConfig.normalityMethod ?? state.statsNormalityMethod);
       state.statsVarianceMethod=sanitizeVarianceMethod(statsConfig.varianceMethod ?? state.statsVarianceMethod);
       state.statsDistributionDiagnostic=sanitizeDistributionDiagnostic(statsConfig.distributionDiagnostic ?? state.statsDistributionDiagnostic);
@@ -37014,6 +39382,7 @@ ${report.resultsText}` : '');
       state.statsEffectNonParametric=ensureValidEffectOption('nonparametric',statsConfig.effectNonParametric || state.statsEffectNonParametric);
       const legacyParametricVariant=sanitizeStatsParametricVariant(statsConfig.parametricVariant,'classic');
       state.statsOmnibusParametricVariant=sanitizeStatsParametricVariant(statsConfig.omnibusParametricVariant ?? legacyParametricVariant,'classic');
+      state.statsSphericityCorrection=sanitizeBoxSphericityCorrection(statsConfig.sphericityCorrection);
       state.statsPairwiseParametricVariant=sanitizeStatsParametricVariant(statsConfig.pairwiseParametricVariant ?? legacyParametricVariant,'classic');
       state.statsParametricVariant=resolveStatsParametricVariant({
         mode: state.statsMode,
@@ -37033,10 +39402,21 @@ ${report.resultsText}` : '');
         : sanitizeStatsReportPScientific(statsConfig.reportPScientific);
       syncBoxStatsPValuePanelState(null,{ preferenceOverride:state.statsReportPScientific });
       state.statsResultsTab=statsConfig.resultsTab==='comparisons' ? 'comparisons' : 'overall';
+      const identityTraces = state.tableFormat === 'grouped'
+        ? []
+        : buildBoxStatsTracesFromMatrix(getBoxIncludedStatsMatrix(dataToLoad, exclusionsToApply), {
+          forceGrouped: false, startRow: 1
+        });
       const candidateRef=Number(statsConfig.referenceIndex);
       const maxIndex=labelCount>0?labelCount-1:-1;
-      if(Number.isInteger(candidateRef) && candidateRef>=0 && (maxIndex>=0?candidateRef<=maxIndex:true)){
-        state.statsRef=candidateRef;
+      if(statsConfig.referenceIndexing === 'source-column-v1' && candidateRef === -1){
+        state.statsRef=-1;
+      }else if(Number.isInteger(candidateRef) && candidateRef>=0 && (statsConfig.referenceIndexing === 'source-column-v1' || maxIndex<0 || candidateRef<=maxIndex)){
+        state.statsRef=statsConfig.referenceIndexing === 'source-column-v1' || state.tableFormat === 'grouped'
+          ? candidateRef
+          : (identityTraces[candidateRef]
+            ? boxTraceSourceColumnIndex(identityTraces[candidateRef], candidateRef)
+            : candidateRef);
       }else if(maxIndex>=0 && state.statsRef>maxIndex){
         state.statsRef=maxIndex;
       }else if(!Number.isInteger(state.statsRef) || state.statsRef<0){
@@ -37047,9 +39427,16 @@ ${report.resultsText}` : '');
       }else if(typeof state.statsPairsText!=='string'){
         state.statsPairsText='';
       }
+      state.statsContrastColumns = normalizeBoxContrastColumns(statsConfig.contrastColumns);
       state.statsCustomPairs = Array.isArray(statsConfig.customPairs)
         ? normalizeBoxStatsCustomPairs(statsConfig.customPairs)
         : [];
+      if(statsConfig.customPairIndexing !== 'source-column-v1' && state.tableFormat !== 'grouped'){
+        state.statsCustomPairs = state.statsCustomPairs.map(pair => ({
+          ai: identityTraces[pair.ai] ? boxTraceSourceColumnIndex(identityTraces[pair.ai], pair.ai) : pair.ai,
+          bi: identityTraces[pair.bi] ? boxTraceSourceColumnIndex(identityTraces[pair.bi], pair.bi) : pair.bi
+        }));
+      }
       ensureGroupedStatsDefaults();
       const normalizedGroupedAnalysis=normalizeGroupedAnalysisId(statsConfig.groupedAnalysis);
       if(normalizedGroupedAnalysis){
@@ -37059,12 +39446,14 @@ ${report.resultsText}` : '');
       }
       state.groupedStats.comparisonScope=sanitizeGroupedComparisonScope(statsConfig.groupedComparisonScope ?? state.groupedStats.comparisonScope);
       state.groupedStats.multiplicityFamily=sanitizeGroupedMultiplicityFamily(statsConfig.groupedMultiplicityFamily ?? state.groupedStats.multiplicityFamily);
+      if(['independent','nested'].includes(statsConfig.groupedComparisonDesign))state.groupedStats.comparisonDesign=statsConfig.groupedComparisonDesign;
+      else delete state.groupedStats.comparisonDesign;
       let selectedFromFile=Array.isArray(statsConfig.selectedColumns)
         ? statsConfig.selectedColumns
             .map(idx=>Number(idx))
-            .filter(idx=>Number.isInteger(idx) && idx>=0 && (maxIndex>=0?idx<=maxIndex:true))
+            .filter(idx=>Number.isInteger(idx) && idx>=0 && (statsConfig.selectedColumnIndexing === 'source-column-v1' || maxIndex<0 || idx<=maxIndex))
         : [];
-      if(!selectedFromFile.length && c.stats?.annotationModel && Array.isArray(c.stats.annotationModel.indices)){
+      if(statsConfig.selectionInitialized !== true && !selectedFromFile.length && c.stats?.annotationModel && Array.isArray(c.stats.annotationModel.indices)){
         selectedFromFile = c.stats.annotationModel.indices
           .map(idx=>Number(idx))
           .filter(idx=>Number.isInteger(idx) && idx>=0 && (maxIndex>=0?idx<=maxIndex:true));
@@ -37074,11 +39463,20 @@ ${report.resultsText}` : '');
           });
         }
       }
-      state.selectedCols=new Set(selectedFromFile);
-      commitBoxSelectionStateToSession({ selectedCols: selectedFromFile }, payloadSession);
-      if(state.statsMode==='reference' && !state.selectedCols.has(state.statsRef)){
-        state.selectedCols.add(state.statsRef);
+      const selectedPrismAnalysis = payloadSession?.state?.prismImportedAnalysisId
+        ? resolveBoxPrismAnalysisDefinitions(payloadSession).find(definition =>
+          definition.id === payloadSession.state.prismImportedAnalysisId
+          && definition.status === 'supported' && definition.engine === 'box')
+        : null;
+      if(selectedPrismAnalysis && !c.prismAnalysisEdit){
+        selectedFromFile = selectedPrismAnalysis.sourceColumnIndexes.slice().sort((a,b)=>a-b);
+      }else if(statsConfig.selectedColumnIndexing !== 'source-column-v1'
+        && state.tableFormat !== 'grouped'){
+        selectedFromFile = migrateBoxCompactIndexesToSourceColumns(selectedFromFile, identityTraces);
       }
+      state.selectedCols=new Set(selectedFromFile);
+      commitBoxSelectionStateToSession({ selectedCols: selectedFromFile,
+        selectionInitialized: statsConfig.selectionInitialized === true || selectedFromFile.length > 0 }, payloadSession, { origin: 'hydrate' });
       state.statsPostHoc=typeof statsConfig.postHoc==='string' && statsConfig.postHoc.trim()
         ? statsConfig.postHoc.trim()
         : 'standard';
@@ -37130,11 +39528,13 @@ ${report.resultsText}` : '');
         selectedCount: state.selectedCols?.size || 0
       });
     }
-    const colorPickerRestoreLabels = state.tableFormat === 'grouped'
-      ? getBoxGroupedHeaderEntries(state.hot, {
+    const colorPickerRestoreLabels = summarySchema
+      ? (boxSummaryHeaderState(summarySchema, dataToLoad)?.groups || Shared.summaryData.createSourceReader(summarySchema).blocks.map(block => String(dataToLoad[0][block.firstColumn] ?? '')))
+      : state.tableFormat === 'grouped'
+      ? captureBoxGroupedHeaderStateFromHot(state.hot, {
           replicates: getBoxGroupedReplicateCount(),
           minGroupCount: 2
-        }).map(entry => entry.label)
+        }).groups
       : labels;
     boxLog('Debug: box restore color labels',{ tableFormat: state.tableFormat, labelCount: colorPickerRestoreLabels.length });
     if(getBoxColorMode()==='individual'){
@@ -37221,7 +39621,7 @@ ${report.resultsText}` : '');
               && canonicalResults.lastRunVersion===canonicalResults.version
               && canonicalResults.rowRandomMethodStale!==true;
             setStatsStatus(statsReady ? 'Statistics up to date.' : (canonicalResults.status || STALE_BOX_STATS_STATUS));
-            updateStatsButtonState({ disabled: false, label: 'Calculate statistics' });
+            updateStatsButtonState({ disabled: false });
             updateSignificanceControlState({ statsReady });
             updateBoxSignificanceResultsState(payloadSession, next => {
               next.statsRestoredNeedsSignificanceReapply = false;
@@ -37235,18 +39635,21 @@ ${report.resultsText}` : '');
         const savedViewportGeometry = savedBoxLayoutGeometry?.viewportGeometry
           || ((c.stats && typeof c.stats === 'object') ? c.stats.viewportGeometry : null)
           || null;
-        if(savedGraphGeometry && typeof savedGraphGeometry === 'object'){
-          setBoxGraphGeometryState(
-            cloneSimple(savedGraphGeometry) || createDefaultBoxGraphGeometry(),
-            payloadSession,
-            'payload-graph-geometry'
-          );
-        }
-        if(savedViewportGeometry){
+        // Restore only semantic settings from the payload. Shared layout and
+        // the committed Cartesian plan own physical frame and derived geometry.
+        const geometrySettings = resolveBoxSavedGeometrySettings(c, savedGraphGeometry);
+        updateBoxGraphGeometry(geometrySettings, {
+          session: payloadSession, reason: 'payload-box-geometry-settings'
+        });
+        // Legacy payload-only snapshots may lack the shared layout record.
+        const ownerTab = resolveBoxWorkspaceTabForSession(payloadSession);
+        if(!ownerTab?.layoutState?.svgBox && (savedViewportGeometry || savedGraphGeometry?.frame)){
           restoreBoxSignificanceGeometryFromSaved(
-            savedViewportGeometry,
-            passiveRestore ? 'payload-load-passive' : 'payload-load',
-            payloadSession
+            savedViewportGeometry || {
+              userFrameWidthPx: savedGraphGeometry.frame.widthPx,
+              userFrameHeightPx: savedGraphGeometry.frame.heightPx
+            },
+            'legacy-payload-user-frame', payloadSession
           );
         }
         if(!restoredComputedStats){
@@ -37258,16 +39661,17 @@ ${report.resultsText}` : '');
           });
         }
         const shouldRestoreStatsControlsNow = passiveRestore || suppressDraw;
-        const primedStatsContext = primeBoxStatsContextFromMatrix(obj.data, {
-          tabId: resolveBoxExplicitOrBoundTabId() || null,
-          svg: els.plotDiv?.querySelector?.('svg') || getBoxNodeById('boxSvg') || null,
-          viewOnly: true,
-          restoreCustomPairs: !Array.isArray(c.stats?.customPairs),
-          legacyCustomPairsSignature: c.stats?.contextSignature || null,
-          renderControls: shouldRestoreStatsControlsNow,
-          controlsReason: passiveRestore ? 'payload-load-passive-stats-controls' : 'payload-load-stats-controls',
-          reason: passiveRestore ? 'payload-load-passive-stats-context' : 'payload-load-stats-context'
-        });
+        const primedStatsContext = primeBoxStatsContextFromMatrix(
+          getBoxIncludedStatsMatrix(dataToLoad, exclusionsToApply), {
+            tabId: resolveBoxExplicitOrBoundTabId() || null,
+            svg: els.plotDiv?.querySelector?.('svg') || getBoxNodeById('boxSvg') || null,
+            viewOnly: true,
+            restoreCustomPairs: !Array.isArray(c.stats?.customPairs),
+            legacyCustomPairsSignature: c.stats?.contextSignature || null,
+            renderControls: shouldRestoreStatsControlsNow,
+            controlsReason: passiveRestore ? 'payload-load-passive-stats-controls' : 'payload-load-stats-controls',
+            reason: passiveRestore ? 'payload-load-passive-stats-context' : 'payload-load-stats-context'
+          });
         if(!primedStatsContext && shouldRestoreStatsControlsNow){
           renderStatsControls([]);
           ensureBoxStatsActionRowPlacement();
@@ -37297,6 +39701,16 @@ ${report.resultsText}` : '');
       }, {
         readActiveGlobals: isBoxSessionActiveForModuleState(payloadSession)
       });
+      // Native selection depends on the complete hydrated statistical state.
+      // Validate it after the canonical settings/inputs commit, before projection.
+      Object.assign(payloadSession.state, normalizeBoxPrismAnalysisSelection({
+        ...payloadSession.state,
+        prismAnalyses: c.prismAnalyses,
+        prismAnalysisSource: c.prismAnalysisSource,
+        prismImportedAnalysisId: c.prismImportedAnalysisId,
+        prismAnalysisBridge: c.prismAnalysisBridge,
+        prismAnalysisEdit: c.prismAnalysisEdit
+      }));
       rememberBoxOwnedRuntimeRecord(payloadSession.tabId, {
         tabId: payloadSession.tabId,
         reason: meta?.reason || 'box-payload-hydrated-owned-runtime'
@@ -37396,12 +39810,8 @@ ${report.resultsText}` : '');
     if(!finalizedResize || !session?.tabId){
       return false;
     }
-    const geometry = getBoxGraphGeometryForOwner(session);
-    const pointSizing = geometry?.pointSizing || null;
-    const baseCategorySpanPx = Number(pointSizing?.baseCategorySpanPx);
-    const baseValueSpanPx = Number(pointSizing?.baseValueSpanPx);
-    if(!Number.isFinite(baseCategorySpanPx) || baseCategorySpanPx <= 0
-      || !Number.isFinite(baseValueSpanPx) || baseValueSpanPx <= 0){
+    const pointSizing = normalizeBoxPointSizingBaseline(getBoxGraphGeometryForOwner(session).pointSizing);
+    if(!pointSizing.baseCategorySpanPx || !pointSizing.baseValueSpanPx){
       return false;
     }
     const sessionApi = global.Main?.session || null;
@@ -37410,29 +39820,7 @@ ${report.resultsText}` : '');
     }
     return sessionApi.updateTabPayload(session.tabId, draft => {
       const payload = draft && typeof draft === 'object' ? draft : { type: 'box' };
-      const layout = payload.layout && typeof payload.layout === 'object' ? payload.layout : {};
-      const boxGeometry = layout.boxGeometry && typeof layout.boxGeometry === 'object' ? layout.boxGeometry : {};
-      const graphGeometry = boxGeometry.graphGeometry && typeof boxGeometry.graphGeometry === 'object'
-        ? boxGeometry.graphGeometry
-        : {};
-      const existingPointSizing = graphGeometry.pointSizing && typeof graphGeometry.pointSizing === 'object'
-        ? graphGeometry.pointSizing
-        : {};
-      const existingCategory = Number(existingPointSizing.baseCategorySpanPx);
-      const existingValue = Number(existingPointSizing.baseValueSpanPx);
-      if(existingCategory === baseCategorySpanPx && existingValue === baseValueSpanPx){
-        return payload;
-      }
-      payload.layout = layout;
-      payload.layout.boxGeometry = boxGeometry;
-      payload.layout.boxGeometry.graphGeometry = {
-        ...graphGeometry,
-        pointSizing: {
-          ...existingPointSizing,
-          baseCategorySpanPx,
-          baseValueSpanPx
-        }
-      };
+      payload.config = { ...payload.config, pointSizing };
       return payload;
     }, {
       reason: 'box-resize-point-sizing-baseline'
@@ -37526,6 +39914,16 @@ ${report.resultsText}` : '');
     return status === 'complete';
   }
 
+  box.detachInputEditor = function detachBoxInputEditor(tabId, table){
+    const owner = getBoxSession(tabId, {reason:'input-editor-replacement'}, {create:false});
+    if(!owner || !isBoxSessionActiveForModuleState(owner) || owner.managers?.hot !== table) return false;
+    bumpBoxDrawToken(owner);
+    clearBoxScheduledDraw('input-editor-replacement',owner);
+    setBoxSessionDataViewsManager(owner,null);
+    setBoxSessionHotManager(owner,null);
+    return true;
+  };
+
   box.loadFromPayload = function loadBoxFromPayload(payload, options = {}){
     if(!applyBoxPayload(payload, { source: 'payload', ...options })){
       console.warn('box payload application failed', { source: 'payload' });
@@ -37535,6 +39933,7 @@ ${report.resultsText}` : '');
   function applyBoxStyleOnlyPayload(config, context = {}){
     const c = config && typeof config === 'object' ? config : {};
     const owner = (context.payloadSession || getActiveBoxSessionForState());
+    if(!owner?.tabId || !isBoxSessionActiveForModuleState(owner)) return false;
     const schemeId = typeof c.colorScheme === 'string' && c.colorScheme.trim()
       ? c.colorScheme.trim()
       : getBoxSelectedColorSchemeId();
@@ -37547,6 +39946,11 @@ ${report.resultsText}` : '');
       ['showGrid', 'showFrame', 'fontSize', 'colorMode'].forEach(key => {
         if(Object.prototype.hasOwnProperty.call(c, key)) controls[key] = c[key];
       });
+      if(Object.prototype.hasOwnProperty.call(c, 'showFrame')){
+        controls.axisPresentation2d = Shared.cartesianAxisPresentation.normalize({
+          ...Shared.cartesianAxisPresentation.fromControls(controls), frameStyle: c.showFrame ? 'plain' : 'none'
+        });
+      }
       applyBoxOwnedRuntimeControls(owner.state);
       importFontStyles('box', c.fontStyles || null, { tabId: owner.tabId });
       if(els.boxFontSize){
@@ -37572,11 +39976,20 @@ ${report.resultsText}` : '');
     if(Array.isArray(c.colors)) state.fillColors = c.colors.slice();
     if(Array.isArray(c.borderColors)) state.borderColors = c.borderColors.slice();
     if(Object.prototype.hasOwnProperty.call(c, 'shapeStyles')) state.traceShapeStyles = cloneSimple(c.shapeStyles) || {};
-    if(Object.prototype.hasOwnProperty.call(c, 'shapeGlobalStyle')) state.traceShapeGlobalStyle = cloneSimple(c.shapeGlobalStyle) || null;
+    if(Object.prototype.hasOwnProperty.call(c, 'plotStyles')) state.plotStyles = cloneSimple(c.plotStyles) || {};
+    if(Object.prototype.hasOwnProperty.call(c, 'shapeGlobalStyle')){
+      owner.state.styles.traceShapeGlobalStyle = cloneSimple(c.shapeGlobalStyle) || null;
+      owner.state.visual.traceShapeGlobalStyle = cloneSimple(c.shapeGlobalStyle) || null;
+      state.traceShapeGlobalStyle = cloneSimple(c.shapeGlobalStyle) || null;
+    }
     if(Object.prototype.hasOwnProperty.call(c, 'pointStyles')) state.pointStyles = cloneSimple(c.pointStyles) || {};
     if(Object.prototype.hasOwnProperty.call(c, 'pointGlobalStyle')) state.pointGlobalStyle = cloneSimple(c.pointGlobalStyle) || null;
     if(Object.prototype.hasOwnProperty.call(c, 'summaryStyles')) state.summaryStyles = cloneSimple(c.summaryStyles) || {};
-    if(Object.prototype.hasOwnProperty.call(c, 'summaryGlobalStyle')) state.summaryGlobalStyle = cloneSimple(c.summaryGlobalStyle) || null;
+    if(Object.prototype.hasOwnProperty.call(c, 'summaryGlobalStyle')){
+      owner.state.styles.summaryGlobalStyle = cloneSimple(c.summaryGlobalStyle) || null;
+      owner.state.visual.summaryGlobalStyle = cloneSimple(c.summaryGlobalStyle) || null;
+      state.summaryGlobalStyle = cloneSimple(c.summaryGlobalStyle) || null;
+    }
     if(Object.prototype.hasOwnProperty.call(c, 'gridStyle')){
       setGridStyle(c.gridStyle, c.axis?.strokeWidth, schemeId);
     }
@@ -37592,6 +40005,9 @@ ${report.resultsText}` : '');
         const width = Number(c.axis.strokeWidth);
         if(Number.isFinite(width) && width > 0) axis.strokeWidth = width;
       }
+      applyBoxImportedMinimumPlot(owner,
+        c.axis.importedMinimumPlotPx || c.axis.prismAxisTargetPx,
+        'box-style-payload-imported-minimum-plot');
     }
 
     if(owner?.tabId){
@@ -37599,6 +40015,7 @@ ${report.resultsText}` : '');
         fillColors: state.fillColors,
         borderColors: state.borderColors,
         traceShapeStyles: state.traceShapeStyles,
+        plotStyles: state.plotStyles,
         pointStyles: state.pointStyles,
         summaryStyles: state.summaryStyles
       }, owner, getBoxActiveHotManager(owner), 'box-style-only-indexed-styles', {
@@ -37840,6 +40257,10 @@ ${report.resultsText}` : '');
         }
         return;
       }
+      // Only a request admitted by the tab-scoped scheduler owns pending work.
+      updateBoxDrawRuntime(scheduleSession, runtime => {
+        runtime.scheduled = true;
+      });
       nextOpts.__boxSessionMeta = sessionMeta;
       if(
         !nextOpts.force
@@ -37983,6 +40404,8 @@ ${report.resultsText}` : '');
     });
     return true;
   };
+
+  Shared.workspaceToolbar.bindSummaryDisplayOwner(box, tabId => getBoxSession(tabId, {}, { create: false }));
 
   box.draw = function(options = {}){
     try{
@@ -38322,6 +40745,7 @@ ${report.resultsText}` : '');
     const semanticMark = svg.querySelector?.([
       '[data-box-shape="body"]',
       '[data-summary-line="1"]',
+      '[data-box-summary-symbol]',
       '[data-export-layer="box-points"] circle:not([data-point-proxy="1"])',
       '[data-export-layer="box-points"] rect:not([data-point-proxy="1"])',
       '[data-export-layer="box-points"] path:not([data-point-proxy="1"])',
@@ -38417,12 +40841,20 @@ ${report.resultsText}` : '');
   };
 
   box.rehydrateGraphInteractions = function rehydrateGraphInteractions(meta = {}){
-    const root = meta.root || resolveBoxRoot(meta.tab || meta.tabId || null) || boxRoot || null;
-    const plot = root?.querySelector?.('#boxPlot') || els.plotDiv || null;
-    const svg = plot?.querySelector?.('#boxSvg') || meta.svgs?.find?.(node => node?.id === 'boxSvg') || null;
-    if(!svg){ return false; }
-    const owner = getBoxSession(meta.session || meta.tab || meta.tabId || null, meta, { create: false }) || getActiveBoxSessionForState();
-    if(!owner){ return false; }
+    const requestedIds = [meta.tabId, meta.tab?.id, meta.session?.tabId].filter(Boolean).map(String);
+    const tabId = requestedIds[0];
+    if(!tabId || requestedIds.some(id => id !== tabId)){ return false; }
+    const owner = getBoxSession(tabId, meta, { create: false });
+    const root = meta.root || resolveBoxRoot(tabId);
+    if(!owner || !root || String(resolveBoxTabIdFromNode(root)) !== tabId){ return false; }
+    const svg = root.querySelector('#boxPlot #boxSvg');
+    if(!svg || String(svg.dataset.boxTabId || '') !== tabId){ return false; }
+    const categoryMetadata = svg.getAttribute('data-box-category-anchors');
+    let categories;
+    try{ categories = JSON.parse(categoryMetadata); }catch(_err){ return false; }
+    if(!Array.isArray(categories) || categories.some(category => !category || typeof category.label !== 'string'
+      || !Array.isArray(category.columns) || category.columns.some(column => !Number.isSafeInteger(column) || column < 0))) return false;
+    owner.cache.categoricalSeparatorCategories = categories;
     const axesReady = axisControls?.rehydrateAxisElements?.(svg, (axis, _element, metadata) => buildBoxAxisControlConfig(axis, {
       ...(metadata?.bounds || {}),
       step: metadata?.effectiveTickInterval ?? null
@@ -38430,8 +40862,10 @@ ${report.resultsText}` : '');
     const additionalLineTargets = svg.querySelectorAll?.('[data-additional-line-control="1"]:not([data-additional-line-overlay="1"])') || [];
     const additionalLinesReady = additionalLineTargets.length === 0
       || (typeof additionalLineControls?.rehydrateAdditionalLineElements === 'function'
-        && additionalLineControls.rehydrateAdditionalLineElements(svg, (axis, index) =>
-          buildBoxAdditionalLineControlConfig(axis, index, owner)
+        && additionalLineControls.rehydrateAdditionalLineElements(svg, (axis, index, element) =>
+          element.hasAttribute('data-box-category-separator')
+            ? buildBoxCategoricalLineControlConfig(axis,index,owner)
+            : buildBoxAdditionalLineControlConfig(axis, index, owner)
         ) === true);
     const textReady = rehydrateBoxInlineTextInteractions(svg, owner);
     const significanceControls = Shared.significanceControls;
@@ -38573,7 +41007,12 @@ ${report.resultsText}` : '');
       visuallyReady
     });
     if(!skipStateProjection){
+      if(!restoredOwner || String(restoredOwner.tabId) !== String(getBoxRenderCacheMetadata(cache).tabId)){ return false; }
       hydrateBoxStatsSurfaceFromTabPayload(meta?.tab || meta?.tabId || null, 'render-cache-restore', meta || {});
+      const reserves = readBoxPublishedViewportReserves(restoredSvg);
+      if(!reserves){ return false; }
+      updateBoxGraphGeometry({ reserves }, { session: restoredOwner, reason: 'box-render-cache-reserves' });
+      updateBoxSummaryNotice(restoredOwner, getBoxRenderCacheMetadata(cache).summaryNotice || '');
       const targetPayload = meta?.payload || meta?.tab?.payload || null;
       const targetScheme = targetPayload ? resolveBoxPayloadColorSchemeForCache(targetPayload) : null;
       if(targetScheme){
@@ -38600,9 +41039,6 @@ ${report.resultsText}` : '');
       return false;
     }
     const current = getBoxGraphGeometryForOwner(owner) || createDefaultBoxGraphGeometry();
-    const isFlipped = plan.orientation === 'flipped';
-    const bottomExtension = normalizeBoxViewportExtensionPx(plan.contentEnvelope.extensionBottom);
-    const leftExtension = normalizeBoxViewportExtensionPx(plan.contentEnvelope.extensionLeft);
     const restoredFrame = resolveBoxFrameGeometry(svgBox);
     const frameWidth = Number(current.frame?.widthPx) > 0
       ? Number(current.frame.widthPx)
@@ -38618,12 +41054,6 @@ ${report.resultsText}` : '');
         aspectRatio: Number(current.frame?.aspectRatio) > 0
           ? Number(current.frame.aspectRatio)
           : restoredFrame.aspectRatio
-      },
-      reserves: {
-        // Box's x-label reserve is the normal-orientation bottom rail. In the
-        // flipped orientation the categorical rail is represented by leftPx.
-        xLabelPx: isFlipped ? 0 : bottomExtension,
-        leftPx: isFlipped ? leftExtension : (current.reserves?.leftPx || 0)
       },
       plot: {
         x: plan.plotRect?.x,
@@ -38735,7 +41165,7 @@ ${report.resultsText}` : '');
     if(!runtimeAlreadyApplied){
       const snapshot = getBoxWorkspaceRuntimeSnapshot(tabLike || targetTabId || null, meta) || null;
       if(snapshot){
-        applyBoxRuntimeSnapshot(snapshot, {
+        box.applyRuntimeState(snapshot, {
           ...(meta || {}),
           tabId: targetTabId || meta?.tabId || null,
           reason: meta?.reason || 'activate-tab'
@@ -38770,14 +41200,13 @@ ${report.resultsText}` : '');
     });
     if(passive){
       if(!(state.statsContextVersion || state.statsLastRunVersion)){
-        getBoxStatsContextState(targetSession, { syncFallbackFromState: true });
+        getBoxStatsContextState(targetSession);
       }
     }else{
       ensureBoxStatsContextForActiveData(tabLike || targetTabId || null, meta?.reason || 'activate-tab');
     }
     updateStatsButtonState({
-      disabled: isBoxStatsComputationPending(getActiveBoxSessionForState()),
-      label: 'Calculate statistics'
+      disabled: isBoxStatsComputationPending(getActiveBoxSessionForState())
     });
 
     if(!passive && typeof state.ensureHotForActiveTab === 'function'){
@@ -38805,6 +41234,8 @@ ${report.resultsText}` : '');
     // newly mounted DOM.
     if(targetSession && isBoxSessionActiveForModuleState(targetSession)){
       applyBoxOwnedRuntimeControls(targetSession.state);
+      projectBoxClippedObservationsWarning(targetSession);
+      projectBoxSummaryNotice(targetSession);
     }
     const targetRoot=targetSession?.root || resolveBoxRoot(tabLike || targetTabId || null);
     const targetStatsControls=targetRoot?.querySelector?.('#statsControls') || null;
@@ -38848,6 +41279,9 @@ ${report.resultsText}` : '');
     if(!box.ready) box.init(options);
   };
   box.captureRuntimeState = function captureRuntimeState(meta = {}){
+    const captureOwner = Shared.componentLifecycle.resolveComponentRuntimeOwner('box', meta);
+    if(!captureOwner){ return null; }
+    meta = captureOwner;
     const effectiveMeta = {
       ...(meta || {}),
       tabId: meta.tabId || meta.workspaceTabId || meta.tab?.id || getBoxProjectionTabId() || null,
@@ -38865,6 +41299,9 @@ ${report.resultsText}` : '');
     return remembered || (!Shared.componentLifecycle ? snapshot : null);
   };
   box.applyRuntimeState = function applyRuntimeState(snapshot, meta = {}){
+    const restore = Shared.componentLifecycle.prepareComponentRuntimeRestore('box', snapshot, meta);
+    if(!restore){ return false; }
+    ({ snapshot, meta } = restore);
     const effectiveMeta = {
       ...(meta || {}),
       tabId: meta.tabId || meta.workspaceTabId || meta.tab?.id || getBoxProjectionTabId() || null,
@@ -38952,8 +41389,26 @@ ${report.resultsText}` : '');
   };
 
   box.isIdleForSnapshot = function isIdleForSnapshot(){
-    const runtime = getBoxDrawRuntime(getActiveBoxSessionForState());
-    return !runtime.scheduled && !runtime.inProgress && !isBoxStatsComputationPending(getActiveBoxSessionForState()) && !runtime.pendingOptions;
+    const activeSession = getActiveBoxSessionForState();
+    const runtime = getBoxDrawRuntime(activeSession);
+    if(runtime.scheduled || runtime.inProgress || runtime.pendingOptions || runtime.cooldownTimer){
+      return false;
+    }
+    if(isBoxStatsComputationPending(activeSession) || getCurrentBoxStatsRequest(activeSession)){
+      return false;
+    }
+    const target = getBoxGraphGeometryForOwner(activeSession)?.plot?.prismAxisTargetPx || null;
+    if(target){
+      const svgBox = els.svgBox || els.graphPanel?.querySelector?.('.svgbox') || null;
+      const axisX = Number(svgBox?.dataset?.cartesianAxisLengthX);
+      const axisY = Number(svgBox?.dataset?.cartesianAxisLengthY);
+      if(!Number.isFinite(axisX) || !Number.isFinite(axisY)
+        || Math.abs(axisX - Number(target.x)) > 0.75
+        || Math.abs(axisY - Number(target.y)) > 0.75){
+        return false;
+      }
+    }
+    return true;
   };
 
   box.awaitReadyForSnapshot = function awaitReadyForSnapshot(meta = {}){
@@ -39013,12 +41468,30 @@ ${report.resultsText}` : '');
     return state;
   };
 	box.__testHooks = Object.assign({}, box.__testHooks, {
+      __resolvePlotStyleRecord: (ownerSession, trace) => resolveBoxPlotStyleRecord(ownerSession, trace),
+      normalizePrismAnalysisSelection: record => normalizeBoxPrismAnalysisSelection(record || {}),
+      commitStatsState: (patch, session) => commitBoxStatsStateToSession(patch, session, { markUserModified: false }),
+      applyAnalysisRecipeSettings: (session, recipe) => applyBoxAnalysisRecipeSettings(session, recipe, 'test-analysis-recipe'),
+      resolveContrastColumns:resolveBoxContrastColumns,
+      remapContrastColumns:remapBoxContrastColumns,
+      commitSelectionState: (patch, session, options) => commitBoxSelectionStateToSession(patch, session, options),
+      normalizeOwnedState: (record, tabId) => normalizeBoxSessionState(record || {}, tabId),
+      getAxisAdditionalTicks,
+      buildAxisControlConfigForTest: (axis, session) => buildBoxAxisControlConfig(axis, null, session),
+      updateAxisAdditionalTick,
+      removeAxisAdditionalTick,
+      hydrateAxisAdditionalTicks,
       computeAdvisorDiagnostics,
       buildAdvisorDiagnosticSignature,
       resolveRenderImpact: (options = {}, fallback = 'analysis') => resolveBoxRenderImpact(options || {}, fallback),
       sanitizeDrawOptions: (options = {}, tabId = null) => sanitizeBoxDrawOptions(options || {}, tabId ? { tabId } : null, 'box-test-draw'),
       computeTraceDataSignature: values => computeBoxTraceDataSignature(values),
       buildStatsSignature: (traces, resolvedPostHoc = null, resolutionContext = {}) => buildStatsSignature(traces, resolvedPostHoc, resolutionContext || {}),
+      getStatsMatrixForTab: (tab, options = {}) => getBoxStatsMatrixForTab(tab, options),
+      getStatsTracesFromMatrix: (matrix, options = {}) => buildBoxStatsTracesFromMatrix(matrix, options),
+      buildEnteredSummaryModel: buildBoxEnteredSummaryModel,
+      projectStatsAnnotationModel: projectBoxStatsAnnotationModel,
+      shouldDrawStripSummaryOverlay,
       resolvePostHocProcedure: (requestedProcedure, context = {}) => resolveBoxPostHocProcedure(requestedProcedure, context || {}),
       shouldUseStatsWorker: (valueCount, studentizedRangePairCount = 0) => shouldUseBoxStatsWorker(valueCount, studentizedRangePairCount),
     requiresStatsWorker: (valueCount, studentizedRangePairCount = 0) => requiresBoxStatsWorker(valueCount, studentizedRangePairCount),
@@ -39066,7 +41539,7 @@ ${report.resultsText}` : '');
       computeStatsForTest: async () => {
         const tabId = getActiveBoxWorkspaceTabId() || getBoxProjectionTabId() || null;
         ensureBoxStatsContextForActiveData(tabId, 'test-compute-stats');
-        let context = getBoxStatsContextState(getActiveBoxSessionForState(), { syncFallbackFromState: true });
+        let context = getBoxStatsContextState(getActiveBoxSessionForState());
         if(!context || !Array.isArray(context.traces) || !context.traces.length){
           const matrix = getBoxStatsMatrixForTab(resolveBoxWorkspaceTab(tabId), { tabId });
           const traces = buildBoxStatsTracesFromMatrix(matrix, { tabId });
@@ -39158,7 +41631,7 @@ ${report.resultsText}` : '');
       resolveBoxPointSizeSpec:(globalStyle,localStyle)=>resolveBoxPointSizeSpec(globalStyle,localStyle),
       resolveBoxSemanticPointResizeProfile:(currentSpans,storedBaseline,fallbackScaleInfo)=>resolveBoxSemanticPointResizeProfile(currentSpans,storedBaseline,fallbackScaleInfo),
       prepareSwarmPointLayoutConfig:params=>prepareSwarmPointLayoutConfig(params || {}),
-      normalizeBoxPayloadLayoutGeometry:(viewportGeometry,graphGeometry)=>normalizeBoxPayloadLayoutGeometry(viewportGeometry,graphGeometry),
+      resolveBoxSavedGeometrySettings,
       applyBoxRuntimeSnapshotForTest:(snapshot,meta={})=>applyBoxRuntimeSnapshot(snapshot,meta || {}),
       resolveBoxToolbarPointBorderColorValue:(style,sourcePoint)=>resolveBoxToolbarPointBorderColorValue(style,sourcePoint),
       resolveBoxToolbarPointBorderWidthPatch:(style,sourcePoint,widthValue)=>resolveBoxToolbarPointBorderWidthPatch(style,sourcePoint,widthValue),
@@ -39171,11 +41644,13 @@ ${report.resultsText}` : '');
       spliceBoxIndexedValues: boxIndexedStylesModel.spliceValues,
       captureBoxIndexedValuesSlice: boxIndexedStylesModel.captureValuesSlice,
       restoreBoxIndexedValuesSlice: boxIndexedStylesModel.restoreValuesSlice,
-      remapBoxSingleDatasetStylesForColumnInsert:(hotInstance,startIndex,count,source)=>remapBoxSingleDatasetStylesForColumnInsert(hotInstance,startIndex,count,source),
-      remapBoxSingleDatasetStylesForColumnRemoval:(hotInstance,startIndex,count,source)=>remapBoxSingleDatasetStylesForColumnRemoval(hotInstance,startIndex,count,source),
-      remapBoxSingleDatasetStylesForColumnPermutation:(hotInstance,permutation,source)=>remapBoxSingleDatasetStylesForColumnPermutation(hotInstance,permutation,source),
+      remapBoxDatasetStylesForColumnInsert:(hotInstance,startIndex,count,source)=>remapBoxDatasetStylesForColumnInsert(hotInstance,startIndex,count,source),
+      remapBoxDatasetStylesForColumnRemoval:(hotInstance,startIndex,count,source)=>remapBoxDatasetStylesForColumnRemoval(hotInstance,startIndex,count,source),
+      remapBoxDatasetStylesForColumnPermutation:(hotInstance,permutation,source)=>remapBoxDatasetStylesForColumnPermutation(hotInstance,permutation,source),
       buildBoxDatasetColumnOrder:(order,traces,fromIndex,toIndex)=>buildBoxDatasetColumnOrder(order,traces,fromIndex,toIndex),
       applyBoxDatasetColumnOrder:(permutation,session)=>applyBoxDatasetColumnOrder(permutation,session),
+      getBoxRenderGeometryVersion:()=>BOX_RENDER_GEOMETRY_VERSION,
+      resolveBoxPointPaint,
       hasExplicitBoxPointBorderWidth:style=>hasExplicitBoxPointBorderWidth(style),
       resolveBoxPointStrokeWidthForRender:(rawStrokeWidth,effectiveRadius,options={})=>resolveBoxPointStrokeWidthForRender(rawStrokeWidth,effectiveRadius,options || {}),
       applyBoxCanvasPointGroupStyleLive:(group,patch)=>applyBoxCanvasPointGroupStyleLive(group,patch),
@@ -39215,7 +41690,7 @@ ${report.resultsText}` : '');
       resolveVerticalSideDisplaySlot:config=>resolveVerticalSideDisplaySlot(config || {}),
       resolveHorizontalSideDisplaySlot:config=>resolveHorizontalSideDisplaySlot(config || {}),
       isBoxPointConnectionModeEligible:(graphType,pointMode)=>isBoxPointConnectionModeEligible(graphType,pointMode),
-      buildBoxConnectedPointPathFromTraceMaps:maps=>buildBoxConnectedPointPathFromTraceMaps(maps),
+      buildBoxConnectedPointPathFromTraceMaps:(maps, groups=null)=>buildBoxConnectedPointPathFromTraceMaps(maps, groups),
 	    buildPairAnnotationLayout:(pairs,opts)=>buildPairAnnotationLayout(pairs,opts),
 	    buildBoxPairAnnotationRuntime:params=>buildBoxPairAnnotationRuntime(params),
 	    buildSignificanceBracketGeometry:opts=>buildSignificanceBracketGeometry(opts),
@@ -39234,25 +41709,6 @@ ${report.resultsText}` : '');
 	  });
 
 
-  Shared.componentLifecycle?.installInternalStateBridge?.(box, {
-    componentKey: 'box',
-    targets: [
-      {
-        key: 'state',
-        get: () => state,
-        excludeKeys: [
-          'hot', 'scheduleDraw', 'layout', 'cachedDrawInput',
-          'drawToken', 'statsContext', 'statsContextTabId', 'statsComputationPending',
-          'statsComputationOwnerTabId', 'pendingAutoShowSignificance',
-          'resizeInteractionActive',
-          'drawScheduled', 'drawInProgress', 'lastDrawAt',
-          'pendingDrawOpts', 'pendingDrawReasons', 'applyingPayload', 'graphGeometry',
-          ...BOX_OWNED_RUNTIME_STATE_KEYS
-        ]
-      },
-      { key: 'notesState', get: () => notesState, excludeKeys: ['control'] }
-    ]
-  });
 
   box.executeDesktopCommand = function executeDesktopCommand(command){
     const action = box.__desktopCommandActions?.[command];

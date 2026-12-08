@@ -510,10 +510,10 @@
     },
     {
       "context": [],
-      "selector": "#appShell .ag-theme-balham .ag-header, #appShell .ag-theme-balham .ag-header-viewport, #appShell .ag-theme-balham .ag-header-container",
+      "selector": "#appShell .ag-theme-balham .ag-header:not(:has(.ag-header-row-column-group)), #appShell .ag-theme-balham .ag-header:not(:has(.ag-header-row-column-group)) .ag-header-viewport, #appShell .ag-theme-balham .ag-header:not(:has(.ag-header-row-column-group)) .ag-header-container",
       "property": "height",
       "value": "var(--graphitix-ag-header-row-height)",
-      "reason": "Preserve the fixed compact header height against AG Grid inline sizing, including its separator.",
+      "reason": "Preserve the reviewed compact single-row height against AG Grid inline sizing; exclude nested semantic header rows so their vendor-calculated height is preserved.",
       "evidence": [
         "LAYOUT.ag-grid-fixed-compact-layout"
       ],
@@ -521,36 +521,14 @@
     },
     {
       "context": [],
-      "selector": "#appShell .ag-theme-balham .ag-header, #appShell .ag-theme-balham .ag-header-viewport, #appShell .ag-theme-balham .ag-header-container",
+      "selector": "#appShell .ag-theme-balham .ag-header:not(:has(.ag-header-row-column-group)), #appShell .ag-theme-balham .ag-header:not(:has(.ag-header-row-column-group)) .ag-header-viewport, #appShell .ag-theme-balham .ag-header:not(:has(.ag-header-row-column-group)) .ag-header-container",
       "property": "min-height",
       "value": "var(--graphitix-ag-header-row-height)",
-      "reason": "Preserve the fixed compact header height against AG Grid inline sizing, including its separator.",
+      "reason": "Preserve the reviewed compact single-row height against AG Grid inline sizing; exclude nested semantic header rows so their vendor-calculated height is preserved.",
       "evidence": [
         "LAYOUT.ag-grid-fixed-compact-layout"
       ],
       "owner": "ag-grid-header-geometry"
-    },
-    {
-      "context": [],
-      "selector": "#appShell .ag-theme-balham .ag-cell:focus-visible",
-      "property": "outline",
-      "value": "none",
-      "reason": "Suppress AG Grid duplicate focus rings while preserving the shared visible keyboard indicator.",
-      "evidence": [
-        "A11Y.shared-grid-keyboard-entry"
-      ],
-      "owner": "ag-grid-focus"
-    },
-    {
-      "context": [],
-      "selector": "#appShell .ag-theme-balham .ag-cell:focus-visible",
-      "property": "outline-offset",
-      "value": "0",
-      "reason": "Align the grid focus treatment with its single shared keyboard indicator.",
-      "evidence": [
-        "A11Y.shared-grid-keyboard-entry"
-      ],
-      "owner": "ag-grid-focus"
     },
     {
       "context": [],

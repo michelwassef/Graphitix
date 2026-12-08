@@ -1,3 +1,2717 @@
+## 2026-12-08 - Cross-component statistical result lifecycle
+
+- Analysis-setting changes now clear obsolete results and dependent displays, keep calculation actions aligned with whether results are current, and require confirmation before re-running established analyses. Verified native calculated t-tests still run automatically on import.
+- Focused Chromium coverage passed 11/11 for settings, stale-result and inactive-owner behavior across eight components; the supplied native t-test import passed 1/1 and Box archive reopen passed 1/1. Three focused inference and owner-isolation Jest files passed 29/29. Full suite not run.
+
+## 2026-12-08 - Native ROC identity-line and Wilson/Brown admission
+
+- Admit the exact independently decoded generated XY identity-line profile in the shared graph decoder and ROC lineage planner. Map its visibility, paint and pattern to the ordinary ROC chance-diagonal owner controls. Decode WILSON_BROWN as an ordinary diagnostic-rate interval setting and correct empirical Hanley–McNeil joint-tie variance; advance the full report signature. Keep native parameter/source-cache write qualification unchanged. The supplied native graph imports in Chromium and automatically computes; the offline oracle matches 375 numerical fields over 100 observations (maximum absolute difference 1.12e-15). The companion PZFX still imports and displays descriptive AUC; no hypothesis test is selected in either the old or the new legacy import. Added synthetic tie/rare-tail/small-denominator and shared reader/write-gate assertions. Ordinary interval edits invalidate hypothesis publication rather than reauthorizing an unconfirmed analysis through independent p-value reuse. The ordinary chance diagonal supports solid/dashed/dotted through one owner control and shared line-style projection, preserving the existing default dash cadence. Real Chromium inline-application tests pass independent ordinary ROC creation, interval changes/manual confirmation, line patterns, sibling isolation and full archive reopen with exact computed estimates; both supplied import formats pass. Standalone native writer/coordinator/ownership and statistics-signature/policy checks pass. Standard Jest/Playwright execution, native desktop save/reopen and curve-marker presentation remain unqualified (GTX-011/004).
+
+## 2026-12-08 - Publication readiness checks
+
+- Corrected privacy disclosures, security contact and application metadata; removed a misleading CDN claim.
+- Fixed Scatter label semantics and shared hidden-state styling, refreshed the explicit test inventory, and regenerated the 11 Welcome SVGs from the current source.
+- Static, Pages, privacy and focused inventory/manifest contract checks pass. Full-suite and frozen-release certification were not run.
+
+## 2026-12-08 - Repeated correlation source/parameter cache qualification
+
+- Verified three mounted correlation repeat copies in desktop Prism. The browser test now captures the real save preflight once. Qualified four exact private ANOVA source-only repeat profiles, keeping incomplete cache and external-consumer guards. Verified standalone terminal blank preservation in two native column copies. Restored source/fit lineage for 41 legacy PZFX graphs without expanding graph admission. (GTX-011, GTX-065, GTX-004)
+
+- #1496 ten independent Pearson/Spearman native repeat references pass, including source-only 95/99%, result-only-invalidated confidence-only 95→90%, combined 95→99% and fully absent combined 99→90%. #1497 isolated edit diagnostic confirms exact grid/Raw/owner publication; no production edit workaround. #1499 installs bounded directional cache-state implementation and passes six focused writer tests; #1500 ten mounted repeat cases use the qualification manifest and exact ordinary owner publication. Add direct authentic-index planner regression for both methods and cache states, including rejected targets and incorrect native owner identities. Production certification pending. #1501 two mounted lanes time out; #1505 artifact investigation, #1507 submits reuse of exact owner-local verification evidence in the existing native change plan. #1502 reconstructs isolated Column Statistics witness, 12/12 native descriptive fields; #1503 four exact repeat two-sample native references pass, four private ANOVA references differ in result views and remain gated. #1504 installed new planner regression but its first syntax check exposed a wrongly escaped regex; corrected without changing the assertions.
+
+## 2026-12-08 - Bounded two-sample repeat-source inverse
+
+- Four exact #1503/#1509 native witnesses qualify repeated source-only Student, Welch, paired and Mann–Whitney from fully absent result/parameter caches, restricted to the verified three-column physical selections. Shared planner/owner/cache checks retained. #1510 installed, four focused tests pass; #1511 all six mounted two-sample and Column Statistics repeat tests pass in 50.2s; #1513 all six actual exports match independently regenerated native references (source, parameters, results, views and graphs) after ordinary Save As/reopen. Both bounded repeated-source milestones CLOSED. ANOVA repeat table/dataset UUID regeneration remains gated pending private-identity proof (#1512/#1515).
+
+## 2026-12-08 - Repeated Survival native source milestone certified
+
+- #1490 passes all ten mounted Survival tests and ten focused shared unit tests; #1494 all four actual repeated Survival production exports match independent native reference source, parameters, statistical results, materialized views and graphs on ordinary Save As/reopen. Correlation source-only mounted assertions fail after editor interaction; combined lane timed out. Diagnosis remains open. Large unchanged archive member checks in the two mounted source suites use exact Buffer.equals rather than assertion-recorded copies.
+
+## 2026-12-08 - Shared typed source-result cache inspection
+
+- Modern typed result-only source profiles reuse the owned-cache inspector for result envelope and retained table storage; require retained correlation parameters.dt and reject incomplete storage. Existing repeat grants are unchanged. #1493 installed, all five focused writer tests and three syntax checks pass.
+
+## 2026-12-08 - Repeated Survival and combined correlation source transactions
+
+- #1482 eight independent native regeneration witnesses pass: four repeated Survival time/event edits and four combined Pearson/Spearman observation/confidence changes. #1487 installs the bounded shared source/cache transaction expansion, retains exact owner and dependency closure and adds eight mounted scenarios. Correlation verification #1486 completes with eight focused unit passes but four mounted failures at the pinned Raw cell locator; the regression uses the visible owner grid rather than assuming an unpinned column. Production certification remains pending. No new method or structural grant.
+
+## 2026-12-08 - Correlation canonical source-value writeback
+
+- #1473 four independent Pearson/Spearman source interventions and twelve exact native regeneration comparisons. #1477 implements bounded five-column all-pairs 95% source-only result invalidation through existing physical table writer and correlation ownership validator; independently recomputes generated correlation view using the ordinary Heatmap observation/pair engine, verifies lineage, output and summary, and distinguishes owner-generated render/statistical consequences from real settings changes. #1478 four mounted source cases, including forged-output and transform rejection and cold archive restoration. Validation pending #1479. Combined source/recipe and absent-cache repeat admission remains blocked.
+
+## 2026-12-08 - Survival native source time/event transaction
+
+- #1469 four native source interventions, twelve ordinary cache regeneration comparisons. #1470 installs bounded three-group KM source writes through the existing canonical source and result-only cache contract: verified native plot/source/result ownership, unchanged row labels/group occupancy/time extent, existing binary event codes. #1471 exposed computed statistics fingerprints. #1474 corrected owner-scoped proof classification; #1475 six mounted and four focused unit tests pass; #1476 all four actual production copies match independent native references after ordinary Save As/reopen. Bounded Survival source transaction certified.
+
+## 2026-12-08 - Repeated fully invalidated Histogram recipe transactions
+
+- #1463 qualifies six repeat native witnesses from actual combined copies, with three recipe-only and three combined changes. Shared analysis transition compiler and archive assembly distinguish complete removal from qualified fully absent caches, independently check original membership and confirm all cache members absent in the candidate. Existing domain, owner and recipe bounds remain; partially populated caches remain blocked. Seven mounted cases pass #1465, including a partial-cache negative and two cold archive witnesses; three focused Jest tests pass. #1466 verifies all six actual copies on desktop Prism Save As/reopen; exact independent parameters/results/views/graphs.
+
+## 2026-12-08 - Combined Histogram qualification and writer fixture correction
+
+- #1458 confirms ten combined Histogram mounted exports and two intended rejections; #1459 confirms all ten production copies against independent desktop Prism native references on ordinary Save As/reopen. Three ROC mounted restore checks and nineteen focused ROC Jest tests pass. The combined Histogram profile is closed within its existing bounds.
+- The broad writer suite had two failures: an XY fixture used the Column-only projected width and silently omitted the final physical Y column; the authentic multi-source ROC fixture expected a single-owner write despite an additional unmounted native graph consumer. Corrected the XY fixture from the real physical layout before proof creation and separated the authentic ROC closure rejection from a test-only isolated positive inverse. No production export guard relaxed. Targeted rerun pending.
+
+## 2026-12-08 - ROC durable cutoff reports
+
+- Extended the owner numerical curve record to version 2: full-precision cutoff rows, selected-row identity, score direction, contingency counts, rates and intervals, plus U and Z statistics. Undefined estimates and infinite likelihood ratios remain distinct in JSON. Legacy v1 summaries request ordinary redraw; no native write grant added. Added focused numerical and cold archive assertions; execution pending.
+
+## 2026-12-08 - ROC durable numerical curve estimates
+
+- ROC full-precision numerical curve summaries (AUC/AP, SE, CI bounds/level/methods, counts and p-value reporting) now persist in the existing owner results and runtime/archive stats contracts, keyed by the exact ordinary analysis signature. Keep the separately qualified p-only inference cache and formatted reports; do not copy raw pairs, ranked arrays or native cached answers. Graph-only restoration of older reports without numerical summaries requests the existing redraw. The ordinary and two native ROC reopen regressions now assert actual owner/payload numerical results, not presence of a transient render-time cache. 15 isolated typed-summary assertions pass; five modified code/test files pass syntax parsing. Mounted/archive execution and full threshold-level typed report persistence still pending. No new native write grant.
+
+## 2026-12-08 - Canonical source identity proof
+
+- Canonical native source proof now checks original physical row identity order independently of its value hash. Identical-row reorder, deletion, replacement, divergent snapshot IDs and changed declared summary column identities cannot enter the existing value-only writer. Existing append-only prefixes remain candidates under prior rules; source-only growth remains blocked. 9 baseline assertion failures reproduced; 15 isolated owner-proof assertions pass using actual document/linked projection modules. Full structural inverse requires coordinated physical row/column and cell-attribute remapping, including native plot and analysis dependencies; keep D-02 gated until that broader transaction is qualified. No new write permission.
+
+## 2026-12-08 - Native cache schema classification and isolated validation
+
+- Explicit object-shape validation for result/cache metadata; reject null and other non-object JSON consistently. Added permanent synthetic cases and corrected the fixture CSV line breaks. Isolated exact-excerpt Node harness: 1,040 assertions passed using an in-memory archive adapter; full project Jest/browser/desktop certification remains pending. A-02R ordinary shared report prerequisite clarified.
+
+## 2026-12-08 - Native source CSV lexical preservation
+
+- Unify modern Column and mapped CSV serialization; preserve untouched quoted fields and UTF-8 BOM, insert the necessary separator when appending after an unterminated final record. Eleven isolated JavaScript checks passed; archive-level regression cases added, integration and native certification pending. No new structural write permission.
+- Preserve the final physical row when clearing the only cell of an unterminated modern source CSV record. Six isolated failures reproduced, eleven clearing cases pass after the shared serialization correction. Authentic archive regression and native blank-field qualification pending; no new native write profile.
+- Unify modern native CSV decoding for source import, secondary graph source projections, dependency checks and writeback. Preserve physical blank rows, quoted fields, terminal empty records and BOM; never infer a native delimiter from label contents. Twenty isolated decoder cases passed; shared unit and Column Line import regressions added. Mounted/native qualification pending; no new native write profile.
+- Source-sheet dependencies now use the same shared traversal as result sheets. It preserves directly changed dataset identities, expands shared X/row-title consequences, includes opaque sheet consumers and excludes independently verified unaffected Y subsets. Remove the writer-only source-sheet scan; parameter and recipe owner checks now consume the physical graph closure. 6 baseline failures reproduced; 25/25 isolated production-index/recipe cases passed (218 assertions), including the ten combined Histogram compiler profiles. Full mounted/native validation remains pending; no new inverse permission.
+- Include every physical analysis result-table dataset and derived-sheet consumer in the shared dependency invalidation closure, not just scientific Y-series lineage. Reuse it for OLS, decay and materialized-chain write qualification. Seven baseline failures reproduced; all 18 isolated real-index/recipe cases pass, including ten combined Histogram compiler profiles. Mounted/native validation pending; no new native write grant.
+- The two native table writers now use one transaction-local physical cell writer and replicate extent calculation. Numeric whitespace-only blanks behave consistently; same decoded numeric text after trimming does not create a redundant physical patch. Duplicate requests retain conflict detection and dataset-relative coordinate validation prevents a stale replicate index from touching an adjacent dataset. Column appended row coordinates use the immutable original row count rather than the growing CSV length. 51 isolated source codec/mutation cases pass (150 assertions); actual archive and native qualification remain pending. No new structural or analysis write permission.
+- Parameter-only analysis cache planning and ZIP transaction assembly now use the same complete/absent/partial member-group classifier as materialized-cache transitions. Correlation confidence writes formerly accepted a present result JSON with a missing binary parameter cache; reject both partial states, preserve the certified fully absent repeat state, and retain the independent result-only ROC policy. Eight isolated actual planner/assembly combinations and the two cache-inspection regressions pass (82 assertions); native/browser validation pending. No new write grants.
+- Consolidate the native CSV encoder with its source-model decoder and exercise actual shared read/write functions in 35 isolated cases. Correct the invalid-dormant-width proof fixture; 22 isolated assertions pass, nine existing frequency model cases and 35 shared cache assertions pass. Full Jest and native certification pending. No new write permission.
+
+## 2026-12-08 - Frequency effective recipe and dormant preference ownership
+
+- Classify verified inactive manual width/center preferences as Graphitix-local even when source observations change; emit a native analysis transition only for actual effective recipe edits. Added direct proof cases for local-only, source-only, mixed, malformed and unrelated changes. Validation pending; no new native write admission.
+
+## 2026-12-08 - Deferred combined analysis ownership
+
+- Separate successful deferred request compilation from analysis UUID invalidation; enforce exact owner completion for frequency and Box combined paths. Added independent combined frequency proof tests with source/recipe, lineage, output and baseline rejection cases. Validation pending; no additional native write admission.
+
+## 2026-12-08 - Shared native analysis cache lifecycle inspection
+
+- Consolidated result/materialized-cache validation across source invalidation and analysis transitions; explicit retain/remove and parameter-cache policies, complete/absent/incomplete classification, and synthetic regression cases. Existing write admission remains unchanged; repeated recipe/combined edits after invalidation and the combined Histogram production scenarios still require validation. Remote test execution was not performed.
+
+## 2026-12-08 - Frequency stable-domain source and combined recipe transactions
+
+- Eleven manual-width/exact-count recipe production candidates certified (#1432), bringing bounded recipe transitions to 39. Nine source-only profiles (six relative, two custom-width, one exact) passed native reference qualification #1434, mounted and desktop production certification #1436 (nine parallel lanes, 66.09 s elapsed versus 558.89 s sum of individual durations; not a controlled serial benchmark); 317 unit tests passed, 10 skipped, lint/diff passed. Combined stable-domain source/recipe transitions: ten independent native witnesses pass #1437. Six-file shared implementation #1438 installed, but mounted/unit/native certification NOT run. Do not treat combined production code as certified.
+- Combined proof resolves the original native recipe before granting canonical source authority and uses one complete CSV/parameter/cache transition. Range-changing source edits and unresolved automatic-width calibration remain gated; tracked under GTX-011.
+
+## 2026-12-08 - Relative and manual/exact frequency recipe expansion
+
+- Fourteen relative-frequency production candidates passed native desktop parity, 15 mounted scenarios passed including one rejection, cumulative percentage cold restore/re-export/fresh import passed; 317 focused unit tests, lint and diff passed (#1424/#1426/#1429). Eleven custom-width/exact-count transitions passed native reference qualification (#1428), and their shared production inverse is installed (#1431); mounted/native certification #1432 remains unconfirmed.
+- The published GraphPad FAQ 1660 Sturges/1-2-5/integer rule already matches the ordinary width model. Native calibration #1421/#1422 contradicts it, including deterministic nonmonotone results at 50 observations: width 10 for range 78.2, width 5 for 78.3 and 78.9. #1425/#1427 verify the actual stored observations and bin steps; #1430 verifies independence from four initial width seeds with owned caches invalidated. Do not fit an unsupported formula or freeze the native cached width. Existing domain gates remain in place; GTX-011 records unresolved calibration and combined/range-changing source work.
+
+## 2026-12-08 - Histogram native recipe transactions and frequency semantics
+
+- Fourteen aligned count/automatic-width recipe transitions certified through actual mounted Save Copy and native Save As/reopen with exact parameter/result/view/graph parity (#1418); 16 mounted scenarios passed including two negative cases; cumulative cold .graph restore/re-export/fresh import passed. 317 focused writer/model tests passed, 10 skipped; lint and diff checks passed. Six browser workers, 81.69 s mounted elapsed. Shared origin/target effective recipe, revision-bound proof and complete native cache transaction; shared native lattice/domain guard tightened subsequently (#1419).
+- Nine additional relative/custom/exact read profiles admitted; ten independent native numerical comparisons and 14 model/worker/owner tests passed (#1409/#1417). Corrected irregular exact centers and half-open uniform-bin edges in the ordinary engine and advanced render geometry cache. Native auto-width calibration discrepancy (#1416) recorded under GTX-011; combined/range-changing edits, relative/custom/exact/off-lattice writes and historical UNKNOWN remain restricted.
+
+## 2026-12-08 - Histogram frequency import and bounded source-write expansion
+
+- Four extra ordinary frequency recipes imported and independently replayed: first/last/both manual centers and automatic-center cumulative count. Shared source-write planner uses complete materialized-cache ownership and a stable numerical-domain guard; no parameter-write admission. #1391/#1395/#1398: 315 focused tests passed, 10 skipped; #1399: five mounted scenarios passed (four new numerical witnesses), 30.22 s parallel elapsed versus 150.07 s summed durations. #1396: eight native exact-cache probes pass; #1400 actual mounted candidate native certification passes 4/4 (parameters, results, views and graph definitions). #1394: range expansion can leave stale native automatic parameter metadata; GTX-011 records the shared recipe/revision proof prerequisite.
+
+## 2026-12-08 - Combined one-way source and comparison procedure transactions
+
+- Ten further combined data/procedure edits passed mounted and native verification (#1367/#1369): Tukey, Sidak reference/all, Bonferroni/Holm–Sidak reference, BH reference/all, BY reference, uncorrected all and Friedman all. The canonical CSV and recipe update use one complete private-report transaction; cold BH-all archive/download and fresh reimport pass. Eight selected-input profiles closed (#1371/#1373): native UUID and physical column identity preserved across ordinary report viewing, Save As/reopen, cold archive and fresh reimport. Ten repeat-selection/reselection production profiles closed (#1375/#1378), using canonical physical declaration reconstruction rather than display labels or previously selected declarations. Nine additional partial-source/combined selection profiles certified (#1379/#1381), retaining the original/target physical-input intersection and exact native readback. The tenth remains open: intermittent cold archive editor-capacity mismatch (#1379/#1382), not a statistical discrepancy.
+
+## 2026-12-08 - Private one-way canonical source and reference transactions
+
+- Four private ANOVA families (ordinary, Friedman, repeated measures and Brown–Forsythe) support bounded raw source-only and combined source/reference transactions. Nine mounted scenarios passed (#1363), including annotated negative; eight actual production candidates passed native ordinary report viewing/Save As/reopen against independent references (#1364), preserving original graph bytes. No derived numerical cache authoring or bracket dependency relaxation.
+
+## 2026-12-08 - Complete native graph comparison dependency identity
+
+- Separate full PCFF comparison-table row identities from strict visible bracket projection; resolve all native graph/analysis FEN references to unique UUID and physical source dataset owners, including retained invisible comparison rows. The analysis transaction checks the full dependency set and still blocks unresolved or affected presentation (#1355/#1357/#1358/#1360). Seven focused regressions and four native witnesses passed, alongside existing writer and plot-identity suites. Bracket/label reconciliation is not yet qualified.
+
+## 2026-12-08 - Expanded private one-way comparison writeback
+
+- Fifteen additional private ANOVA profiles pass mounted and native Save As/reopen (#1347/#1350/#1351/#1352): BH/BY and uncorrected reference/all-pairs, additional pooled statistical adjustments, Friedman all-pairs and five repeat edits. Shared effective inference resolves intrinsic Tukey independently of the retained dormant correction preference. Native private reports calculate on ordinary report viewing; no numerical cache authoring. Dependent native graph comparisons remain blocked.
+
+## 2026-12-08 - Extended combined source/recipe and private one-way analysis transactions
+
+- Seven additional source/recipe profiles passed mounted calculation, fresh import and native Save As/reopen (#1315/#1317): discriminating Mann–Whitney raw numeric edit and six retained-estimation t-test combined source/input/method changes. Source/method output removal and unqualified dependency changes remain blocked. Class-scoped one-way ANOVA comparison/reference parameter inverse installed (#1318) after nine exact native reference qualifications (#1312); nine mounted positives and three negatives passed (#1336), including adjusted numerical results and cold archive/export/reimport. All nine production candidates recalculate on ordinary native report viewing, then Save As/reopen matches forced references (#1341), preserving graph bytes. Graph-first immediate save may retain a native result stub until report viewing; dependent native significance brackets remain blocked (GTX-011/GTX-013).
+
+## 2026-12-08 - Repeated native two-sample analysis edits
+
+- Extend the shared transition qualification registry to existing Welch/paired input and direction edits, Welch-to-Student and paired-to-Welch, with six mounted/fresh-import and desktop Save As/reopen cases passed (#1298/#1301). Isolated modern Student/Welch/paired raw source-cell complete cache invalidation is installed via the same native transaction (#1299/#1300); all three source-specific mounted/native qualifications passed (#1302/#1304). Bounded combined Student source/input transaction installed (#1305); final combined mounted/cold archive/actual copy/fresh reimport and native Save As/reopen passed (#1306/#1308); three unsupported combined cases correctly rejected. No broader source/method or topology grant.
+
+## 2026-12-08 - Expanded two-sample native method and input transactions
+
+- Student-to-Welch and Student-to-paired t-test retain the existing estimation output with native analysis and result-sheet title reconciliation. Existing Mann–Whitney supports dataset selection and comparison reversal without adding an estimation output. All ten mounted scenarios and 327 focused unit tests passed (#1291); all four new production candidates match native references after ordinary Save As/reopen (#1292). One-tailed semantics and unsupported source-cache/structural profiles remain gated under A-00/A-17.
+
+## 2026-12-08 - Native two-sample analysis edit transactions
+
+- Preserve the original native analysis UUID through ordinary selected-dataset, contrast direction and method edits. The bounded unpaired Student/Mann-Whitney inverse uses the shared analysis recipe/owner contract, exact source and graph proofs, complete cache invalidation and owned estimation-output reconciliation; Prism regenerates all numerical outputs. Five mounted candidate and native Save As/reopen witnesses match the independent native references, with unchanged source and original graph; unsupported paired transition and unresolved graph consumers remain gated. Combined native fresh reimport passes. Explicit Box calculation now preserves the retained native graph's existing significance visibility; ordinary unlinked graphs retain auto-show and explicit visibility controls remain editable. Persistent mounted calculations, five positive transitions and unsupported paired rejection, exact cold archive re-export, actual copy download, fresh reimport and ordinary unlinked auto-show now pass. Desktop evidence remains byte-identical to the final candidates. Scope is bounded; other analysis profiles and combined graph/source edits remain gated under A-00.
+
+## 2026-12-07 - ROC report method and native statistical witnesses
+
+- Display the actual single-curve hypothesis-test method in the ordinary ROC discrimination table rather than labelling every non-exact method tie-corrected. Advance the report cache version without invalidating the independent p-value contract. Correct the mounted native Line oracle to read its own materialized report at its native precision, and the ROC witness to verify both genuinely independent graphs while retaining combined-overlay rejection. Installed #1221; exact numeric cold-reopen assertions retained, grouped validation #1222 pending at this checkpoint. No native write permission changed. (GTX-011/012)
+
+## 2026-12-07 - Ordinary ROC estimator parity
+
+- Add owner-local empirical Hanley–McNeil AUC variance and uncorrected normal-null hypothesis options; choose these for the qualified native ROC recipe and retain DeLong/Mann–Whitney defaults for ordinary and historical archives. Confidence and hypothesis method metadata follow actual computed results; cache signatures include the settings. #1209 independent three-curve standard-error evidence, #1212 installed, #1214 44 focused tests and mounted native AUC/SE/CI/p-value plus ordinary confidence/archive pass. Existing combined-graph writeback remains blocked exactly as in #309; no native write permission changed. (GTX-011)
+
+## 2026-12-07 - Automatic imported statistical calculations
+
+- Preserve valid Box automatic calculation intent across the first render, with exact owner/source revision checks (#1193/#1200). Register calculated Survival/ROC requests after canonical source registration rather than during provisional grid import (#1206); mounted Survival log-rank and Gehan–Breslow–Wilcoxon results match native Prism (#1207). Add numerical automatic-import regression coverage using independent native results for supported analysis owners; Box, Scatter, Histogram, Heatmap and Survival pass. ROC automatic computation is restored but estimator parity remains open at this checkpoint; the Line case requires a genuine Line fixture. No broader statistical write permission. (GTX-011)
+
+## 2026-12-07 - Native import analysis preparation
+
+- Wrap long diagnostic paths within workspace dialogs, including Prism save details.
+- Offer Prism copy export only when available. If validation blocks export, show the reason and offer to save a Graphitix file.
+
+- Resolve imported analysis source identity at the shared import transaction boundary before the settled native baseline, instead of completing the Box report after capture. Keep provisional identity owner-scoped and separate from retained write authority. Automatic report publication is lifecycle work, preserving the genuine user-edit revision guard. Shared ownership tests passed #1177 and the genuine-user-revision guard passed #1182. Qualify the isolated three-column Column Statistics N/mean/SD/SEM source-edit profile: mounted report replay/isolation/archive and copy export, desktop Prism native recalculation and cold reopening, 12 independent numerical values and 10/10 semantic/image checks (#1183). Unsupported sibling analyses still block source edits (#1173). (GTX-011)
+
+## 2026-12-07 - Ordinary imported graph controls
+
+- Expose ordinary grouped Point summary scope, donut center-total visibility and ROC chance-diagonal appearance; reuse owner settings/renderers and migrate historical imported state without expanding native write authority. Ordinary Box, Pie and ROC history/isolation/archive witnesses pass, as do native Pie (.prism/.pzfx) and ROC witnesses (#1151). Native Box membership, source exclusions, history and reopening now pass (#1157); the three-project Atlas passes (#1154). Explicit user presentation edits use ordinary draw admission, leaving passive restoration suppression intact. (GTX-001/008)
+
+## 2026-12-07 - Dropdown label containment
+
+- Share the customizable select trigger across Line and Scatter uncertainty controls and Box pairwise procedures. Long selections shorten inside the closed trigger while the arrow and full picker labels stay visible. Plain selects use the browser fallback. (GTX-099)
+
+## 2026-12-07 - Native frequency source ownership and shared observation collection
+
+- Preserve frequency analysis/source/result identities, validate dependent raw projections independently, and keep native writes gated. Share Histogram observation parsing and cooperative collection; avoid spreading large arrays into extent calculations. Align Save Copy admission with the existing narrow frequency source transaction and explicitly reject unqualified graph/recipe changes (#1161). Remove Histogram's duplicate post-baseline file-name rename and reuse ordinary owner-scoped import naming. Actual mounted source-cell edit/copy passes (#1170); native Prism Save As/cold reopen confirms nine independent frequency bins, all eight native semantic/image checks and original source preservation (#1171). Bounded source-only profile qualified. Record the six mounted Point native desktop copy qualifications in the Prism register.
+
+## 2026-12-07 - Prism matched bar imports
+
+- Decode verified Prism matched-observation bar overlays separately from symbols with connecting lines. Preserve subject-row connections and reject unresolved matched graphs before XY Line fallback.
+
+## 2026-12-06 - Retained native source schema validation
+
+- Separate native entered-summary provenance from native write permission in the shared archive contract. Retained raw observations remain raw owners; retained entered formats retain summary validation. Reject mismatched owner input schemas, preserve original source bytes, and retain the unqualified legacy replicated OLS graph rejection with editable source-table access. Tests:       15 skipped, 827 passed, 842 total. No derived fit admission or native writer permission expanded.
+
+## 2026-12-06 - Canonical legacy source dataset identity
+
+- Graph-backed and data-only PZFX imports now share their physical dataset IDs and exact source-table proof. Preserve existing archived aliases without rewriting graph state, and reject mismatched source roles. Correct the stale sparse fixture assertion using verified native evidence: the source reference identifies Y3, but the fixture lacks native plot records. All seven mounted browser cases and 825 Prism Jest tests pass; no derived fit admission expansion.
+
+## 2026-12-06 - Scoped legacy plot identity and OLS parameter decoding
+
+- Preserve independently resolved template-local FEN IDs on graph input references instead of on shared XML source datasets. Decode three independently native-reconverted ordinary OLS option profiles as parameter-only lineage metadata; 37 authentic definitions match modern parameters exactly and four unsupported/conflicting definitions remain blocked. No legacy fit owner or derived source write permission is added.
+
+## 2026-12-06 - Atomic native Line observation and connection mode
+
+- Support the verified modern Prism connected mean+SD to individual replicates/connected means transition in the existing shared graph transaction. Activate the dormant selector only with the matching observation mode, preserving plot identity and all unrelated native members. Two actual native-reference image and reopen comparisons, two portable browser copy/reimport regressions and two focused unit cases pass; all 19 Prism Jest suites pass (819 tests, 15 skips), lint and standalone boundaries clean. Both connected individual targets are now also independently certified in PZFX; portable paired browser regressions pass. Ordinary grouped-history restoration remains separately gated.
+
+## 2026-12-06 - Raw grouped Scatter mode regression qualification
+
+- Add five real modern Prism Scatter display-mode copy/reimport regressions. Independent desktop Prism Save As and pixel-exact cold reopen passed all five, with unchanged source and other members. Retain the legacy source-proof guard; the paired legacy fixture is not qualified. Production writer admission unchanged.
+
+## 2026-12-06 - Coupled Prism tick and grid qualification
+
+- Expand the exact candidate audit from 297 to 340 verified operations without losing earlier coverage. Add six mounted owner copy/reimport regressions for Box, Scatter and Line in both Prism transports, and independently qualify all six in desktop Prism with identical edited paired images and stable reopen. Correct obsolete percentile admission assertion while retaining contradictory-record rejection. All 19 Prism Jest suites pass (817 tests, 15 skips), all 12 scoped standalone contracts pass after the assertion correction; scoped lint passes. Production writer admission unchanged.
+
+## 2026-12-06 - Line marker-width native-copy regression coverage
+
+- Add four actual forward toolbar export/reimport regressions for scoped/global Line marker border widths in modern Prism and PZFX. Assert exact owned field paths, unchanged raw data and sibling graph state, and restored widths; Chromium 4/4 and scoped ESLint pass. Native Prism Save As/cold reopen 4/4, sibling images unchanged, paired target images identical (#769). No production writer changes. Separately preserve the strict failing ordinary undo/redo witness and track shared owner-history migration in GTX-082. Forward tests do not certify history.
+
+## 2026-12-06 - Exact Prism writer audit qualification
+
+- Consolidate structured candidate mutations for explicit native text, ticks, frame, grid and style fields. Require exact requested and coupled field readback or exact writer-owned Scatter alias values instead of treating any graph patch as sufficient. On the fixed five-owner cohort, 297 candidates pass, up from 235; zero previous candidate losses. ESLint passes. No changes to production writer admission.
+
+## 2026-12-06 - Prism scale-bar transaction qualification
+
+- Add six paired Box/Scatter/Line mounted scale-bar native copy and reimport regressions. Use native calibrated stroke presets and coupled scale-bar mutations in the expanded workspace writer audit.
+
+## 2026-12-06 - Prism Survival legend compatibility
+
+- Preserve native visible and hidden Survival legend state on import via the shared visibility projector and enable validated legacy PZFX legend visibility edits. Add paired reversible native and mounted hide/reimport/show regression coverage.
+
+## 2026-12-06 - Prism retained hidden uncertainty compatibility
+
+- Recover retained hidden SD, SEM and CI metrics in the verified legacy Scatter plot records after native Save As; support visibility edits and restore the original error presentation under the exact validated native profile. Add reversible byte-level regressions without treating mean-only plots as hidden summaries.
+
+## 2026-12-06 - Prism XY connected observations compatibility
+
+- Allow native PZFX Line individual-observation connection targets (means or replicates) under existing validated per-plot identity and connected-source constraints. Add paired exact-byte regression and mounted Line uncertainty width undo/redo and export tests.
+
+## 2026-12-06 - Prism XY uncertainty stroke compatibility
+
+- Allow native XY error-bar thickness edits in PZFX under the same verified stroke and owner contract as modern Prism, preserving source and unrelated graphs. Add paired Scatter/Line regression coverage.
+
+## 2026-12-06 - Prism XY text and grouped display qualification
+
+- Add two permanent mounted combined custom axis title and legend typography copy regressions, and twelve grouped Scatter display-mode regressions. Native Prism desktop reopen checks pass for both file formats, with unrelated data and graph objects retained. No new writer admission.
+
+## 2026-12-06 - Prism center-only Bar summaries
+
+- Prism import: recognize native median-only Column bars without observation overlays and preserve the dormant error-bar direction for center-only Column and Grouped bars in both file formats.
+
+- Recognize the witnessed native median and geometric-mean center-only Column and Grouped Bar profiles in the shared plot-summary decoder, rather than substituting arithmetic means. Unsupported or heterogeneous centers retain an explicit limitation. Native write authority is unchanged.
+- Nine authentic modern-file import witnesses, 310 import tests and 329 writer/document tests passed. Mounted Column and Grouped cold reopening preserves populated data, numerical bar centers, visible grid geometry and controls; spare blank row representation is not source data. Unified the implicit row-title heading across both Prism transports while retaining explicit titles. All 16 paired imports and native transport PNG comparisons pass; 640 import/writer/document tests pass (13 existing skips).
+
+## 2026-12-06 - Prism XY blank dataset title parity
+
+- Qualify modern and PZFX imports of authentic single-series and replicated XY tables: native empty titles stay empty, ordinary display defaults match, original X titles and all projected observations agree. Add two paired-fixture import regressions. No additional production mapping or writer admission changes.
+
+## 2026-12-06 - Independent fitted-curve visibility
+
+- Scatter and Line can hide or show individual fitted curves using ordinary dataset-owned styles without changing observations or regression results.
+- Synchronize fit controls from owner results rather than the render cache. Reconcile already published cached Scatter graphs only when data and analysis signatures agree; initial and stale results use ordinary drawing/computation. Grouped raw lifecycle and native fitted-curve archive reopening pass (six Chromium tests); 47 focused unit/architecture tests pass. Numeric overlay bounds and dataset remapping checks pass (46 focused tests). Recognize all 19 native graphs in the 40-dataset source, including three independently hidden fitted curves and three transform-only graphs.
+
+## 2026-12-06 - Labelled Prism summary sources
+
+- Preserve the physical row-label column and X coordinates for qualified modern SD/N tables. A computed-only graph can now retain a separate linked source editor.
+- Export qualified labelled SD/N mean edits with their log-X and 4PL cache refresh. The Fig 9b browser copy survives cold reopen and matches the independently edited native results.
+- Qualify the exact legacy numeric X common-mask profile without permitting X or label changes. Fig 2a and Fig 2b (including NOAUTODEC) pass mounted source edits, cold/fresh export and independent native recomputation of both analyses and all four result views. Preserve stable result-view identity while native Prism regenerates physical cached-table UUIDs.
+- Qualify shared 24-dataset SD/N source writeback through the existing canonical transaction: one mean-cell write, two analysis-cache invalidations, four individually verified graph owners and immutable scientific X formatting. Require the complete native direct/derived graph dependency closure. Cold archive, fresh import and native recalculation match the independent reference, including all four graph images and result-view CSVs. Reject missing owners, forged projections, conflicting canonical sources and X changes.
+- Qualify the 40-dataset labelled SD/N source with nineteen graph owners: thirteen fully fitted, three mixed fitted-curve and three transform-only graphs. Validate exact graph dependency prefixes and curve associations. Chromium source edit, rejection tests, cold reopen, fresh import and identical re-export pass. Native reference/Save As/reopen match all nineteen graph images, both analyses and all four result-view CSVs. Unsupported fit-curve membership edits block native export in both XY components, including combined graph edits. Final 709 focused tests and four Firefox lifecycle tests pass.
+- Certify a combined 40-series source mean edit and mixed-fit graph X-tick bold/italic/color change through the existing native transaction. Chromium copy, cold reopen and fresh import pass. Native resave/reopen retain both analyses, all four result-view CSVs, all eighteen untouched graph images and the changed graph typography. No additional production writer change.
+- Enable verified PZFX Scatter legend visibility through the same native record codec as Line. Both transports preserve legend identity, exact mirrored flag bytes and hide/show reversibility. Mounted copy, owner isolation, cold reopen, fresh import and native PZFX/Prism Save As/reopen pass; source XML and Line graph unchanged.
+- Share strict correlation recipe validation between import and parameter inverses. Retain the actual native result graph identity and binary baseline separately from the original observations. Reject unknown correlation options and unsupported confidence levels consistently. Existing numerical and import/writer regressions pass; analysis parameter export remains gated pending ordinary owner transaction qualification.
+- Preserve source-only native correlation provenance in the owning Heatmap context across capture and restoration. Authentic 43,197-observation cold-reopen test now retains native graph identity, palette, source observations and settings.
+- Replace ROC-specific analysis field dispatch with an owner-scoped registry shared by native saveback classification, baseline validation and transaction planning. Existing ROC profile remains enabled; unrelated component paths fail closed. 634 focused writer/import/document tests pass, 13 optional skips, ESLint clean.
+- Heatmap: expose nominal correlation confidence (90%, 95%, 99%) independently of inference decorations. Ordinary inference retains its separate multiplicity threshold. Qualified Spearman confidence-only Prism copy writeback with unchanged canonical source and complete native result closure; cold archive and actual exported copy verified in desktop Prism against independent 99% reference, including all five result views and byte-identical graph PNGs. Preserve shared ROC proof normalization; 664 tests pass across writer/import/document/chartStyle/resizer suites, 13 optional skips, ESLint clean.
+- Extend correlation confidence-only Prism copy writeback to existing Pearson analyses. The shared parameter transaction removes the owning obsolete binary parameter cache and result JSON, preserving all other members. Both methods pass actual cold import/archive/copy and native save/reopen with exact results, result views, graph/navigator identity and images (664 focused tests, 3 Chromium, lint clean).
+
+## 2026-12-05 - Shared residual projections
+
+- Build Scatter residual and Q–Q tables through the shared regression engine, preserving fitted range and dataset identity.
+- Share Scatter's XY observation extraction between rendering and statistics, retaining physical row and replicate identities.
+- Project saved matrix values through the same analysis path as the live grid, preserving physical mappings and exclusions. Scatter can independently refit supported saved Raw analyses and verify exact residual and Q–Q cells against their source revision. Prism saveback accepts refreshed diagnostic cells only when the baseline and edited owner independently verify those views and their definitions match.
+- For the qualified one-phase decay confidence-band graph, an edited Y table invalidates the native results JSON with the source and graph edits. Prism reproduced the edited source, result table, and both curves exactly. Scatter applies the saved table through the DataView projection scope during reopen, so padding cannot invalidate current diagnostics. Cold re-export produces the same candidate hash.
+
+## 2026-12-05 - Shared font size precision
+
+- Preserve authored point sizes in the font toolbar and apply proportional resizing from the saved size without intermediate rounding. Legacy pixel sizes remain readable. Chromium and native Prism verified exact 17 pt and 17.001 pt XY legend sizes through export and reopen.
+
+## 2026-12-05 - Prism uniform XY legend text
+
+- Qualify both verified uniform legend text-owner profiles through the shared native text codec, retaining plot identity and rejecting unknown profiles. Distinguish automatic axis title placeholders from hidden custom titles.
+- Recognize legend resize references through the existing responsive font metadata contract. Keep actual size and color writes protected; preserve archive metadata. Final mounted combined modern browser: PASS; actual Prism Save As/reopen of mounted copy: PASS; scoped ESLint: PASS; final writer unit lane: Test Suites: 1 passed, 1 total; Tests:       9 skipped, 286 passed, 295 total.
+
+## 2026-12-05 - Temporal XY summary import
+
+- Import verified modern elapsed-time XY summary tables in their native hours/days unit through ordinary linked summary owners. Retain qualified common USER summary metadata without granting native table-write authority.
+- Extend the shared duration-column format with numeric axis labels, available to ordinary Line and Scatter tabs. Preserve native bounds, canonical source identity and existing numeric-summary workflows.
+
+## 2026-12-05 - Prism grid appearance and XY presentation proof
+
+- Compile ordinary XY grid controls into source-verified per-axis native writes and preserve matching binary/property color mirrors for modern and legacy copy exports. Reject contradictory mirror fields.
+- Protect native dataset/plot identity on presentation edits, reject unsupported field or cleared-mode changes, and use canonical presentation instead of stale aliases. Focused 618 tests passed; three targeted mounted scenarios passed, with native evidence and final regression scope recorded in the roadmap.
+
+## 2026-12-05 - Prism ROC copy round trip
+
+- Restore single-source ROC graphs whose native resave removes an inactive diagonal record. Preserve the graph and analysis identities and the hidden diagonal across Graphitix archive reopening.
+- Allow fixed source-cell edits to a verified 99% Wilson ROC analysis. Native Prism regenerated the same results as a separate native grid edit, including all 1,564 threshold rows. Fresh Graphitix import matched AUC and its independently verified DeLong interval.
+
+## 2026-12-04 - Recovery startup isolation
+
+- Fix uncommitted multi-window recovery regression: an existing browser window considers only its own previous namespace; a fresh window offers at most the newest recoverable abandoned workspace. Cancel discards only the selected claimed copy and ends startup recovery. Clean startups remember their scope, and other independent recovery records remain protected. Retain the canonical journal, rich snapshot, lifetime locks and legacy migration.
+
+## 2026-12-04 - Minor tick presentation
+
+- Use sentence-case Count in the shared axis toolbar and the shared flat SVG stroke cap for all eight applicable Cartesian graph families (including stacked Pie and PCA). Preserve tick geometry, count, spacing, width and opacity. Render-cache schema v4 retires old rounded-mark markup without changing saved owner settings or archive data. Focused Jest 75/75 and Chromium 8/8, including six owner/history/archive scenarios and PCA/stacked Pie appearance witnesses.
+
+## 2026-12-04 - Shared reference editor color selection
+
+- Preserve the owner-bound numeric-mark and equation editor rows across nonstructural refreshes; commit only the edited mark field against current owner data, and retire the picker when its editor is replaced or closed. Chromium regression reproduced a detached anchor before the fix; all six Box/Scatter/Line axis variants now verify three consecutive palette choices and archive/sibling isolation, and Scatter equation colors pass the two-owner archive witness. Line X verifies disposal of an open picker and rejection of the detached input. Eight focused Jest suites (41 tests) passed; broader run 63/64, separate grouped Box render-target failure recorded under GTX-082. Extra post-reopen Line Y editor activation witness remains unresolved; its shading, archive and sibling isolation pass. No component-specific rendering or archive changes.
+
+## 2026-12-03 - Accessibility and coordinated summary validation
+
+- Fix Escape dismissal in shared checkbox disclosures when focus remains on the mouse-opened trigger; reuse the same handler for keyboard-focused menu options. Correct axis entry-focus tests for the diagonal reference editor, and use actual integer CSS-pixel pointer targets and shared menu padding tokens for chart context menus. Keep target size, keyboard and owner-isolation requirements intact.
+- Prism agent: resolve physical/editor summary label-prefix mismatch, admit independently witnessed numeric-X common-mask profile with raw provenance and retention-only writeback. Ordinary fixed-parameter 4PL and owner-local summary mean/individual observation unit, linked summary X-only log10 computation with invalid-domain missingness, canonical source/reopen and read-only derived UI. Modern verified transform-only graph admission; both transports admit 15/15 primary tables and latest audit captures 3/32 modern original graphs, 0/32 legacy. Remaining native fit mapping, appearance, composed and legacy computation, and exact blank-capacity archive fidelity are open; targeted results are not release certification.
+
+## 2026-12-02 - Coordinated release triage
+
+- Heatmap starter header initialization respects intended source dimensions, not spare editor capacity; before/after regression confirms five sample labels and unchanged value-visibility on tab return.
+- Heatmap render commit now requires the original active owner and current draw token after asynchronous checkpoints, rejecting disposed/superseded owners before touching the DOM. Deterministic owner-disposal and render-cache tests 2/2, original transform suite 5/5.
+- Correct reference-row integration tests to use live controls after row replacement, Histogram diagnostic signature to v4, and Scatter bitmap-cache fixtures to require current numerical provenance. Full reruns are recorded separately; no admission guards weakened.
+- Prism agent: admit verified numeric-format metadata SCI_NOTATION/NOAUTODEC in typed summary imports, keep physical row-label capacity separate from unlabelled editor projection, reconstruct legacy source/result lineage from independent references, and strengthen corpus pairing. Targeted semantic validation: 350/350 Jest, 34 binary-contract checks, corpus pairing and canonical import boundary checks. Mounted follow-up identified a modern PONE summary-owner rollback requiring coordinated source projection correction; not a completed native-compatibility certification. No new native mutation authority or analysis execution claims.
+
+## 2026-12-02 - Frozen release failure triage
+
+- Correct stale standalone expectations for computed publication versions, revision-checked derived data, owner-bound Box exclusion snapshots, shared component initialization, regression likelihood and numerical signatures. Restore real DataView ownership and notification coverage, including blocked grid edits on a read-only transformed view. Correct ROC bootstrap, recovery scope and deterministic offline API tests. No production changes or tolerance relaxation.
+- GTX-003: preserve existing native writer admission guard. GelComponent format 1-4-1 is retained by a native Save As; test its actual per-plot marker codec, unchanged peer records and explicit archive rejection. Do not equate codec verification with container certification.
+- GTX-044: preserve the first frozen checkout and its failures; record all targeted reruns separately. Full frozen release validation remains open.
+
+## 2026-12-02 - Shared viewport measurement and release inventory
+
+- GTX-044: measure ordinary axis-aligned SVG content, legends and titles at canonical CSS-pixel scale; restore original inline presentation before publishing the shared content envelope. Both baseline and edited XY-summary Prism projects pass exact owner-state and rendered-scene reopen comparisons (four graph owners); preserve all comparison tolerances.
+- GTX-053: map 25 formerly unmapped test files and regenerate 832 reviewed entries. Inventory scans actual JavaScript skip calls. Govern private native references with explicit fixture-only skips and strict release mode; invalid provided paths fail. Correct the stale ROC bootstrap review and require the renderer crash event without suppressing unrelated protocol errors. Seven native reference cases and renderer-crash sibling recovery pass in targeted runs, including corrected stale thickness assertions and crash command/event ordering.
+- GTX-045: align package engines, runtime checks and contributor prerequisites using pinned semver. Production npm audit reports zero; 18 moderate development advisories remain, with no forced incompatible upgrades. Full frozen release certification remains open. Evidence: artifacts/release-20261202-*. No commit, push or deployment.
+
+## 2026-12-02 - Publication preparation and quality gates
+
+- GTX-044: configured ESLint 733 findings to zero; test bootstrap globals are scoped to test environments and production rules remain unchanged. Remove only unreachable legacy declarations, preserve shared statistics and frame paths, correct stale source-contract boundaries and test-only precision/sparse-array/lint issues. Archive the unused untracked scratch script outside discovery. CSS, HTML, CSS budget, bootstrap, vendor provenance, runtime and component-contract checks pass.
+- Register ordinary Point plot in the graph finder and rendering smoke matrix. GTX-082: commit Scatter color-mode changes through explicit owner style mutations. Final targeted Chromium rendering/point-color batch 17/17; targeted Jest 378 passed, three skipped, one stale whitespace-sensitive architecture assertion corrected and architecture rerun 10/10. No full-suite certification.
+- GTX-045: compatible tooling updates eliminate critical/high advisories; production npm audit zero; 18 moderate dev findings retained for review, no forced downgrade. Publication privacy check rejects shallow histories; CI privacy checkouts fetch complete history. Windows publication link-escape test uses a directory junction without weakening the assertion. Both privacy history tests pass.
+- GTX-043: regenerate and verify 11 authoritative welcome thumbnails; final Pages build succeeds in _site. GTX-053 inventory intentionally remains blocked by unreviewed mappings/skips and recovery diagnostic governance; no relaxation. Evidence: artifacts/release-20261202-*. No deployment, commit or push.
+
+## 2026-12-02 - Native proportion conversions and exact browser regression triage
+
+- GTX-003: all four native modern Prism pie/donut-to-vertical-slice and reverse conversions passed production candidate integrity, native Save As/reopen, raw source preservation, semantic readback and pixel-identical candidate/reopened rendering. Input files unchanged. Evidence: artifacts/gtx003-native-pie-20261202 and artifacts/gtx003-pie-native-probe.log.
+- GTX-082: real hit-stack evidence identifies the still-open additional-ticks dropdown, not the reference-line paint layer, as the pointer obstruction. Dismiss dropdown through the UI and click the registered exposed hit area. Box checks original point-mode and toolbar composition after reopen. All 12 pointer/history/owner cases pass Chromium and Firefox; no production hit-testing change.
+- GTX-044: fixed-scale Scatter programmatic resize regression explicitly selects Actual Size; original tolerance unchanged and all three Chromium resize scenarios pass. Correct standalone parity harness to observe full import operation and inspect admitted typed summary projections. XY-summary-baseline now reaches the strict reopen comparison, which exposes a 0.388-unit Scatter SVG envelope discrepancy; retained under GTX-044. No visual tolerance relaxation or speculative layout/grid changes.
+
+## 2026-12-02 - Bounded reference ownership, inference reporting and native Pie conversion
+
+- GTX-098: use the explicit Scatter report owner alpha for association decisions independently of interval confidence; preserve the separate fit and association CI settings. Invalidate obsolete raw XY report contracts on archive admission. Owner-specific report regression covers distinct alpha and confidence levels.
+- GTX-082: migrate Box, Line and Scatter numeric reference lists and style callbacks to explicit owner sessions and owner write-through. Reject detached/stale axis-panel row events. Box automatic reference style undo captures and restores the actual manual override list. New Chromium owner-history cases exercise inactive sibling undo/redo and exact archive payloads. Existing pointer-hit/toolbar transition failures require separate baseline triage; no claim of complete toolbar certification.
+- GTX-003: encode Pie chart type and stack direction as one native capability transaction; permit only the representable top-down vertical slices, preserve untouched binary/ZIP content, and reject unsupported directions. Candidate readback regression also covers reverse conversion. Correct older fixture to explicitly select top-down. Native Prism application round-trip not yet certified.
+- GTX-022/044: no speculative source-grid or viewport rewrite. Vertical capacity remains coupled to canonical source rows. Canonical Scatter programmatic resize still reproduces 10.728424 px displacement; Heatmap and Surface fixed-height legend targeted scenarios pass. Remove only redundant direct draw from resize regression; retain original tolerance. Evidence in artifacts/gtx044-canonical-resize-and-legend.log. Update stale singleton Box test to verify the existing shared-model boundary.
+
+## 2026-12-02 - Matched-control inference, Scatter source context and privacy history gate
+
+- GTX-013: add ordinary covariance-aware matched control max-T with separate paired-difference studentization and explicit Gaussian plug-in approximation. Preserve the native fixed-correlation profile and historical numerical identity. Share comparison method metadata between computation, inference controls and figures; record rank, seed and draw count. Independent subject-level simulation, orthogonal and rank-one limits, deterministic recalculation and mounted archive restoration pass.
+- GTX-098: build missing XY statistics context from active owner raw/summary sources, sharing column layout and observation extraction with rendering; no draw polling for XY. Correct the stale explicit-intent regression assertion and preserve a separate legacy test. Original archive/recovery witnesses and direct source/owner contracts pass. Broader XY execution plan and non-XY significance context remain separate.
+- GTX-046: strengthen the publication privacy check to detect native fixture extensions in reachable Git history even after a later deletion; test in an isolated synthetic repository. Preserve precise local application-version evidence outside tracked files. Current publication gate passes. Historical server objects remain a private GitHub Support matter.
+- Targeted evidence: artifacts/gtx013-paired-max-t-final-jest.log, gtx013-paired-max-t-browser.log, gtx098-owner-context-final-jest.log, gtx098-owner-context-final-browser.log, gtx013-098-eslint.log. Full release and exact small-sample covariance calibration not certified.
+
+## 2026-12-02 - Issue registry reconciliation and stale regression contracts
+
+- Close GTX-088: modern full non-matrix archives fail closed on missing, malformed, data-less or incompatible authoritative JSON. The 14 real ZIP release tests pass, including legacy archive compatibility and main/worker parity.
+- Close GTX-087: ordinary delimited-text encoding is shared by DataViews, statistics, PCA/MDS and both archive writers. CSV CRLF, legacy TSV and canonical archive bytes retained; native Prism records are not normalized. Current archive, DataViews, PCA and statistical table tests pass.
+- Retire the separate GTX-086 and GTX-036 entries: the eigenvalue precision/missingness and Heatmap hydration/export geometry defects have been repaired; remaining actual-download and final edited-export certification is retained explicitly in GTX-044. Consolidate GelComponent-pH residuals into GTX-004.
+- Correct the ROC bootstrap test to assert unavailable inference, null p/CI and a zero-variation warning for constant resamples, while retaining the permutation p=1 and nondegenerate comparisons. No numerical change.
+- Migrate the Prism coordinator regression to the current copy-only contract: exact candidate readback, unrelated ZIP member preservation, immutable source proofs, no clean coverage, failed download/retry, local-only copy, interrupted legacy write rejection, archive rehydration and independent linked owners. The authentic Atlas presentation-family test now requires unsupported graph rejection and retained read-only source data, not a fabricated editable graph.
+- Validation: 98 targeted Jest tests across nine suites, 14 real ZIP tests, Prism coordinator and saveback-boundary checks, and eight authentic Atlas classification cases pass. Full frozen-checkout, native profile and platform certification remain in the register. No production code changes.
+
+## 2026-12-02 - Grouped Box analysis settings redesign
+
+- Reuse the ordinary single-mode responsive two-column form; separate experimental design, statistical model, comparison scope and multiplicity families. Show effective comparison counts and disable meaningless singleton-family adjustments. Compact CI input and owner-local model assumptions disclosure.
+- Preserve existing dispatch IDs and saved behavior. Add explicit independent/nested pairwise design, validated by the shared model and stored in owner settings, worker payload and archive/cache identity. Independent within-group comparisons use the existing Welch kernel; nested comparisons use matched physical rows. No new runtime dependency.
+- Route the old test-only grouped comparison hook to production computation. Update advisor for nested REML; remove stale single-mode explanation from grouped UI. Preserve imported native settings and warning.
+- Verify grouped numerical references against SciPy and R, responsive layout, family/scope changes, native NMDAR import, and owner-specific archive restoration. Full frozen release verification remains open (GTX-044/097).
+
+## 2026-12-02 - Ordinary grouped significance brackets
+
+- Project grouped cell-wise statistical contrasts by physical group/condition identity through the existing Box significance controls, collision layout, label formatting and SVG annotation engine. Support raw and admitted summary inference; hide annotations for stacked geometry and non-cell-wise marginal comparisons. Version grouped result identity and include source row identities in the computation signature.
+- Fix shared component layout restoration erasing the renderer-owned viewport envelope during live-owner activation. Canonical layout capture, equality and restore consistently exclude derived presentation keys; preserve graph size and the published envelope without adding a redraw or another persistence route.
+- Validate 167 focused statistical/annotation tests and 67 shared layout/viewport tests; mounted ordinary grouped REML, layout/orientation changes, sibling isolation and archive reopen; both local NMDAR Prism graphs recompute 16 ordinary contrasts and pass full-frame containment after activation. Native comparison selection/style writeback and historical grouped archive certification remain open.
+
+## 2026-12-02 - Horizontal and stacked Bar uncertainty writeback
+
+- Extend the existing shared raw Bar metric codec to verified horizontal Column, horizontal interleaved/separated Grouped, and vertical/horizontal stacked profiles in modern Prism and PZFX. Use the native orientation-specific extent pair and preserve the dormant orthogonal fields.
+- Native stacked range caches sum positive per-series maxima; PZFX also sums negative minima while modern Prism retains the smallest minimum. Native Grouped negative centers retain the inward endpoint in their per-series cache. These are native serialization rules, not changes to ordinary stacked rendering or statistics.
+- Add 18 paired-transport fixture tests with native numerical oracles and sibling-graph preservation. 54 production candidates opened, exported, saved and reopened by Prism; all match saved native reference PNGs pixel-for-pixel, extent discrepancy at most 1.99e-13. Native witnesses include disjoint maxima, mixed signs and all-negative data. Unsupported directions and metric variants remain gated.
+
+## 2026-12-02 - Native Bar uncertainty metric writeback
+
+- Enable verified raw vertical Column/Grouped SD, SEM, 95% CI and range metric changes in modern and PZFX copies. Preserve native bar presentation and direction; update only the metric selector and computed extent caches using the ordinary shared summary and signed error-direction model.
+- Reject ambiguous, mixed, typed, stacked, horizontal, unsupported metric and unverified combined presentation edits. The pre-existing original-replacement restriction is unchanged.
+- Twelve production candidates opened, rendered, saved and reopened in native Prism; all reexported PNGs pixel-identical and numerical extent readbacks agree within 1.42e-14. Additional native recomputation probes cover negative bars, observation overlays and separated grouped bars. Remaining profiles tracked in GTX-003.
+
+## 2026-12-02 - Ordinary grouped REML / Kenward-Roger analysis
+
+- Add a native, shared Gaussian random-intercept REML kernel with scaled QR, subject-block covariance operations, analytic profile score, expected information and Kenward-Roger covariance/degree-of-freedom adjustment. No new runtime dependency or Prism-specific numerical path.
+- Preserve physical subject rows for incomplete grouped measurements; subjects are matched across conditions within each independent group. Ordinary Box controls expose fixed-effect tests, variance components, estimated marginal means and model-based contrasts with nominal or Bonferroni simultaneous intervals and Holm/Bonferroni/unadjusted p-values.
+- Use owner-scoped settings and results, versioned row-identity-aware cache signatures, normal report/table projection and the same main/worker calculation.
+- Validation: 13 synthetic R designs, 19/19 live lme4/pbkrtest oracle tests including complete grouped scope/family comparisons; 105/105 focused tests before expanded oracle; 51/51 expanded oracle and worker tests (overlap); Chromium two-owner computed results and archive reopen passed. Broader release certification, grouped annotation geometry and legacy Prism mapping remain separate (GTX-011/090). Zero random variance or a non-estimable model cannot publish KR inference.
+
+## 2026-12-02 - Shared categorical statistical summary model
+
+- Consolidate ordinary Bar/Strip/Point summary centers, uncertainty limits, grouped-category projections and supported native codec extents in the pure shared Box summary model. Raw and entered mean CIs share one Student-t kernel; entered data remain typed.
+- Replace approximate median ranks with exact binomial order-statistic intervals and report achieved coverage. Reject geometric summaries with nonpositive included observations rather than silently filtering observations or substituting an arithmetic center.
+- Resolve summary selection and confidence from the owning tab, retain owner-local diagnostics in validated render caches, and invalidate obsolete Box geometry. Recompute affected historical plots rather than reuse incorrect uncertainty geometry.
+- Validation: 19/19 native Prism PNG exports and graph associations; 142/142 independent SVG numeric comparisons; newly authored native descriptive results at n=2,3,5,17,18,19; 636/636 independent SciPy median-rank/coverage decisions; two ordinary browser/archive tests. Native Bar metric inverses and heterogeneous settings remain explicitly uncertified (GTX-003/004).
+
+## 2026-12-02 - Prism error-bar verification follow-up
+
+- Independently verify 19 native-source graph imports and 142/142 exported SVG center/interval/absence values against NumPy/SciPy. Additional 261-file census contains 283 Bar records, zero parser errors; not deduplicated against earlier census. Native export not repeated while Prism is open.
+- Add paired modern/PZFX tests proving unchanged Bar metrics preserve native source and uncertified metric edits are blocked. Focused Jest 17/17; resolve three previously failing checks by aligning the test with the existing axis-settling contract, waiting for publication, and retaining the dormant XY connection target. All exact targeted reruns pass.
+- Record ordinary median-CI and geometric-domain defects and shared-summary/extent architectural work in GTX-090/003/004; no production numerical or native writer change in this verification pass. Native application readback, heterogeneous metrics and frozen release certification remain open.
+
+## 2026-12-02 - Prism categorical bar uncertainty projection
+
+- Decode native per-plot Bar summary metrics using shared categorical summary codes and project uniform Column/Grouped raw settings into the ordinary owner-local Bar control; retain typed summary handling. Flag unverified or mixed native metrics/directions as import limitations.
+- Record applied summary controls and metric/direction mismatches in the corpus audit. Regression tests cover modern/legacy SD and SEM projection, mixed settings and owner-local OFT import/switch/reopen.
+- Validation: 11 focused Jest cases passed; 14 OFT upper endpoints and 32 NMDAR interval endpoints agree with independent raw-data calculations. Nine projects rerendered, 11/13 native graph associations exact. Remaining native writer certification, heterogeneous per-dataset settings and two Chromium failures tracked under GTX-003/004/044.
+
+## 2026-12-02 - Prism stroke units, axis decimals and replicate exclusions
+
+- Convert empirically calibrated Prism exported point widths into ordinary CSS pixels at the shared import/codec boundary; use the same calibration for native copy writeback and preserve zero width and historical saved owner values. Native OFT anxiety axis measurement at 300 DPI: 6.0 px in Prism, 6.004 px in corrected Graphitix.
+- Format ordinary linear axis ticks with consistent decimal precision through the shared formatter; respect explicit trailing-zero policy, scientific and logarithmic notation. Real OFT export uses 0.00, 0.05, 0.10, 0.15, 0.20.
+- Decode inclusive compressed replicate ranges once in the shared source metadata layer and preserve flags per physical replicate, including exclusions. Use the same decoder for raw native writeback; reject overlapping or incomplete compressed coverage. Real NMDAR witnesses preserve 48 and 40 excluded cells; compressed/explicit equivalence and ambiguity regression tests pass. REML mixed-model analyses remain unsupported (GTX-011); never substitute cached native statistical results.
+
+## 2026-12-02 - Ordinary ROC interval settings and reporting
+
+- Translate verified native analysis identities into ordinary owner confidence level, DeLong method and diagnostic-rate interval method before import publication. Preserve explicit confidence independently of decision alpha; report the actual computed interval level.
+- Separate single-curve hypothesis cache from confidence estimates; migrate compatible legacy signatures without reintroducing old intervals. Preserve paired numerical cache contract and native source admission.
+- Focused validation: Jest 33/33, Chromium ordinary ROC 5/5 and authentic two-graph import/edit/archive 1/1; native admission and independence scripts passed. Legacy mixed profiles and previously recorded strict numerical parity discrepancies remain open (GTX-011).
+
+## 2026-12-02 - Deterministic Box statistical recipe configuration
+
+- Normalize imported and subsequently selected Box analysis recipes from complete ordinary defaults rather than the previous analysis settings; retain owner presentation preferences and existing selection/provenance transactions. Preserve the native selector and writer protections.
+- Verify scientific configuration equality after prior unrelated settings, sibling isolation, JSON roundtrip and native result independence. Chromium Box: six passed, two source-column reorder failures reproduced with pre-change Box source. Track remaining canonicalization and structural restrictions in GTX-011/065; no release-wide certification.
+
+## 2026-12-02 - Nonlinear scale conditioning, shared clustering and paired ROC inference
+
+- Condition nonlinear LM and grouped profile coordinates, restore covariance in physical units, and unify raw/summary 4PL optimization. Normalize shared weighting and Huber score; compare Huber trials on one IRLS surrogate, keep descriptive SSE/R² in original units and withhold unvalidated ordinary inference for response-weighted/robust fits.
+- Share exact Heatmap clustering across main/worker. Correct available-coordinate centroid means, global centroid merge selection, inversions, scaled RMS Euclidean and Float64 precision. Preserve supported optimizations and existing cache ownership; advance result contract.
+- Sign ROC comparison results using admitted paired identities and retain method, CI level, count, SE and availability through typed reports. Use direct DeLong placement contrasts and consistent bootstrap uncertainty admission; zero variance is unavailable, not exact inference.
+- Add independent reference/stress cases and advance estimator result versions. Full frozen-checkout and real-browser migration certification remain open in issues.txt.
+
+## 2026-12-02 - Extreme-scale vector geometry and missing-value rank correction
+
+- Share dimensionless vector geometry for Pearson/uncentered correlation, SD and z-score transforms, with independent scale conditioning in both variables. Heatmap worker ranks incomplete Spearman pairs on their common observations, preserving complete-vector clustering optimizations. Advance numerical and render cache contracts.
+- Independent SciPy/NumPy tests cover scales 1e-200 through 1e200, missing ranks, main/worker transformations and cache admission. Complete oracle checkpoint 10/10 suites, 73/73 tests (not frozen; before final targeted verification); new numerical stress tests pass. Restore optimized average-linkage eligibility for fewer-than-two-observation vectors (worker 23/23).
+- Original D?Agostino-Pearson calibration witness now matches SciPy: K? 6.405442466590726, p 0.04065143129921626; remove resolved GTX-089 formula defect, retaining final migration/certification under GTX-085/090. Confirm remaining grouped/single nonlinear scale, centroid missingness and paired ROC comparison identity defects in registry.
+
+## 2026-12-02 - Isolate browser crash-recovery workspaces
+
+- Namespace rich snapshots, incremental journals and synchronous mirrors per independent browser workspace. Web Locks lifetime claims govern adoption, not inherited sessionStorage preferences; cleanup and partial writes cannot touch sibling records.
+- Recover abandoned workspaces independently, retain skipped choices, migrate legacy records only after a successful scoped checkpoint, preserve separately identified legacy documents, and offer non-destructive copies when exclusive ownership cannot be established. Collect Prism recovery asset roots across all namespaces. Preserve the existing native singleton and archive restoration contracts.
+
+## 2026-12-02 - Coordinate layered crash recovery
+
+- Fix repeated recovery data loss by continuing the persisted session revision lineage; independently validate candidates in metadata order, skip unreadable copies, and reuse the admitted archive parser result. Persist committed canonical edits immediately without waiting for graph draws; retain the shared rich checkpoint readiness and save-grade live capture. Remove the obsolete post-draw persistence map.
+- Attach persistent recovery document identity; reuse only exact same-document older render checkpoints via the existing archive admission contract, retain linked and Prism ownership, invalidate failed partial journal baselines and avoid cloning immutable source matrices.
+- Native recovery metadata and archive bytes now commit together in a synchronized atomic envelope; serialize native operations, retain legacy read/clear support, and include the module in Electron packaging. Actual child-process termination before rename preserves the previous complete commit.
+- Focused validation: 136 DOM tests, 16 Chromium regressions plus exact cache provenance, 5 native filesystem tests. Concurrent browser windows independently reproduced shared recovery-slot overwrite/clear; separate document-scoped storage/selection refactor remains GTX-095. No recovery mechanism retired.
+
+## 2026-12-02 - Model-specific residual and prediction diagnostics
+
+- Centralize fitted-response residual diagnostics, projection and confidence-target semantics in shared regression results. Correct exponential/power lack-of-fit and inverse prediction; suppress unvalidated ordinary Gaussian tests in Bernoulli, forecasts, weighted/robust/EIV and smoother fits, including conditional shared-parameter per-series inference. Exclude forecast warmup and future rows from residual tables.
+- Preserve versioned result contracts in Scatter/Line, worker and JSON summary; mark old residual views stale and retire unavailable outputs only after owner/source-revision admission. Independent SciPy/statsmodels diagnostic oracle, 13 suites 200/200, final overlapping 7 suites 129/129, Chromium forecast/legacy restoration 3/3; full release certification remains open (GTX-094).
+
+## 2026-12-02 - Preserve graph previews in fast crash recovery
+
+- Persist existing current owner thumbnails through both canonical recovery journals, including late preview publication and explicit removal without another user revision. Reject pending/stale/suppressed thumbnails and linked-source revision drift; retry quota-limited local mirrors without optional preview fields. Retain the ordinary archive reader and rich render-cache policy; no renderer duplication or inactive-tab activation.
+- Consolidate SVG/PNG preview publication and share currentness validation with gallery retrieval. Chromium: local-only, IndexedDB-only and newer-journal-over-older-rich recovery preserve distinct inactive-owner images, compact/expanded gallery and hover without tab activation; existing gallery reopen regression passes. 66 focused DOM tests pass. Residual cold-owner and legacy/raster certification remains GTX-093/083.
+
+## 2026-12-01 - Model-specific likelihood and comparable model selection
+
+- Count Gaussian residual variance in likelihood K without changing coefficient residual degrees of freedom. Share full-likelihood AIC/AICc/BIC and explicit availability; separate Bernoulli, lognormal regression and conditional autoregression contracts. Compare grouped fits on identical observations and common variance, with the log-response Jacobian; remove duplicate Scatter fallback.
+- Use common original-time holdback for conditional autoregression order search. Share Box/Histogram normal/lognormal comparison; require two eligible criteria to rank models, preserve ties, and allow a valid pooled variance with an exact individual linear fit. Advance owner-local numerical signatures.
+- Independent statsmodels OLS and AutoReg references, grouped log-response likelihood and ranking-reversal tests. Initial 17 suites: 218/219 with one superseded separated-logistic AIC assertion; follow-up eight suites: 150/150; final five suites: 78/78. Complete frozen-release and mounted A/B archive verification remain open. Record model-specific residual diagnostic refactor GTX-094.
+
+## 2026-12-01 - Authoritative shared regression and association engines
+
+- Route raw linear, weighted, robust, Deming, orthogonal and LOWESS fits through shared estimators; reject failed or unknown requested models and excluded fit ranges rather than substituting OLS. Preserve explicit unavailable inference and use deterministic delete-one jackknife for errors-in-variables regression.
+- Share scale-conditioned association inference across Scatter, Line and Scatter worker, and Pearson tail calculation in Heatmap. Persist local prediction bases in fitted summaries and worker results; invalidate historical numerical contracts.
+- Validate against independent SVD, jackknife, statsmodels and SciPy witnesses. Complete statistical-oracle project 71/71; initial grouped 65/65; broader 127 tests passed after two version-only assertions were updated and rerun; final cleanup group 23/23. Mounted two-owner archive and final frozen-release verification remain open (GTX-091/090/044). Model likelihood contract follow-up GTX-092.
+
+## 2026-12-01 - Categorical separator native writer review
+
+- Add a source-qualified experimental native separator writer: whole-list proof, verified native record and property-tree schema, first insertion, insertion, relocation, 1 pt/3 pt opaque black dashed appearance, removal and delete-all/recreate. Preserve unrelated archive members and verify semantic readback and byte-idempotent replay. Do not authorize unknown native styles or ambiguous plot order.
+- Require explicit consistent Box interaction-cache owner, matching workspace root and matching graph SVG stamp. Remove active-session fallback at this boundary.
+- Four targeted Chromium scenarios passed; broader Jest run: 509 passed, two failed (existing GelComponent format 1-4-1 admission and Pie stacked native save). Native application Save As/reopen remains unverified because Prism has an existing open project; original source is untouched. Original GelComponent container qualification and PZFX native separator verification remain open under GTX-019.
+
+## 2026-12-01 - First-class Point plot
+
+- Expose Point plot beside Bar plot and Individual values for raw and entered-summary categorical data. Default to mean with SD, a center symbol, two-sided intervals and hidden raw observations. Preserve separate owner-local summary, center, observation and interval-direction choices when switching presentation.
+- Reuse the ordinary Strip renderer and symbol geometry. Summary-only auto-ranging and one-sided intervals use visible estimates and interval bounds; recognize center-only symbols as completed graph marks for cache and preview readiness.
+- Migrate historical entered-summary Strip graphs without rewriting data or losing style history. Verified native categorical summary import maps to Point plot, while native individual observations retain Individual values. Equivalent legacy proof representations remain valid; unsupported edited native controls remain protected.
+- Mounted Chromium verification: three scenarios pass, covering two-owner history, axis flips, archives, existing Individual values and the GelComponent pH/Peptides pH native summary graphs. A targeted native proof regression also passes.
+
+## 2026-12-01 - Categorical axis separators
+
+- Box categorical axes now expose Additional lines in the shared Format toolbar. Each separator refers to two adjacent source categories, follows axis flips and existing layout geometry, and uses the ordinary additional-line formatter.
+- Store separator anchors in the graph owner's axis settings; remap them in source column transactions, restore them via source history, exclude them from cross-source Match Styles, and preserve settings in Graphitix archives and interaction caches.
+- Decode and project the verified Cocktail-pH-Gelation native categorical separator profile; exact midpoints and archive reopening pass in Chromium. Other native profiles and edited native saveback require further evidence; computed data views remain gated pending category lineage.
+- Targeted DOM/import suite: 309 passed; mounted ordinary owner/flip/line-format/history/archive, native GelComponent pH and structural insertion/rename/deletion/undo/redo cases passed.
+
+## 2026-12-01 - Reversible input-table changes
+
+- Empty independent Box, Scatter and Line tables now change raw/summary mode in the same graph tab; empty Box summary layouts can also change in place. Populated or protected sources keep independent creation. The existing summary dialog distinguishes Apply from Create table.
+- Retire and reconstruct only the source editor and its DataViews manager. Preserve the graph owner and compatible presentation, and replay source-scoped history against the current compatible editor. Capture indexed column metadata in structural history; cross-owner clipboard operations remain independent.
+- Preserve the mounted editor host and owner layout during reconstruction, fixing the sequential Line panel shrink and lost X pin. Use shared owner admission and reject pending projection transactions and protected-source replay. Preserve compatible summary uncertainty settings. Exact cross-component geometry, five mounted transition cases and 79 shared-grid DOM tests pass. The derived-view loss on returning to an empty protected Box owner is resolved at the shared DataViews mutation-publication boundary. Every table-bound manager now marks its exact owner payload dirty on user view changes, including creation without activation; obsolete PCA/Pie callbacks are removed. Original protected-source regression plus six empty/populated Box/Scatter/Line tab-switch, fresh-archive reopen and removal scenarios pass. Follow-up review consolidates notifications after complete view operations, installs replay proofs before publication, honors non-user transforms/pipelines and eliminates redundant dirty notifications during HOT write-through. All 91 focused DOM/unit tests, eight Chromium regression cases and the Pie inactive-owner notification test pass; GTX-084 closed. Broader linked/native, editor-capacity and automatic computed lifecycle certification remains under GTX-065/022/015.
+
+## 2026-12-01 - Unclipped marker shape highlights
+
+- Reserve a uniform inner gutter in the shared color picker's scrollable marker-shape row so hover and selection rings remain visible at both ends. Chromium regression checks ordinary and narrow scrolling layouts; no component or owner-state changes.
+
+## 2026-12-01 - Unused Prism dataset capacity
+
+- At the shared Prism workspace admission boundary, do not create an additional summary data-only tab for unnamed, entirely empty, unplotted dataset slots without independent analysis references. Preserve physical columns, native identities, analysis metadata and existing writeback restrictions. Verified Peptides-pH imports as one graph with eight visible datasets and eleven native identities. Both transport-policy cases, 311 importer/summary tests, and the original Prism browser import/reopen test pass.
+
+## 2026-12-01 - Entered-summary example datasets
+
+- Enable Load Example for Box, Scatter and Line summary input, deriving the requested statistical roles from the existing replicated biomedical datasets. Preserve layout/format, including labelled XY and grouped categorical inputs; no synthetic observations or duplicate data.
+- Reuse the independent summary owner transaction, including undo/redo and schema replacement. Start from ordinary example presentation defaults, retaining graph type and summary display metric; linked/native writeback owners remain protected.
+- Encode plain-text example provenance at the shared rich-text Notes boundary for raw and summary examples. 109 focused unit/DOM tests and 11 Chromium browser cases passed, including all five summary layouts, history, owner switching and archive reopening. Full release suite not run.
+
+## 2026-12-01 - Independent symbol paint and owner-bound equation reference lines
+
+- Add separate ordinary marker fill/outline opacity for Box, Scatter, Line and PCA; project verified native hollow marks and independently patch supported Prism paint channels. Add editable equation reference lines to Scatter/Line and decode the verified native HEPES identity line.
+- Ownership review: capture exact owner snapshots, reject stale controls, distinguish UI callback guards from owner-bound history, replace inactive style maps rather than merge deleted overrides, and avoid inactive Box grid fallback. Forward reference-line callbacks through the shared axis registration boundary. Eleven focused model/DOM tests and independent native codec test pass. Full mounted archive/export and native application saveback remain uncertified; see GTX-018, GTX-019, GTX-022 and GTX-044.
+
+- Second review: correct Box legacy point paint parity and owner-grid lookup, invalidate obsolete Box render-cache geometry, persist Line global marker defaults separately from series overrides, and align the equation editor with shared theme tokens. Manual two-owner Scatter and Line archive reopen and delayed Box opacity pass in Chromium. Update current cache fixtures without weakening stale-cache rejection; 86 focused tests pass, seven integration tests blocked at gallery IntersectionObserver bootstrap. See GTX-018/019/044 for remaining certification.
+
+## 2026-12-01 - GelComponent pH rendering parity
+
+- Order ordinary grouped Scatter legends by dataset index rather than first encountered observation; map the corroborated native opaque black dashed reference profile through shared ordinary axis settings. Suppress redundant SD/SEM center strokes for singleton raw Strip marks in both orientations while preserving entered-summary behavior.
+- Six native graph exports and four matched rendered graph views reviewed; two summary-data-only views remain explicitly unsupported as native graphs. Report omitted hollow markers and native XY reference curves in import limitations. Independent marker opacity, paired legend glyphs, categorical separators and summary-center symbols remain ordinary feature gaps.
+- Focused unit/DOM tests, semantic projection and native admission tests, and mounted Chromium owner switching/archive reopen regression passed. Private evidence: Documents/prism-compatibility-current-20261201/gel-ph-followup/audit. No full release or native saveback certification.
+
+## 2026-12-01 - Document graph gallery and event ownership
+
+- Shared compact and expanded gallery displays ordered graph previews, filters by title, and selects existing owners. Preserve active layout, canonical payload and render cache without mounting other components. Recover missing previews from validated owner caches; label unverified legacy saved thumbnails rather than asserting current fidelity.
+- Second review: require real component/tab ownership for graph surface click/drag intent (unowned SVG controls no longer invalidate the active cache), keep the expanded overlay out of normal workspace flow, require matching preview provenance and settled active publication, and register regression evidence. Browser tests preserve distinct same-type thumbnails, geometry, signatures, cache, revision and archive reopening in Chromium and Firefox. Focused shared tests and static checks are recorded in artifacts/gallery-review-20261201. Full release suite not run.
+
+## 2026-12-01 - Distinguish linked workspace tab groups
+
+- Derive ordered linked-group palette slots in the workspace tab renderer from existing linkGroupId membership. Eight muted interface colors repeat after eight groups; singletons remain neutral. Preserve group accents during hover, focus and selection; expose group ordinals to assistive technology. No new persisted state, source mutation, graph palette coupling or owner-cache invalidation.
+- Verification: seven focused DOM tests, linked-group order contract, Chromium and Firefox mounted creation/appearance/archive/unlink scenarios, existing Box-to-Heatmap propagation, middle-member unlink/reopen and keyboard reorder. All eight CSS colors checked in Chromium. Focused ESLint and Stylelint pass. Screenshots: artifacts/linked-tab-colors-20261201. Full release suite not run.
+- Second review: resolve hover/selection through shared background tokens; paint the group stripe as a CSS background layer so global focus-shadow clearing cannot erase it. Strengthen adjacent group separators and use accurate group-number tooltips. Register explicit DOM, isolated-browser and mounted-workspace scenarios. Seven focused DOM and 17 manifest tests passed; all four final Chromium/Firefox browser cases passed, including all eight actual CSS slots, pointer/keyboard focus, whole-group keyboard reorder, dark graph appearance, archive reopening and unlink. Final ESLint/Stylelint and diff whitespace checks passed. Evidence: artifacts/linked-tab-review-stripe-20261201. Full release suite remains outside this targeted review.
+
+## 2026-12-01 - Retire duplicate component runtime replay (GTX-082)
+
+- Remove the generic internal-state bridge and its eight remaining consumers. Explicit owner-session capture and hydration now apply across all eleven graph families; Venn explicitly preserves runtime notes. Reject conflicting identities and stale stamped runtime snapshots at the shared admission boundary. Preserve snapshot lifetime/revision on republication and capture the runtime after the canonical payload commit. No archive-format change.
+- Verify all eleven mounted inactive-owner/notes and all eleven same-type parameter-isolation archive-reopen scenarios, the three original Scatter/Surface/ROC persistent-setting regressions, and Histogram stale-panel replay. Shared ownership/lifecycle DOM tests: 366/366; final admission suite: 41/41 (overlapping). Broader release verification remains open in issues.txt. Evidence: artifacts/gtx082-fix-20261201.
+- Complete lazy-owner isolation (Line), remove six redundant snapshot publications, propagate failed publication as null, and validate original positional and metadata owner claims before workspace entry points normalize them. Add eleven-family lazy/publication regression coverage and reject contradictory owner requests without invoking callbacks or touching stored state. Correct stale replay assertions and trigger Survival statistics before archive verification. Final focused results: 325/325 Jest, 11/11 lazy/publication, 8/8 disposal, 12/12 final Chromium, 11/11 duplicate/reuse. Historical Scatter calculation failure and broad integration heap exhaustion remain release checks, not certified passes.
+
+## 2026-12-01 - Source-preserving horizontal capacity and Dunnett T3 calibration
+
+- GTX-022: automatic grid-column growth changes only editor capacity, keeping immutable borrowed source rows, ragged and empty row shapes, and data revision intact. Real edits still materialize the required cells through the ordinary mutation contract. Original Pie same-component two-owner archive regression passes unchanged. The remaining vertical capacity/source/history separation is recorded in issues.txt.
+- GTX-013: independent synthetic recalculations in the locally tested Prism build for three control and six all-pairs contrasts agree with rounded-df studentized maximum modulus calibration. Independently integrated SciPy references distinguish upward and downward rounding; native adjusted probabilities agree within 6e-11 on these new witnesses. Apply the same rule to both ordinary T3 procedures, preserving fractional Welch df/raw probabilities and the single-contrast Welch limit. Report calibration df separately and advance both numerical cache versions. Preserve the actual numerical integration instead of copying native extreme-tail approximation errors. Matched-subject covariance remains separate.
+- Evidence: artifacts/gtx022-013-20261201 (ignored native probes, numeric reference logs, exact original/fixed Pie reproduction). References: Dunnett (1980), doi:10.1080/01621459.1980.10477552; PMCMRplus T3 source; GraphPad FAQ 2221 (historical CI bug, fixed in 9.3.1). Focused numerical/worker/render contracts: 54/54. Original Pie and T3 all-pairs browser reopen pass. No full release certification.
+
+## 2026-12-01 - Decode native comparison ownership and legacy ANOVA parameters
+
+- Decode modern 218/286-byte comparison presentation records and select the uniquely graph-linked supported analysis rather than another analysis of the same table. KET imports its Dunnett comparison family and renders both ns labels.
+- Decode the mirrored 1352-byte PZFX ordinary ANOVA parameter profile, including method, scope, adjusted-p reporting and reference column fields. Verify analysis/table/input ownership and resolve sparse comparison slots by dataset identity. Project through the existing canonical analysis recipe validator and ordinary statistical engine; no saved result is used as a computed value. Unsupported or inconsistent profiles do not authorize execution.
+- Native Prism conversion independently verifies both Ak-Gels Tukey recipes; controlled native-resaved variants distinguish Tukey, Dunnett and Sidak, reference slots 0/1/2, and rejected non-5%-alpha or non-adjusted-report profiles. All three original Ak-Gels views and KET pass mounted comparison display, switching and workspace reopen. Negative ownership/record tests and shared semantic projection/native admission/recovery tests pass. No broader native writeback certification.
+
+- Extend shared comparison admission to validated, graph-linked two-sample tests, without a second selection or rendering path. Fig. 6b_c_d_Group Comparision.prism independently verifies two unpaired Student tests and one exact Mann-Whitney test, sibling-analysis disambiguation, correct graded-star and numeric labels, same-component switching and workspace reopen. Previous Ak-Gels/KET mounted regression and negative ownership tests also pass.
+
+## 2026-12-01 - Preserve native series style for dataset ID zero
+
+- Recognize the 317-byte RGBA plot style record by its matching trailing dataset reference rather than a positive-ID assumption, including zero and sign-extended generated reference sentinels. Across 52 private Prism test projects, 1,267 such records show 1,257 exact ID matches (15 zero) and ten sign-extended -3 references. Mismatched references are not accepted. The OFT anxiety graph now renders three white bars with native 1.4376 px inner borders, 1.0785 px error strokes and 25 black markers of radius 2. Shared decoder, native admission and semantic projection tests pass. Private-fixture Chromium regression also confirms the restored three bodies, 25 uniform markers and three recomputed Tukey comparison brackets through ordinary controls. No native-copy certification claimed for the newly recognized records.
+
+## 2026-12-01 - Map legend typography and axis decorations to ordinary controls
+
+- Link verified native legend text records to plot identities, and map only uniform supported font properties into the shared ordinary Legend font scope. Five mounted native views confirm 12 pt / normal typography. Mixed per-entry styling remains gated by stable ordinary legend identity.
+- Recover reciprocal shade-only native endpoints with corroborated fill and the verified solid reference-line profile. Use the existing axis width conversion and ordinary shading renderer. Mounted QC SVG has the native interval from -1 to +1 and solid zero line; two existing shading references retain their two original bands.
+- Expose the already persisted ordinary shade endpoint in newly created axis marks; clearing it restores the existing next-line behavior. No new graph mode, renderer, or native writer authority. Focused DOM, semantic projection and native admission tests pass. Chromium verifies imported 12 pt legend styling, manually authored 18 pt legend and stroke-free shading in a separate ordinary Line tab, A/B isolation, and workspace archive reopen with exact legend sizes and shade paint. Independent marker opacity/observation styling and broader native-copy certification remain open.
+
+## 2026-12-01 - Preserve source-qualified OLS trend style and reject unsupported percentile whiskers
+
+- Recover native OLS fitted-plot paint from the verified analysis/plot identity rather than graph title or positional assumptions. Populate ordinary Scatter owner overlay style (color, opacity, verified thickness), using the existing renderer and stats engine. Four authentic views pass projection and mounted SVG checks (black, 1.0785 CSS pixels, full opacity); native result coordinates are not imported as observations. No native write authority added.
+- Decode corroborated 10th/90th percentile whiskers and gate the unsupported ordinary Box profile through the shared native graph admission contract. Three modern and two PZFX references are explicitly rejected while their original source observations remain retained. Do not substitute Tukey whiskers or all observations. Focused native admission and Line/Scatter regression tests pass.
+- Recheck 13 mounted plain-bar views: none render spurious observation overlays. All 39 related Atlas views pass the plain-bar mapping tests. Update the compatibility register with prioritized missing ordinary features.
+
+## 2026-12-01 - Decode dormant marker visibility on native plain bars
+
+- Return explicit ordinary no-point presentation for verified grouped bar bodies and the corroborated Column summary-bar profile, instead of enabling points from dormant marker styles. Existing point-over-bar presentations retain their explicit overlay mode. The authentic Atlas regression covers 39 graph views across three related projects; grouped and native admission tests pass. No writer change.
+- Large baseline appearance audit: 411 native graphs inventoried, 253 matched native/Graphitix PNG and SVG pairs, 2,438 scoped field checks. Preserve full evidence in the private appearance-corpus directory; remaining issues in GTX-004 and the feature-gap register. Post-fix browser and archive certification not yet performed.
+
+## 2026-12-01 - Preserve native XY error-bar stroke width
+
+- Project a uniform verified native uncertainty stroke width into ordinary Line and Scatter controls using plot identity; do not substitute a single width for heterogeneous or missing evidence. Preserve exact width during Line toolbar synchronization and undo instead of rounding on activation. No native write authority added.
+- Four mounted graph-picker XY views retain 1.0785 CSS pixels in the ordinary owner and SVG. Controlled appearance checks cover Box marker fill, outline and opacity, body border and bar error styling, Line color, Scatter fill/outline and Pie slice fill. Shared semantic and native admission tests pass; broader archive/native-copy and field-receipt certification remain open. Independent marker opacity and heterogeneous XY uncertainty styling remain feature gaps.
+
+## 2026-12-01 - Recover source-qualified native single-curve ROC imports
+
+- Admit two modern Atlas single-curve ROC views through verified source table, analysis, result table and plot UUIDs; reuse the ordinary ROC input adapter and engine, with explicit owner-scoped control/patient roles and score direction. Reject unknown recipe options, conflicting role order and unsupported multi-source ownership. No stored ROC coordinates become editable source data and native write authority is unchanged.
+- Browser audit captures 5/5 admitted views from the six-graph project; the multi-source overlay remains blocked. New opt-in admission regression and shared native/semantic contract tests pass. AUC and class counts match; strict CI and p-value parity fail identically on the pre-existing source-table path, and native legend/reference visibility remains unresolved (GTX-011/004). No tolerance relaxation. Full archive and native writeback certification remain open.
+
+## 2026-12-01 - Source-backed Prism graph-picker admission corrections
+
+- Recognize corroborated matched Column and grouped distribution arrangements at the native decoder boundary. Project point visibility, horizontal category direction and ordinary Line area mode through the component-owner contract. Reject non-equivalent range, summary-only, three-way, XY spike and Survival presentations rather than substitute different marks or scientific meaning.
+- Add an ordinary per-owner Pie stack direction, with historical bottom-up default; native vertical slices project top-down without reordering source data. Use physical value-column identity and omit zero-only stacked legend entries. Reader-only arrangements and the new direction do not grant uncertified native write authority.
+- Mounted private graph-picker evidence: 41/41 current source-ID matched captures out of 97 native views; six newly admitted and twelve unsafe admissions withdrawn. Opt-in graph-picker assertions and focused native admission, grouped, binary and saveback contract scripts pass. Native violin/area opacity fidelity and broader archive/native-copy certification remain open; see GTX-004 and the consolidated register. Commit Pie user-control changes through the shared owner-persistence transaction (before redraw), correcting lost chart type and stack direction in inactive-owner archive capture. The new strict browser witness confirms saved modes and first-owner restoration but still fails on second-owner blank-grid padding (GTX-022); the unrelated existing Pie panel-structure assertion and Atlas percentage-dot table-only assertion require triage under GTX-044.
+
+## 2026-12-01 - Preserve Heatmap archive geometry and complete radial Pie bounds
+
+- Make shared layout capture observational: apply aspect policy only to initialized owner controls or explicit layout projection. Seed Heatmap session controls from the owner payload, reject missing/mismatched owners, and keep hydration separate from user view changes. Publish the validated render cache as the resize observer baseline, avoiding a redundant redraw of restored geometry.
+- Route radial Pie and Donut through the same measured content-envelope mechanism as stacked Pie. Preserve slice paths and frame geometry while admitting labels outside the original viewport. Verify the actual mounted SVG export in normalized physical coordinates.
+- Validation: 138/138 focused Jest; 26 passing browser cases across targeted runs, including locked/unlocked Heatmap round-trip in Chromium and Firefox and 18/18 sibling Chromium regressions. Four Heatmap screenshots retain identical dimensions (299 x 295); before/after Pie screenshots show the formerly clipped label is fully visible. No tolerance relaxation; measure unlock against the actual restored locked state. Evidence in artifacts/gtx036-hydration-pie-20261201. Full release and remaining edited Heatmap export verification remain tracked.
+
+## 2026-12-01 - Verified numeric XY offset-axis native copy
+
+- GTX-021: certify numeric linear XY offset-frame transitions and custom gap edits in the shared Prism axis codec. Locate the three active segment records via native identities and require agreeing gap/scale geometry; reject active split segments, contradictory mirrors and unverified categorical/logarithmic/hidden profiles. Update the native frame selector, segment gap and coordinate scale atomically, retaining nominal lengths, axis ranges and unrelated graph state. Repair legacy showFrame alias handling for offset frames. Ordinary owner gap resolution is reused by saveback; automatic preference remains local and maps to the native 0.16 px quantum (10 px becomes 10.08 px).
+- Validation: twelve isolated native probes match the authored plots below the differing title; eight custom-gap cases (both transports) survive Save As/reopen pixel-identically. Twelve production copies preserve native ranges, lengths and all sibling graphs; all twelve reopen pixel-identically and match the reference plot. Two mounted Chromium cases pass import, owner switching, archive reopening and copy export. Six final focused Jest cases pass, including contradictory/split geometry rejection. Evidence retained in artifacts/prism-offset-20261130. No original files overwritten.
+- Remaining architecture: native nominal lengths include the offset gap whereas the ordinary Graphitix plot rectangle does not. Do not silently change the shared layout contract or infer unsupported resize/bounds combinations. Keep these transitions gated until the effective-length model and additional families are verified.
+
+## 2026-12-01 - Complete Prism folder preview capture
+
+- Wait for the full Prism workspace import transaction to end before enumerating or activating graph owners; do not treat the first component import or a raw-reader component whitelist as project completion. Report rejected projects and rolled-back imports explicitly.
+- Require a completed project-transaction receipt before resuming a previously captured project. Older incomplete receipts cannot suppress a rerun.
+- Validation: the private eight-project all-graph-types corpus produced 47/47 imported Graphitix PNGs with exact source graph IDs, versus two before the fix. Three project types were explicitly rejected by the existing import policy. Native reference mapping remained 96/97; the unmapped multiple-variable graph is separate from preview capture.
+
+## 2026-11-30 - Cartesian reserve and locked Heatmap geometry corrections
+
+- Preserve Box's semantic axis title, font role and owner-local editing independently of physical orientation and label-position storage. Compare editor font/line height and axes in their correct coordinate spaces.
+- Reconcile Histogram and Survival multiline reserves through existing shared content settlement; union measured legend edges with other content rather than adding an already-measured extension twice. Preserve canonical plot rectangles.
+- Resolve Heatmap Data-values locked content projection at the shared viewport publication boundary rather than correcting an intermediate SVG. Separate real view transitions from hydration so restoring a locked Data-values owner does not trigger a correlation-to-values unlock.
+- Validation: six original Chromium regressions passed, 142/142 focused Jest, 15/15 sibling Chromium, before/after screenshots of all 11 graph families and identical seven Cartesian plot rectangles. Expanded archive test verifies locked reopen and exposes a separate unlocked-state hydration failure; retain under GTX-036 along with edited-export certification. No tolerance relaxation, no full-suite certification.
+
+## 2026-11-30 - Review authored rich-note evidence and close unsafe export admission
+
+- GTX-020: independently verify the authored baseline/edited files, including both existing PZFX conversions. Two modern production candidates (custom deletion and Unicode value edit) retain numerical data, graph binaries and every unrelated archive member; six nonrepresentable edits correctly reject. Original Documents files match the retained reference hashes.
+- Fix silent-loss HTML admission: only unstyled text and plain browser line-break structure can enter the current native plain-text inverse. Subscript/superscript, headings, images, class/style markup and unknown elements no longer disappear silently. Reject unpaired Unicode surrogates in changed section text and existing/new field names or values through the shared native edit boundary.
+- Disclose omitted note/field formatting in the import banner and retained-source fidelity details after archive reopen. The diagnostic is not editable content and cannot trigger native patches. No new native rendering or editing model.
+- Validation: 559/559 grouped Jest (five suites); four final focused cases covering the subsequent Unicode validation and archive diagnostic change; four mounted Chromium cases including actual import warning, native export, field identity, cold reopen and fidelity details. Eight authored production preflights. Native re-save of pending candidates remains blocked by the open Prism session; no original modified. GTX-020 remains open for the larger ordinary rich-text model refactor and native certification.
+
+## 2026-11-30 - Decode the authored native Cartesian offset gap
+
+- GTX-021: decode the uniform native primary-segment offset gap only when segment identities, gap, axis length and coordinate-scale relationship agree. Project the saved gap through the ordinary axis presentation setting rather than substituting the Graphitix default. Other frame modes and unqualified legacy gap encodings retain their existing behavior. No component-specific rendering or owner changes.
+- Three focused import tests pass, including all five independently authored frame variants in both transports. Twelve isolated native offset-field probes prepared; native render authority remains blocked by an existing Prism session, left untouched. Export of offset transitions remains gated. References and probes retained privately; no original files changed.
+
+## 2026-11-30 - Native information-field reopening and Unicode formatting evidence
+
+- GTX-020: completed actual Prism Save As certification for five modern structural field exports; all constants, note formatting and scientific observations retained. Five formerly admitted PZFX structural candidates fail native reopening: reserved constants are restored and duplicate names merged. Add explicit PZFX representability admission after the shared identity plan; do not rely on Graphitix's XML readback to authorize lossy native operations. Existing reserved names/order and identities preserved, unique fixed-field edits/append allowed; other custom structural inverses require further native certification. Blocked edits remain fully saved in .graph.
+- New genuine Notes-rich baseline/edited projects (converted to PZFX by Prism) prove inclusive Unicode code-point offsets for modern version-1 note runs: baseline 90 scalar values/91 UTF-16 units/110 UTF-8 bytes; edited 106/109/135. Opaque native text colors BBGGRRAA (blue ff0000ff and red 0000c0ff) correspond to XML RGB. Preserve uniform formatted Unicode runs, singleton offsets and native CR conventions. No guessed mixed-run assignment or new rich-text model. Production candidate deleting custom field matches authored edited constants exactly; uniform Unicode value edit and untouched member retention pass Graphitix reimport. Native re-save of those new candidates and further unique-custom PZFX probes blocked by an active Prism session, left untouched.
+- Remaining architecture: unify ordinary rich text and source-owned note editor/undo/archive model before authorizing mixed-format edits. Supplied custom values have uniform formatting, not mixed. Cross-format blank single-Y default label discrepancy recorded under existing GTX-004 (native blank titles, Graphitix Y versus Y1; same numerical observations).
+- Validation: 557/557 grouped Jest (five suites); four mounted cases; five modern native structural Save As successes; two authored production candidate reimports and four fail-closed cases. Evidence in artifacts/prism-rich-notes-20261130 and prism-notes-identity-20261130. Full release suite not certified; no original Prism source overwritten.
+
+## 2026-11-30 - Three-series grouped arrangements and numeric XY summary copy authority
+
+- GTX-003/004: extend the existing grouped arrangement evidence and inverse to three contiguous, unique Bar/Box series with uniform native follower codes. Reject conflicting followers and unverified profiles; preserve every unrelated field and sibling graph. Twelve production copy cases match independently native-tested probe binaries exactly, and all twelve probes reopen pixel-identically in Prism 10. Four Box comparisons match the authored plots below the differing title; authored bar references differ in error direction/presence, which the arrangement-only edit deliberately preserves.
+- GTX-016: admit complete, unlabelled numeric-X Mean/SD/N Line and Scatter owners to the existing fixed-cell typed inverse in modern Prism and PZFX. Require numeric X provenance, preserve typed role mapping and PZFX numeric X mirrors, and derive series aliases through the shared typed layout reader. Four bidirectional production copies preserve both graph binaries and reimport the authored table exactly; all eight rendered graph comparisons match authored references and native Save As/reopen pixel-for-pixel. Two mounted Chromium cases cover canonical linked edit, peer activation, cold reopen and copy export.
+- GTX-021: all five authored axis frame modes decode correctly. Isolated offset-flag edits reopen stably but do not reproduce the displaced axes; native segment geometry still needs certification. Offset writing remains gated. The four optional separate decoration variants were not present; existing decoration limits remain open.
+- Verification: 566 grouped Jest cases plus two new focused grouped-arrangement cases passed; corrected the mounted test to respect lazy inactive-owner projection, and supplied a scoped XML DOM parser for the Node-only PZFX test. All four original Documents references retain their SHA-256 hashes. New native fixtures remain private/gitignored. Evidence: artifacts/prism-new-references-20261130. No full-release certification.
+
+## 2026-11-30 - Durable native project information field identities
+
+- GTX-020: replace positional constant matching in modern Prism and PZFX with one source-section-local identity plan. Native records retain their original identities through ordinary Project Info edit/undo/archive; fresh fields receive random IDs. Surviving fields retain complete native formatting/metadata when moved or when another field is removed. Original date mirror and trailing slots are preserved; reserved Experiment Date identity/order changes remain blocked. PZFX retains unaffected element markup and order.
+- Migrate unchanged ID-free legacy field lists during source restoration; do not infer identity for already edited old lists. Native candidate readback compares semantic ordered content independently of Graphitix-local IDs. Reject conflicting Project Info/graph Notes edits instead of silently overriding source text.
+- Validation: ten production native candidate/reimport cases (delete, reorder, rename, duplicate name, combined, both formats) preserve graph bytes and numerical data. Four mounted UI/field/reopen/export cases and 555/555 grouped Jest tests (five suites, including field undo/redo) pass. Actual Prism Save As/reopen certification was blocked by the user's active Prism session, which was left untouched. Mixed rich-text projection and Unicode/run-offset inversion remain open; no new native formatting encoding is assumed. Updated current state/persistence contracts; no source files overwritten.
+
+## 2026-11-30 - Histogram runtime authority and shared statistics layout containment
+
+- Retire Histogram's redundant internal module-state bridge: it replayed stale mirror fields after the explicit owner projection had correctly preserved current panel layout. Capture and restore a single owner-scoped record, preserve explicit ownership admission, remember the normalized owner snapshot and stop serializing duplicate internal state. Existing legacy records can still be read; their internal mirror is not projected. Replace the scheduler test's dependency on the retired bridge with a focused scheduler hook. Other components' bridges require a separate migration audit (GTX-082).
+- Contain statistics intrinsic width at the common workspace statistics container. The graph/control track determines statistics width; wide tables and advisor content do not enlarge it. Preserve graph-pane scrolling when legitimate graph/control dimensions exceed the viewport, and verify full header-text accessibility through nested scrollports.
+- Grouped verification: 116/116 focused Jest including independent SciPy named methods; six of seven mounted persistence/Heatmap cases passed (Heatmap locked first-resize discrepancy remains GTX-036). Five responsive browser cases passed, including Histogram advisor at 640/1500 px and Box/Survival/Histogram shared layouts. Strengthened Histogram stale-runtime regression rejects a different owner and checks normalized snapshot retention. Preserve existing Survival, Histogram resize and Heatmap cancellation fixes. No change to numerical engine or excluded issues, no full-suite certification.
+
+## 2026-11-30 - Complete native graph-only and legacy template inventory
+
+- Close GTX-002: source-free modern Prism and PZFX projects share one unsupported-inventory contract; explicit missing source/graph selection fails closed. Authored portfolio-grid-lines pair and portable negative controls confirm that Welcome reports the unsupported graph without creating a tab, dataset or source binding.
+- GTX-004: inventory decoded PZFX template locators independently of source association. Previously omitted graphs are explicitly unsupported; separately importable source tables are disclosed as data-only. Verified 20 decoded graph locators across 13 authored affected atlas projects, with exactly one view per graph; no new native graph admission.
+- GTX-020: preserve original constants, unused trailing slots and unchanged experiment-date representation for note-only and fixed-size native field edits. Mixed note formatting remains fail-closed. Structural constant identity and lossless rich notes remain open.
+- Validation: 516 Jest cases accounted for (515 passed in final grouped run, the one obsolete unmatched-graph inventory assertion corrected and rerun successfully; the two notes cases also rerun); seven standalone import-source boundary cases; six mounted Chromium cases including three authored fixtures. No full-release certification or new native encoding.
+
+## 2026-11-30 - Forecast projection extents and signed Line residual publication
+
+- Close GTX-081: a mounted baseline reproduced zero forecast paths for a valid two-step forecast. Extend automatic display bounds from accepted forecast points and enabled interval samples, honor manual/log eligibility, retain future-only series and project the forecast path through the existing shared XY trend geometry from the final statistical observation. Preserve original-scale fit signatures; reject older forecast render geometry caches without the new projection version.
+- GTX-015 (Line residual slice): a mounted baseline reproduced unkeyed residual output. Capture the owner/source revision with statistical input; publish through existing DataViews `publishComputedView` using `line:residuals`. Write only admitted physical row/replicate cells, retain blank missing/excluded/unfitted cells and spare columns, and reuse the output identity instead of remove/recreate. Preserve older unproved matrices until actual recomputation. Keep the broader shared lifecycle certification open.
+- Validation: 94 focused Jest tests and 60 DataViews Jest tests; five Chromium cases passed before final padding adjustment; three expanded Chromium cases passed on the final implementation, checking both forecast models, future-only/manual/log viewports, result signatures, archive migration, and residual view identity/source revision after exclusion and edit. No full release-suite or exhaustive interval-render certification claimed.
+
+## 2026-11-30 - Shared observation identity, automatic bounds and distribution summary ownership
+
+- GTX-010: resolve native dataset/plot identity through one shared lookup for reads and mutations; reject contradictory or ambiguous IDs rather than falling back to another series. Box, Scatter and Line use the same lookup. Validate physical observation row mappings, including deleted rows, and cache per-draw lookup results. Remaining observation-specific appearance and structural history require the existing shared physical-identity architecture to be extended, not duplicated.
+- GTX-021: linear and logarithmic automatic ranges share the same validated hint selector. Line/Scatter no longer substitute cached bounds for current plotted extents; preserve valid hints, manual limits and ordinary log fallback. Native stale covering hints and unrepresented independent axis decorations remain open.
+- GTX-055: route ordinary Violin inset, whisker and median marks through the owner summary-style layer in both orientations, with independent body paint, white inset and centered summary stroke. Invalidate outdated Box render-cache geometry once. Report unsupported native median/quartile-line geometry/style explicitly; native independent summary inversion remains open.
+- Validation: 578/578 grouped Jest (eight suites); three standalone Prism contracts; nine existing mounted owner/axis/style cases, new Violin flip/reopen case and existing Violin palette/reorder case passed. The initial new Violin mounted test exposed missing descriptor arguments in both orientation callers; corrected and reran both Violin cases successfully. No new native binary mappings or full-suite certification. All three umbrella issues remain open for their documented architectural scope.
+
+## 2026-11-30 - Forecasting time-axis admission and unavailable-result semantics
+
+- Close GTX-080 at the shared regression engine: unique finite, regularly spaced included time points; no implicit replicate averaging or missing-step imputation. Forecast spacing is derived from the validated axis. Failed autoregressive/Holt-Winters fits return explicit unavailable results, never a substitute linear estimator. Holt-Winters requires two complete cycles of the requested seasonal period rather than silently shortening it. Keep correlation separate; remove synthetic forecast slope, expose failure in the report, reject residual publication for unavailable fits and use the owning Line session. Forecast result contracts invalidate old saved models and sign graph-cache projections even with ordinary overlays off; recalculate previously computed legacy results.
+- Final focused validation: 124/124 Jest tests (six suites), 5/5 Chromium cases (both forecasting models, distinct owners, duplicates, excluded time steps, valid mean mode, current ZIP reopen, obsolete forecast signature migration, GTX-014 isolation and visibility). The broader integration run passed regression.persistence before remaining suites were stopped; no full-suite certification. Legacy ZIP fixtures constructed from current archives with obsolete signatures/results, not authentic historical files.
+- Record separate automatic forecast extent concern (GTX-081) and Line residual publication lineage under existing GTX-015.
+
+## 2026-11-30 - Original-scale XY inference and owner-local observation units
+
+- Close GTX-014: separate the shared original-scale observation projection from log/range/marker presentation; retain sparse physical replicate slots and the existing per-component defaults. Expose grouped raw Scatter and Line observation units in Analysis settings (individual measurements or mean per row), persisted per owner; native admitted XY imports select their verified individual-replicate policy. Invalidate obsolete raw result signatures and recalculate previously computed results from the current source, not a stale report.
+- Validation: 49/49 targeted Jest tests, eight standalone numerical/ownership/restore contracts, four focused Chromium regressions (including two same-component owners with distinct units, a missing replicate, row exclusion, source edit, save/reopen and ZIP fixtures with obsolete signatures and missing legacy default fields), and two native XY owner-projection Chromium cases passed. No full-suite or authentic historical-file certification claimed; the legacy-signature ZIP fixtures are deliberately constructed.
+- Record separate GTX-080: confirmed existing time-series estimators admit duplicate timestamps and silently produce incorrect forecast coordinates; requires coordinated forecasting admission and reporting work rather than a local display restriction.
+
+## 2026-11-30 - Native XY connection, Grouped arrangement, color and legend authority
+
+- GTX-003/004/016: admit last individual-XY connection off in both transports, preserving validated means/replicates targets and agreeing connection mirrors. Extend verified two-series Grouped layout decoding/writing to separated Box signature 41, points-plus-bars and the PZFX median record profile. Reject unproved family/stack combinations. 28 production-generated copies reopen in actual Prism with pixel stability; 24 match independently authored reference images exactly. Four vertical bar references differ in error direction and are not claimed as exact reference parity; the production results match the isolated native layout probes.
+- GTX-004/010: fix the raw RGBA connection-line color offset (205, not 201); use a single shared raw/legacy mirror map across reader and writer. Preserve provenance and unrelated style fields.
+- GTX-019: certify existing fully mirrored PZFX Box/Line legend hide/show with labels unchanged, including four production copy/reopen comparisons to native probes. No legacy offset guesses, creation or deletion.
+- GTX-055: native Box summary-line/error colors are not independently rendered in the tested profile; body border is. Apply the existing distribution representability check equally to occurrence-keyed and indexed summary edits, preventing an independent summary edit from silently repainting the body. Violin geometry/style authority still requires ordinary-model work.
+- Validation: 516/516 targeted Jest tests (three suites), five standalone native graph/source/writer/semantic contracts, 32 production-generated native copy/reopen cases. Scope remains open: other native profiles/cardinalities, entered XY numeric summary, shared observation identity, decorations/axis authority and distribution style reconciliation. No original file overwritten or full frozen-checkout release claim.
+
+## 2026-11-30 - Archive title identity, cold Prism export and toolbar panel mounting
+
+- GTX-001: confirmed archived tabs ordered ?Col: Entering replicate data #2?, ?Col: Entering replicate data? reopened as #2/#3. Restore existing names verbatim at the shared session creation boundary; new/duplicate/renamed tabs still use their existing allocator. Classify only the runtime grid owner ID as derived in native proof disposition; real title edits and UI preferences remain protected. Ordinary Graphitix rename/reopen regression also passes.
+- GTX-016: confirmed cold .graph reopening does not initialize pako, so retained compressed native graph baseline reading failed even with the correct graph hash and summary selector. Move import's redundant loader to the existing shared lazy-loader contract and acquire compression before native export preflight for both formats. No new native binary mappings or changes to proof authority. Real UI copy after cold reopen succeeds for .prism and .pzfx.
+- GTX-079: reproduced Raw values intercepting General on the authentic two-graph archive; its panel was a direct child outside the overflow shell and positioned 35px above the section. Mount dynamic summary/input-mode panels into the rail's authoritative content track, maintaining order and event ownership. No CSS adjustment or forced click. Ordinary two-Box control and narrow-width regressions pass. Close GTX-079 and remove only the resolved witnesses from umbrella GTX-001/016 and GTX-044; their unrelated outstanding scopes remain open.
+- Validation: 529/529 grouped Jest (six suites), final focused proof disposition regression, five standalone contracts, five permanent mounted Chromium cases and two diagnostic post-fix comparisons pass. Actual Prism 10 opens and re-saves exported summary; edited graph stable after reopen, untouched sibling pixel-identical before/after, all unedited original archive members and observations preserved. Evidence: artifacts/prism-three-defects-20261130 (baseline failure and native-report.json). No original file overwritten or full frozen-checkout release claim.
+
+## 2026-11-30 - Statistical admission, report fidelity and computed-result ownership
+
+- GTX-078: reject unsupported 4PL/logistic and other estimator constraints; preserve supported complete 4PL starting vectors and actual nonlinear fixed/bounded models. Share actual optimizer parameter names with admission, reject malformed/unknown rules and conflicting fixed values, intersect intrinsic/user bounds. Version pre-admission cached results for bounded and non-bounded estimators; older valid fits may recompute once. Legacy signature admission and final Scatter/Line mounted cases pass; complete grouped/worker and invalid legacy archive UI certification remains.
+- GTX-012: report actual ROC interval methods, including mixed methods and Wilson-only accuracy. Preserve Scatter residual SD and distinct association/fit sample counts.
+- GTX-015: make captured source revision mandatory for computed DataViews; bind Histogram and Scatter results to originating source/manager. No deletion after a rejected publication.
+- GTX-065/044: ordinary linked structural, recovery, DataView and targeted release tests pass; correct stale Scatter hidden-menu interaction without bypassing the UI. Full frozen-checkout release certification remains open.
+- GTX-014: reproduce display-dependent statistical input (N=5/2/3); larger original-scale observation, persisted unit and display projection refactor remains open.
+- GTX-046: confirm historical unauthenticated access; current reachable main history clean, private Support draft saved outside checkout. Remote remediation pending.
+- Focused validation: regression 51/51, ROC 14/14, DataView 24/24, other targeted Jest 42/42, linked/DataView standalone 72/72, publication contracts 11/11, plus Scatter and computed-primary contract scripts. Sixteen distinct mounted ROC, Histogram, linked, Scatter and Line scenarios pass across focused runs, including the final Scatter/Line cache-version checks. No native Prism codec changes or Git push.
+
+## 2026-11-30 - Native sheet identity admission and issue-register reconciliation
+
+- Reject duplicate declared modern data/graph/analysis identities and duplicate PZFX table IDs or positional-alias collisions before implicit or explicit owner selection. Share the PZFX ordered inventory with transport validation; modern writer refuses malformed project identity before proof/candidate generation.
+- Close GTX-027: authentic one-table-2-box.prism has two declared graphs and three physical graph binaries. Mounted archive reopening retains exactly the two owners and the original source asset; a separately verified native graph-only export preserves every other member byte-for-byte. Synthetic and authentic orphan admission tests pass.
+- Close GTX-052: current selected-sheet application-trace regression passes. Retire GTX-026 historical PNAS decoder report: all four paired graphs now decode thickness, frame/grid, scale, decimal numbering and geometry; residual unknown legacy inverse/legend fields consolidated in GTX-016/019, not declared fully supported.
+- Preserve the newly observed post-reopen native owner/title/summary baseline refusal (GTX-001/016) and toolbar interception witness (GTX-079). These are separate from orphan membership; diagnostic retained under artifacts/prism-inventory-20261130. Do not relax proof checks.
+- Remove completed issue history from the active tracker, retain unresolved IDs/scopes and archive exact previous ledger in the local diagnostic artifacts. No source Prism file overwritten.
+
+## 2026-11-30 - Resolve GTX-051 alternate Column summary profiles
+
+- Admit the exact independently observed contextual geometric-CI selectors and log10 median/SD/none alternate flags at the shared binary/codec boundary. Preserve verified target flags, otherwise use the native-verified canonical encoding; unknown source combinations fail closed.
+- Native reference/render/reopen 28/28 additional production cases, 90/90 cumulative for GTX-051. Nine flag-isolation comparisons, two mounted multi-owner export cases, six grouped Jest suites (527/527) and five standalone contract suites pass. Preserve sibling native graph and original source bytes.
+- Close GTX-051. The independent stale automatic-range hint interpretation concern remains GTX-021; no new native features or relaxed data/identity safety gates.
+
+## 2026-11-30 - Column summary automatic-range authority and owner commit
+
+- Write actual native Column individual-value summary records and raw extents without fabricating automatic bounds. Preserve native automatic/manual modes and manual ranges. Twenty production stress exports across both formats match independent Prism references before and after native reopening.
+- Commit ordinary summary controls and automatic value-axis hint invalidation in one existing owner transaction. Mounted tab isolation, archive reopening and native export pass; grouped six-suite Jest 523/523 and four standalone contract scripts pass.
+- Document the distinct alternate atlas summary profile and remaining external automatic-cache import ambiguity. No guessed selectors or extra native write permissions.
+
+## 2026-11-30 - Horizontal and logarithmic Column summary native copies
+
+- Extend the shared summary encoder to certified horizontal linear and vertical log10/log2 Column Strip profiles, with the physical value-axis record and native orientation bit preserved. Keep data extents distinct from logarithmic coordinates and retain manual axis limits.
+- Native Prism 10 reference/render/reopen: 42/42 production exports across both formats. Mounted Chromium 6/6 and portable focused regressions 14/14; grouped writer/import/document Jest 496/496 before final range-admission refinement.
+- Independent native automatic-range stress tests expose stale cached native range hints and the limitations of old-tick expansion. Keep unsupported automatic range changes gated for newly admitted profiles; document the shared authority refactor under GTX-051/021.
+
+## 2026-11-30 - Reconcile statistical owner and advisor test fixtures
+
+- Exercise actual owner-bound Box calculations, historical signature admission and explicit Survival calculation/restore instead of synthetic results or mutable mirrors. Keep paired differences nondegenerate.
+- Use committed table edits in advisor tests, verify invalid inputs, and assert supported exact conditional/automatic Pie recommendations. Preserve stale-Apply rejection and archive persistence.
+- Keep Histogram GOF/KS presentation checks on bounded representative data. Fourteen distinct advisor Chromium scenarios and targeted persistence/Histogram checks pass; no production statistical changes. Full integration and release verification remain outstanding.
+
+## 2026-11-30 - Consolidate native Column summary authority
+
+- Decode verified alternate Column Strip mean/SD/SEM/none and log10 geometric-mean CI profiles at the shared binary boundary. Remove the duplicate table-import fallback.
+- Preserve the contextual graph-header byte in summary exports; use native presentation and plot selectors with the verified alternate flag. Both transports share the same mode descriptor.
+- 35 native header-isolation comparisons and six actual production-preflight native reference/reopen comparisons pass. Additional alternate-profile import/export regression tests pass. Horizontal and logarithmic writing remain uncertified.
+
+## 2026-11-30 - Authoritative constrained regression and graph overlay ownership
+
+- GTX-064: propagate the optimizer's free-parameter names/count and residual df through generic nonlinear fits, information criteria, grouped comparisons and serialized summaries. Count shared coordinates once, reject unsupported sharing, disclose conditional intervals, and remove eight unused Scatter duplicate-optimization helpers. Version affected result contracts; ordinary .graph reopen preserves correct results.
+- GTX-025: capture the rendering owner before delayed work; resolve the mounted owner host, never a sibling projection. Require current handle/job identity for progress, error and retry publication; settle superseded retries without drawing. Preserve the existing separate table-import progress lifecycle.
+- Verification: targeted regression and overlay Jest suites, three standalone Scatter contracts, mounted constrained 5PL archive round trip, and owner-scoped import/stop/retry browser checks. The existing Heatmap heavy-redraw timeout also reproduces with the original overlay controller; tracked under GTX-044. No Prism-specific changes.
+
+## 2026-11-30 - Native Column summary and shared marker opacity
+
+- Reuse the same verified Column summary encoder and observation model for vertical linear Prism and PZFX, with the native PZFX selector offset. Correct flipped Strip summary decoding without authorizing unverified flipped/log writes.
+- Preserve native error alpha when changing shared marker opacity; verify quantized readback and reject unequal native fill/outline alpha edits. Report the independent-channel limitation in import and persistent fidelity notices.
+- Grouped Prism writer/import/document Jest 494/494 and four standalone contract scripts pass. Native Prism reference/reopen matches for 12 PZFX summary transitions and the shared marker opacity codec. Independent violin paint channels identified; remaining model and encoding gaps documented under existing issue IDs.
+
+## 2026-11-30 - Restore Line uncertainty presentation invariance
+
+- Separate explicit bars/band drawing from the raw sample-SD statistic at the Line series model and owning presentation boundary. Preserve native Source SD/SEM/CI/range and entered-summary selected metrics; do not alter regression or inference.
+- Reject unverified native SD-band encoding in the common Prism/PZFX change planner rather than exporting a different interval. Keep original bytes and .graph persistence intact. Version affected Line 2D geometry caches; preserve current and 3D cache reuse.
+- Strengthen exact model and mounted geometry assertions, including logarithmic bounds, typed SD/SEM, native export refusal, current/legacy/other-owner cache admission, and archive/crash recovery. Migrate advisor isolation test to the owner-scoped question identifier without changing production advisor logic.
+- Full targeted Line model and Prism writer Jest: 246/246; all five mounted uncertainty/restore/owner-isolation scenarios pass. See GTX-044 audit for remaining broader release-suite verification.
+
+## 2026-11-30 - Transactional Box geometry and Prism native text authority
+
+- Commit Box measured geometry with the published frame in both orientations; cancelled draws cannot clear an already restored graph's reserves. Six repeated Chromium manual/crash reopen and first-resize checks passed.
+- Remove redundant path-level Prism write authorization. Declared routes are candidates; native readers, codecs and verified candidate readback remain the authority.
+- Preserve verified uniform native project-note and information-field formatting in modern and PZFX copies; reject unsupported mixed-format edits before generating a candidate. Actual Prism 10 Save As/reopen checks pass in both formats, preserving the original seven mixed formatting runs on the untouched note.
+- Retire local diagnostic test from release discovery. Targeted writer/import and Notes verification recorded in issues.txt; no claim of complete native-format parity or full release certification.
+
+## 2026-11-30 - Reconcile test inventory and remaining presentation witnesses
+
+- Complete reviewed scenario mappings for 22 suites, retire stale bootstrap metadata, and describe native copy export instead of original-file updates.
+- Correct native analysis fixture representation, current Box visibility scenario budget, category legend paint, ROC owner input and semantic inward-border thickness witnesses. Preserve the existing numerical, geometry and owner assertions.
+- Targeted Prism/linked XY tests 24/24; figure dimensions 11/11; four replicate/summary control cases pass after isolated rerun; Pie and ROC targeted checks pass. External fixture governance, temporary local diagnostics and genuine geometry checks remain tracked in issues.txt.
+
+## 2026-11-30 - Preserve owner hydration matrix shape and verify publication sizing
+
+- Reuse the shared view-projection shape policy for payload hydration across all ten grid-backed components; leave replacement/import trimming unchanged.
+- Reconcile the publication geometry regression with explicit automatic versus fixed marker modes. The equivalent responsive resize, fixed-radius resize, Undo/Redo, owner return and archive checks pass without production sizing changes.
+- 99/99 targeted Jest checks, 13/13 mounted archive/ownership checks and both original focal regressions pass. Record the intermittent Line spare-row materialization under parallel load (isolated baseline and corrected checks pass) and remaining source/capacity ownership work in GTX-022; retain the exact assertions.
+
+## 2026-11-30 - Reconcile current test contracts
+
+- Align stale statistical reporting, analysis fixture, figure-size, cache, axis-control and graph-default tests with current contracts; retain numerical, ownership and export checks. Isolate negative Prism recipe fixtures.
+- Targeted DOM/worker checks 66/66 and browser checks 6/7; remaining retired input workflow, timeouts and subsequent rerun results tracked in the full-run reconciliation report. No production code changed in this batch.
+
+## 2026-11-30 - Welcome import ownership and targeted release verification
+
+- Bind the shared Welcome prompt to one pending request; retire superseded previews and event handlers. Serialize confirmed launches and correlate the shared table-import promise to its exact dispatched owner, removing the uncorrelated completion event.
+- Verify original-file copy-only safety and independent input-owner retention, and add fresh-context palette journal, legacy Line migration and edited multiline Heatmap SVG/reopen coverage.
+- Targeted browser matrix: 33/34 passed; standalone import-owner checks 12/12, focused Jest checks 61/61 after isolated desktop rerun, dataset presentation 17/17. Additional Welcome overlap, PCA/Pie journal, grouped Line and Heatmap export probes passed. Retain the Box spare-row exact-fidelity regression (GTX-022) and preset/manual marker-sizing discrepancy (GTX-032). No statistical algorithms, native codecs or unrelated component renderers changed.
+
+## 2026-11-30 - Refine Help and About
+
+- Give the guide and common questions one scoped disclosure style, without altering workspace details styling. Use compact section tabs, readable support panels and independent desktop navigation/reader scrolling.
+- Review all ten chapters and support text against current code; clarify forecast scope, correlation inference, ROC comparison limitations, PCA headers, count-based analysis and calculated-view invalidation. Add practical FAQ entries and consistent About/feedback links.
+- Split the browser checks by lifecycle, guide, support and mobile layout. Verify keyboard disclosure, focus restoration, short-window navigation, search and both Chromium and Firefox. No statistical algorithms, graph ownership or persistence code changed.
+
+## 2026-11-30 - Archive metadata parity, Box axis flips and test-contract reconciliation
+
+- Centralize tab record and manifest metadata in the shared graph archive schema, retaining Prism import names in worker and main-thread saves. Verify actual archive file contents and reopen.
+- Preserve the owner's aspect-lock preference across Box axis transposition; consolidate duplicated draggable axis-title rendering with owner-bound commits. Add a mounted regression for both lock states.
+- Preserve specific unavailable-inference diagnostics for repeated-measures ANOVA. Reconcile numerical oracle tests with exact calibration, and test shared distribution fallbacks against independently verified probabilities.
+- Repair obsolete contract assertions, shared-bootstrap usage, replay-proof fixtures and current-version Box preview cache fixtures. Retain private native Symbol graph verification as an explicit diagnostic while testing UTF-8 offset projection portably.
+- Continue the full test lane through both Jest and Chromium even after an initial failure; preserve the nonzero release gate. Regenerate and verify all eleven Welcome thumbnails.
+
+## 2026-11-30 - Searchable user guide and component analysis reference
+
+- Expand the existing Help & About dialog into a searchable ten-chapter user guide; retain the shared modal lifecycle and FAQ, About and feedback sections.
+- Replace the redundant graph gallery in the guide with eleven native expandable component entries describing input, analysis options and interpretation limits. Search reveals matching entries without accessing graph state.
+- Validate component coverage, expansion, search, keyboard tab navigation, focus restoration and short mobile layout in the existing browser tests. Both Chromium tests pass; targeted HTML, CSS and JavaScript checks pass. No graph, statistics or persistence modules changed.
+
+## 2026-11-30 - Release safety: input ownership and Prism copy export
+
+- Preserve customized raw/summary owners and their history through independent input creation rather than destructive remounts.
+- Export validated native copies without original-file write access, baseline promotion or clearing Graphitix dirty coverage; reject the retired desktop overwrite endpoint.
+- Clarify publication sizes as targets, not enforced output bounds.
+- Verify 48 focused Jest tests, 4/4 input-owner Chromium regressions and 27/28 targeted release checks; retain the Box manual/preset radius discrepancy and the independently reproduced overlapping Welcome import defect. The full migrated native export matrix remains unverified.
+
+## 2026-11-30 - Preserve DataView source identity when switching tables
+
+- Distinguish shared DataView projection from dataset replacement so selecting Raw does not trim spare matrix capacity and falsely invalidate dependent materialized results. Remove the redundant Box-specific projection option.
+- Restore serialized Heatmap views through the same grid projection operation; keep real source-edit invalidation and replayable recomputation unchanged.
+- Reproduce the disabled Center rows (mean) tab with native paste and right-panel centering; cover repeated switching, CSV import, toolbar centering, genuine source edits and archive restoration.
+
+## 2026-11-29 - Box canonical geometry and native saveback
+
+- Align Box import and ordinary serialization with the shared Cartesian layout boundary. Keep editable axis settings and point-sizing reference in config; remove competing persisted frame dimensions and stale layout capture override. Retain legacy geometry migration inputs.
+- Persist only non-default table column widths; restore empty maps to defaults without introducing false local dirty changes when spare capacity changes.
+- Bind derived Box reserves to the committed render-cache SVG, reject incomplete/obsolete cache versions, and restore owner-scoped runtime geometry without persisting it in editable graph state.
+- Both repeated native data/style and width/height/corner resize saveback scenarios pass. Targeted Jest runs pass 59 tests, including the final cache integration tests; repeated archive/recovery verification remains 3/4 (intermittent manual-reopen reserve mismatch). Legacy Prism proof migration and wider regression certification remain open.
+
+## 2026-11-29 - Direct PCA biplot labels
+
+- Use the shared collision-aware label planner in a compact direct-placement mode, with outward vector-tip preferences and no leader geometry. Preserve score coordinates, selected axes, equal metric scaling, and the main graph's draggable-label behavior.
+- Draw small open arrowheads at the original vector endpoints; use the same SVG for display and export.
+
+## 2026-11-29 - Import option ownership and P2 regression certification
+
+- Claim ordinary file import ownership before asynchronous option selection, rejecting superseded and disposed-editor requests before decoding without deferring normal graph draws.
+- Certify independent summary format conversion, role correction, interleaved cell history, sibling isolation and fresh-context archive reopening in Box, Scatter and Line.
+- Correct obsolete PCA large-import and Pie multiple-comparison keyboard fixtures without changing analysis behavior; retain exact source and projection assertions.
+- Focused validation: 10 standalone import tests, 23 Jest tests and 49 distinct Chromium scenarios pass (three corrected-fixture reruns). Broader P2 architecture, native encoding and recovery certification remain open.
+
+## 2026-11-29 - Native sheet authority and legacy legend identity
+
+- Resolve explicit Prism/PZFX table selections uniquely; never substitute a different table. Require declared unique modern graph and data-sheet identities before writer preflight, including no-change owners. Retain undeclared physical members exactly.
+- Share structural legend text resolution across modern and legacy layouts; retain the independently validated modern visibility/write-offset gate.
+- Strengthen multi-source and ambiguous-template admission tests and use a declared sibling graph for runtime-tab writer selection. Verify all 453 tests across the three focused Jest suites and six standalone Prism scripts; retain the separate Box third-save geometry/proof failure as open work.
+
+## 2026-11-29 - Linked owner recovery and DataView lineage
+
+- Preserve inactive linked owner projection revisions and selected derived views in compact recovery records; restore source identities/schema and recompute against the actual source on recovery.
+- Include affected owner metadata in incremental structural/history journal writes, including mixed shared/local coordinate history, and preserve owner coverage when an earlier write is superseded.
+- Verify duplicate-name Line presentation through linked deletion, sibling undo/redo and durable recovery; verify derived view selection and numerical recomputation through both journal storage paths.
+- Update stale tests to enforce the existing read-only derived-view, canonical numeric Raw and unsupported linked-column admission contracts. Focused standalone/DOM tests 102/102; mounted browser batch 13/13. Native PZFX writeback baseline failure and broader certification remain open.
+
+## 2026-11-29 - Reviewed CSS priorities and release regression verification
+
+- Restore the CSS priority gate without changing its ceiling: remove five redundant hidden-state overrides and four unnecessary mode-visibility priorities. Use the existing owner-mode selectors at the correct specificity; retain the reviewed vendor single-row geometry overrides, now restricted to non-nested headers. Remove obsolete focus-suppression review entries. Gate: 49/51, zero unreviewed.
+- Verify Raw/Summary/Raw mode visibility and compact/nested header geometry in mounted Box, Scatter and Line; retain the shared semantic hidden-state test, four grouped-header checks, native descriptive recipe visibility, three log-display-policy tests and fill-pattern popup coverage.
+- Close GTX-006, GTX-029 and GTX-041 after current mounted ROC/PR isolation and reopen, grouped-X example header persistence, and Violin reorder tests pass. No production changes for these verified cases. Correct the Scatter log-base regression witness to assert actual tick values, spacing and reopen rather than a label prefix (GTX-066 remains open for broader interval certification).
+- Record the unchanged Welcome contrast-review baseline failure under GTX-044; do not weaken the accessibility assertion or change the theme without a verified contrast defect.
+
+## 2026-11-29 - Stable DataView tab controls
+
+- Reconcile mounted DataView controls by owner-local view ID instead of replacing all buttons on refresh. Preserve native pointer activation, keyboard focus and export triggers; close export menus when their source is invalidated or removed.
+- Apply hover shading to the complete tab item rather than its label button; keep independent Save and Close controls.
+- Reproduce lost selection when a refresh occurs between mouse press and release; the corrected renderer passes the mounted six-column Heatmap regression, including a real correlation-method redraw, unchanged source/result matrices and full-tab shading.
+
+## 2026-11-29 - Canonical radial presentation and Box inference settings
+
+- Preserve native radial geometry and legacy archive metadata in the exact Pie owner only; remove redundant active-module mirrors and unused new-import slice metadata. Use ordinary category paint for legends and invalidate only affected legacy render caches.
+- Consolidate the Box editable inference-settings defaults, commit schema and capture. Route single-analysis controls through the same owner mutation path as imported parameters, with validated missing-field migration for legacy recipe owners.
+- Verify eight mounted radial import/saveback/isolation cases, six standalone native parameter/ownership contracts and four mounted ordinary Box controls/reopen/recovery cases. Keep remaining cross-family presentation/experimental-unit work and unrelated test failures open.
+
+## 2026-11-29 - Computed-source selection and owner presentation history
+
+- Complete the Heatmap migration to read-only DataViews. Reuse shared computed publication; retain actual lineage until new results are available and restore the correlation selection only for the current request. Published main comparison identifies the local ownership-refactor regression.
+- Replay palette appearance changes against the current owner; use coordinated source identity remapping when geometry changes. Preserve independent source history.
+- Use physical Line group slots for ordinary series appearance, with legacy migration, structural remapping and cache compatibility. Preserve existing native plot identity contracts. Constrain shared toolbar scope-key matches to the requested scope (GTX-040).
+- Targeted regressions pass for correlation source replacement/removal, duplicate Line labels and archive reopen, linked palette undo/redo and owner payload consistency. Keep broader GTX-015/065/062 certification open.
+
+## 2026-11-29 - Authoritative Raw DataView identity
+
+- Share Raw identity resolution and duplicate checks between archive replay, source extraction and manager hydration. Never reinterpret an orphan analysis as Raw; preserve valid positional legacy sources, retain orphan matrices for recovery and reject malformed owner replacement atomically.
+- Five failing lineage/hydration cases now pass, together with 37 focused Jest and 49 standalone tests. Six mounted archive/correlation restoration cases pass; correct the read-only descriptor test to check mutation rejection and detached snapshot independence.
+- Reproduce the distinct computed-source rebinding and linked palette history defects; retain GTX-015/065 for the necessary owner-scoped transaction work rather than adding unsafe descriptor writes or historical payload merge workarounds.
+
+## 2026-11-29 - Reclaim unused toolbar overflow space
+
+- Make unavailable overflow directions genuinely hidden so the shared ribbon rail uses their space for controls. Remove the obsolete opacity-based visibility state and use a single flex viewport with the existing owner-specific scroll lifecycle.
+- Reproduce the 28-pixel Data ribbon leading gap and verify both edge transitions, directional navigation, section switches and tab isolation.
+- Remove overflow-dependent track centering: General, Data and contextual Format tracks remain inline-start aligned at all widths. Protect the invariant with mounted geometry checks across section switches and viewport resizing.
+- Move control inset into the scrollable track so overflow arrows meet the toolbar edges, sharing its outer corner radius and retaining only the inner divider. Verify both arrow edges and corners in mounted browsers.
+
+## 2026-11-29 - Remove redundant analysis-source reads
+
+- Share the identical Heatmap/Histogram DataView source resolver; separate metadata lookup from included-matrix reads, preserving source lineage, exclusions and tab ownership.
+- Certify one included-matrix read instead of three per Heatmap redraw; 43,198-row mounted paste retains all data. Single-run profiled draw decreases from 2.75 s to 2.25 s.
+- Keep the 512-item pairwise workload cap; use an unclustered-row fixture for large Heatmap rendering/isolation coverage. Record pre-existing test discrepancies and defer speculative capacity/memory refactors.
+
+## 2026-11-29 - Verified Prism radial border width encoding
+
+- Decode independent radial visibility, native width presets and automatic-width mode from the same validated record profile used by the writer; no longer treat the dormant +36 float as the active divider width.
+- Fix actual perimeter-width writeback by clearing the corresponding automatic-width bit as well as updating the preset and rendered width. Preserve independent inner-border metadata; require half/whole-point native presets and separate visibility.
+- Certify the modern 3/6-point Pie and 6-point Donut candidates through actual Prism rendering and native Save As/reopen; both legacy PZFX 6-point candidates also pass native reopening. The two Pie candidates match independent Prism-authored references exactly.
+- Retain GTX-008 for the ordinary combined-border vs independent native-border model mismatch. Native inner color, visibility and width encoding is now known; do not activate an incorrect alias or introduce Prism-only editor features.
+
+## 2026-11-29 - Deterministic canonical payload identity
+
+- Resolve GTX-076: select matrix signature representation by persisted row count rather than runtime metadata. Preserve the existing large-matrix exact checksum and full-content mutation detection. Stamp-only capture preserves owner revision and render caches.
+- Admit legacy exact stamped archive signatures only after recomputation and the existing owner/component/schema/Cartesian provenance checks; publish current signatures after rehoming. Add eight regression cases, 57 focused tests and seven mounted archive/isolation/recovery scenarios pass.
+- Verify the previous-round Box archive cache is admitted without dirty-state drift. Its view-only resize redraw and spare-row shape change on immediate re-save reproduce with original code and remain tracked under GTX-044 and GTX-022. Linked-data correctness and 43,198-row benchmark pass.
+
+## 2026-11-29 - Native Prism projection authority and test contracts
+
+- Refuse unverified radial slice-divider mappings at the shared native codec boundary and omit them from active Pie import with a fidelity limitation. Actual Prism 10 scripted Save As/reopen probes retained the proposed bytes but changed zero pixels in three native Pie/Donut profiles. Preserve source metadata, ordinary Graphitix divider editing and the independent existing native perimeter path.
+- Qualify native Cartesian legend relationships by graph family; do not reinterpret Pie/Donut slice references as Cartesian series labels.
+- Reuse the production shared-module bootstrap in standalone Prism harnesses, correct synthetic source schema and FEN identity, retain collision refusal, and verify G0 known blocked profiles by native graph identity and reason.
+- Keep the newly exposed canonical Box statistical mutation-contract defect under GTX-001/011; no Prism-specific workaround. The three existing import-suite mapping failures remain tracked under GTX-044 and related IDs.
+
+## 2026-11-29 - Settled 2D viewport recovery and export certification
+
+- Restore cached 2D graph envelopes without repeating glyph measurement or carried-reserve addition. Preserve saved SVG geometry and project the same reserves into the mounted frame. Two repeated-rehydration regressions cover ordinary and carried-reserve cases; 78 shared tests pass.
+- Certify all eight Heatmap title/clearance scenarios, five of six targeted archive/cache scenarios, and the shared physical export projection across all eleven graph families. Update the mixed Heatmap export fixture to the current Copy menu and verify synchronous clipboard admission, deferred payloads and physical raster/vector output.
+- Record the separate Box payload-signature representation inconsistency as GTX-076: the raw matrix independently hashes to the exact reopened digest. Leave the existing identity format unchanged pending shared compatibility review; retain GTX-036/037 for remaining exact geometry and edited-title archive/export certification.
+
+## 2026-11-29 - Editable grid capacity on viewport resize
+
+- Reuse the shared horizontal capacity scheduler on AG Grid size changes, including when all columns fit and the native scrollbar is hidden. Preserve read-only/linked schema restrictions and owner-scoped, non-semantic spare-column growth. Add a mounted expand-table regression and focused capacity/ownership checks.
+- Classify automatic raw-column appends as capacity changes, consistently with row and summary-column growth: refresh the immutable matrix snapshot without advancing the semantic data revision.
+
+## 2026-11-29 - Shared Cartesian envelope and Heatmap title-band corrections
+
+- Preserve measured combined legend extension and glyph bounds when settling a Cartesian viewport. Publish actual settled reserves to the owner plan and resizer when the committed frame matches. Add three regression cases; all 76 shared tests pass, and the mounted Line title matrix passes with direct legend containment.
+- Reuse the Heatmap scene title-clearance constraint for the correlation scale-title band. Preserve consistent owner layout baselines through bounded hand-offs and keep horizontal single-line title measurement separate. The new overlap regression and targeted Data values resize regression pass.
+- Keep GTX-036/037 open for residual exact geometry failures, full final browser matrix, cache/recovery and export certification. Independently reproduce the existing legend-height and correlation-readiness failures with original source; no statistical implementation changes.
+
+## 2026-11-29 - 3D cached viewport publication
+
+- Resolve GTX-033: use the already-measured 3D legend reserve during cache rehydration rather than applying the renderer measurement delta a second time. Reuse the existing refinement option; no component-specific restoration.
+- Add positive/negative measurement-delta regressions (40 shared viewport tests pass); all four mounted 3D families pass cache, redraw, rotation, legend visibility and archive reopening.
+- Reproduce actual Line legend clipping and Heatmap graph/scale-title overlap. Record their shared layout publication/scene-band boundaries under GTX-036/037, including the new intentionally failing Heatmap regression; defer the larger layout refactor rather than add padding or late geometry repairs.
+
+## 2026-11-29 - Shared input-pane layout and owner lifecycle
+
+- Resolve GTX-073: place the existing data-view tabs and input layout actions in a normal-flow header; move the same action group into the graph header for hidden or narrow input. Normalize Venn table-host markup.
+- Validate panel projection ownership and initiating tab through pointer, keyboard and toggle transactions; cancel stale gestures and make layout teardown idempotent and resource-specific.
+- Verify 49 focused Jest tests, all 18 Chromium layout scenarios and two targeted Firefox scenarios, including crowded tabs, CSS scaling, same-component interrupted gestures, archive reopen and unchanged graph dimensions.
+
+## 2026-11-29 - Graph view and grid accessibility certification
+
+- Restore shared modality-aware keyboard focus cues on AG Grid body cells and headers without changing pointer selection or the range overlay; remove obsolete priority overrides.
+- Update Pie isolation coverage to distinguish canonical figure dimensions from automatic Fit and manual 100% view projections and use the current legend-anchor contract. Preserve all independent owner, archive and interaction assertions.
+- Certify all 25 title-alignment, editing and undo scenarios; verify Survival width 300 -> 372 px with matching canonical owner, payload and DOM sizing witnesses after archive reopening (3/3 declared mutations). Retire GTX-030 and GTX-034. Repeat all four PCA/Pie appearance scenarios successfully; retain recovery and assistive-technology certification.
+
+## 2026-11-29 - Palette control owner admission
+
+- Require the active owner's registered root and consistent DOM ownership before opening or applying a palette or appearance control; accept confirmation only from the current popup. Deactivation and focus return are owner scoped.
+- Remove component-type control references; project only into the registered owner root. Initialize the picker directly instead of retaining a fallback cache. Cancel visual synchronization through the scheduler scope that created it; reject obsolete callbacks.
+- Add mounted stale-control isolation and DOM stale-confirmation/closed-menu regression tests. Record the broader historical whole-payload replay risk under GTX-065; no speculative history rewrite.
+
+## 2026-11-29 - Science AAAS palette and palette popup layering
+
+- Add Science (AAAS-inspired) using the exact ten upstream py-ggsci colors and existing MIT attribution; keep it an optional editorial palette in all categorical graph families.
+- Correct palette listbox and custom-color choice layering using native manual popovers through the existing shared popup positioning and cleanup contract. Preserve workspace stacking isolation, owner ancestry, keyboard navigation and focus return.
+- Add a mounted overlap hit-test regression (fails before correction), exact AAAS catalog coverage and AAAS selection/archive checks across the categorical families.
+
+## 2026-11-29 - Scientific categorical palettes and assignment integrity
+
+- Add Tol Bright, Tol Muted, Tol High Contrast, JCO-inspired, JAMA-inspired and NPG-inspired to the shared immutable catalog and existing categorical pickers; retain historical scheme IDs, defaults and quantitative scale choices. Ship BSD-3-Clause and MIT notices.
+- Replace paint-derived palette remapping with keyed assignment; reuse the assigned category colors in point styles and recover distinct colors after a palette capacity round trip.
+- Separate UpSet membership role paints from the new categorical palettes; commit Scatter density ramp edits through the existing owner mutation path.
+- Extend the appearance persistence matrix to exercise all new palettes on each of the nine categorical families; retain historical compatibility snapshots and record remaining contrast/physical-identity work in issues.txt.
+
+## 2026-11-29 - Clipboard and DataViews owner integrity
+
+- Reject obsolete asynchronous clipboard reads using the existing table/owner token and local/linked source revisions across native, shortcut and menu paste; preserve valid inactive-owner completion and native duplicate-event suppression.
+- Resolve GTX-007 at the shared DataViews notification boundary: distinguish user mutations from projection/source synchronization so PCA and Pie do not capture unhydrated defaults as edits. Verify PCA same-type switching, archive reopening and recovery.
+- Add focused stale-paste and DataViews notification regressions. Record the independently reproduced baseline Pie sizing failure under GTX-034.
+
+## 2026-11-29 - Release-audit reconciliation
+
+- Port Scatter's shared log-interval display/extent contract and worker base/policy/cache identity, plus disjoint DataView tab-action geometry.
+- Consolidate raw and admitted linked structural source publication and history behind the immutable candidate/owner plan, retaining current typed role validation, categorical selection and owner metadata mapping. Reject unsupported transformations before publication; preserve real source geometry in full CSV replacement.
+- Centralize owner-scoped import parsing progress and stale asynchronous file-read rejection. Retain the unload capture safeguard and defer the cross-component presentation-identity refactor.
+- Add focused regression coverage, preserve existing parallel changes and record remaining certification failures in issues.txt.
+
+## 2026-11-29 - Color appearance activation projection
+
+- Project the active owner's color scheme at the existing activation-complete lifecycle boundary, without additional timers. Add a deterministic regression and check logical active-owner identity in the archive appearance contract. Broader intermittent archive restoration remains tracked in GTX-074.
+
+## 2026-11-28 - Immutable scientific color catalog (M0/M1)
+
+- Consolidate the existing built-in definitions, component overrides, palette order and appearance identity in `Shared.themeCatalog`; remove unused mutable palette registration and setter paths. Keep all existing scheme IDs, default policy, owner-scoped payloads and appearance behavior unchanged.
+- Freeze pre-refactor scheme and payload compatibility snapshots covering the eleven graph families. Add independent catalog contracts and a reproducible offline swatch-screening audit. Candidate palettes remain research-only; no new palettes or quantitative mappings are shipped.
+
+## 2026-11-28 - ROC confidence interval boundary reporting
+
+- Explicitly report unavailable DeLong AUC confidence intervals at complete separation (AUC 0 or 1), including zero estimated variance when available; retain the existing numerical estimators and hypothesis tests. Rounded near-boundary AUC values do not trigger this warning.
+- Preserve the limitation in the discrimination table cell, report footnotes and figure-summary projection; reject obsolete ROC report/render caches through their existing validation boundaries without invalidating the independent single-curve and comparison inference signatures. Preserve statistical alert semantics in the shared saved-panel model.
+- Add numerical, reporting, owner isolation, legacy-cache and archive reopen regressions. Update stale ROC test fixtures to use canonical payload loading, the current axis-presentation dependency and the shared p-value display floor.
+
+## 2026-11-28 - Reversible input-pane views
+
+- Add compact Hide input table and Expand input table toggles beside the input view tabs in every graph component. The persistent controls follow the divider and remain accessible when either pane is collapsed.
+- Extend the existing owner-scoped splitter transaction and layout snapshot with the last expanded split, preserving independent tabs, archive reopening, undo/redo and scientific figure dimensions.
+- Add mounted browser coverage for the three views across the component catalog, same-component ownership, editing in the expanded table, archive reopening and narrow stacked layouts.
+
+## 2026-11-28 - PZFX analysis-dependent summary cell writeback
+
+- Remove the redundant summary-only legacy analysis-template gate. GraphPad documents that PZFX does not store analysis results; Prism recomputes from XML data on open/view. Both raw and summary sources continue to use the ordinary lexical XML inverse, complete candidate table verification and native/local proof lifecycle. Modern stored-result protection remains unchanged.
+- Verify native Student, Welch, one-way ANOVA (Sidak), and two-way ANOVA recalculation against explicit RecalcAll after a real source SD edit. Two-way results are lazy and require viewing the result sheet. Parameter import, XY graph lineage and other entered formats remain separate open items.
+
+## 2026-11-28 - Shared PZFX entered-summary writeback
+
+- Reuse the same fixed-format role/axis validation and schema-7 saveback proof for modern and legacy categorical Mean/SD/N data; preserve the existing raw XML inverse. Verify the complete PZFX candidate table against the planned table for both raw and summary writes.
+- Certify the authentic analysis-free legacy bar project through the browser Save command, archive restoration, repeated save and native Prism 10 reopen/resave. Only the intended SD XML cell changes. Keep legacy summary data edits blocked for unverified analysis-bearing template sections, and retain XY and other format gates.
+
+## 2026-11-28 - Shared modern native summary writeback
+
+- Admit verified modern categorical Mean/SD/N owners to the ordinary native saveback proof and canonical physical-table writer; no new serializer or proof schema. Retain the original guard for unverified formats, graphless/incomplete projections and unsupported native changes.
+- Compile native table patches once before analysis dependency validation. Identify changed datasets from the inverse plan and conservatively account for common axes and uncertain/whole-table analyses. This applies equally to raw and summary sources.
+- Keep responsive font resize dimensions out of native save comparisons; preserve their Graphitix archive state.
+- Authentic browser Save and Prism 10 native reopen/resave pass for the analysis-free and Student t-test bar references, including SD=20 in unanalysed dataset C, unchanged native t-test results, and blocked changes to analysed dataset A. Other entered-summary profiles, legacy transport and stale-analysis regeneration remain gated.
+
+## 2026-11-28 - Authentic entered-summary Prism validation
+
+- Derive modern writer physical Y block widths from the existing native format descriptor; preserve the current raw-only authorization gate and shared source geometry validation.
+- Fix ordinary one-way native ANOVA admission for an inactive residual variance diagnostic on entered sufficient statistics; retain native parameters and reject active observation-dependent diagnostics.
+- Fix duplicate multi-source graph inventory at the shared native import boundary. Correct cross-realm test cloning expectations without weakening numerical or structural assertions.
+- Add external Prism-authored summary parity certification: seven projects, 136 numerical comparisons, and exact data-cell parity with seven native PZFX exports. The supplied one-way ANOVA is Sidak, not Tukey. Legacy XY analysis graphs remain data-only. Native summary saveback and browser fit/band fidelity remain uncertified.
+
+## 2026-11-27 — Native summary provenance and data-only imports
+
+- Admit valid entered-summary data without a representable native graph, including datasets omitted by all admitted views, through the ordinary typed owner publication. Keep the distinction between data access and native graphical fidelity explicit.
+- Reuse the existing native document retention, source asset and archive v6 lifecycle for typed owners, without granting native save authority. Guard the whole native document against incomplete writes when entered summary tables are present. Unlinking to independent data relinquishes the original native binding. Preserve typed source identity and structural history through archive hydration.
+- Align Column summary significance layout with the existing inference eligibility. Mounted controls verified three brackets and nonzero layout reserve after computation and redraw.
+- Controlled Prism/PZFX import and archive reopening, graphless access and focused contract tests pass. Authentic entered-summary native writeback, derived graphical fidelity and normal-origin recovery remain uncertified; the native writer is not extended speculatively.
+
+## 2026-11-27 — Restore pre-source .graph archive compatibility
+
+- Admit version 3 independent archives at the existing shared reader boundary. Keep current v4/v5/v6 writer versions and typed/linked validation unchanged.
+- Reproduced the rejection of the original 25-tab `testfile-all-components.graph`; the repaired reader restores all serialized payloads, layouts, preview, render-cache and UI-state records. Add synthetic v3 full/lite regression coverage and retain unknown-version rejection.
+
+## 2026-11-27 — Coordinated native summary XY owner metadata
+
+- Admit complete dataset-block insertion/deletion for supported linked Scatter and Line summary owners using the existing source-axis, publication and history transaction. Remap group slots, unique legacy labels, native plot-keyed styles and coherent series presentation through one logical identity transform. Protect sibling selections, hidden data and detached styles; reject ambiguous mappings and unsupported analysis/observation metadata before source commit.
+- Fix named raw Line per-series regression overlay remapping. Reuse typed title resolution, consolidate identical Scatter style-cache invalidation and share Scatter structural-statistics invalidation across both axes. Restore the actual shared toolbar dependency in two existing raw XY standalone test scripts.
+- 134 focused assertions, four existing Prism validation scripts, two raw XY validation scripts (local models and bundled individual control), and the controlled six-owner mounted test passed, including dataset menus, fit invalidation/recomputation, styles, shared history and workspace archive reopen. Genuine native summary presentation round trips, normal-origin recovery, full framework suites and test-inventory refresh remain uncertified; optional external raw XY fixtures were unavailable. Linked format publication, raw Scatter column operations, remaining metadata profiles and native writeback remain gated. GTX-065, GTX-062 and GTX-016 remain open.
+
+## 2026-11-27 — Native summary XY dataset and format source contracts
+
+- Generalize the shared categorical dataset selection and physical-axis projection to complete labelled/unlabelled XY native summary role blocks. Validate source identity, hidden data preservation, sibling selections and immutable history. Production XY commands remain gated pending common owner metadata/analysis remapping and detached observation-history composition.
+- Add canonical same-width mean SD/SEM with N source conversion using the existing moment kernel, exact immutable history replay and per-owner display rebasing. Independent conversions preserve displayed uncertainty and confidence level. Linked format commands remain gated pending coordinated publication, invalidation and mounted recovery.
+- 129 focused assertions and four existing standalone Prism scripts passed. Browser navigation blocked; full framework, genuine summary-native round trips and writeback remain uncertified. GTX-065, GTX-058 and GTX-016 remain open.
+
+## 2026-11-27 — Coordinated native summary categorical axis transactions
+
+- Extend the existing shared source-axis/owner-column transaction to verified native Column and Grouped Box summary projections. Grouped condition splices and complete dataset-block splices preserve physical identities, hidden data, owner selection, exclusions and group/trace paint; insertion selects the new dataset only in the origin, deletion removes it across selecting owners and cannot empty an owner. Reuse shared history, archive and invalidation rather than separate summary mechanisms.
+- Expose semantic commands on pinned categorical titles and ordinary headers through one menu builder. Validate full native role blocks, retained source cells and physical row/column identity at admission and archive recovery. Preserve earlier archive compatibility.
+- Controlled mounted six-owner editing/history, independent palette remapping and archive reopening, genuine raw modern/legacy row controls and four standalone Prism scripts passed. Linked format conversion, XY dataset blocks, implicit growth, linked duplication, unsupported native analysis/presentation profiles, normal-origin recovery, full framework suites and genuine summary-native round trips remain outstanding. GTX-065 and GTX-016 remain open.
+
+## 2026-11-27 — Coordinated native summary XY row transactions
+
+- Admit explicit insertion/deletion of complete linked native XY observation rows through the existing source identity, history and owner metadata transaction. Preserve hidden datasets, stable row identities and owner-local exclusions; keep categorical structure, role conversion, implicit summary growth and native save authority gated.
+- Validate complete native statistic blocks and row-plan identity rather than scalar roles alone. Resolve linked schema from its owner contract before grid hydration; preserve native Scatter row-keyed labels across structural changes.
+- 102 focused tests, four existing standalone Prism validation scripts, controlled mounted linked summary row editing/history/archive reopening and genuine raw modern/legacy mounted row controls passed. Full framework suites, normal-origin recovery and native summary round trips remain uncertified. GTX-065 and GTX-016 remain open.
+
+## 2026-11-27 — Production fixed native summary ownership
+
+- Publish verified fixed native mean/SD or SEM summary graph projections through the same canonical source binding as raw native owners, before mounting. Multiple graphs retain one physical source and independent owner state. Nonidentity conversions remain detached; native writeback is not granted.
+- Reuse shared cell transactions, history and archive recovery. Keep admitted role mappings immutable and cache validation by mapping/schema/physical identity. Preserve the fixed logical source rectangle across grid capacity restoration, reject nonblank padding, whole replacements and schema edits while linked, and allow explicit detachment even for a single owner. Duplicate and detach operations use the current graph projection rather than stale or canonical physical matrices.
+- Controlled mounted Box/Scatter/Line overlap, shared history, local display settings, Line fit invalidation/recomputation and archive reopening, and controlled modern/legacy native file openings passed. Fresh-origin IndexedDB recovery, full framework suites and genuine summary-native round trips remain uncertified. GTX-065 remains open for coordinated structural/schema edits and broader lifecycle certification; GTX-016 native writeback is still gated.
+
+## 2026-11-27 — Typed native summary linked-source contract (pre-admission)
+
+- Extend the existing canonical linked-dataset store and archive v6 contract with fixed native summary projections. Physical role blocks, editor roles, canonical coordinates, source identity and repeated mappings are validated before admission. Raw and summary sources share immutable source revisions, cell transactions, history snapshots and archive data transport. Typed projection validation reuses the summary editor model and does not construct observations.
+- Reuse the mapped-cell preflight for both cell batches and rectangular paste. Reject conflicting repeated source coordinates and stale mapped owners before grid mutation; retain existing independent summary capacity behavior. The native summary store path is explicitly opt-in and not enabled by the production session. Whole-table replacement, structural growth and linked duplication remain gated for that profile.
+- Controlled grouped and XY linked projections, SD/SEM with and without N, raw/typed disagreement, role corruption, shared undo/redo snapshots, owner-local styling and full/lite archive round-trips are covered by focused tests. The mounted owner lifecycle, coordinated format/structure changes, cache invalidation and genuine Prism round-trip remain uncertified; no writeback authority is granted.
+
+## 2026-11-27 — Shared native summary physical-source projection
+
+- Extract the common physical table/coordinate projection builder from raw Prism import; entered-summary graph plans now project the same native cells by dataset, physical row and semantic role. Reordered subsets, repeated condition labels and exclusions retain source identity. The physical source is shared only within the import plan; detached owner matrices remain independent. Suppress unsupported-table warnings only when every graph and source dataset is represented.
+- Admit source-qualified legacy PZFX mean/SD-or-SEM graphs via the existing modern summary presentation planner, after verifying table directory, dataset-reference order, physical slots and plot occurrence IDs. Reject ambiguous templates and observation-dependent presentations. No writer or production linked-owner eligibility changes.
+- Add focused projection regressions and a controlled PZFX DOM integration test. Correct five obsolete tick-label italic expectations. 68 focused assertions, six standalone Prism scripts, 153 modern fixture raw-import equivalence checks and a Chromium XML positive/duplicate-template negative control passed. Two previously failing native boundary scripts reproduce unchanged on the original baseline. Full Jest, mounted persistence and native summary writeback remain uncertified.
+
+## 2026-11-27 — Concentration-scale 4PL and entered-summary profile inference
+
+- Expose the 4PL X input scale independently of the graph axis scale, and allow profile-likelihood parameter intervals for entered means, SD/SEM and N. Keep existing log10 defaults and the separate local-Jacobian confidence/prediction bands. Persist the owner controls and version affected saved numerical results.
+- Reuse the shared 4PL optimizer for raw and frequency-weighted sufficient moments; zero concentration is an exact plateau limit. Profile refits use the variable residual sum of squares plus the fixed within-X contribution in the F threshold, not artificial observations or Wald fallback.
+- Admit the bounded independent concentration-scale native parameter profile through the shared XY owner planner. Preserve unsupported native definitions; no result values are imported. Other nonlinear profiles and native derived-plot presentation remain gated.
+- Independent SciPy raw-observation profile oracles, increasing/decreasing 4PL, exact zero, variance inflation, native raw 4PL parameter/result reference, controlled summary-native planner admission and archive signature checks passed. The original summary-authored XY-4PL fixture was not available for this pass; native summary end-to-end equivalence and exact curve/band styling remain uncertified.
+
+## 2026-11-26 — Unified raw and summary native statistical parameter import
+
+- Share Box recipe translation, preflight and ordinary factorial source collection across raw and summary inputs. Admit the verified independent two-way interaction and within-row Sidak profile for both representations.
+- Share Line/Scatter native analysis binding and planning; preserve detached summary source UUIDs and unsupported native parameters. Recompute authentic entered-summary individual-observation OLS and requested confidence bands from sufficient statistics, without importing native result values. Keep unsupported 4PL profile-likelihood execution and derived fit styling explicitly gated.
+- Validate matched parameters, 108 focused tests, four native XY suites, mounted source isolation and full/lite reopening. Fresh-origin storage and native writeback remain uncertified.
+
+## 2026-11-26 — Summary editor and ordinary Prism project opening
+
+- Switch blank independent Box, Scatter and Line tables between raw and default mean/SD/N in the same owner without a dialog; retain the Data toolbar. Shared typed headers restore pinned cell borders and center XY spreadsheet-letter default titles without materializing spare datasets.
+- Unify Prism project selection from Welcome and component pickers with the existing ordered import batch, generic import warning and display-only filename provenance. Retire the separate native table viewer. Preserve raw binding/writeback authorization and the typed presentation transaction. Verified mixed XY source plots import with native source styling; derived regression curves/bands are explicitly omitted pending the native fit admission contract.
+- Authentic Grouped/XY and raw companion projects pass mounted opening and full/lite restoration, and direct component picker routing preserves the prior owner. Focused numerical/editor and raw parser gates pass; a pre-existing import-integration assertion differs only in the expected italic:false metadata. Fresh-origin recovery and complete native XY fit admission remain pending.
+
+## 2026-11-26 — Preserve requested Survival Cox models (GTX-069)
+
+- Confirmed in mounted Chromium that clearing Entry Time rewrote a selected time-dependent covariate to baseline, and clearing a selected covariate silently produced a group-only Cox model. Resolve the requested model from owner settings and currently available covariate columns; controls are a non-destructive projection. Retain unavailable selected covariates visibly so the user can explicitly deselect them. Reject unavailable predictors and time-dependent models without interval starts among valid complete-case model rows, including in the advisor and hazard-ratio computation. Keep independent log-rank results available. Preserve compatible valid archive signatures; distinguish blocked-model signatures from older potentially reduced-model results. No changes to Cox numerical optimization or survival estimators.
+- Mounted Chromium verifies clearing/restoring Entry Time and covariates, undo/redo, exclusions/reinclusions, and recovery of both blocked and valid computed models from real `.graph` archives. Add model and browser regression coverage. Permanent structural column identity transactions remain tracked in GTX-065; full development test suites are not run in the mounted environment.
+
+## 2026-11-26 — Owner-scoped statistical input selection (GTX-068)
+
+- Box and Pie resolve requested statistical dataset identities against currently available source inputs through a common pure selection rule. Preserve requested selections across temporary clearing/exclusion and distinguish uninitialized defaults from an explicit empty selection. Box uses the effective inputs for controls, signatures and local/worker computation; remove synthetic missing-group payloads and reject unavailable reference/custom contrasts. Clear superseded computation context on owner-table user edits. Preserve requested identities in workspace archives and existing Box structural transactions. Pie no longer replaces an unavailable reference or goodness-of-fit role silently; unavailable custom contrasts are rejected. The single-table worker cost uses the source-to-trace lookup.
+- Mounted Chromium probes verify the six-to-two paired transition with sparse physical columns, valid significance annotations, real archive recovery and refilling, independent two-group inference, reference rejection and explicit empty selection, and Pie reference recovery. The standard full Jest/Playwright suites, typed/grouped/native fixtures and full structural transaction coverage remain unverified. No significance drawing geometry or numerical engine changes.
+
+## 2026-11-26 — Box inference scope and significance publication
+
+- Resolve applicable single-table overall and pairwise options from the current comparison scope and selected dataset count without overwriting stored tab preferences. Use those options in controls, analysis signatures, inference snapshots, reports and worker/local inputs. Reject unavailable raw, grouped and summary models before publishing successful statistics or automatic significance annotations. Add mounted regression cases for two-group scope transitions and unavailable raw inference.
+
+## 2026-11-26 — Summary table editor and in-place statistic formats
+
+- Align input-mode and replicate controls, restore Box layout selection, remove redundant summary setup button and permanent note, center editable XY dataset titles. Reuse shared raw horizontal growth with complete summary role blocks; distinguish spare grid capacity from declared source geometry; keep categorical statistic rows fixed.
+- In-place statistic format transitions preserve the owning tab, remap values/exclusions, reset dependent analyses and support undo/redo. Blank tables change format immediately; populated tables distinguish label correction and valid SD/SEM conversion. Linked summary schema edits and arbitrary structural splices remain gated.
+
+## 2026-11-26 — GTX-011 independent factorial ANOVA and native summary analysis
+
+- Ordinary two-way ANOVA now uses one independent Type III cell-moment model for raw and entered summaries, retaining unequal N and every included observation. Repeated-measures models keep their aligned-subject contracts. New pooled post-ANOVA comparisons share residual MSE/df and correctly adjusted Bonferroni/Šídák confidence intervals. The grouped UI uses existing owner-scoped analysis controls, and the numerical cache is versioned.
+- Admit the verified modern Grouped summary recipe (ordinary interaction, within-row all pairs, one global Šídák family). Recompute, never import native results. Authentic numerical and mounted full/lite tests, edit invalidation, recipe detachment, tab isolation and independent unbalanced-model tests passed. Other native analysis and linked writeback profiles remain gated.
+
+## 2026-11-26 — Authentic entered-summary Prism source and analysis validation
+
+- Admit numeric POSITIVE metadata and the verified common real-valued native numeric X NOTCONV profile in independent summary copies, retaining actual numeric cell validation and unknown-flag rejection. Preserve native Grouped table format while attesting the equivalent Column analysis layout for a verified single unnamed condition across the entire source; use the existing Student/Welch translator, binding and restore contract. Multi-row and named-condition layouts remain Grouped.
+- Admit ordinary all-pairs Bonferroni–Sidak through the existing common-MSE ANOVA procedure; the supplied native file has an observation-dependent diagnostic enabled and its complete recipe stays unavailable. Actual saved ANOVA, three adjusted p-values and limits match the ordinary summary kernel. Both authentic XY linear regressions match the sufficient-statistics engine; source-plus-derived graph admission, concentration-scale/profile-likelihood 4PL and summary linked writeback remain gated. Authentic Student/Welch import, owner isolation and full/lite reopening tested. No original native inputs added to the published program.
+
+## 2026-11-26 — Native independent Column summary analysis recipes
+
+- Reuse the verified native two-sample/ordinary ANOVA parameter translators with independent entered mean, SD/SEM and N sources. Bind ordered native dataset UUIDs to fixed typed column slots; never attach writeback authority or restore Prism numeric result values. Calculated single recipes recompute through the existing Box engine, uncalculated recipes wait for Calculate, and multiple recipes require explicit selection. Exclude observation-based diagnostics and unsupported designs.
+- Complete recipe execution toggles and decision-level selection for both raw and summary inputs; retain equivalent legacy toggle defaults on reopen. Qualify repeated Box single-table statistical labels with physical dataset positions and include the projected labels in analysis identity. Independent format copies drop native recipe provenance. Repair the standalone Box recovery test bootstrap.
+- Verify controlled summary transports with genuine atlas recipes and graph binaries, independent SciPy references, source edit invalidation/recalculation, owner isolation, full/lite archive reopening and raw native statistical parity. Authentic summary-authored recipe projects and other native analysis families remain uncertified.
+
+## 2026-11-26 — Ordinary Prism workspace admission for compatible summary graphs
+
+- Plan independent summary graph owners from verified modern Prism source and plot identities without changing the native parser inventory or native saveback eligibility. Ordinary project opening and explicit native viewer copies share the same typed owner factory and presentation transaction. Mixed raw/summary projects use the existing locked import batch and native graph order, including failure rollback and stale-document guards.
+- Retain the read-only viewer for unsupported or ambiguous graph views and partially admitted tables; do not synthesize observations or attach raw native bindings to typed owners. Native linked summary mutation, analysis replay, PZFX graph admission and writeback remain gated. The supported-profile browser fixtures use synthetic summary transports around genuine native graph binaries.
+
+## 2026-11-25 — Unified native Prism presentation transaction for raw and summary sources
+
+- Preserve the complete shared decoded graph presentation at graph admission. Raw imports and independent summary graph copies invoke the same owner-scoped Box, Line and Scatter presentation methods; remove the reduced summary-only config projectors. Typed source adapters map verified dataset/plot identities into local role anchors or group slots, without inheriting native writeback bindings. Reuse existing geometry, typography, axis, palette and dataset style translation. Admit displayed SD/SEM independently of stored uncertainty when the necessary sample-size role exists.
+- Verify raw presentation parity, summary style persistence and owner isolation with supported synthetic summary transports around genuine graph binaries. Check authentic atlas summary sources through the production parser and keep unsupported stacked, mixed-mode and forest graphs gated. Native linked summary admission, analysis replay, broader raw/overlay identity and authentic paired supported graphs remain outstanding.
+
+## 2026-11-25 — Shared Prism axis and typography projection for summary graphs
+
+- Share raw and typed XY axis serialization/range mapping and Box categorical axis translation. Admitted independent modern Prism summary graph copies now seed ordinary owner axes, typography, supported frame/grid/legend controls and XY geometry; no native linkage or analysis authority is transferred. Box exact geometry initialization and dataset-specific styles remain pending.
+- Fix reproduced Box axis/grid default leakage between owners: materialize complete axis layout defaults and remove fallback to the previous projection; start complete payload hydration from defaults. Preserve imported owner settings through switching and archive reopening.
+
+## 2026-11-25 — Summary-data integration into current Prism/editor branch
+
+- Merge the complete summary-data history from its original base onto the independently evolved Prism/editor source tree. Preserve the newer native writer and component styling changes, retain the original raw Prism source-identity uniqueness guard, and register added tests with the current scenario inventory and partial-bootstrap review. Preserve existing issue IDs: refactor GTX-055, GTX-056 and GTX-057 become GTX-065, GTX-066 and GTX-067, respectively. Existing Prism test discrepancies are tracked under GTX-044.
+
+## 2026-11-25 — Verified native graph-aware independent summary copies
+
+- Retain graph-selected source dataset identities and order, admitted graph family and a small explicit presentation projection for modern Prism entered SD/SEM tables. Reject ambiguous plot identities, raw observations, incompatible or mixed uncertainty and connection modes; retain the existing data-only copy. No native linkage, full styling, imported analyses or writeback. Tests use synthetic summary transports with unchanged Prism-authored raw graph binaries, not independently authored summary graphs.
+- Preserve explicitly blank Box titles during owner hydration and graph-type control initialization. Use Scatter's manual-axis-label contract for imported explicit labels. Verify full archive restoration of transferred fields; record the remaining shared native style/analysis admission boundary under GTX-065.
+
+## 2026-11-25 — Corrected five-parameter dose response (GTX-063)
+
+- Retain the existing 5PL optimizer coordinates, identify the fitted LogLocation correctly, and derive true LogIC50/IC50 using asymmetry and slope. Derived Wald confidence limits use joint covariance; profile limits and direct constraints on derived quantities are not admitted. Migrate legacy fit-spec aliases without changing fitted coordinates. Count fitted names independently of derived rows. Admit independent summary 5PL in both Scatter layouts and Line (15 total models); numerical raw parity and SciPy fixtures pass.
+- Reject obsolete derived-parameter Scatter result contracts at archive/owner admission, before publishing the report/model; schedule owner recalculation on activation. A genuine old fixed-location raw Scatter archive preserves its coefficients and recalculates the corrected half-response result. Record the separate raw free-parameter-count inconsistency (GTX-064). Full standard test suite and legacy Line archive migration remain uncertified.
+
+## 2026-11-25 — Expanded nonlinear entered-summary regression
+
+- Admit eight additional existing nonlinear models through shared frequency-scaled least squares and inference. 3PL/4PL use entered log10 concentrations; require identifiable parameter covariance and adequate distinct X support. Retain raw optimizer behavior; correct derived concentration reporting and version affected result signatures. Preserve Line overlay preferences across invalidation, matching Scatter. Record the 5PL midpoint contract issue as GTX-063; do not admit 5PL until corrected.
+
+## 2026-11-25 — Scatter entered-summary regression integration
+
+- Admit the same six independent OLS summary models as Line in both Scatter layouts, using the canonical source-role projection, exact signed inputs and shared family fitter. Reuse the grouped result/report/overlay pipeline for single or multiple datasets. Preserve fitted X range and confidence settings, distinguish entered count, total N and residual df, and suppress raw association, individual residual diagnostics and global fits. The typed trend and intervals share the fitted support.
+- Fix stale Scatter report re-adoption: repainting old markup after source invalidation cannot authorize a completed result. Typed report restoration requires a computed signed model. Preserve ordinary raw-data automatic recalculation. Close GTX-061's remaining typed admission scope; retain existing linked-summary and native Prism restrictions and other open issues. Record the raw residual-SD reporting inconsistency in GTX-012.
+
+## 2026-11-25 — Line entered-summary regression integration
+
+- Admit the six validated summary OLS model families in the existing Line analysis and reporting lifecycle. Draw and Calculate share the typed source projection, whole-family fit admission, exact owner signature and physical fit keys. Report entered summary count, total observation count and residual df; suppress association and individual-residual outputs; identify nonlinear local Wald inference. Preserve the existing raw regression path and require valid source moments before publishing a result. Mounted all-model oracle and full/lite typed archive tests pass. Scatter remains gated (GTX-061).
+- Correct the shared reciprocal-slope interval transformation: a slope CI crossing zero cannot yield a finite bounded reciprocal CI. Include parameter count and inference availability in the entered polynomial fit metadata. Record the separately verified name-keyed Line styling issue (GTX-062); no style-identity migration is attempted in this tranche.
+
+## 2026-11-25 - Exact XY analysis identity (GTX-061)
+
+- Confirm and correct Line stale regression results caused by rounded observation signatures. Share exact observation identity with Scatter; scope Line fit reuse to signed owner input and physical dataset identity, qualify duplicate report labels, and validate saved result and overlay provenance. Legacy Line analyses require recalculation when their signature cannot be verified. Typed XY result/report admission remains gated.
+
+## 2026-11-25 — XY entered-summary regression numerical foundation
+
+- Project independent XY mean moments from the shared typed source reader, preserving physical dataset identities and exclusions. Add original-scale frequency OLS for linear, through-origin, quadratic, cubic, one-phase association and decay, reusing the existing QR solver, nonlinear optimizer and inferential interval machinery. Include within-cell residual variation and original observation degrees of freedom; do not reconstruct observations or report individual residual diagnostics. Validate against SciPy/NumPy oracles. Scatter/Line controls remain gated pending shared owner/result/report integration (GTX-061).
+
+## 2026-11-25 — Grouped independent summary inference
+
+- Admit balanced independent two-way factorial ANOVA with interaction, per-condition Welch tests and independent grouped cell comparisons for entered means with SD/SEM and N. Raw and typed factorial calculations share the cell-moment decomposition. Preserve full declared cells, validate factor labels and sample sizes, reject incomplete comparison families, and explicitly report source provenance and multiplicity scope. Observation-dependent models remain gated; unequal N is accepted for Welch comparisons but not factorial ANOVA.
+- Reuse the existing Box owner, worker, result and archive lifecycle. Update the shared Data toolbar availability notice from the same inference eligibility predicate. Explicitly distinguish individual confidence intervals from adjusted p-values in summary comparisons. Mounted full/lite archive and real worker (offline Blob fixture) tests pass; normal URL-based worker loading and IndexedDB recovery remain uncertified.
+
+## 2026-11-25 — Stable statistic headers and independent mean inference
+
+- Fix GTX-059 at the grid header lifecycle: refresh unchanged statistic-role renderers in place and avoid redundant typed-grid header rebuilds during routine repaint. Actual owner disposal still closes the popup.
+- Admit independent arithmetic-mean inference in row-oriented single Box summaries with SD/SEM and N. Reuse sample-moment kernels for raw and entered inputs, including t tests, one-way ANOVA and supported multiplicity procedures. Preserve explicit provenance, invalidate on source edits, keep display changes separate, and reject invalid/unsupported analyses without reconstructing observations. Grouped factorial and XY inference remain pending.
+
+## 2026-11-25 — Summary Data toolbar simplification
+
+- Remove estimate, uncertainty and sample-size selectors from the Data toolbar. Statistic headers are the sole format-change entry point for existing tables. Keep input mode and new-table creation; the setup dialog owns the initial format draft. Separate mode controls from draft format controls, rather than hiding unused selectors.
+
+## 2026-11-25 — Interactive summary statistic headers
+
+- Add table-wide estimate, uncertainty and sample-size menus to Box statistic row headers and Scatter/Line statistic column headers. Reuse the shared format-copy dialog, conversion and owner/history boundary; preserve raw headers, column filters and graph-local uncertainty settings. Match existing grid disclosure and popup styling, provide keyboard navigation and selected-state feedback, and close popups with their owning headers. In-place format changes remain GTX-058.
+
+## 2026-11-25 — Safe entered-summary format changes
+
+- Existing summary input-format selectors now create an independent populated copy, with explicit compatible-value conversion or label correction, instead of opening an empty setup table. Shared role mapping supports all five admitted layouts, remaps exclusions, preserves titles and graph settings, and retains the original owner and its history. SD/SEM conversion reuses the existing sufficient-statistics helper; incompatible roles remain blank. Fix activation renderability for partially entered summaries without valid centers or XY coordinates. In-place schema replacement remains a separate owner/history boundary (GTX-058).
+
+## 2026-11-25 — Categorical summary statistic rows
+
+- Store new independent Box summaries as one column per dataset with fixed, named statistic rows; grouped headers retain complete condition blocks. Preserve the existing XY layouts and raw tables. Use the shared source geometry for entry, validation, exclusion mapping, import, projection and structural planning. Migrate independent legacy Box summaries at archive/owner admission, including graph-local indexed styles and table coordinates. Preserve filtered legacy sources rather than changing filter semantics; block statistic-row sorting/filtering. Native table-viewer summary copies use the new categorical layout without extending native graph import or writeback.
+
+## 2026-11-25 — Entered-summary rendering and control audit
+
+- Preserve grouped summary condition labels instead of borrowing the first group’s labels; retain numeric zero condition labels in Prism copies. Distinguish typed Line interval presentation from observation-only modes, and make Scatter entered intervals independent of raw replicate visibility flags. Reuse interval projection for logarithmic bounds and drawing (including log+1); retain typed vertical intervals in Scatter automatic log-axis bounds. Clarify fixed table dimensions and hide the complete unsupported Scatter graph-type control rather than leaving its label visible. Re-test real independent creation, archive restoration and synthetic Prism transport.
+
+## 2026-11-25 — Canonical cell edits and row capacity (GTX-065)
+
+- Derive ordinary direct source edits from changed cells and canonical axes rather than padded grid dimensions. Existing short rows extend within their existing column identities; append-only row edits allocate only the required observations and participate in the shared row-history transaction. Explicit row splices avoid promoting unrelated spare capacity. Explicit mapped-origin row splices use the same direct-owner planner (mixed native projection integration remains uncertified). Mounted Box regression reproduces phantom column growth on the preceding version and passes after the repair; Box and Line column-splice regressions also pass. GTX-065 remains open for meaningful column growth, full replacements, mapped append/column paths, remaining adapters and recovery/statistical certification. This concludes the dedicated GTX-065 tranche; independent summary-data work can proceed without lifting linked typed admission restrictions.
+
+## 2026-11-25 — Complete grouped block transformations for Box and Line
+
+- Generalize the shared column transform to complete ordered logical blocks for permutations, insertion and deletion, with detached block metadata in the same owner history. Box group palettes and physical trace selections use their respective identity axes; named grouped 2D Line preserves series marker/color/style identities and protects X. Populate inserted group headers in the canonical source transaction; initialize Box individual palette defaults per owner. Correct grouped Box header capture for more than two groups and persist physical statistical source-column indices. Partial group operations remain gated; GTX-065 remains open for other adapters and mapped/typed projections.
+
+## 2026-11-24 — Grouped Box permutations and Scatter observation state
+
+- Extend the existing linked-column transform to complete ordered grouped Box blocks: group palettes, physical trace styles, selected source columns and grid metadata follow their identities. Use canonical source dimensions for reorder rather than padded spreadsheet capacity. Partial moves and grouped splices remain gated.
+- Direct Scatter row insertion/deletion remaps manual/threshold selection state and row-keyed dragged point labels through the shared sparse row mapper, restoring detached entries without replacing subsequent surviving owner edits. Clear obsolete statistical results through the owner lifecycle. Mounted grouped Box and manual Scatter row tests pass; threshold-specific, native mapped and other structural adapters remain uncertified under GTX-065.
+
+## 2026-11-24 — Coordinated linked source-column splices
+
+- Generalize the existing owner-column transaction to logical source insertion/deletion in single-table Box and uniquely named single-series 2D Line. Plan every owner before source replacement, retain only removed column metadata in shared history, and remap current surviving settings on sibling undo/redo. Restore Box statistical choices and Line marker/color/style identities; protect the Line X coordinate. Keep spare capacity separate from canonical source identity. Other layouts, typed linking, native projection adapters and complete recovery/statistical recomputation remain governed by GTX-065.
+
+## 2026-11-24 — Linked observation-row transactions
+
+- Route explicit direct linked raw row insertion/removal through the shared source transaction. Remap each direct owner’s row/cell exclusions by stable observation identity, retain deleted metadata in shared history and preserve canonical columns independently of grid capacity. Replay against current owner settings on sibling undo/redo. Reuse the mapped-row exclusion algorithm and update the authoritative DataViews shared exclusions and their sharing projections together. GTX-065 remains open for remaining owner metadata and structural adapters.
+
+## 2026-11-24 — Independent editable Prism summary copies
+
+- Linked-source column permutation: coordinated owner metadata and history for direct single-table Box and named single-series 2D Line; other linked layouts reject unsupported reorders before source mutation. GTX-065 remains open for remaining structural transactions.
+
+- Offer an explicit data-only copy from the existing native table viewer for supported entered SD/SEM and interval formats. Translate roles, categorical grouping, numeric XY/labels, missing values and exclusions through the shared summary schema and independent owner factory. Preserve native source data; do not bind the copy to Prism or claim original graph presentation, analyses or native saveback.
+- Reject ambiguous layouts, unsupported formats and malformed values before creating an owner. Synthetic PZFX/native transport fixtures exercise ordinary file open, viewer creation, SVG intervals and full document restoration. Native linked graph admission remains prohibited (GTX-065); authentic entered-summary native fixtures still need certification.
+
+## 2026-11-24 — Owner-local summary uncertainty display
+
+- Separate entered source format from displayed uncertainty using one shared capability contract and graph-local `{metric, confidenceLevel}` state. Box, Line and Scatter reuse their native interval renderers. Offer entered uncertainty, eligible SD/SEM conversion, Student-t confidence intervals (90/95/99%) and no interval. Invalid or missing N omits a calculated interval without suppressing the estimate. Preserve the original source matrix.
+- Bind the shared Graph panel controls to their exact owning session, use the existing history/persistence paths and validate the setting with typed payloads. Older typed payloads default to entered uncertainty; raw archives remain unchanged. Linked/structural operations remain restricted (GTX-065).
+
+## 2026-11-24 — Independent entered-summary production preview
+
+- Add the actual owner-bound Data toolbar input control and non-destructive setup dialog for Box single/grouped, Line XY and Scatter labelled/unlabelled XY. Creating a different input format creates an independent tab; validate allocation limits before creating roles. Prevent unsupported raw-only controls and linked/structural operations from entering typed owners.
+- Mounted production Chromium scenarios verify toolbar creation, entered intervals, invalid edit rejection, cancellation, independent raw/typed switches and actual document-level lite save/reopen. Linked owner structural history, full recovery/cache fidelity, summary inference, regression and Prism import remain open. GTX-065 is not resolved.
+
+## 2026-11-24 — Typed owner capture and hydration (partial)
+
+- The three existing component table factories now resolve typed geometry from the exact owner payload. Raw-specific header/replicate hooks do not run on typed grids. The normal component payload loaders verify that the mounted input mode and source schema agree before loading data; grouped Box hydration avoids reconstructing raw replicate headers. Typed captures preserve the canonical rectangle, including blank SD/N roles, and the shared grid publication path bypasses raw-replicate payload adapters and derived views.
+- Emit archive version 6 only for typed sources; raw independent and linked archives retain versions 4 and 5. Validate typed owner layout/schema before writing and after parsing. Preserve the linked manifest schema reference; accept previously generated experimental v5 typed archives. Earlier raw-only readers reject v6 rather than silently treating entered errors and counts as observations.
+- Four mounted Chromium diagnostic owners (Box column, Box grouped, Line XY, Scatter labelled XY) exercise the actual table factories, payload loaders, edit publication, lite archive round trip and independent same-component tab switches. The fixture explicitly installs a typed payload after raw tab creation; normal production typed admission, toolbar format changes, structural owner transactions and complete save/reopen/recovery remain gated. GTX-065 is still open.
+
+## 2026-11-24 — Typed categorical rendering and grid-header integrity (partial)
+
+- Box projects entered categorical estimates and intervals through existing bar and strip rendering, including grouped data, missing estimates/uncertainty, zero uncertainty, median limits and omitted N. The observation-level statistics paths refuse typed inputs; unsupported distribution/stacked graphs produce an explicit notice. No synthetic observations are constructed.
+- Shared typed header projection follows edited source titles and complete column-block moves; raw table settings cannot replace typed role bands. The application CSS no longer clips nested header rows to a single compact row.
+- Actual mounted Box/AG Grid fixtures exercise repeated redraw, raw-data baseline, grouped projection, flipped strip, header geometry and source title movement. The production summary workspace admission gate remains closed; GTX-065 and ordinary toolbar/persistence/Prism integration are not resolved.
+
+## 2026-11-24 — Typed XY rendering integration (partial)
+
+- Line and Scatter consume entered XY summary records through their existing SVG paths; intervals use explicit typed bounds rather than counts of physical replicate columns. Source snapshots preserve sorted/filtered row order and physical exclusions. No reconstructed observations or parallel renderer. Missing estimates and uncertainty remain distinct, including valid zero-width intervals.
+- In the mounted application, opt-in typed-grid fixtures render the two valid intervals in both XY components and keep observation-level statistical contexts unavailable. Ordinary raw rendering and the existing focused tests pass. These fixtures do not establish production summary-table admission or archive/session lifecycle certification. Box, normal Data toolbar integration, GTX-065 owner-wide linked history and Prism support remain outstanding.
+
+## 2026-11-24 — Typed summary source, shared editor and display projection (partial)
+
+- Persist a canonical summary descriptor with linked dataset metadata. Owners receive a derived descriptor, not an independent source schema. Keep an archive payload discriminator so previous raw-only linked readers reject typed input instead of treating SD/N as observations. Direct typed edits require explicit consumer admission; linked summary structural changes and ordinary workspace admission remain blocked.
+- Derive complete role blocks and header anchors from the same semantic source model. Add explicit non-destructive format and whole-group edit plans, a controlled shared toolbar panel and opt-in fixed-schema AG Grid validation. Reject role-invalid cell/batch/paste edits, non-anchor titles, partial column moves and direct physical structural edits. Existing raw grid behavior is retained. Structural commands and toolbar panels still need component-controller transaction wiring.
+- Project summary centers, justified intervals, stable dataset/row identities, missing XY gaps and ranges for downstream graph rendering, without reconstructed observations. This is a renderer-facing data model, not certified Box/Scatter/Line rendering. GTX-065 remains open for owner-wide structural history and metadata remapping. 42 focused Node tests and isolated real-grid/browser probes pass; complete mounted application, recovery and Prism support remain unverified.
+
+## 2026-11-24 — Canonical linked source axes (M1-B2C, partial)
+
+- Establish immutable source-owned column identities and reuse the row identity validation contract. Direct Raw grid reorder/splice operations now supply explicit physical mutation intent; identical datasets can exchange identities even when their cells do not change. Interior row insertions/removals no longer reassign surviving observation IDs by position. Both identity axes are restored by shared history without reusing retired identifiers on new branches.
+- Extend existing `.graph` v5 dataset descriptors, save checkpoints, append hydration and recovery journal records with optional column identity metadata. Older archives receive sequential IDs. Full/lite round-trip, conflicting sibling rejection and store hydration are tested; recovery end-to-end remains unverified.
+- Keep GTX-065 open: source axes are now explicit, but linked owner-local presentation/analysis remapping, mapped source column adapters and typed summary admission still require the coordinated transaction. 32 focused Node tests and isolated Chromium probes using actual AG Grid, linked store and session manager pass. No component graph, toolbar, Prism format admission or statistical rendering behavior has been changed.
+
+## 2026-11-24 — Summary-data foundation and linked source layout (M1-B2B, partial)
+
+- Correct GTX-054 in the shared Student-t distribution and inverse: stable complementary beta arguments at small statistics, log-space extreme tails, transformed-density integration at large degrees of freedom and sign-symmetric quantile inversion without the arbitrary upper bracket. Independent SciPy comparison (3,482 cases) and analytic Cauchy checks pass. Entered arithmetic mean SD/SEM with valid N now supports Student-t confidence intervals through the same kernel. Median and other estimates do not acquire mean-based inference.
+- Define the four summary-source geometries independently of grid spare capacity and sample size. The pure reader validates complete role blocks and source-header anchors; this does not yet add a persisted source descriptor or user-facing editor.
+- Preserve existing raw same-type input layout during linked-tab creation without transferring source graph styling/results. Reject grouped Box→Heatmap mapping rather than treating the second categorical header as a numeric observation. Typed summary inputs remain unadmitted to the raw linked store until the source-owned schema and structural transaction are implemented.
+- Reproduce the remaining GTX-065 shared structural-history defect in actual session/store/undo code with a simulated grid. Keep the issue open for a coordinated source/projection/owner transaction. All 25 focused Node tests and isolated Chromium AG Grid checks pass; full application, standard Jest/Playwright, linked archive/recovery and Prism certification remain outstanding.
+
+## 2026-11-25 — Prism Column graph writeback
+
+- Save normal-orientation Column Strip, Box, and Bar graph-type changes in both directions. Preserve native tables and write graph profile, point visibility, and derived Bar bounds.
+
+- Compose graph-type changes with axis thickness, axis and tick colors, font styles, point shape/fill/border, Box body fill/border, title text, and grid changes. Prism native save/reopen and reference renders verify the supported profiles.
+
+- Save a 51-field Scatter batch covering title runs, tick fonts and colors, axis size and stroke, grid styling, and four series' marker styles. Prism save/reopen is pixel-identical. Read and write tick-style flags as 16-bit values so adjacent color bytes survive.
+
+- Expand marker-shape writeback to native Column Bar, Box, Strip, and Violin graphs when the decoded source type and table format match. Unoutlined stars, colors, sizes, and border styles pass Prism Save As/reopen; a 30-field Box batch and three additional family batches also pass rendered-change checks.
+
+- Validate 32-bit floating-point source spans in the Prism semantic field atlas, including tick-font-size provenance.
+
+- Write edits to existing Prism axis-shading spans through their validated paired mark indexes, including endpoint moves and active span color/opacity. Preserve nested spans and reject unsupported structural changes. The writer regression passes; native Prism reopen was unavailable for this pass.
+
+## 2026-11-24 — Prism graph writeback
+
+- Save thin Cartesian axis strokes down to 0.5 Prism points, including the 1.25 px toolbar setting.
+
+- Show the imported Prism or PZFX filename in the workspace header. Close the save prompt after a successful Prism update while retaining unsaved Graphitix settings.
+
+- Save mirrored and inward frames, hidden axes, scale bars, and whole-point sizes on supported mixed-format title runs. Save XY uncertainty visibility while preserving the selected error summary.
+
+- Save supported font-family changes within mixed-format titles, including axis titles. Preserve neighboring runs that inherited the original font.
+
+- Save tick font-size edits made through the Graphitix toolbar. The native save uses the chosen size independently of viewport scaling.
+
+- Save bold, italic, opaque color, and baseline script on existing mixed-format title runs with unchanged text and run boundaries.
+
+- Save supported Box axis visibility, plain frames, and major tick lengths. Native Prism verified them against authored settings.
+
+- Save grouped layout changes for verified two-series Bar and Individual values graphs, including flipped and stacked Bar layouts. Preserve the error-bar direction unless it is edited separately.
+
+- Import and save grid color and transparency for Line and Scatter XY graphs whose native X and Y grids share a color.
+
+- Save font family, color, bold, and italics for single-run graph and axis titles, including title text edits in the same save. Save X/Y tick font families and sizes. Windows Prism projects can reuse or add a plain font family in the existing document directory.
+
+- Save Prism graph dimensions after width, height, or corner dragging. The native save stores axis lengths and excludes Graphitix viewport sizing and zoom metadata.
+
+- Save opaque X/Y tick-label colors and supported X/Y axis-label font families. Line's per-series Connect points control now supports Undo and saves back to compatible Prism graphs with at least one connected series.
+
+- Save native Column Strip↔Bar changes in both directions while recomputing Bar bounds from raw observations. Compose log base and scale edits in either order, and write tick-font sizes for the validated Survival profile. Prism certified 213 mixed fields across Column, Line, Box, Scatter, Survival and Pie; every saved file reopened pixel-identically.
+
+## 2026-11-23 — Prism graph binding, marks and legends
+
+- Save opaque axis strokes through matched raw and compressed drawing colors on verified two-axis graphs. Save explicit opaque X/Y label colors and individual Line connection flags through the existing writer. Native batch verifies the visible color of each feature and the paired reconnect reference.
+
+- Write inherited single-run axis-label italics and switch already-connected Line plots between replicate tracks and connected means. Both connection directions matched the Prism-authored references. Native certification now accepts graph-only JSON batches and verifies unrelated archive members before running Prism.
+
+- Extend native graph saveback to filled and outlined XY Scatter diamonds, linear-axis power-of-ten numbering, and X/Y label italics where the source has a writable single text run. The native batch records each field's readback and visual omission check independently.
+
+- Save filled star markers on native XY Scatter graphs through the existing Prism style writer, including combined marker color and size edits.
+- Native saveback certification can prepare selected projects concurrently and render them in one Prism session. Optional omission controls compare a complete edit batch with the same batch minus one field, so another change cannot mask a missing visual effect.
+
+- Keep original PZFX values and exclusion flags available in the shared read-only table viewer when a native graph is rejected. Scope cancelled import rollback to the originating workspace, tab list and document generation.
+
+- Recover uniquely verified binary-only dataset links and reject contradictory links before binding data or styles.
+- Read native grouped bar-body visibility independently of mean and SD summaries. Project verified graphs into the existing Box Individual values or Bar controls.
+- Restore Cartesian legend entries by native plot identity and render Prism stars using the existing shared symbol path.
+- Keep imported linked tabs together so multi-graph workspaces reopen from saved archives.
+- Require native graph and owner identity in audit receipts. Correct fixture selection in the Windows admission test.
+- Require decoded per-plot modes for source-backed graph admission; categorical headers and style records cannot override malformed plots. Keep rejected native graphs read-only instead of inventing a table-only Box view.
+- Return stale multi-graph imports as cancellations and roll back the import's new owners; repeated native saves report accurately when no further native change is needed.
+- Preserve unambiguous source-column mappings by dataset UUID even when an analysis recipe remains unsupported; execution authorization stays separate.
+- Recompute the verified raw-concentration 4PL through Scatter's existing fit engine. Admit the verified Survival proportions graph only when source, analysis, result, and plot UUIDs agree; the ordinary Survival component recomputes curves from raw observations and applies supported censor, risk-table, and percent-axis settings. Saved Prism curve rows and statistical results remain excluded.
+- Checked native plot/property ordering across 259 Prism archives (415 multi-series graphs). All decoded color records align, including graphs with non-contiguous plot IDs; the earlier reordered-array control has no native reproduction.
+
+## 2026-11-22 — GTX-012: confidence-interval integrity and Line coefficient completeness
+
+- Reproduce two figure-only reporting defects in the current build. A compact estimate could be rounded independently of its confidence limits and shown outside the displayed CI; Line generated and retained coefficient tests but the figure projector ignored its `coefficients` section, including for a single regression. The legacy Line source model also preselected eight coefficient rows for large fits.
+- Format each estimate and its CI **atomically at the existing `statsFigureSummary` boundary**, using common precision derived from the source interval width. Generic metric/range rounding touches only text outside that unit. Normalization preserves the original report, numeric p-values and user metadata. Keep source regression estimate and interval adjacent in the existing Line and Scatter figure builders; no new reporting model or statistical algorithm is added.
+- Project all small Line coefficient sets and represent large ones by the complete source family size. Remove the unneeded first-eight coefficient selection from the Line figure-summary builder without changing its detailed statistical tables. This follows the same all-or-none reporting policy already used by Scatter and Box.
+- Add permanent source-level and precision tests, including 2,000 deterministic narrow-interval variants, regression coefficient groups, all-small versus large-family Line cases, and report immutability. Seven focused node suites pass (142 tests); 22 controlled SVG presentations across eleven components render in Chromium, including two independently owned Line views; production bootstrap and vendor checks pass.
+- Full application Jest/Playwright and genuine `.graph` save/reopen are not certified in this environment (browser navigation is administratively blocked and npm test dependencies are absent). Keep GTX-012 open for method-by-method independent numerical oracles, remaining legacy preformatted statistical values, and full owner/reopen certification. Prism, CSS and statistical engines are untouched.
+
+## 2026-11-22 — GTX-012: eleven-component summary-table boundary audit
+
+- Independently audited the source-generated statistical summaries of **all 11 graph components** with one, two, three and large result families, omnibus/post-hoc mixtures, empty results, and distinct tab owners. Add `scripts/stats-all-components-audit.test.cjs` with 960 deterministic count/coverage scenarios, source-immutability checks, and targeted cases for factorial ANOVA, multiple Survival overall tests, multi-coefficient Scatter and resource-limited Surface. Confirm all 22 one/large-family SVG projections in headless Chromium with owner isolation and correct viewport reserves.
+- Repair shared compaction where Line/ROC/Survival/Venn expanded indefinitely or selectively showed early individual results. The five-row figure now strictly reserves slots for primary tests and full-family disclosures before optional diagnostics or coefficient rows (no over-limit insertion bypass); it shows all source results in a small fitting family or a truthful complete-family disclosure; ROC preserves its classification and inferential context and prespecified paired comparison. Pie reports the multiplicity adjustment method rather than only a threshold; Histogram and Heatmap summarize entire large fit/result sets.
+- Prevent selective **primary** statistical tests, not only pairwise contrasts: grouped Box now reports all factorial effects together when necessary (rather than Group and Condition while silently omitting the interaction); Survival combines named log-rank, Gehan–Breslow, trend and Cox likelihood-ratio tests when present. A single Scatter regression never counts its additional coefficients as separate datasets; it displays all small coefficient sets or an explicit coefficient-family count. Multiple independent Box post-hoc tables retain separate provenance.
+- Fix the shared Surface projection to avoid repeating the input geometry and overflowing the five-row figure budget when resource limits and invalid-row counts coexist. All changes are in figure projection/source summary-model metadata; statistical engines, complete reports, Prism, CSS and saved tab settings are unchanged.
+- The full installed-dependency Jest/Playwright suite and application-level `.graph` save/reopen remain unverified here. Keep GTX-012 open for typed reporting and independent confidence-interval/multiplicity oracles.
+
+## 2026-11-22 — GTX-012: scientifically coherent figure summaries and shared compact numerical precision
+
+- Verified source-side selective-reporting defects. Box ranked post-hoc comparisons by smallest decision p-value and retained only eight; Scatter ranked Holm pairwise results and retained eight; Heatmap could list only five significant pairs or the single strongest nonsignificant pair. These component-side selections happened before the common figure summarizer and were not detectable from its input. No statistical engine or full canonical results were wrong.
+- Make each actual comparison family atomic in figure reports. For large families, Box and Scatter now include the full tested count and reference to the detailed report; Heatmap reports an explicit number meeting the configured criterion over its full computable family. Small families keep every contrast if it fits; they otherwise receive one family-wide statement, never a p-value-ranked subset. Distinguish Scatter overall-model tests from its pairwise family. A grouped Scatter summary also summarizes large numbers of individually fitted datasets rather than forcing unlimited output rows.
+- The Box figure now reserves room for the omnibus and comparison-family statement instead of forcing all effects/comparisons into an unbounded figure. Per-graph figures remain a **maximum of five rows for the verified Box summary paths**. The full canonical report, including every q statistic, adjusted p-value and interval, is unchanged.
+- Centralize compact p-value formatting in `Shared.pValueFormatter`: three-decimal presentation, a `< 0.001` display floor, outward rounding of explicit inequalities and threshold-aware comparisons near 0.01/0.05/0.1. Shared effect/test/CI presentation uses concise numerical precision, with scientific notation for small nonzero values and narrowly separated interval limits. Raw numerical values and the full report are unchanged.
+- Correct a pre-existing Fisher-z CI numerical *test oracle* to agree with the independent analytic Fisher transform; no statistical production algorithm was modified. Add dependency-free tests for computed Box Tukey/Games–Howell/Nemenyi statistics, Box/Scatter/Heatmap source families, compact probabilistic/numeric formatting, source immutability, separate tab owners, and in-memory Chromium rendering. Keep GTX-012 open for a comprehensive typed reporting migration and independent cross-component confidence-interval/coverage certification. Prism, CSS and figure styles are untouched.
+
+## 2026-11-21 — GTX-012: explicit comparison coverage in compact statistical figures
+
+- Reproduced source-level omission: a Scatter report with ten computed comparison entries could show only the first on the figure and give no indication that nine had been excluded from the compact view. The full statistical results were intact; only the summary's claim to coverage was misleading.
+- Fix the shared `statsFigureSummary` projection, not Scatter's calculations or the SVG renderer. Track each represented source comparison row by object identity, including multiple entries combined into one visible row. When comparisons are omitted, append an exact coverage statement directing readers to the full results. Explicit explanatory/metadata rows are excluded from the comparison count.
+- Add dependency-free tests for truncated Scatter families, fully displayed Box families, aggregated Pie comparisons, separate owners and non-inferential notes. `GTX-012` remains open for independently verified p-value/CI reporting concerns; no Prism or CSS files changed.
+
+## 2026-11-21 — GTX-017: Box visual-owner activation and archive fidelity
+
+- Verified the real defect in the supplied archive with Chromium: changing violin extent mutated only a module-global value while the live owning session, independent runtime record and `.graph` payload were still stale. Activating another Box tab then let an old runtime snapshot overwrite the owner and misprojected the visible controls.
+- Normalize a complete owner-scoped violin/group-layout/per-graph-type border slice using component defaults. After hydration, bind the active Box controls from its owning session (never from an older runtime record); runtime snapshots may bootstrap an unhydrated owner but cannot replace later edits. Project violin controls, layout and border state together on activation.
+- Commit violin extent, bandwidth mode/manual value, density samples, grouped view and graph-type border mappings synchronously to the event's explicit owner, mirrored runtime record and canonical `.graph` payload, **before** scheduling draws. Record the last manual violin bandwidth in local `.graph` settings so auto/manual toggling survives reopen. Older payloads without a violin/layout setting now hydrate from explicit defaults, not the previous tab's projection.
+- Verified in Chromium with two actual Box example graphs: repeated A/B activation, different violin settings, grouped-view changes, graph-type changes, a custom border-width map supplied through the supported payload hydrator, rejection of a deliberately stale runtime snapshot, real workspace `.graph` export and a fresh-page import of two independent Box tabs. No page JavaScript errors. Added a permanent Playwright E2E regression; it requires the normal installed test dependencies and standard-origin test server.
+- Closed GTX-017 in `issues.txt`. Prism import/saveback, CSS, and other components are unchanged.
+
+## 2026-11-21 — Source-qualified Prism graph recovery (bounded E1/E2)
+
+- Prism source-qualified Column implicit-X recovery now accepts the verified Prism-resaved marker-only `0x0040` presentation-bit variant while rejecting unrelated flags; native fixture changes from the current development branch remain intact.
+- Recover the 15 historical marker-only Column instances (one native graph UUID shared by 15 controlled variants) using the existing canonical Line/implicit-row-X projection. Require verified native plot count, unconnected marker series, distinct dataset identities, and row-position-axis evidence; leave native source bytes and provenance intact.
+- Recover the controlled mixed-source/derived XY linear-regression graph as Scatter + a **recomputed** OLS fit. Require native-ID-proven source and fitted plot roles, exact native OLS analysis/options, validated source cells/replicates/exclusions, and source-bound style projection; do not load saved fitted values. Adapt the existing derived-XY presentation projection to observations that follow fitted-result plots in native graph input order.
+- Leave the raw-concentration nonlinear 4PL example blocked: its fitted curve/optimizer/inference semantics are not yet equivalent to Graphitix. In particular, do not silently import just its observations as if the native graph were complete.
+- Add 15 genuine native Column variants, native OLS positive/negative controls, and an unsupported nonlinear control to `npm run test:prism:source-qualified`. Native graphs remain independent, and no new decoder or renderer layer was added. Real Chromium captures are available for the Column and OLS graph. Full Prisma application parity, browser `.graph` reopen, and nonlinear native writeback are not certified.
+
+## 2026-11-21 — Evidence-authoritative Prism graph admission across families (GTX-004)
+
+- Make the **existing** native graph-presentation issue check authoritative in both the Prism graph inventory and editable import. A readable source table, a categorical graph header, or a default component no longer substitutes for missing/invalid source-backed plot evidence. Explicitly reject unverified XY and Column family choices, contradictory categorical body families, unknown native plot/presentation/uncertainty values, and absent graph binaries. Preserve original native graph UUIDs and source provenance.
+- When every native graph associated with a data table is unsupported, present the table through the **existing read-only native-table viewer**, not a generated editable `:table-only` Box plot. Preserve ordinary data-only operation for tables that have no associated native graph. The same non-substitution rule applies to PZFX native templates; separately verified analysis-derived graph paths remain unaffected.
+- Decode 0x009c series-body evidence once per native binary. Retain separate `verified`, `partial`, `mixed`, `invalid`, and `unavailable` evidence states rather than inventing a second style decoder. Guard the importer against ambiguous XY connection type and explicit rejected graph selections.
+- Add `npm run test:prism:admission`, exercising the actual import/inventory path with authored bundled fixtures and synthetic corruptions across Column/Grouped/XY, including independent sibling graphs and read-only source recovery; update integration and semantic-projection expectations that previously treated default graph fallback as success.
+- Bounded fixture comparison: **159 projects, 291 graph views, zero inspection errors** before and after. **17** previously accepted unverified views now report explicit unsupported status (15 Column default Box, 2 XY default Scatter). The native 3D-Cell 80-view project, genuine grouped bar variants, and existing typed graph presentations retain their classifications. Restoring a blocked native type requires Prism-authored visual/record evidence, not a guessed component. Jest, Chromium tab reopen and Prism application E5 remain independent certification gates.
+
+## 2026-11-21 — Prism Grouped BinCount bars (no-summary drawing mode 10)
+
+- Fix genuine `3D-Cell-LD-Distribution-Analysis.prism` Grouped bar imports: eight `*-BinCount` graph UUIDs and `Z-Bins-Legend` use native mode 1 / presentation 3 / draw code 10 / flags `0x0801`, with independently verified Bar-family style and interleaved layout. The existing decoder handled codes 8/12/14 but rejected 10, so unsupported native graphs could be mistaken for generic table-only Box plots with markers.
+- Extend the **existing** `isNativeBarSummaryPlot` predicate to accept code 10 only when the same native no-summary fields used by code 8 corroborate it. The existing graph-type and point-visibility projections consume this shared predicate; no Box rendering or Prism writer change, new parser, or Graphitix-only import adapter.
+- Genuine-file before/after inspection: 80 native graphs, 75 source tables, nine corrected native classifications, eight redundant table-only placeholders eliminated, and zero other native graph classification changes. All eight BinCount imports retain 27 source values, one replicate and three native series colors; the separate legend source has nine values. The 35 pre-existing points-over-bars classifications are not modified without native visual parity evidence.
+- Expand the existing Grouped regression with code-10 and mixed code-8/10 positive controls, contradictory native flags/summary negative controls, and Strip-body rejection. Existing Grouped, binary, multigraph, source mapping, semantic graph and native numeric/saveback contracts passed. Browser import/reopen and GraphPad-native E5 were not certified in this environment.
+
+## 2026-11-21 — Grouped Prism bars with native no-summary drawing mode 8
+
+- Fix `grouped-bargraph.prism` (`GLSL-BinTotals`), an independently authored Grouped `y_single` interleaved bar graph whose three native series use mode 1 / presentation 3 / error 0 / drawing code 8 / presentation flags `0x0801`. The previous Grouped bar-family predicate accepted drawing codes 12/14 but rejected this genuine no-summary bar encoding. This is a native series-presentation discrepancy, not a missing Box graph feature or a data-cardinality error.
+- Extend the **existing** `isNativeBarSummaryPlot` predicate in `js/shared/prismBinary.js` only for drawing code 8 corroborated by the separate `0x0801` flags and decoded `groupedSummary === 'none'` center/summary fields. Preserve the independently verified Grouped header arrangement, per-series Bar style-family evidence and orientation. Do not treat code 8 alone as Bar evidence, or accidentally route a Strip-bodied code-8 graph into the points-over-bars subtype. The shared point-visibility reader uses the same predicate, yielding **Display points = None**.
+- Verify production import of the genuine graph: native 3×3 Grouped matrix (Day 1/3/7; Bottom/Middle/Top), nine observations with exactly the original values, no invented replicates. Expand the existing Grouped regression script using **in-memory controlled mutations** of a committed authentic Prism fixture (no user-provided projects distributed), covering pure and mixed code-8 Bar series, contradictory flags/center/uncertainty/drawing modes, and Strip-style rejection.
+- Across 158 unique accessible Prism archives and 211 native graph views (41 Grouped), only this previously unsupported graph changes classification. Existing binary/import, Grouped, XY, multigraph and numeric-saveback regressions pass. Live Chromium and Prism-application save/reopen remain unverified because the browser blocks navigation to the local test server. No new parser, component-specific adapter or expanded native writer permissions.
+
+## 2026-11-21 — Grouped Prism bars with one replicate (native per-series summary decoding)
+
+- Correct the shared `prismBinary.js` Grouped presentation decoder for independently authored Prism `y_single` grouped bar graphs. Prism may encode a bar without an uncertainty summary as `0x8028` mode 1 / presentation 3 / error 0, alongside a presentation-5 summary bar in a different series of the same graph. The earlier all-series-presentation-5 requirement incorrectly rejected the entire graph. Recognition still requires the independently verified categorical layout, bar body in each native `0x009c` style, compatible per-plot drawing flags and orientation; unknown/contradictory records remain unsupported.
+- Share the existing validated summary-plot predicate between graph-family recognition and points-visibility mapping: both one-replicate and replicated grouped bar graphs import as editable Box/Grouped bar with **Display points = None**. Retain actual source replicate cardinality, physical source columns, group/condition labels, original Prism bytes and saveback provenance. No Box renderer or owner-state changes.
+- Add synthetic in-memory `y_single`/mixed-mode native-fixture regression and negative controls to the existing Grouped presentation test. Independently checked both user-supplied genuine files (nine/18 raw observations, 3×3 grouped structure, no duplicated replicates), plus 165 accessible native projects/219 graph binaries: only the previously unsupported single-replicate user file changes classification. Chromium is not certified in the current environment because local server navigation is blocked.
+
+## 2026-11-21 — Prism XY native-presentation admission: no invented connection topology (bounded E1)
+
+- **Root cause:** the existing binary reader deliberately left malformed or contradictory 0x8028/0x009c XY series evidence unresolved, but the shared `tableImport` eligibility gate still accepted the graph. The Line renderer then used its ordinary legacy fallback (`connected replicates`) as if it were the native semantics. A physically valid source table cannot establish whether a native graph connects the individual replicate tracks or their group means.
+- **Fix at the existing boundary:** require a verified per-series native line/point connection and, for *connected individual observations*, a verified plot-owned `means`/`replicates` connection target before admitting a native XY graph as editable. Reject inconsistent/absent connection receipts, preserve the original graph in the unsupported inventory and preserve all raw source tables. Do not infer presentation from Prism graph header tuples, dataset names or the visible graph. No new runtime parser, graph mode, state layer, or Prism-native writeback.
+- **Regression:** extend the existing XY test with five in-memory malformed native records (invalid 0x009c target, contradictory enablement, invalid 0x8028 connection, unknown drawing mode and categorical style misclassified as XY). The negative tests also run by default against a *synthetically modified copy* of the committed `line-native-saveas.prism` fixture; they are **not** Prism-authored positive examples. All five original XY variants plus the independent Foxa1/Nr2f1/LUMA project remain correctly decoded.
+- **Broader E1 census:** 155 distinct accessible, Prism-authored project files, 208 graph views, zero inspector errors: 149 typed native-family mappings, 36 line/point mappings, 22 unverified/table fallbacks, 1 unsupported view. The 22 are **not** proof of native fidelity; they split into 15 Column→Box, 5 Survival→Survival and 2 XY→Scatter mappings. This is a smaller available corpus than the roadmap's historical 360-project Atlas and does **not** constitute near-complete visual, statistical or native writeback certification (E3/E4/E5).
+- **Chromium control check:** reimported three separate genuine XY presentation controls (individual replicate tracks, mean without error bars, mean with error bars); 12/6/6 expected markers and 0/0/6 error bars, with source-mode restoration after user selector changes. This is a bounded E2 regression, not a test of the synthetic damaged records or general E3/E5 parity.
+- **Architectural decision:** retain and strengthen the existing native record schema → semantic source-owner projection → Graphitix control/rendering architecture. Do not introduce another decoder layer or promote uncertain family mappings. Continue GTX-001/004/005/010 and the central graph-type gap register with genuine native evidence and E2–E5 acceptance gates.
+
+## 2026-11-21 — Prism XY connection-target decoding independent of graph template identifiers
+
+- Fix an E1 import regression in genuine multi-graph `5-aza-2'-dC experiment.prism`: Foxa1 and Nr2f1 were drawn as individually connected replicate trajectories instead of **individual markers with connected means**. The previous decoder required one pair of native graph-header values (`0x0013+26/+42`) copied from an initial one-graph fixture; unrelated Prism project graph headers use different values for the **same** graphical presentation.
+- At the existing shared binary/source boundary, validate the owning plot (`0x8028`) as connected, XY and individual-valued, and the exact plot-owned RGBA style (`0x009c`) as a connected line with an explicit means-versus-replicates target. Require consistent fields; unknown/malformed style layouts remain unclassified. No graph-name, native graph ID, column-index or Line-component import workaround. LUMA remains mean-only; the previous five XY variants and Grouped graph-type import retain their semantics.
+- Expand the existing native-fixture regression to test all three source-identified graph owners, editable Line models and physical observation markers, unrelated header values, contradictory plot/style fields, categorical style rejection, and preservation of original native archive bytes. This is **import-only**; Prism writeback eligibility is unchanged under GTX-003. Native Prism-application E5 certification is not implied.
+
+## 2026-11-21 — Native XY individual-point connection subtype and Line mean connections
+
+- Compare five independently Prism-authored XY variants of one replicate table. Native plot mode and `connectLines` alone are insufficient: the individual-replicate/mean-connected distinction is encoded in the per-series `0x009c` record. The original fixture also differed in `0x0013` graph-header values, but those are *not* invariant subtype identifiers (see correction above). Decode it per plot occurrence and propagate it through the existing source-ID-qualified dataset presentation model; unrelated XY and non-XY records retain their previous normalization.
+- Add **Individual values + connected means** to Line's ordinary Data summary selector. Plot each raw replicate marker and independently connect the arithmetic means at successive X positions; keep source observations, statistics, missing-replicate identity, log-domain clipping and line styling unchanged. The existing individual-replicate connected mode remains independent.
+- Treat the new manual selection as Graphitix-local display state. Switching it on restores the original Prism presentation fields rather than authorizing an incomplete native edit. Changing the native per-series connection mode still needs a separately validated value-level writer (GTX-003).
+- Added dependency-free regression for all five supplied native file types (when the original files are supplied to the script), local no-file mode, invalid per-series evidence, per-tab source presentation and JSON reopen; added a mounted Line/`.graph` Playwright contract. Existing XY presentation, binary, import and native-saveback contracts pass. Actual Chromium navigation is blocked in this execution environment; real Prism-app round-trip remains unverified.
+
+## 2026-11-20 — Context-aware native Prism Grouped presentation resolver
+
+- Refactor the existing native categorical graph recognition at the shared binary boundary, rather than patching Box-specific rendering or reading series positions as graph types. Interpret a Grouped arrangement from the typed `0x0013` graph-property record **only after** independently confirming source-backed `0x009C` mark family, `0x8028` drawing modes and 16-bit orientation flags. Use the existing plot identity decoder to exclude reference/retired objects. Retain existing Prism signatures and unrelated graph families.
+- Recognize original and flipped Interleaved, Separated and Stacked bars, plus Interleaved/Separated individual values and mixed point-plus-bar presentations from ten controlled Prism-authored fixtures. Remove the previous exactly-two-series and fixed category-position restrictions; do not introduce a new component or a guessed layout for unknown binary combinations.
+- Publish the decoded `graphType`, `groupLayout`, `flipAxes` and `pointMode` through the canonical `tableImport` projection into ordinary Box owner state, including inactive owner hydration, rather than storing imported-only display settings. Mark unverified grouped arrangements unsupported before producing an editable graph.
+- Add the ten native fixtures, a dependency-free native/import/fail-closed regression suite (plus the existing three-series categorical control), and a Chromium import/reopen specification. The corpus comparison of 187 older graph binaries found no graph-family or orientation regressions. Native Prism layout **writeback** and genuine Chromium/GraphPad E4/E5 execution remain unverified; no new Prism-only types or statistical results are imported.
+
+## 2026-11-20 — Prism multi-graph presentation: independent Cartesian legend placement and Box point visibility
+
+- Fix two distinct shared import-boundary defects exposed by `switching-categories-test2.prism` and `boxplots.prism`; there is no evidence here of cross-tab data/style contamination. Every native graph keeps its independent source UUID, editable owner state and unmodified native bytes for writeback.
+- Validate native Cartesian legend anchors against **their own graph frame** before promoting them into editable geometry. Slc40a1's stale out-of-frame X coordinate no longer expands Graphitix's legend space; SP8's valid native offset is preserved. This applies to all Cartesian components that use the shared layout, with no file-specific graph-name conditions.
+- Eliminate the Box decoder's duplicated native style-size whitelist. Box point visibility and whisker selectors now use `seriesRecords`' centrally validated style schema, including Prism's 317-byte RGBA records; unknown profile variants continue to fail closed. All six Box graphs in the supplied fixture import with **Display points = None**.
+- Add a dependency-free profile/graph-UUID/legend regression (`npm run test:prism:multigraph`) and a real Chromium test with externally supplied Prism files covering two Line graphs, six Box graphs, user edits isolated between Box tabs, and fresh-page `.graph` reopen. No private Prism files are included in the release; original Prism application readback remains a separate certification gate.
+
+## 2026-11-20 — Grouped Line individual observations as an ordinary presentation mode
+
+- Fix the Line presentation pipeline, not the Prism decoder: a native Prism XY graph requesting individual values now draws each raw observation connected by its **physical replicate column**, rather than a single mean-valued path. Preserve missing-value gaps, per-replicate tooltips, user-authored axis bounds, log filtering and existing summary statistics.
+- Make **Individual values** available to all grouped Line graphs in the Data summary selector. The owner-owned `uncertaintyDisplay` option participates in normal control capture, undo, tab switching, `.graph` serialization and reopened drawing. Selecting the original Prism presentation restores its native per-dataset mode and original error-bar visibility; no Prism-only rendering branch or synthetic observations.
+- Compute replicate tracks only when requested, retaining the existing compact summary model for ordinary graphs. Residual data views now compute from the exact source replicate column rather than compacted observations, preserving missing values and row identity.
+- Add fixture-based contracts for the three independently supplied Prism XY modes, raw/summary/log/missing-value invariants, ordinary grouped Line operation and two-tab fresh-page Chromium `.graph` reopen. The native Prism image comparison remains visual reference, not certified Prism application saveback.
+
+## 2026-11-20 — Prism native/local dual-baseline save transaction (GTX-009)
+
+- Fix the shared Prism saveback authority boundary, not Box-specific controls: new schema-7 source proofs hash native-editable and Graphitix-local owner fields independently. Following verified source write/readback, advance **only native** fingerprints; retain local fingerprints, including deletions and empty-object transitions, until `.graph` save.
+- Permit verified mixed native edits plus local-only preferences on schema-7 imports. Keep schema-6 mixed transactions blocked, but allow safe native-only schema-6 promotion. Old schema-1–5 proofs cannot be reconciled by the dual-baseline coordinator and now visibly require reimport **before** any physical target write; the legacy proof inspector remains available for historical data inspection.
+- Reconcile only owner coverage that the native commit actually saved. Preserve dirty Graphitix-local edits, including when a second Box graph from the same Prism document receives a clean native save. Use distinct mixed-save result policy and a clear `.graph` follow-up in the save-format dialog.
+- Exercise the real source coordinator with native Prism fixtures: independent native/local hash promotion; native ZIP untouched-member preservation; two Box graph UUID owners on one source; no-write local retry; prepared-candidate postwrite-journal reconciliation; portable source asset archive and reopened owner proof; prewrite legacy rejection. Add corresponding DOM Jest tests and native-fixture contract to `test:prism:boundaries`.
+- This closes the confirmed GTX-009 **code defect**. Browser-mounted E4 undo/reopen and actual GraphPad Prism E5 remain independent, **uncertified** gates in the authoritative roadmap. The new contract does not make Prism-only fields writable or import native statistical results.
+
+## 2026-11-20 — Prism import/saveback boundary safety audit
+
+- A native `.prism` project with no declared editable data sheet can now be **inspected** as an unsupported graph/analysis/document inventory. Preserve native graph UUIDs, complete source/plot lineage and analysis descriptions; never invent observations or an editable/saveback-capable graph.
+- Audit mixed native/Graphitix-local saves: keep the shared fail-closed guard, because baseline promotion would otherwise erase the unsaved-local fingerprint. Local-only changes preserve the source bytes; native-only edits still update only verified ZIP members. Document the required dual-baseline transaction refactor instead of weakening the save barrier.
+- Correct Pie border ownership at the shared codec/writer boundary: editor `borderColor` and `borderWidth` denote slice dividers and must never patch Prism's external/inner perimeter. Reject their native writes until a separate divider mapping is certified; preserve independent supported `outerBorder*` fields.
+- Repair the standalone Box Prism parameter-recovery test bootstrap to load `Shared.cartesianAxisPresentation`, matching the production dependency order.
+- Add native-fixture regression tests for no-data project inspection, foreign multi-source graph inventory, native/local-only saveback isolation, byte preservation, and Pie unsupported-edit preflight. See `docs/development/prism-import-saveback-audit-2026-11-20.md` for test scope and remaining E4/E5 evidence requirements.
+
+## 2026-11-20 — Preserve physical PZFX Y-column positions after vacant slots
+
+- Fix a regression introduced while accepting vacant native dataset slots: the table directory's compact list of live dataset IDs was incorrectly used as a positional index into the XML Y columns. Prism may retain empty `<YColumn>` elements for those vacant slots; the live dataset must continue pointing to its original physical column.
+- Keep the compact live IDs and their native slot indexes as separate, aligned vectors. Graph-to-table source association now projects the native slot position into the XML table and source binding, preserving the original observations and style ownership without special-casing graph names or fabricating values.
+- Add synthetic sparse-column PZFX and binary regression cases, including interspersed vacancies and non-first graph inputs. The affected Hox example now resolves native dataset 17 to Y3 (13 observations), leaving its two empty predecessor columns intact in the original source table.
+
+## 2026-11-20 — Restore PZFX source identity across vacant native dataset slots
+
+- Correct `Shared.prismBinary.tableDirectory` to distinguish retained vacant dataset positions (`0xFFFFFFFF`) from live source IDs. Repeated vacancies may coexist with a unique live dataset; malformed entries, nonsequential positions, all-vacant directories and duplicate live IDs still fail closed. Keep native slots and raw bytes in the directory descriptor while projecting only real datasets to graph/table association.
+- The reported `Hox-grouped-expression_DH.pzfx` graph `MA (v. WT, not log)` now binds dataset 17 to its source table (instead of an unresolved association), allowing its native marker size/color through the ordinary Scatter style path. No special graph-name or color override was introduced.
+- In an inventory of 190 distinct available Prism files (183 repository fixtures, five bundled uploads and two standalone uploads), 45 files contained the relevant native table-directory records and only this file exhibited the repeated-vacancy failure. Added positive/negative parser tests. This bounded inventory is not a claim about unseen projects or unrelated import gaps.
+
+## 2026-11-20 — Prism graph navigation order and import viewing scale
+- Corrected Prism batch tab ordering at the shared import transaction boundary. The initial graph may be the document's last/selected graph; completed tabs are now ordered by the original native graph inventory (.prism) or original template graph sequence (.pzfx), without recreating owners, moving unrelated tabs, or changing data, settings, or writer baselines.
+- Initialized imported graphs in ordinary shared **Fit** view mode after the owner's graph is ready. The shared resizer now calculates Fit from the figure's canonical dimensions and default-sized on-screen footprint, instead of applying a constant percentage to oversized native figures. Viewing scale does not change canonical figure geometry or Prism saveback state.
+- Unified Fit/manual zoom bounds down to 1% so manually adjusting a graph after an automatic zoom below 50% does not jump to the previous manual minimum.
+- Added batch-order and Fit regression tests plus a Chromium test that forces a non-first graph selection and verifies a six-graph `.graph` archive round-trip. The full npm Jest/Playwright suite remains outstanding in the test environment; direct Chromium browser and native Prism contract tests were executed.
+
+## 2026-11-20 — Grouped Box category spacing and native Prism scatter-with-bars import
+
+- Center grouped traces on the categorical tick using the *populated* group slots, not editable empty placeholder groups. A single populated group now has the same centered body width and pitch as Single mode; multiple populated groups remain symmetrically interleaved. The shared orientation projector keeps vertical and horizontal geometry consistent.
+- Recognize Prism Grouped interleaved scatter-with-bars only when independent native plot records agree on mean-bar/SD presentation, visible observation symbols, and axis direction. Decode the valid zero-suffixed RGBA style-record variant used by `.prism`/`.pzfx`; do not reinterpret ordinary grouped scatter or box plots.
+- Add native binary negative/positive contract cases and an end-to-end two-group-to-one-group geometry regression. Confirm the supplied `.prism` and `.pzfx` imports in Chromium while preserving the existing grouped bars and individual-value scatter-with-bars mappings.
+
+## 2026-11-19 — Write Prism individual-value summaries
+
+- Save mean, median, geometric mean, error-bar choices and points-only display back to supported Column individual-value `.prism` graphs. The writer maintains the graph selectors and recomputes bounds from included observations.
+
+## 2026-11-19 — Calculate imported Prism analyses when native results exist
+
+- Recalculate supported analyses from Graphitix data only when Prism marked the source analysis as calculated.
+- Start Box recomputation after source binding, before batch import activates another graph.
+- Import supported two-sample tests on selected columns and calculate them even when Prism also requests a confidence interval graph.
+
+## 2026-11-19 — Restore legacy Prism box-plot appearance
+
+- Decode legacy box outlines, point visibility, and whisker rules into the same settings used by newer Prism saves.
+
+## 2026-11-19 — Normalize Prism Cartesian frame state and owner-safe native axis sizing
+
+- Convert verified native Box/Line/Scatter/Survival frame geometry into a versioned, source-independent Cartesian owner layout, with idempotent legacy `.graph` migration and unchanged original native provenance.
+- Centralize Line, Scatter and Survival one-shot imported axis sizing in the shared Cartesian solver with strict tab/component ownership and invalid-versus-pending outcomes; keep native writeback field allowlists unchanged.
+- Verify frame/legend parity from three real native fixtures, independent same-component owners and the existing numeric writer. Correct a stale import-integration point-mode expectation with no parser change. Broader mounted E4 and native E5 remain open.
+
+## 2026-11-19 — Canonical Prism imported graph owner / original-source boundary
+
+- Project supported native graph styles into the same serializable owner editing state on active and inactive tabs through a shared JSON patch contract; reject an unsuccessfully committed projection instead of reporting a successful import.
+- Snapshot decoded original Prism graph appearance before component callbacks and retain it by source hash and graph UUID separately from ordinary editor settings; preserve native ZIP/XML bytes and existing writer safety policy.
+- Replace Scatter's origin-specific color override with ordinary Solid mode, including migration of saved legacy settings.
+- Add owner isolation, immutable native provenance, archive metadata and legacy compatibility tests. Full cross-family E4 and native Prism E5 certification remain open in the active roadmap.
+
+## 2026-11-20 — File-scoped native Prism import inventory and isolation
+
+- Reuse one Promise-backed native ZIP/project-directory decode per immutable File across Prism preflight and sibling graph imports. Cache source/graph UUID indexing, native binary graph inspection, analysis discovery and project notes; evict failures and release the cache with its File.
+- Keep per-tab editable graph/model/analysis metadata and graph bytes independent; preserve existing canonical parameter-only import, source retention and per-owner snapshot/baseline processing. Do not change the UI or graph rendering.
+- Add immutable File, concurrent-inspection, failed-decode, per-owner metadata and explicit benchmark regressions. Seven-run parser medians improve 233.5→110.6 ms (four views) and 414.5→198.8 ms (six views). **Whole Chromium six-view import remains ~8–9 seconds**, because sequential interactive component construction/layout and baseline captures dominate. GTX-050 records the needed owner-hydration refactor; no end-to-end 2–3× claim.
+
+## 2026-11-20 — GTX-049: transactional native table matrix ownership (no UI or Prism code changes)
+
+- Close the remaining HOT matrix alias paths at their shared architectural boundary: mutable input rows and structured cell values are detached once on adoption; recursively frozen DataViews rows retain fast, safe borrowing. Public whole-matrix getters now reuse a revision-scoped immutable snapshot instead of returning the editable backing matrix.
+- Route all public cell reads and AG Grid column definitions through detached structured-cell reads and all editable writes through owner-adopted values. Cell edits, bulk paste, row/column structural operations, undo/redo, column permutations and compatibility replacement consistently advance matrix revision stamps. Spare-capacity growth invalidates read snapshots without counting as a user edit.
+- Add independent-owner, nested-object, revision/undo, direct AG Grid column and five-component native archive reopen regressions. Update the historical paste simulation to use a real edit transaction. Preserve GTX-048's borrowed-row structural safety and native read performance without per-cell proxies.
+
+## 2026-11-20 — GTX-048: native AG Grid column-growth ownership (no UI or Prism changes)
+
+- Correct the shared editable-grid adapter: `loadData` and `updateSettings` borrow owner-held DataViews rows, while all column insertion/removal operations now acquire their own writable row before structural mutation. Automatic growth, manual column edits and delete-column Undo use the same existing copy-on-write boundary; frozen canonical rows remain untouched.
+- Preserve borrowed-row tracking even when multiple table positions reference the same source row. A copied position does not make another reference writable. A non-extensible row is also materialized before writing, and the legacy `_data` setter adopts external matrices rather than resizing them in place.
+- Own mutable column-header arrays per table, including replacement settings. A shared/frozen header input can no longer be shifted by edits in a different table.
+- Add DOM/Jest contracts for five insertion variants, deletion, auto-growth, paste, mutable/frozen aliases, headers and isolated owners; add a real native `.graph` Chromium save/reopen regression for Scatter, ROC, Box and PCA with uncaught exception assertions. Baseline ROC and Scatter reopen exceptions were independently reproduced; five component browser round-trips and native persistence regressions pass on the corrected build. No HTML, CSS, graph component, render asset, or Prism import/save module was modified.
+
+## 2026-11-19 - Provenance-certified DataViews archive compaction (no UI or Prism changes)
+
+- Correct lightweight `.graph` restoration: an omitted derived matrix is not an authentic empty cached result, and must be recalculated or marked unavailable.
+- Replace metadata-only `replayable` eligibility for dropping cached matrices with a versioned, source-and-output-bound proof created by the shared generic transform engine at execution. Check actual complete matrix contents, transform specification and options at archive writing; the main-thread and worker writers use the same gate. Unproved, edited, legacy, or unsupported results retain their data for faithful reopening.
+- Regenerate proofs when a source revision triggers a genuine recomputation; reject signed cached results on reopening when source or output content has changed without an accompanying revision change. Preserve existing fallback behavior for unsigned legacy records and fail closed on invalid dependencies.
+- Test typed scalar cells, actual `.graph` save/reopen, worker parity, independent owners, missing caches, tampered content and large matrices. No HTML, CSS, graph components, renderers or Prism modules changed.
+
+## 2026-11-19 - Transactional DataViews read ownership (no UI changes)
+
+- Close the canonical-matrix escape routes in `getView`, `getActiveView`, `getViews`, view-activation callbacks, and view-creation/publication return values. Expose stable, owner-local read-only descriptor borrows backed by deeply frozen canonical matrices; nested rows and structured cells are protected, including property-descriptor inspection, without proxying every cell. Retained handles remain readable after a later archive restoration replaces the active view records.
+- Keep authorized edits on `updateViewData` / `updateActiveData`, which advance revisions and invalidate or recompute descendants. Return real, detached snapshots from `serialize({ includeData: true })`, including structured cell values, without copying large matrices on every view inspection or tab switch.
+- Reject unserializable cyclic DataView metadata instead of returning an aliased live object. Preserve structured-cell types when borrowed matrices are used as new derived inputs.
+- Extend Node and Jest regressions for direct/reflective mutations, callbacks, serialization, two independent owners, revision-based recalculation, and a 43,198-row view. No Prism import/save, component rendering, HTML, CSS, or visual assets were changed.
+
+## 2026-11-19 - Prepublication archive integrity and owner restoration (no UI changes)
+
+- Restore DataViews transactionally from archives with Raw records in any order; reject contradictory identities without partially replacing the owning tab.
+- Separate restored transform descriptors and summaries between independent tabs and caller snapshots.
+- Preserve numeric, textual, boolean, missing, and structured matrix-cell identities in `.graph` files using a backward-compatible typed CSV sidecar shared by the main and worker writers, including v5 linked sources.
+- Keep non-matrix source values in their complete JSON payload; reject non-JSON-stable raw data instead of silently coercing it during lightweight saves.
+- Add native round-trip, worker parity, legacy-archive, malformed-metadata, and owner-isolation tests. No Prism import/save, HTML, CSS, drawing, or visual control changes.
+
+## 2026-11-19 - Protect owner lineage and lite-archive data (no UI changes)
+
+- Retain cached descendant matrices in lightweight `.graph` archives whenever their upstream analysis is stale, missing, or revision-inconsistent; do not discard recovery data on the strength of a replayable stamp alone.
+- Reject new derived results and transforms whose source chain is no longer current, including missing parents and stale ancestors.
+- Treat exclusion-sharing policy changes as source revisions, recomputing replayable descendants and invalidating materialized results through the common DataViews boundary.
+- Add focused unit, native Node, actual archive round-trip, and independent-owner regressions. No Prism import/save, UI, graph drawing or stylesheet changes.
+
+## 2026-11-19 - Import Prism Cartesian axis options
+
+- Import frame style, tick direction, axis visibility and hidden-axis scale bars through Graphitix’s shared axis controls.
+
+## 2026-11-19 - Restore horizontal Prism reference lines and bands
+
+- Read the editable reference position independently of Prism's drawing cache. Decode the dashed pattern from the drawing record and match shaded endpoints in both directions.
+
+## 2026-11-19 - Verify duration tab ownership
+
+- Bind duration controls and grid formatting to their owning tab. Preserve the owner's format and X bounds when replaying a runtime snapshot captured in other units.
+
+## 2026-11-18 - Add editable duration X values
+
+- Line and Scatter share the Duration control, cell formatting and numeric projection.
+- Changing units preserves the plotted time range and reference marks. Prism elapsed-time imports retain their manual X bounds and tick interval.
+
+## 2026-11-18 - Import Prism reference lines and shaded bands
+
+- Decode reference positions, boundary visibility, band endpoints and RGBA fill in the shared Prism importer. Box, Line and Scatter use their existing axis controls for editing.
+- Import the native axis stroke and axis tick font colors separately.
+
+## 2026-11-19 — Enforce 2D Cartesian axis tab ownership
+
+- Bind Line axis-presentation events using the component's verified owner-event binder; never attribute them to whichever tab happens to be projected.
+- Reject detached, inactive and ownerless DOM events at Box's existing control binder boundary, including the frame toggle; preserve its session-owned input handling.
+- Commit Histogram axis-presentation controls to the owning session before refreshing the visible runtime mirror or scheduling a draw.
+- Prevent stacked Pie fresh/full-load payloads from inheriting another tab's control mirror when older payloads omit axis fields. Full replacement hydrates from defaults; partial style-only application hydrates from the target owner session.
+- Add same-component two-tab regression contracts for Box, Line and Pie, including missing-field fresh-tab initialization and repeated A/B owner switching.
+- Live Chromium injection checks passed for Box, Scatter, Line, Histogram, ROC, Survival and Pie stacked; PCA fresh-tab defaults were independently observed, but its complete second-tab redraw did not finish within the browser test cap. Full npm test suites and cross-component archive reopen remain open certification gates (`issues.txt`).
+
+## 2026-11-18 - Share Prism presentation import across graph types
+
+- Preserve stored formatting when editing title text. Save supported native edits through viewport reflow and grid focus changes, while keeping explicit axis-length changes writable.
+- Commit imported styles to the receiving tab before drawing in Box, Scatter, Line, Pie, ROC and Survival. Scatter uses its ordinary editable styles for imported observation colors.
+- Record Scatter color Undo and Redo from the committed style. Resolve Line and Scatter native series edits by retained plot identity when compiling Prism writes.
+- Preserve the separate raw observation projection for typed categorical Box graphs imported from grouped tables.
+
+## 2026-11-18 - Unify Box reference backgrounds with Scatter and Line
+
+- Revalidate the reference-layer architecture. Reuse `axisExtras.createReferenceBackgroundLayers` in Box instead of allocating a separate shading/reference pair; preserve Box's categorical, orientation, data, axis and significance layers.
+- Establish the same paint order in all three components: shading, additional reference lines, then grid and all plotted content. Include both shared reference layers in Box's Cartesian layout translation, so bands cannot drift away from their boundary lines.
+- Extend the existing Chromium and DOM regressions to check Box's common layers and band/reference edge alignment. Live Chromium verifies both Box orientations, Scatter/Line X+Y overlays, `.graph` reopen, tab isolation and no JavaScript errors.
+
+## 2026-11-18 - Place Scatter and Line reference regions and lines beneath graph content
+
+- Give reference fills and additional reference lines separate, bottommost SVG groups via the shared axis-extras renderer. Unlike the former inline reference-line nodes, these stay behind the grid, axes, regression overlays, data lines, markers, error bars, and labels regardless of draw sequence. Preserve line hit targets and owner-scoped settings.
+- Verify both X/Y regions simultaneously in real Chromium; assert SVG paint order, visible fill geometry, `.graph` reopen and same-component tab isolation for Scatter and Line. Add DOM-unit and E2E paint-order checks; ordinary full test runners were unavailable locally.
+
+## 2026-11-18 - Shared reference-line shading across Box, Scatter and Line
+
+- Fix Box fills disappearing when gridlines are hidden: use a dedicated shading SVG layer behind the optional grid, references, and data. Verify standard and flipped orientations with real Chromium screenshots.
+- Align additional reference lines and shading boundaries using the same component-provided axis projection, including base-2 and offset-log scales. Focused geometry assertions cover both X and Y axes.
+
+- Add optional colored/opacity-controlled shading from any additional reference line to the next greater visible reference line, using the existing axis-controls popup. Draw all fills behind plot data, reference lines and grid marks.
+- Use the shared axis-extras serializer and renderer, preserving axis transforms, broken-axis clipping, vertical/horizontal orientation, independent owner state, and `.graph` reopen.
+- Cover invalid/sorted boundaries and serialization with focused unit tests; add six Chromium orientation/axis owner/reopen regressions, asserting fill visibility and nonzero geometry.
+
+## 2026-11-18 - Keep axis controls together during graph resize
+
+- Wrap Box, Scatter and Line axis controls only when their combined width exceeds the available space.
+
+## 2026-11-18 - Preserve imported graph appearance during edits
+
+- Preserve each verified horizontal Column graph's category direction through native plot positions, keeping the source table order intact.
+- Scope Scatter point formatting to the selected native observation and apply its explicit edits over imported marker paint.
+- Import native bar and box fills with identical opaque background and ink as solid, preserving the stored pattern metadata.
+
+## 2026-11-17 - Preserve imported horizontal axis ranges and dimensions
+
+- Route a flipped distribution graph's native value-axis range, notation and scale through its physical X axis. Keep saved automatic limits when applying explicit tick intervals.
+- Derive imported frame sizing from the renderer's actual axis spans, including category spacing, and retain unresolved axis targets rather than treating an unchanged frame as proof of a match.
+- Verify rendered axis lengths through import, switching and archive reopening.
+
+## 2026-11-17 - Decode Column bar overlays independently of table layout
+
+- Recognize horizontal individual-value bars as bars with point overlays, preserving their orientation rather than falling back to Box.
+- Import native bar error direction for Column and Grouped tables through the same owner control and archive path; retain compatibility with older grouped-only style metadata.
+- Cover vertical/horizontal mean bars and observation overlays with rendered whisker, owner-switch and workspace-reopen checks. Personal diagnostic projects remain external.
+
+## 2026-11-17 - Share native observation and axis presentation
+
+- Extend canonical dataset presentation with source-row marker colours, row labels, native label typography and point-relative label placement. Preserve records through XY import, tab switching and workspace reopen; derive compatibility arrays from the canonical records.
+- Publish source row identities for wide linked projections. Keep presentation separate from cached observations and statistical input; leave unproved partial label joins source-only.
+- Decode native label activation independently of cached rectangles, including plot gating and per-row overrides. Initialize AG Grid row checkboxes; preserve the existing checkbox/context-menu label workflow. Blank source titles stay blank. Confirm figure-PNAS has no imported labels and the paired example labels only “you”.
+- Make Scatter row selection session-owned through edits, capture and reopen; replace timing/counter suppression with explicit projection-event handling. Remove the duplicate axis restore that overwrote merged manual bounds.
+- Restore verified native bar layer activation without discarding remembered symbols. Project native XY axis crossings and dynamic zero references through shared Line/Scatter rules without extending native domains to zero.
+- Validate with controlled synthetic records, native private comparisons kept outside the repository, and focused import/ownership/browser checks. This does not establish universal native writeback or exact frame parity.
+
+## 2026-11-17 - Distribution chart defaults
+
+- New distribution charts use gray (#D1D1D1) bars with black 1px outlines, black 3px points without borders, and mean with SD upper error bars. Keep example loading and live palette refresh consistent.
+- Correct absent body-width overrides being interpreted as zero instead of using the configured outline.
+
+## 2026-11-17 - Restore matched-subject Prism import dispatch
+
+- Preserve both matched-subject row means and independent column-pair graph profiles in the shared native family decoder; remove the shadowed duplicate rule.
+- Confirm logarithm/decimal/scientific numbering changes remain intact. Preserve intervening source changes; use existing synthetic and native atlas regressions, with private project verification outside the repository.
+
+## 2026-11-17 — Prism native graph-routing truth gate
+
+- Reject a verified ambiguous one-series native Column graph rather than claiming support and rendering its pre-binned frequency values as a Box summary. The original source remains available through the separate table-only import option.
+- Add hash/UUID-keyed production-import type-routing inventory for all 84 original Atlas projects and 276 canonical variants; preserve native PCFF evidence, component/mode provenance and distinct E1/E2/E3/E4 fields. Baseline/current 816-view comparison confirms precisely one changed native graph and the known graph-only project error.
+- Add authentic Prism fixture tests and record the future Histogram pre-binned input requirement in the canonical gap register, roadmap, progress ledger and issue list. No claim of histogram rendering, numerical parity, or Prism-native writeback.
+
+## 2026-11-17 — Correct two native categorical graph semantics at shared Prism boundary
+
+- Recognize authentic matched before/after native series connections and preserve three independent per-row connection groups in Box, including `.graph` reopen. Prevent connecting across groups.
+- Recognize authentic signed horizontal population-pyramid row-bars without modifying source values; map through the existing Box row-bar renderer and persist the orientation on reopen.
+- Fail closed for native 100-dot Parts-of-Whole and mixed paired-plus-error-overlay graphs rather than displaying a misleading pie or Line graph; retain a table-only import choice. Fix canonical selected-graph support validation, not just the navigator descriptor.
+- Add regression checks against authentic native baselines/control-resaves and real mounted Chromium graph presence/reopen. Record remaining layout/label fidelity gaps and avoid E3/E5 claims. The bounded six-job numerical lane passes; 360-project structural audit is separate from actual rendering.
+
+## 2026-11-16 — G1 real-project rich-XY native numbering and PNAS owner receipts
+
+- Correct the actual `user-example-prism-file-rich` derived X-axis labels: Prism uses native number-format code 2 on a linear axis of `log10(X)` values, so `-8` must display as `10⁻⁸`. Decode this in the shared native reader, format through the ordinary shared axis formatter, and expose the same display option through the shared axis control. No source transform, numerical fit, or regression engine was changed.
+- Genuine rich XY Chromium test verifies both source/derived plotted graphs, two separately recalculated original-source 4PL fits, original-data edits, two same-component owners, and `.graph` reopen with matching axis numbering and preserved read-only derived data. Native source and source/derived identities remain intact.
+- Four genuine `user-figure-pnas` graphs now have exact graph-UUID/project-hash live browser E2 receipts (27 point marks each); the visual annotation/legend/geometry mismatch is **open**, not mislabeled as E3. G0 source-verified scorecard: E2 12/46, E4 3/46; E3/E5 none. Forward four-owner regression and 13/13 bounded numerical jobs still pass. Full Jest/Playwright and native Prism saveback not run.
+
+## 2026-11-16 — G1 four-owner Graphitix publication correctness fix
+
+- Blocked workspace fast-path reuse unless the actual owning graph is published; reject a Scatter placeholder notice as publication when source data contain valid XY pairs. Corrects the original four-graph `e-distances` Prism activation-order failure without retries, new schedulers or statistics changes.
+- Genuine Chromium confirms four independent OLS owners, forward activation, edited owner statistical recalculation, sibling tab isolation and full `.graph` reopen. Earlier reverse activation passed; the latest retry stalled in the browser harness and is not a new hashed receipt.
+- Added focused Jest fast-path contracts (not executed without installed Jest), updated hash-verified G0 scorecard: E2 6/46 PASS; E4 2/46 PASS; E3/E5 remain unverified. Numerical batch 13/13 PASS with known nonexact T3.
+
+## 2026-11-16 — G0 original-project acceptance benchmark and native title correction
+
+- Added honest graph-UUID/original-SHA-256 G0 evidence tiers to the existing Prism atlas importer audit; explicit E1 structural vs E2 live vs E3 native numerical+visual vs E4 full lifecycle vs E5 native writer certification, with stale/duplicate/contradictory receipt guards. Ten native projects, 46 graphs measured; no invented E3/E5 pass.
+- Corrected `js/shared/tableImport.js` to retain a genuine single-graph native title without treating mismatched UUIDs as equivalent; added a mounted browser assertion to the genuine confidence-band regression.
+- Added an explicitly red genuine four-Scatter Chromium owner activation test for `user-e-distances-copie`; documented Data 3 nonrendering/noncalculation and activation-order sensitivity. No speculative scheduler or fitting changes.
+- Published benchmark/receipt provenance, updated canonical roadmap, handoff, progress and issue ledger. Existing 13-job bounded numerical suite passes; full Jest/Playwright and native Prism E5 remain unverified.
+
+## 2026-11-16 — Atomic XY owner methods and uniform multi-Y Line OLS
+
+- Unified native XY analysis batch arbitration across Scatter and Line, rejecting combinations of model classes that otherwise could silently overwrite or discard a requested analysis.
+- Added fully UUID-mapped multi-Y source execution for independent, identical 95% OLS Line methods; all visible Y datasets require their own validated native analysis and use the existing Line engine.
+- Added controlled two-Y source/missingness/invalid-mapping/engine numerical tests and updated browser-plan instrumentation for the shared batch boundary. No native results are imported.
+- Numerical certification 13/13. Native multi-Y Prism E3/E4 and installed full suites remain unverified; retained nonexact Dunnett T3 status is unchanged.
+
+## 2026-11-16 — Native XY original-row/replicate unit projection
+
+- Added a validated shared XY unit contract with explicit source-wide vs selected-analysis missingness and per-Y replicate/row provenance, without asserting unverified subject pairing.
+- Fixed misclassification of source-wide complete rows when inspecting a single Y inside a wider native XY source. Read-only wider-source projection is isolated from executable owner configuration; full-source UUID and source-row checks fail closed.
+- Kept routine Scatter/Line statistical execution compact; expanded synthetic multi-Y/reordered-row tests and authentic individual-replicate regression checks. Native 13-job statistical certification and mounted combined Scatter browser edit/two-tab/`.graph` reopen passed. No new multi-Y inference method or Prism E5 capability is claimed.
+
+## 2026-11-16 — Independent Scatter association/OLS confidence levels
+
+- Corrected shared Scatter correlation/regression confidence coupling. Scatter now supports optional owner-scoped association confidence independent of fit intervals; main-thread and worker Spearman/Pearson intervals, all result/report projections and owner `.graph` persistence agree, while blank inherits the original fit confidence.
+- Updated the atomic native XY planner to admit validated 90/95/99% correlation alongside an original-source 95% OLS fit, retaining distinct inference settings and rejecting incompatible source/parameter definitions without importing saved Prism statistics.
+- Certified native Spearman/OLS numerical references, 13/13 statistical regression jobs and controlled 90%/99% compound Chromium source edit, tab isolation and reopening. Installed Jest/Playwright suite and native Prism writeback E5 remain unverified.
+
+---
+
+## 2026-11-16 — Prism XY atomic validation and native row provenance
+
+- Fixed shared XY import planning so one invalid native method cannot silently execute a different valid sibling in the same owner. Kept separately reported ambiguity and confidence/source conflicts.
+- Verified every included Prism X/Y source cell, original row, replicate subcolumn and omission flag; rejected duplicate source-row identities. Preserved original row IDs for later paired-unit mapping.
+- Fixed pairwise missing-X source handling; unpaired observations are now excluded individually. Guarded auto-configured OLS against degenerate sample count and constant X.
+- Expanded deterministic regression tests; all 13 numerical batch jobs and mounted standalone/joint Chromium Scatter edit/isolation/reopen workflows pass. No claim of new multi-Y inference, complete native Prism writeback or full Jest/Playwright execution.
+
+### 2026-11-16 — Source-bound XY analysis batching and shared normal accuracy
+- Generalized the Prism XY source observation adapter to preserve independently UUID-bound Y observation groups, source row/replicate indices and complete-row membership. Executable current methods still require one Y; unsupported multi-Y/paired/missingness policies remain explicitly blocked.
+- Coordinated valid native correlation and linear OLS analyses on one original XY source into a single Scatter settings transaction and independent ordinary calculations. Explicitly reject duplicate or conflicting native analysis definitions rather than silently selecting the last fitting method.
+- Corrected **ordinary Graphitix** normal/lognormal distribution CDF precision by reusing the existing complementary-gamma-based normal tail rather than the approximate erf polynomial; validated against SciPy CDF and normal quantile oracles.
+- Added a reproducible source-hashed fast/full statistical import certification command and controlled two-analysis Chromium edit/isolation/`.graph` tests; 13/13 Node jobs and 90%/95%/combined 95% browser checks passed. Control-only Dunnett T3 remains transparently nonexact; 99% isolated rerun passed; full installed suites remain unverified.
+
+### 2026-11-16 — Scatter association-only statistical repair and native XY pair policy
+- Added first-class Scatter `Regression: None (association only)` and wired owner state, synchronous/worker compute, report/figure model, save/reopen and UI. Corrected unrelated OLS calculations and misleading model diagnostics for native Prism correlations. Ordinary Scatter users benefit equally.
+- Promoted Prism's boolean `excludeIncompleteRows` choice for strictly one X/Y pair, which has the same included X/Y observations under both policies. Preserved native parameter provenance; multi-Y/replicate/exclusion cases still fail closed.
+- Focused native 27-observation Spearman/OLS regression checks and mounted Chromium 90/95/99% same-component source-edit, isolation and `.graph` reopen pass; expanded tests to validate association-only reporting after reopen.
+
+## 2026-11-16 — Native XY Pearson/Spearman source-bound correlation execution
+
+- Reused the existing `Shared.prismAnalyses` XY source/UUID verifier for a strict `CORRELATION` X-versus-one-Y planner; accepts only validated `y_single`, two-sided CONTROL_VS_ALL original observations, 90/95/99% confidence and no excluded rows/cells, with other native options fail-closed. Prism result blobs remain opaque.
+- Scatter imports original method, explicit two-sided Spearman t-calibration, native confidence and matching owner inference alpha through its regular settings; ordinary Graphitix keeps permutation as default. Scatter sync/worker and Line now share the correct Pearson/Spearman Fisher-z confidence implementation.
+- Corrected the native XY OLS regression acceptance test to import each source through **the owning component's own projection**. All four authentic 247-point native Line row-title XY fits and the six-point Line `INDIVIDUAL` replicate case now bind correctly; feeding a Scatter-projected matrix to the Line planner remains fail-closed. No importer-specific column-offset workaround was added.
+- Genuine atlas native 27-pair Spearman rho/p/CI oracle matches; independent source/UUID, unsupported-options and forged-result tests pass. Mounted Chromium verifies source edit → recomputation, **two same-component Scatter tabs**, 90/95/99% confidence/alpha using the original and parameter-only variants, workspace archive and `.graph` reopen. No full Jest/Playwright (dependencies unavailable), no full welcome multi-graph batch or Prism writeback claim.
+
+## 2026-11-15 — Shared native XY regression parameters for Scatter and Line
+
+- Added strict, source-cell/UUID-bound Prism `SIMPLE_LINEAR_REGRESSION` planner in `Shared.prismAnalyses`, dispatched by both existing Scatter and Line owners to their *ordinary* OLS engines; no parallel Prism math or imported saved result tables.
+- Enabled `y_single` ordinary XY OLS in both components and original individual-Y replicate regression in Scatter only. Verified physical source columns, X/Y identity, exclusions, input schema and live observed numeric pairs before applying control settings. Unsupported native auxiliary prediction reports are retained as provenance and explicitly deferred.
+- Verified four genuine native Prism 247-observation OLS oracles and a controlled six-replicate fixture, source changes/options rejection, forged result isolation, and mounted Chromium separate-owner tab switch plus actual `.graph` save/reopen. Existing regression regression/import contracts remain green; full Jest/Playwright suites not available in this environment.
+
+## 2026-11-15 — Native Pearson correlation Heatmap and shared Fisher-z precision
+
+- Generalized the existing strict original-source correlation Heatmap bridge from Spearman-only to Pearson/Spearman. The native analysis ID, source sheet and ordered dataset UIDs, all-vs-all options, 95% two-tailed inference and result-graph UID are validated without loading cached Prism statistics. Unsupported analysis selections fail closed.
+- Reused the unchanged native Heatmap DataViews calculation, read-only results, owner-scoped source editing, and archive persistence for Pearson; no per-method engine, duplicate result store or Prism-specific statistics arithmetic was introduced.
+- Fixed shared `normalQuantile` precision (inverse-CDF bisection against approximate `erf`) using a fixed-coefficient rational approximation. Pearson 95% Fisher-z intervals now reproduce the independent genuine Prism oracle; independent quantile probes also pass.
+- Added native 43,197×5 Pearson oracle verification for 15 unique coefficients, counts, p-values and confidence bounds; forged native result isolation; strict parameter rejection; and real Chromium mounted input/edit/recompute/save/reopen plus same-component Pearson/Spearman tab-isolation checks. Existing Spearman tests and Heatmap performance regressions pass. Other families' mounted E4 and native E5 writeback remain pending.
+
+## 2026-11-15 — Native matched Dunnett and reference-only Dunnett T3 execution
+
+- Enabled two strictly evidenced Prism analysis profiles: GLM repeated-measures ANOVA/Greenhouse–Geisser with Dunnett against a matched control, and Brown–Forsythe ANOVA with reference-only Dunnett T3. Preserve original source/reference UUIDs, fail-closed native-method gates and the no-imported-results rule.
+- Added ordinary shared Box `pairedDunnett` using matched-subject difference SEs and simultaneous Dunnett family calibration; refactored shared `computeDunnettT3Comparisons` to accept an explicit reference-only family while preserving existing all-pairs behavior. No alternate Prism stats engine or owner-global state added.
+- Added genuine Prism comparisons for both F/df/p omnibus results and six adjusted post-hoc contrasts; tested reversed columns/control order, live source edits, unmatched-row rejection and unsupported REML/sphericity settings in Node, plus actual native-file source import in Chromium.
+- Corrected the shared statistical report for the new intrinsic methods: previously unknown correction IDs fell back to Bonferroni wording. The ordinary Graphitix methods report and comparison table now identify matched Dunnett and reference T3 accurately and disclose their calibration assumptions.
+- **Numerical qualification:** paired Dunnett adjusted p/CI differences are bounded to 8e−11/4e−5; reference T3 adjusted p differs by up to 1.349210243603143e−6 and CI endpoints by up to 0.023881175286412315 source units. The independent studentized-maximum-modulus calibration remains approximate; numerical parity is not certified for T3 at machine precision. Mounted two-tab/fresh `.graph` E4 and installed Jest/Playwright remain unverified.
+
+## 2026-11-15 — Shared repeated-measures primary inference and Brown–Forsythe omnibus
+
+- Added independent Brown–Forsythe heteroscedastic *means* ANOVA in the shared Box statistics model, with scaled numerical evaluation and Satterthwaite df; verified genuine Prism F/df/p and checked explicitly against distinct Welch ANOVA.
+- Made Greenhouse–Geisser / Huynh–Feldt / uncorrected repeated-measures primary p and df explicit in the Box owner controls, model, report, calculation signature, owner state and `.graph` settings; default remains uncorrected.
+- Expanded atlas-wide candidate classification for both native methods without falsely activating paired-Dunnett or reference-only Dunnett-T3 recipes. Added genuine Prism offline-oracle Node tests and source-level Chromium checks, including source edits and method distinction.
+- Full Prism post-hoc import and mounted-UI / fresh-page `.graph` certification remain outstanding; no saved Prism numerical results are imported.
+
+## 2026-11-15 — Prism statistics: bounded exact Friedman, paired Dunn and directional Mann–Whitney
+
+- Replaced the expensive exact Friedman permutation enumeration with a bounded, `BigInt`-counted rank-sum dynamic program in the common Box statistics engine; unlike the prior Monte Carlo fallback, the real Prism Q=18 fixture returns its exact p=1.2558674125514404e-7. Infeasible exact requests fall back with explicit method disclosure; native exact claims fail closed.
+- Added paired within-subject rank-based `friedmanDunn` comparisons and reused existing reference selection, multiplicity correction, reporting, and owner-state signatures. The implementation does not reuse independent-sample Dunn after Kruskal–Wallis.
+- Enabled strictly validated native Prism Friedman/Dunn and one-sided Mann–Whitney profiles using the existing parameter-only owner adapter. Prism numerical results remain offline test oracles only.
+- Added genuine Prism result/source/edit/reorder/fail-closed regression coverage, synthetic exhaustive tied-rank checks, and Chromium native-archive source/engine checks. Mounted multi-tab UI and fresh `.graph` E4 remain unverified.
+
+## 2026-11-15 — Prism bulk inferential imports, exact Wilcoxon ties and ANOVA correction semantics
+
+- Add four verified native two-sample `.prism` import cases in a shared strict adapter: two-sided/one-sided Wilcoxon signed rank, exact tie-free Kolmogorov–Smirnov and positive ratio-paired t. Use UUID order, existing paired row identities, bounded exact eligibility and ordinary owner statistics engine. No saved Prism numerical results are imported.
+- Add six reference-group ANOVA post-hoc correction profiles (Bonferroni–Dunn, Bonferroni–Šidák, Holm–Šidák, no correction, BH and BY FDR) through the existing pooled-variance comparisons and independent omnibus inference. Fix shared reference-only comparison orchestration/validation and Box UI method applicability.
+- Implement bounded deterministic exact signed-rank distribution for tied midranks in the **shared** Graphitix engine, independently checked by exhaustive random-sign enumeration; remove the eligible-ties Monte Carlo discrepancy.
+- Compute Bonferroni/Šidák family-level marginal confidence intervals correctly and label FDR error control accurately; retain ordinary Graphitix behavior and mark nominal CIs as such for unsupported simultaneous methods.
+- Add `scripts/test-prism-stat-batch-extended-two-sample.cjs`, `scripts/test-prism-stat-batch-pooled-corrections.cjs`, and `scripts/test-prism-stat-batch-expanded-browser.py`. Real native oracle and source-edit checks pass for ten new analysis fixtures and eighteen post-hoc contrasts; Chromium archive import/source-engine checks pass for ten. E4 mounted UI/reopen, full Jest/Playwright, Friedman exact inference, repeated-measures primary p and XY source projections remain pending.
+
+## 2026-11-15 — Directional Prism t tests, independent confidence tails and omnibus-only Box inference
+
+- Implement strict Prism one-sided Student/Welch/paired t recipes for the observed reversed (`swapDirection=true`) ordered contrast with an independent two-sided 95% CI; retain original Prism parameters, discard native numerical outputs, and fail closed on unsupported configurations.
+- Decouple confidence-interval and hypothesis tails in the shared Box statistics engine; preserve prior ordinary-Graphitix defaults. Report the effective CI tail and disclose mixed-tail inference. Keep new controls/settings in the existing owner/payload and context-signature contract.
+- Decouple multi-group overall tests from whether pairwise comparisons are requested; omnibus-only Box now computes no post-hoc comparisons and reports none. Preserve prior null/default behavior, correct report identity, and expose a separate owner-scoped control.
+- Add authentic native t/df/p/CI oracles (three), native omnibus F/H/df/p oracles (ten), and actual Chromium one-sided Prism upload/import/engine verification (three). Other source-UUID/import and model regressions remain green; full installed Jest/Playwright and mounted Box E4 are not certified.
+- Do not activate Prism `NO_TESTS` using a Box-only adapter: observed native examples have XY replicate inputs and require a separately verified source/owner binding.
+
+## 2026-11-15 — First native two-sample inferential execution batch
+
+## 2026-11-15 — Batch native ANOVA / Kruskal–Wallis and post-hoc import
+
+- Decouple shared Box omnibus execution from pairwise comparison scope through nullable owner-scoped `statsRunOmnibus`, preserve legacy defaults, include it in live controls, result signatures and archive restoration. Ensure combined reports identify the omnibus test rather than an internal pairwise t-test, with separately labeled post-hoc procedures.
+- Add fail-closed source/UUID/option translators for ordinary one-way ANOVA + Dunnett reference comparisons, ordinary one-way ANOVA + Tukey all-pairs and Kruskal–Wallis + Bonferroni-Dunn all-pairs. No native numerical result is imported or treated as editable source data.
+- Check eight actual native Prism omnibus analyses and 99 comparison pairs through one engine, plus strict source edits, physical UUID reorder, malformed-option guards and report legacy behavior. Add a three-project Chromium browser source importer/engine regression. Record narrow Dunnett and Tukey numeric differences without forcing inaccurate mathematical equivalence. Full owner-mounted/reopened `.graph` E4 and wider Prism methods remain pending.
+
+
+- Implement a bounded `T_TESTS_AND_NONPARAMETRIC` profile set for unpaired Student, Welch and paired two-sided t-tests at the existing Prism translator/Box owner boundary. UUID-bound source order handles native swapped signed contrasts; validation refuses unsupported inputs and paired row omissions. Use existing Graphitix worker/model without copying Prism numerical results.
+- Fix Box's general small-sample t confidence-interval precision by replacing `jStat.studentt.inv` with the canonical `Shared.stats.studentTQuantile` (including multiple-comparison t criticals). Three independently computed real Prism t-test oracles now agree on t, df, p, mean difference and 95% CI to floating-point precision.
+- Add native-oracle scripts for imported t-test families and engine-only ordinary ANOVA/Kruskal–Wallis (ten independent omnibus result certificates), without claiming their post-hoc/import implementation. Keep ANOVA orchestration, Wilcoxon exact tie handling, one-tailed CI policies and fresh UI owner E4 as explicit issues.
+
+## 2026-11-15 — Batch-first Prism statistical import audit (pass 1)
+
+- Added a pure, schema-aware, candidate-only inspection at the existing `prismAnalyses` native-parameter boundary: original native JSON remains the sole authority; no Prism computed results, sessions, or owners are modified.
+- Swept all 48 native recipe variants (67 analysis occurrences) into a per-field/family JSON audit with explicit unresolved or inactive options, including two-sample and one-way ANOVA/multiplicity designs. No new executable claims or numerical-parity certifications.
+- Updated roadmap/handoff/live ledger for high-throughput pass-1 capture followed by batch numerical discrepancy validation and shared-engine repairs.
+
+## 2026-11-15 — Bind native grouped Row Statistics to existing Graphitix engines (scoped)
+
+- Add an exact `ROW_STATISTICS` / grouped `y_single` / `TABLE` / `MEAN_WITH_SD` translator to the existing parameter-only Prism analysis registry. Preserve original native parameters, source dataset UUIDs and row-title UUID; reject unknown active options and incompatible sources.
+- Bind source observations through the canonical Prism source-cell map rather than the reversed Box display order, accepting only blank extra grid rows/columns added by the standard 100-row Box table. Run native mean/sample SD/N through `Shared.boxStatsModel` and publish/replay one read-only owner-local DataView through the existing Box analysis selector, Calculate path and source/exclusion persistence boundary. No saved Prism result values enter the engine.
+- Check the independent native baseline and edited four-row oracles plus source-cell exclusions, unsupported parameters, header changes, two independent owners and DataViews serialization. A minimal real Chromium source importer/engine test passes. The full mounted Box UI, fresh-page `.graph` E4 and installed Prism E5 were **not** verified by this checkpoint; the full UI harness also stalled with the original baseline program.
+- Keep distinct `COLUMN_STATISTICS`, broader row methods and native dependency writeback gated. A selected profile does not imply universal Prism statistics support.
+
+## 2026-11-15 - Preserve native logarithm numbering across graph families
+
+- Extend the shared axis-numbering contract with Logarithms, distinct from Decimal and Scientific. Supply the actual logarithm base to shared tick formatting; keep source values and graph scale unchanged.
+- Decode native code 3 and retain known formats independently when another axis has an unknown code. Map native value-axis numbering onto the displayed axis in flipped categorical graphs.
+- Preserve the mode through controls, archive reopen and the existing native numeric-field codec. Validate synthetic native imports across Box/Scatter/Line, both log bases, numbering controls and Box-family switching; private evidence remains external.
+
+## 2026-11-15 - Decode categorical graph meaning and honor axis notation
+
+- Stop using Prism replicate/summary flags as graph-family evidence. Typed categorical graphs over Grouped storage preserve raw replicates and project rows as observations; matched-subject plots restore connecting lines, and genuine Box graphs retain their family.
+- Reuse the existing categorical analysis and source-cell projection for display, statistics and archive restoration. Keep native values editable and preserve source exclusions.
+- Decode native minimum-to-maximum versus Tukey whiskers, and fix the shared Range calculation so extreme included observations remain visible.
+- Remove the competing base-2 label formatter from Scatter and Line. Both use the shared complete-axis Decimal/Scientific formatter for either logarithm base.
+- Verify synthetic native import, archive reopen and axis controls in eight focused Chromium cases, plus the importer and numeric model tests. Private originals remain external and unchanged; native Prism saveback was not certified in this gate. A broader Box/Line integration run retained three failures, recorded in issues.txt; focused whisker validation is reported separately.
+
+## 2026-11-15 - Preserve logarithmic display choices
+
+- Share Hide / log(x + 1) selection across Box, Scatter and Line, with a separate compact control and standard hidden-value warnings. Ask once per new graph; retain choices through toggles and archive reopen.
+- Keep raw data and statistical samples unchanged, preserve line gaps, and render valid axes when all observations are hidden. Prism imports select Hide explicitly.
+- Verify all three components in Chromium through real archive reopen, fresh graph prompts and all-zero rendering. The private six-graph import now completes without errors; personal files remain outside the repository.
+
+## 2026-11-15 - Keep table settings aligned with source changes and undo
+
+- Fix stale Box selections when replacing a table with fewer columns; preserve source selection through exclusions and column moves.
+- Attach owner settings to the shared table undo entry for replacement, insertion/deletion and reorder. Remove the parallel component history.
+- Restore reference/custom pairs and optional native UUID links together; keep deleted native inputs explicitly unavailable. Fix reference settings missing from the session write allowlist.
+- Verify 36 focused Jest cases, 12 distinct Chromium cases across final focused runs and both C09 contracts. Mapped-source schema changes and full-suite certification remain outside this gate.
+
+## 2026-11-15 — Execute selected native analysis recipes from their owner
+
+- Add visible imported-analysis selection and matching descriptive Calculate, preserving ordinary settings and original native parameters.
+- Verify bounded exact MW calculation/edit/exclusion/isolation/fresh-page graph reopening against an independent oracle; retain 24-field native descriptive comparisons.
+- Fix selection mutation during empty control rendering, partial-state capture during hydration and cross-owner statistical counters. Preserve diagnostic method labels across reopen.
+- 154 focused Jest checks and 31 distinct Chromium cases pass on final scoped verification; initial failures remain recorded. General source-column identity, other analysis profiles, native dependency writing and the separate PCA reopen issue remain open.
+
+## 2026-11-14 — Replay source-derived native descriptive results
+
+- Map the bounded native Column descriptive profile to existing summary/CI engines and read-only owner DataViews; retain original parameters and source UUIDs.
+- Replay source/exclusion edits and preserve independent result exclusions, output identity and real two-owner graph reopening. Compare 24 fields with an existing native specimen; 407 focused Jest checks pass.
+- Preserve Box's visible statistical selection and Calculate behavior. Shared recipe selection/settings, row/column methods and native dependency writes remain open. A broader PCA payload-note reopen failure is recorded separately.
+
+## 2026-11-14 — Certify global native Bar/Box fill edits
+
+- Compile global preset/ink through validated native plot identities, reconcile aliases and preserve independent backgrounds. Resolve reordered unique sources through their native series map; ambiguous repeated occurrences stay gated.
+- All 144 writer tests, seven Chromium contracts and four actual UI native save/reopen cases pass. Evidence remains outside distributed source.
+- Accept observed Mann–Whitney output precision fields without importing native results. UUID-resolved exact p/U oracle passes for one atlas specimen; owner/source/exclusion Node checks pass. General descriptive/row/column execution still requires the shared recipe result lifecycle.
+
+## 2026-11-14 — Certify UI-produced native Bar and Box fill edits
+
+- Compile source-bound per-plot presets and independent ink, reconcile indexed aliases, and reject divergent or foreign-source edits. Preserve translucent backgrounds and unrelated project content.
+- Both ordinary Column Bar and Box UI candidates pass native Prism save/reopen certification. Writer Jest: 143 passed; Chromium pattern contracts: five passed. Global/grouped/repeated and wider transport scopes remain separate validation work.
+- Correct toolbar navigation classification without weakening substantive local-state save guards.
+
+## 2026-11-14 — Resolve native Box appearance from its owning session
+
+- Pass owner state through point/body/summary style resolution and retain unique native plot/source identity during rendering, edits and archive reopening.
+- Verified 30 focused Jest checks and 17 Chromium style/isolation/reopen cases. Native filled-body compiler integration remains unfinished and gated.
+
+## 2026-11-14 — Native fill geometry and independent ink foundations
+
+- Derive native PDF hatch vectors; all 19 measured interiors pass Chromium geometry comparison within one device pixel at 600 dpi. Preserve independent ink alpha and source-bound appearance metadata.
+- Two direct codec background/ink cases pass native save/reopen and exact independent PNG comparison. Public pattern/ink saving remains gated.
+- Native Box integration is unfinished: browser testing exposed a broader presentation-owner mismatch in plot-style resolution, recorded in the issues and active plan.
+
+## 2026-11-14 — Preserve native Prism typography through import and reopen
+
+- Use the decoded active text runs and document/template font directory at the shared import boundary; preserve inherited families, fractional sizes, script glyph sizes and RGBA colors without applying inactive runs or guessing unknown fonts.
+- Verify 14 native-reference projects through normal Chromium loading, visible editing/resize, same-type isolation and fresh-page `.graph` reopen. Focused import/writer tests: 331 passed; binary contracts: 32; independent native PDF text checks: 35. No new native font-family/script editing permission.
+
+## 2026-11-14 — Prism parameter codecs and atlas evidence
+
+- Replaced stale Prism execution instructions with an ordered agent handoff, concrete implementation targets and per-step acceptance; archived the prior roadmap and pointed fill-pattern tooling at the user-provided specimens.
+
+- Added bounded, reversible record, named-property and font-table codecs; retained opaque bytes and native IDs, including PZFX font references.
+- Consolidated classic/MVGraph, metadata and analysis parameter decoding into one reproducible external catalogue. Native retention, conditional settings, source locations and existing writer permissions remain distinct.
+- Corrected receipt filtering, duplicate enum support and scale-dependent false positives in automatic inference; preserved exact JSON numeric literals.
+- Corrected manual-range decoding to follow the active native settings record when its legacy summary disagrees; retained both raw representations.
+- Added reversible rich-text style/run codecs and coupled owner run-count updates. Corrected text loss on stale integer sizes and preserved fractional millipoint writes, with independently rendered font/color/script/inheritance checks across three graph families.
+- Passed three native edited-file reopen checks across six graphs, measured duplicate-field authority and range activation, and generated 111 cache experiments with positive controls across all 23 observed analysis classes. Unvalidated attempts remain explicit.
+- Added focused codec/parameter checks, reproducible corpus/native commands and a linked external evidence index. Existing user Prism sessions are protected; original atlas files and public writer permissions are unchanged.
+
+## 2026-11-13 — Scatter statistics and imported-axis restore
+
+- Preserved hydrated Scatter statistics when runtime snapshots are absent or omit statistics, following Line's existing session behavior. Rebuilding a draw context retains the completed owner model only when data and analysis signatures still match, and renders results completed while the owner was inactive.
+- Resolved statistics panels through the owning root and removed the unused panel-suppression option and redundant model-adoption branch.
+- Stopped internal grouped-header normalization from invalidating imported automatic axis ranges on reopening.
+- Updated Prism tests to wait for rendered axes, Survival controls tests to check actual document order, and p-value persistence checks to compare numeric source attributes instead of formatted text.
+- Targeted Scatter integration coverage: 12 tests passed. Browser validation covers Scatter/Line Prism reopening, Scatter/Box inactive worker completion, Scatter/Survival statistics reopening and two-Scatter archive isolation; broader suite certification remains separate.
+
+## 2026-11-13 — Unified nonlinear parameter profiling: verified 4PL + existing decay
+
+- Connected the specialist 4PL model to **the same** extra-sum-of-squares F profile driver used by one-phase decay. A bounded coordinate adapter enforces the coupled `Top > Bottom` constraint for every unconstrained and single-parameter-fixed refit, including a fixed Top. Adam multi-start is retained for initial basin discovery, and the shared LM fitter performs the verified final parameter refinement and every profile refit. Ordinary 4PL without profile request retains the original fast algorithm.
+- Prism's native `log(agonist) vs. response — variable slope` regression now maps its strictly verified 95% profile parameter settings to the existing owner-local Scatter calculation, instead of reporting those limits unsupported. The owner calculates two independent profiles from original observations; copied Prism numerical fit results are **never** imported.
+- Added roundoff-safe perfect-fit detection and explicit complete/partial/unavailable parameter-status reporting, retained confidence and model parameter ownership through `.graph` save/reopen, and transformed EC50 limits **monotonically** from the profiled LogEC50 limits; did not fabricate Span intervals.
+- Both original Prism-authored drug-response projects and both inhibitor groups match saved 95% parameter limits within 0.02 native units (much better in practice). The real Chromium owner test passes original X and Y edits, two separate Scatter workspaces, recomputed profile intervals and `.graph` reopen. Seventeen selected Node regression suites pass; original one-phase decay behavior is unchanged.
+- Measured on Node v22.16.0, deterministic 27-observation synthetic 4PL: ordinary Wald 209.22 ms median vs requested profile 313.05 ms (additional 103.83 ms, 158 constrained refits; 5 samples after warmup). This is **not** an external-library comparison. The `ml-levenberg-marquardt` package could not be obtained from offline npm registry, so the existing backend remains the only production backend. Installed-Prism native E5 and full Jest/Playwright CLI suites were not tested.
+
+## 2026-11-13 — Shared nonlinear profile-likelihood parameter confidence intervals
+
+- Added opt-in constrained-optimization profile intervals to the shared nonlinear ordinary-LS regression engine, with one-parameter extra-SS F thresholds, correct residual degrees of freedom, validated parameter bounds and explicit non-identifiable/failed-bound statuses. The default covariance interval calculation remains fast; inner refits skip repeated covariance estimation.
+- Implemented Prism one-phase decay profile-interval parameter mapping and standalone Scatter UI selection. Scatter results clearly distinguish **parameter profile CIs** from the independent covariance/Jacobian-based **curve confidence band**. Rate-derived Half Life and Tau limits are computed from profile endpoints.
+- Persisted confidence method and result provenance through owner-scoped analysis state, summaries and `.graph` reopening. Native Prism saved values remain test-only numerical oracles, not imported results or precomputed fit data.
+- Verified 37 independently authored observations and exact asymmetrical 95% Prism parameter intervals, source edit/refit, actual Chromium `.graph` reopening, synthetic 99% and model/scaling tests, and fourteen selected Node regression suites.
+- Deliberately fail closed for specialist models (e.g., 4PL) lacking fixed-parameter refit support; they require a future shared optimizer consolidation. Profile-likelihood parameter bounds are not the same as the existing confidence band. Full Jest/Playwright CLI, installed Prism E5 and universal nonlinear-model profiling remain unverified.
+
+## 2026-11-13 — Native Prism confidence-bands one-phase decay reproduction
+
+- Independently verified the `confidence-bands.prism` XY graph as **one source series with 37 individual Y observations in 13 X rows**, one fitted-curve plot and one 95% confidence-band plot. The existing import previously rendered only 13 averages because the native point plot was interpreted as a summary. A bounded presentation override now preserves individual observations.
+- Added a strict native **one-phase decay, unweighted ordinary least squares, individual-replicate** parameter-only recipe gated by native source/analysis/plot UUID lineage, equation, optimizer settings, automatic starting values and confidence-band settings. Reuses the existing Scatter optimizer, covariance-based nonlinear band engine, owner session and result publication. Prism's saved numerical fit results and confidence band coordinates are *not* installed in Graphitix.
+- Real Chromium verifies 37 rendered points, the fitted curve, its 95% band, numeric fit/SSE against independently Prism-authored values, source Y edit triggering recalculation, and correct results after `.graph` archive save/reopen. The fitted SSE differs from Prism by only 0.000045 and the first confidence-band half-width by approximately 0.00017.
+- Native **profile-likelihood parameter confidence limits are not reproduced**; the independently validated 95% **curve confidence band** uses Graphitix's existing covariance-based propagation. The two concepts must not be conflated. The deliberately unsupported input tables with explicitly entered error values remain unsupported.
+- `scripts/test-prism-atlas-one-phase-decay.cjs` verifies 11 negative native parameter mutations, and `scripts/test-prism-atlas-one-phase-decay-browser.py` exercises the real owner. The older drug-response browser harness did not complete in this isolated run; existing drug-response and 14 other Node regression suites passed. Native Prism application save/reopen (E5) and pixel-level visual parity are still unverified.
+
+## 2026-11-13 — Prism analysis-derived XY native series styling
+
+- Matched native observed-series plot identities to original editable datasets through the verified analysis-result UUID chain. The independently Prism-authored drug-response and copied/merged graphs now project their exact native marker shapes, fill colors, outlines, symbol sizes and fitted-curve strokes into the existing Scatter presentation system.
+- Reused `prismSeriesStyles`, `prismSeriesPlotModes`, `prismSeriesConnections` and `buildPrismDatasetPresentation`; excluded generated fit-curve plot objects from observation styles and numerical data. Fit-curve color pairing is accepted only with matching dataset order, native plot IDs and series titles.
+- Real Chromium verified rendered circle/square markers, native RGB colors, two Graphitix-recomputed regression curves and identical presentation after X/Y source edits and `.graph` reopening. Independent native atlas checks cover standalone and copied projects, plus negative identity tests. Existing Prism, derived-data, linked-dataset and native-writeback regression subsets pass.
+- Intentional coordinate convention: the computed graph continues plotting and labeling the transformed `log10(X)` values present in its AG Grid. Prism's original-concentration tick labels are a separately configurable presentation convention, not evidence that Graphitix should silently inverse-transform its computed data.
+- Not claimed: pixel-level full-graph equivalence, generalized non-XY palette fidelity, Prism profile-likelihood intervals or native Prism application E5 writeback certification.
+
+## 2026-11-13 — Source-bound computed-primary Prism graph workspaces
+
+- Eliminated the redundant editable Raw plus secondary transformation AG Grid
+  views from imported analysis-derived `drug-response.prism` graphs. The derived
+  Scatter owner now binds directly to a read-only computed primary; one canonical
+  editable source remains shared with the original Scatter owner.
+- Reused the existing deterministic transformation engine and native source UUID
+  binding. Source X/Y edits propagate through the source-linked derived graph,
+  and the existing grouped 4PL engine recalculates its two fit curves.
+- Corrected the general computed-result publisher to select stable owner-local
+  computation identity before legacy source-tab fallback, eliminating duplicate
+  Residuals/Residual QQ when recalculation changes active DataView context.
+- Updated `.graph` archive hydration to rebuild computed primaries from the
+  persisted source and verified recipe, and made computed-root read-only status
+  survive AG Grid/owner save and reopening. Shared source mutation APIs reject
+  derived-origin writes and preserve legacy unauthorized-origin errors.
+- Fixed a numerical regression discovered during Chromium acceptance: native
+  4PL per-series starting values now resolve from the explicit computed binding,
+  not the presence of a secondary AG Grid transformation view. Independent Prism
+  saved fit coefficients/SSE remain test-only numerical oracles.
+- Verified two owner tabs, one computed primary + one each Residuals/QQ, direct
+  edit rejection, source X and Y changes, curves, numerical fit parity and
+  actual `.graph` archive-save/reopen. Retained existing cross-component
+  regression checks; no new scheduler, fit engine or native results importer.
+
+## 2026-11-13 — Native Prism log-agonist 4PL recomputation in linked derived Scatter owners
+
+- Added a strict parameter-only mapping for the atlas drug-response `LOG10(X)` → unweighted, individually fitted variable-slope 4PL model. Native fitted points and saved results are never imported into Graphitix; the existing Scatter statistics engine now computes and draws both curves.
+- Supported safe copied-project initial-value UUID remapping only with complete input identity, non-matching stale seed IDs, stable column order/index and matching titles. All ambiguous/unsupported native fit options remain disabled; the validated transform still imports.
+- Eliminated a redundant grouped/global fit that discarded Prism's per-series automatic starts. Existing owner stat invalidation, cache, linked-source updates, and `.graph` reopening are reused; no additional optimizer or scheduler.
+- New native-parameter rejection tests across two original Prism projects and external numerical-oracle Chromium verification of both fitted series, source edits and save/reopen. Prism profile-likelihood intervals, pixel-perfect plotting and installed-Prism writer certification remain unsupported/unverified.
+
+## 2026-11-13 — Native Prism analysis-derived XY graph (source-linked, no imported fit)
+
+- Recognize independently Prism-authored `LOG10(X)`/Y-unchanged transformations through original UUID lineage, graph plot identities, and source-table provenance. Generate a read-only, replayable X-only Scatter DataView attached to the native derived graph; preserve distinct raw/derived graph workspaces, live source propagation and `.graph` reopening.
+- Reject unverified native analysis options and foreign downstream fit plots. Keep saved Prism fitted values and curves out of computed Graphitix state. Preserve native multi-graph titles and base-10/base-2 math precision.
+- Add independent original atlas source/native fit exclusion tests and real Chromium linked-owner edit/reopen regression. The nonlinear four-parameter fit itself and native Prism E5 writer certification remain pending. See `refactors-todo/Graphitix_Prism_Refactor_Handoff/research/PRISM_ATLAS_DERIVED_X_GRAPH_2026-11-13.md`.
+
+## 2026-11-13 — owner-scoped Scatter computed diagnostics
+
+- Scatter's ordinary regression now publishes immutable Residuals and Residual QQ AG Grid result views when diagnostics are enabled, using stable identities and the existing DataViews publication contract.
+- Raw source edits trigger owner-scoped existing-regression recomputation with source-revision checks and coalesced draw scheduling; pending async results cannot overwrite newer data, and graph redraw does not republish results.
+- `.graph` save/reopen preserves computed tables and their selected/read-only state. Real Chromium tested same-component duplicate isolation and five-edit batch performance; existing Heatmap/Histogram behavior remains intact. See `research/SCATTER_OWNER_RECOMPUTATION_2026-11-13.md` in the Prism refactor handoff.
+
+## 2026-11-13 — Shared owner-scoped analytical-result publication
+
+- Added an owner-local DataViews publication contract with stable analytical result IDs, immutable computed matrices, source-revision identity, guarded late-result rejection, lineage/cycle checks, downstream invalidation and serialized `computationKey`. The shared invalidation notification never assumes an analysis engine succeeded.
+- Normalized Heatmap correlation and Histogram frequency output publication to their existing engines; source edits regenerate the result in place while retaining read-only status. Scatter residual and QQ outputs now retain consistent IDs when their existing manual analysis runs; automatic Scatter statistics re-execution is still pending.
+- New 11-check Node regression plus real Chromium Heatmap and Histogram `.graph` save/reopen flows. Reused atlas regression checks; original native Prism reference projects not included. Snapshot-policy test correction established that archive-save must use `snapshotKind: archive-save` (not a custom `manual-save` kind). See `refactors-todo/Graphitix_Prism_Refactor_Handoff/research/COMPUTED_RESULTS_OWNER_PUBLICATION_2026-11-13.md`.
+
+## 2026-11-13 — Live read-only derived DataViews across owners
+
+- Computed AG Grid data/result views are read-only. Editable source edits recompute replayable transformation chains through the existing shared engine and invalidate non-replayable analysis-result caches without showing them as current. Explicit engine recomputation can republish such results; automatic execution of every statistical analysis remains a documented open architectural gap.
+- Owner-local matrices are snapshots, inactive linked source projections replay derived views, and `.graph` persistence uses the same versioned DataView contract (v4). The selected computed view and read-only state survive real Chromium archive reopening.
+- Preserve existing AG Grid tabs and independent Graphitix workspace tabs; remove silent 12-view eviction. No new Prism native results are imported. New Node and Chromium acceptance scripts use the original Prism atlas externally and are not distributed with its data.
+
+## 2026-11-12 — Native Prism typed X-coordinate semantic projection, real Line SVG and `.graph` restore
+
+- Repaired a format-level import failure for the original Prism Mitotic Index project: native `timeSpan` elapsed clock strings now become numeric hours only when supported by a verified version and source unit profile; original CSV bytes remain the source of record and original PZFX provides the independent oracle. Typed ownership stays in the existing shared source model and owner-state contract; unsupported formats remain read-only.
+- Passed time-aware presentation settings into existing Line tick formatting and persisted the descriptor through normal owner checkpoint/archive/restore. Real Chromium now produces Line SVG geometry from this formerly non-rendering source, including clock labels and restored X values. Original Scatter and Box SVG render successfully as comparison controls, not new format changes.
+- Added offline independent cross-transport native/PZFX tests, negative-profile checks, and a real browser import/render/`.graph` reopen regression. No new editor, native writer permission, Prism-saved statistical result ingestion or unsupported odds-ratio presentation. B1 full PNG equivalence, full same-type E4, B3 stats and E5 Prism writeback remain open.
+
+## 2026-11-12 — Independent Prism Strip category-summary rendering and real `.graph` reopen
+
+- Corrected a user-visible Prism reference-atlas rendering defect: grouped native `y_single` individual-value graphs with category-level mean bars were previously plotted with one small mean marker per individual source series. Recognize the original native mode-0/presentation-3/flags-0x0841 signature, project an owner-bound category-summary semantic receipt, and aggregate each category's **live original observations** using existing Box statistical/visual primitives. The original 20 editable observations, point colors and dataset identities are not restructured. Ordinary grouped Bar/Column graphs do not receive the rule; unknown native modes remain unsupported.
+- Reuse the existing Box owner capture/restore and Graphitix archive pipeline; a real Chromium check imports the original Prism-authored project, verifies exactly four category-centered full-width SVG lines with means 343.6/314.4/464/617.2, then uses canonical workspace checkpoint→`.graph` serialization→parse→restore to recreate the exact means in a new owner. A second independent Prism project occurrence and the original grouped-bar negative control pass offline source-contract tests. This is targeted E2/E3/E4 fidelity, **not** general PNG pixel parity, three-family B1 completion, multi-tab certification or native Prism E5.
+- Add source-backed Node and real-Chromium regressions; update roadmap, handoff, progress and evidence ledger. All original Prism references stay external, and the user-excluded pre-entered-interval odds-ratio input remains read-only.
+
+## 2026-11-12 — Prism externally entered interval source modeling and product-scope correction
+
+- Added isolated real-Chromium regression of the original native odds-ratio table through shipped importer and read-only viewer; corrected native 1.30000000000000004 float display artifact without altering source, matched all three original PZFX reference rows; still no full workspace E2 or native-Prism E5.
+- Formalized the user boundary: pre-entered uncertainty/mean+error/upper/lower limits remain read-only and do not trigger a new input model or odds-ratio/forest renderer. Both atlas odds-ratio graphs remain intentionally unsupported.
+- Consolidated native and PZFX summary-shape gating through immutable `prismSourceModel.describeTableDataFormat`; distinguished raw, replicate and externally supplied interval/summary semantics. Improved exact unsupported reasons and read-only native preview headings; original native physical values and archive content remain untouched.
+- Verified from the original independent native/PZFX pair that Prism native `y_high_low` CSV stores *offsets*, while PZFX stores *absolute limits*. Added guarded read-only display conversion (unverified versions preserve raw values), with three-row independent-oracle regression; no editable source, statistics result injection or new native write permission.
+- Reprioritized the active roadmap around whole-project source/graph/analysis modeling, supported-family E2–E4 render/reopen fidelity, original-parameter statistics recomputation and native Prism E5 certification. Supported graphs stay 40/44; the other four comprise two intentional source-scope exclusions and two unresolved derived graphs. 15 existing Node suites and four atlas checks pass. Browser-visible table E2/Jest/Playwright/Electron/native Prism E5 were not run.
+
+## 2026-11-12 — Atlas-native plot-occurrence and analysis-source model (current continuation)
+
+- Corrected two remaining Prism-authored categorical individual-value/mean-bar graphs to **Strip** through the existing shared native family decoder. With the previous 14 grouped-bar fixes, independently Prism-authored misclassifications are **16 → 0/44** (32 native-family aligned, 8 series-component aligned; 4 legitimately unsupported).
+- Extended one existing `prismSourceModel` source-index authority, not a second parser, with analysis-derived source lineage and dual native plot position/fenID binding. All 149 original native PCFF plot occurrences verify. Fixed preloaded result sheets losing their original analysis parent; both eagerly loaded and demand-loaded native result-sheet graphs now reconstruct the same transform→nonlinear fit ancestry and dependency invalidation.
+- Exposed all 44 native graphs in one import inventory, with four explicitly unsupported options and precise provenance rather than fabricated editable results. Original Prism computed values remain opaque.
+- Tightened experimental native edit compiler with this common lineage gate: analysis-derived graph edits reject even when field codecs could patch their bytes. Four Prism-authored bar/box/XY multi-field candidate edits still pass; **63** internal safety checks, **15** negative rejections; **no installed-Prism E5**.
+- Expanded actual original-program B0 before/after matrix to **924** source-bound property records. Added corpus-wide original Prism lineage/plot binding regression, explicit synthetic wrong-ID negative case, architecture/progress/handoff updates. Descriptive 8-metric Prism oracle remains test-only; live recipe and owner lifecycle not complete. Jest/Playwright/Electron E2–E4 not newly proven; native originals not distributed.
+
+## 2026-11-12 — Prism interoperability roadmap priority reset (documentation only)
+
+### 2026-11-12 — Prism independent atlas B0 + bounded shared edit candidates (partial B1/B2/B3)
+- Fixed the shared native grouped-bar family decoder for Prism-authored `0x040e` records and `[1,1,1,3]` layout signature; native/Graphitix graph family alignment improved by **14 / 44** across standalone and merged independently authored projects (baseline mismatch count 16 → 2).
+- Added reproducible **660-property independent atlas baseline** with project/graph UIDs, SHA-256, source family, import family, first-party PNG oracle links; explicitly no pixel-certification claim.
+- Added offline-only `prismWriter.compileSemanticEditCandidate` reusing source-index, native codecs and raw ZIP writer; 2 simultaneous edits across 4 original Bar/Grouped Bar/Box/XY graphs, 14 negative safety cases, per-owner/graph source hashes and pristine unchanged ZIP members; E5 native desktop certification pending.
+- Added an independent numerical comparator reading Prism's `results.json` only **after** Graphitix stats engine computes 8 descriptive outputs from native raw observations; live descriptive parameter bridge unsupported, so B3 remains open.
+- Updated authoritative compatibility roadmap, live progress, handoff and verified architectural debt. Original Prism source projects/PNGs/binaries never distributed.
+
+- Rewrote the **single active** native Prism compatibility roadmap to require large cross-family user-visible READ gains, strict two-family semantic native WRITE proof, and original-parameter-only STATS reproduction in parallel. Preserved all historical SG/C evidence without treating adapter self-agreement as independent Prism compatibility.
+- Added an explicit **NO WASTED WORK** contract (no repeated axis-checkbox A/B experiments, no second parser/state/writer/stats engine, no single-family patch accumulation, no guessed compressed Zval/modern modes, no E5 claims without installed Prism). Defined B0–B3 delivery gates and independently authored E0–E5 per-field evidence requirements.
+- Added a copy-ready, high-information Prism fixture request: **rich XY and independent non-XY projects with native Prism SVG/PNG**, then a native paired multi-property Save As and offline statistics oracles. Updated handoff, navigation, active progress and corrected SG04.3 grid-state wording in the typed contract. No application JavaScript, tests, writer, codec, statistics implementation or native write permissions changed.
+
+## 2026-11-11 — SG04.3 independent native XY grids (Line/Scatter)
+
+- Preserve decoded Prism X/Y grid visibility separately in existing Line and Scatter owner axis state and `.graph` payloads. Both 2D renderers now draw only the requested grid directions while the combined checkbox remains an explicit user override; no new mutable store or native writer permission.
+- Consolidate shared grid interpretation and separate per-axis E2 readback, retain strict same-component tab isolation, and avoid duplicate top-level Scatter grid state. Add eight source-validated synthetic native-grid variants, a focused Node suite and standard Chromium Playwright contract.
+- Live Chromium verifies both grid directions, checkbox override and independent two-tab Line/Scatter archive round trips; full installed Jest/Playwright/Electron/native Prism visual certification remain open. See handoff `SG04_XY_ASYMMETRIC_GRID_EVIDENCE_2026-11-11.md`.
+
+## 2026-11-11 — SG04 native XY presentation integration (Line/Scatter)
+
+- Unified native-decoded grid/frame/legend visibility conversion with per-component owner-state commits and readback receipts. Fixed Scatter missing explicit Prism legend visibility and preserved the owner-scoped legend override through archive persistence; asymmetric native grid settings fail closed.
+- Shared native marker/line appearance normalization across the two existing owners, preserving `datasetPresentation` identity and component-specific rendering semantics; registered `graph.legendVisible` for field fidelity tracking.
+- Added source-backed XY presentation regressions and a standard browser contract; Chromium confirmed independent native opposite-legend Scatter imports/tab switching plus a Line import and archive payload roundtrip. Full normal Playwright/Electron/native Prism certification remains outstanding. No native writer or stats changes.
+
+## 2026-11-11 — SG04 shared XY owner-state projection and readback (Line/Scatter)
+
+- Consolidate duplicated native-decoded XY axis mapping in `Shared.prismSemanticProjection.projectXYAxisSettings`, preserving the existing Line and Scatter session/payload authorities and automatic-range hints distinct from manual limits. Remove the now-unused Scatter-only projection/receipt helpers after confirming all callers use the shared path.
+- Add independent owner-state E2 readback receipts, with explicit ambiguity for mismatches. No extra native writer permissions, Prism parser, graph state, statistics import or component renderer.
+- Add seven source-backed pure regression tests and an end-to-end Line/Scatter same-component Prism import, SVG and `.graph` archive contract. Narrow real Chromium tests cover manual/automatic Scatter tabs and Line import, including actual workspace archive round-trip; full Node-based Playwright/Jest and Electron remain outstanding. See the SG04 XY-owner evidence handoff.
+
+## 2026-11-11 — SG04 read-only Line/Scatter projection shadow and corpus evidence
+
+- Added `Shared.prismSemanticProjection.compare` and opt-in `tableImport.openFile` inspect-only integration. The comparator joins verified SG01–SG03 graph/plot identities and bounded native field observations with the **existing** Line/Scatter importer metadata; no component receives new editable state, no source statistical results are imported, and Prism native writer authorization is unchanged.
+- Audited 142 modern Prism fixture projects: 21 Line/Scatter views yielded 993 field/plot comparisons (831 read-only matches, zero divergences, zero unexplained missing fields, 162 incomplete provenance); three other native plot occurrences are not part of the selected editable data view and remain explicitly out of scope. Other graph families are not silently promoted as supported.
+- Added read-only negative tests for changed native/legacy axis values, duplicate/reused plot identities, source mismatch, partial PCFF mirrors, concurrent same-component inspections and deliberately omitted mappings. The report contains only scalar provenance/diagnostics, never raw observations or source archive bytes.
+- SG04 E2/E3/E4, SG03 Zval ownership, SG07 multi-source support and native E5 remain open; full Jest/Playwright/Electron were not rerun.
+
+## 2026-11-11 — SG02 axis-style ownership and SG03 native semantic field provenance (read-only)
+
+- Reuse verified PCFF axis-segment/summary, plot-style, text-run and drawing-object records to attach hash-scoped, bounded E1 source locations to an immutable graph view. Add explicit X/Y `0x002A` axis-style ownership without conflating stored style records with visible rendered axes. Unknown, conflicting and Zval-compressed properties remain partial and non-writable.
+- Corpus: 187 source-joined modern graphs, 374 axis-style relationships, 4,750 semantic field observations and 2,389 anchored expanded drawing geometries. An independent reader verified all 10,229 field locations and 4,778 geometry spans against original PCFF bytes (no mismatches); 3,163 fields have complete bounded E1 origin checks, 1,587 remain partial. These are not E2–E5 certificates or user-visible graph parity.
+- Fix a legacy grid-record boundary read: the 24-byte format has no spacing float, which must not be read from the following record even when that value is ignored. Add cross-family direct-byte regression tests and update the existing corpus auditor and SG00–SG10 roadmap. No change to components, editable tab state, observations, native analysis results, `.graph` serialization or Prism writer capabilities.
+
+## 2026-11-11 — SG02 native graphical-object relationships (read-only)
+
+- **Prism SG02 structural-role pass (2026-11-11):** extended the existing PCFF object decoder with direct plot/reference ownership and text drawing parent offsets; the immutable Prism semantic view now joins verified plot, title, legend and frame relationships across modern Box, XY/Line, Pie and Strip fixtures, with explicit ambiguity/unsupported-profile diagnostics. New cross-family negative tests and family-stratified corpus report. No owner/UI/statistical data, native writer or `.graph` format changes; SG02 remains partial pending axis/annotation roles and SG03 field provenance.
+
+## 2026-11-11 — SG00 corpus reconstruction and SG01 read-only native semantic graph view
+
+- Added `Shared.prismGraphSemantics`, a pure immutable interpretation of already-decoded PCFF graphical objects joined to the existing source index. Source and original graph SHA-256 scope object identities; unknown roles, unverified native units, automatic remembered bounds and ambiguous plot occurrences remain explicit. Native `0x00DB` bytes, observations and Prism saved statistical results never cross into the new view. The API is read-only and not yet connected to owner state or native writing.
+- Added deterministic, CRC-checked native-fixture inventory and negative-case regression suite. Independent native corpus invariant verifier confirms 183 project files, 250 physical graph sections, 3,346 drawing objects, 3,199 exact expanded mirrors. One undeclared modern graph member was previously omitted by counting only `document.json` active graph IDs; inventory now distinguishes physical and active graph identity and tracks the unresolved membership rule in `issues.txt`. 187 modern graph views are joined; 62 PZFX sections remain structural pending their source join.
+- Seven pre-existing Prism Node scripts and 13 SG00/SG01 contracts pass. A headless Chromium module-load smoke test passes. Full Jest/Playwright/Electron/native Prism certification are separate gates, not implied by the new model. No source-data transformations, statistics engine, tab state, `.graph` archive format, parser/writer or native write permissions changed.
+
+## 2026-11-11 — Prism semantic interoperability architecture and roadmap review (documentation only)
+
+- Replaced the active Prism compatibility roadmap with an ambitious SG00–SG10 program emphasizing source-scoped object/field semantics, cross-component projection, native-preserving edit planning, independent E0–E5 fidelity evidence, layout/MVGraph discovery and exact native-parameter-only statistical execution.
+- Added a normative read-only semantic graph contract, preserved the previous roadmap verbatim as historical reference, and updated the live progress dashboard/handoff navigation. Existing `prismBinary`, `prismSourceModel`, `datasetPresentation`, `tableImport`, `prismAnalyses`, writer, tab ownership and `.graph` source assets remain authoritative; no competing parser/renderer/writer proposed.
+- Seven pre-existing dependency-free Prism Node regression scripts passed against the November 11 15:42 fully updated program; Jest, Playwright, Electron and native Prism were not rerun. No production code, tests, capability gates or `issues.txt` entries were changed in this planning revision.
+
+## 2026-11-11 — Restore Scatter regression-overlay checkbox interactions
+
+- Prevent the already-active Scatter session from being rebound from its saved runtime record for every control event. That replay overwrote the native Trend line/CI/PI checkbox change before its handler could commit the user's choice, temporarily recreating a statistics-restore pending state.
+- Retain full runtime rebinding only when the active owner actually changes, preserving existing same-component tab isolation; do not modify the regression engine, cached statistics, or the explicit Calculate statistics rule.
+- Add a focused owner-callback regression and a real grouped-overlay Chromium contract. The full app was exercised in headless Chromium through an in-memory harness because normal site navigation is blocked here; single-value and grouped trend/CI interactions passed. Electron and `.graph` reopen acceptance remain separate release gates.
+
+## 2026-11-11 — Correct Cartesian axis spines for off-tick manual bounds (Scatter and Line)
+
+- Reproduced the truncation using the native `axis-C-manual-alt.prism` fixture (Y = 1–21, first/last major ticks at 5 and 20). Scatter incorrectly used the projected minimum as the *top* candidate and the projected maximum as the *bottom* candidate, shortening both ends of the inverted Y spine.
+- Replaced the duplicated tick-envelope spine calculation in Scatter and Line with the existing `chartStyle.axisTicks.resolveFrameSpan()` shared by Box and Histogram. Both Cartesian spines now follow their actual scale bounds; ticks remain independent. This corrects rendering only; no Prism format parsing, native writeback, axis limits, statistical results or session identity was changed.
+- Live Chromium: the source C Y-axis line now spans SVG 23.04–214.76 instead of 32.626–176.416; A/C same-type tab switching, viewport resize and `.graph` reopen preserve distinct owner ranges. A synthetic Line manual-range smoke test passes. Added browser regression assertions for both components and `.graph` restoration; packaged fixtures remain private.
+- Prism-native experimental B/C flag=1 and flag=9 re-save specimens were independently byte-identical at the PCFF graph stream, with both flags preserved. The `9` writer encoding is not changed; this evidence is limited to the tested range configurations, not a general bitfield decoder certification.
+
+## 2026-11-11 — Controlled native Prism axis evidence (no production-behavior changes)
+
+- Added a read-only, hash-verified A/B/C/D native Prism axis experiment analyzer, schema manifest and synthetic/native regression driver. Sources, graph identities, numeric records and incidental floating-note changes remain independently distinguishable.
+- Confirmed the existing reader/importer/Scatter adapter preserve automatic versus explicit Y bounds, major ticks and tick origins. The codec emits semantically correct manual limits in bounded bytes; auxiliary flag 9 versus native-authored 1 was subsequently tested by native Save As/reopen (see the axis-spine entry above).
+- Updated active compatibility roadmap, progress and handoff. Did not change the Prism parser, writer permissions, statistics or component rendering; originals remain outside the distributable tree.
+
+## 2026-11-11 — Separate Scatter regression validity from graph presentation
+
+- Model validity now depends on exact source observations, per-group identity and analysis settings, **not** display X-axis limits, group captions or point captions. The fitter uses observed X support; saved legacy signature v2 models are reanalyzed on restore under version v3 rather than silently accepted.
+- The owning grouped statistical report reprojects changed captions by stable dataset ID without re-fitting or changing coefficients, standard errors, intervals or p-values. The 2D renderer resamples fitted trend paths for the displayed viewport and clips previously computed CI/PI samples to their valid modeled support; changing axis limits does not require new statistics. No extrapolated CI/PI outside fitted support is claimed.
+- Grouped single-series trend color uses the existing dataset/Prism identity style resolver, consistent with grouped multi-series styling. Trend and interval overlay availability requires a completed fit for the current owner/context version; restore-pending objects never enable controls by themselves. Overlay synchronization uses the existing owner-version contract rather than reserializing large observations.
+- Focused source/independent numerical, cache-domain, legacy-gating, grouped-caption and Prism 1715 tests pass. Full application Chromium/Electron, two-tab overlap and `.graph` close/reopen remain **unverified release gates**. No Line/other-component inference or shared statistical-unit policy was altered.
+
+## 2026-11-11 — Scatter grouped identity, complete-fit and recovery integrity
+
+- Enforce all-series eligibility at the shared grouped regression boundary, and retain every dataset and explicit warning in Scatter when an all-group fit is invalid. Do not alter or invent per-series regression coefficients.
+- Carry per-series identity through grouped marker colors, native plot styles, trend-line colors and editable legend entries; disambiguate colliding effective legend captions without replacing unique native captions. Existing non-grouped behavior remains unchanged.
+- Recalculate legacy or mismatched saved Scatter analyses from the owner-restored input rather than adopting obsolete cache signatures; reject ambiguous overlap in the legacy grouped marker-only fallback. Preserve the canonical source-table collector and ordinary statistics engine.
+- Add source-level regression for incomplete/complete fits, duplicate-name styles, marker-only ambiguity, and signature migration. Existing numerical presentation-parity, Prism 1715, Line/Scatter translation, and overlay-gating tests pass. Real Chromium/Electron, same-component tab isolation, and `.graph` reopen parity remain unverified.
+
+## 2026-11-10 — Pie statistics owner and live-input normalization (C09, partial)
+
+- Reused Pie's ordinary active-owner event guard for ten statistical-option controls and Calculate, removing the separate tab-rebinding helper and preventing stale controls from recreating/mutating detached owner sessions.
+- Calculate now uses the current included HOT observations rather than a potentially old drawing/recovery model. Invalid or failed calculations invalidate and persist the owning session's result panel/signature through one shared exit path.
+- Added two targeted Pie tab-isolation/live-edit regression cases. Source and dependency-free fixture checks pass; Jest/Chromium/.graph UI reopening **not run**. No Prism-native statistical results or new statistical engine added; C09 remains IN PROGRESS.
+
+## 2026-11-10 — C09 recovery normalization across Survival, ROC, Pie and Histogram
+
+- Fixed unverified saved-statistics adoption at the existing component lifecycle: unsigned Survival and Histogram legacy results are no longer silently re-signed as current; ROC and Pie require matching original computation signatures. This is ordinary Graphitix behavior and does not introduce a Prism-specific engine or cache.
+- Matched ROC's restore-time confidence settings to its calculation-time signature. Invalid Pie reports—including after ordinary data edits or empty datasets—now also clear their *durable owner-scoped result model* and saved signature, preventing stale reports reappearing after tab switching or `.graph` reopening.
+- Extended source/Node contract tests and authored Survival/Pie Jest recovery regressions. Jest/browser/Electron/native Prism runs remain outstanding in this environment. Updated the C09 seven-component roadmap and canonical progress ledger; C09 remains IN PROGRESS.
+
+## 2026-11-10 — Cross-component statistical recovery gate (C09, partial)
+
+- Compared Box, Scatter, Line, ROC and Survival statistics ownership, calculation, signature and reopen paths before expanding Prism parameter mappings.
+- Added `Shared.componentLifecycle.matchesComputedResultSignature` and applied it to Line/Scatter restoration. Unsigned or mismatched saved results no longer become current simply because a report was persisted. Original Graphitix engines/results infrastructure remains unchanged.
+- Added zero-install signature contract tests, revised C09 roadmap and progress tracker. Browser/desktop reopen certification and Survival unsigned-legacy migration remain open.
+
+## 2026-11-10 — Prism C09 second-pass production cleanup
+
+- Removed unused flattened native-parameter copies, always-empty result fields and numerical-comparison placeholders from runtime Prism bridges. Retained original parameter JSON and result-sheet identities, with numerical comparison status only in offline oracle receipts. Dropped untrusted legacy source-content signature propagation and prevented invalid native summaries from inheriting forged execution status.
+- Fixed the ordinary Box stats-session commit whitelist so imported `statsOutlierMode: 'none'` actually reaches its owner, and routed the outlier control through the same owner commit. Changing relevant mapped settings or selected columns now detaches only the active Prism-equivalence claim; untouched native definitions remain inspectable. Added source-owner regressions for all mapped options, two owners, legacy result forgery and JSON recovery.
+- No new Prism statistical executor, results cache or component-specific source pipeline. C09 still requires normal Calculate-button, full browser/Electron `.graph` recovery and independent native numerical validation.
+
+## 2026-11-10 — Prism C09 statistical architecture simplification
+
+- Removed the redundant Prism-specific Box source binding, scalar/report computation functions and test-only live-owner computation endpoints. Prism analysis settings are translated once into ordinary Box statistics controls, using a small native-class translator registry; the normal component stats lifecycle alone handles calculation and persistence.
+- Corrected the native Box option projection to explicitly select no outlier screening and no multiplicity adjustment, rather than inheriting unrelated tab defaults. Reused the shared HOT exclusion mask at import-time exact-test eligibility and detached legacy native-equivalence selection when saved Graphitix options conflict.
+- Removed the empty saved-native curve overlay API/import field. Replaced the duplicate execution scripts with one smaller canonical-model regression; preserved parameter-only and numerical oracle guards. No Prism results are imported.
+- Rewrote the C09 roadmap and updated the existing issue/progress tracker. C09 remains in progress pending real Calculate-button owner-context, browser/Electron `.graph` reopen and broader native analysis certification.
+
+## 2026-11-10 — Prism C09: independent exact Mann–Whitney standard report projection
+
+- Add a pure Prism-native-source-bound adapter to Graphitix's **existing** Box statistics model, generating the regular report/tables from included raw observations and the strictly validated exact, two-sided Mann–Whitney parameters. It imports no native result values or derived Prism curves.
+- Expose the actual numerical computation method in Box's pair model. Reject a supposedly exact Prism reproduction if the existing engine falls back to an approximate computation.
+- Share the active owner/HOT/Raw-DataView/filters guard between the scalar and standard Box report recomputation paths; preserve tab isolation and treat legacy native result values as untrusted.
+- Extend existing dependency-free regressions for two owners, exclusions, forged native results, changed observations, JSON restoration, report model consistency, and an injected approximate result. The normal Calculate button still requires live-context/signature publication verification and remains intentionally unmodified.
+
+## 2026-11-09 — Prism C09 live-owner analysis input
+
+- Fix active Box statistics input authority: the owning HOT/DataView supersedes a stale tab payload, while inactive tabs keep their own payload and explicit hydration matrices remain authoritative.
+- Add a source-UUID/exclusion-bound, side-effect-free active Box Mann–Whitney recomputation entry point. Reject foreign owner tables, filtered/transformed views and stale selections; tolerate only blank HOT grid padding at the shared native source-map boundary; reuse the existing exact statistics engine. No native Prism results are imported, and UI result publication remains deliberately unimplemented.
+- Add a dependency-free, two-owner live editing and forged-native-result regression; update Prism C09 progress and its existing open issue.
+
+## 2026-11-09 — Prism C09 native-owner exact Mann–Whitney snapshot execution
+
+- Added a pure source-identity and inclusion gate for a **settled Box owner payload**, using persisted native dataset UUIDs and per-cell source identities instead of inferred labels or stored analysis statuses. Rejects stale source projections, unsupported DataViews, unmapped columns, mismatched selections, non-decimal observations, tied ranks and exact-test size limits. Reuses the shared HOT exclusion mask and one exact-test eligibility helper.
+- Added a synchronous, side-effect-free Graphitix-only recomputation entrypoint using the existing `Shared.boxStatsModel.mannWhitney`. It neither reads Prism's stored results nor caches an answer across owners; it is not yet wired into the live Box stats UI and thus is **not** automatic Prism analysis execution.
+- Added dependency-free regressions for forged native results, actual source-column identity, exclusions, two isolated owners, changed observations, complete column/exclusion permutation, JSON recovery and failure gates. C09 remains in progress pending safe live-owner capture, cache invalidation and browser `.graph` reopen.
+
+## 2026-11-09 — Prism C09 owner-scoped Box statistics inclusion
+
+- Reuse the existing shared HOT exclusion projection for Box's saved-payload/explicit-matrix statistics contexts, rather than priming statistics from unmasked observations.
+- Build live Box fallback statistics from its already-exclusion-aware HOT analysis snapshot, and reject an inactive owner's attempt to read another tab's active HOT. Apply the same inclusion semantics during `.graph` payload hydration; repair shared Prism XY replicate means for HOT-exported `[row,col]` exclusion cells, which previously included excluded replicates.
+- Add a dependency-free regression covering excluded rows/columns/cells, calculated Box traces, same-source separate owners, JSON recovery, physical row order, and imported XY means. No new Prism statistical result import, algorithm, or native writeback capability was introduced.
+
+## 2026-11-09 — Box Prism parameter-only recovery hardening
+
+- Normalize native Box analyses and legacy `.graph` bridges from validated native parameter definitions at imported owner-state, configuration capture and hydration boundaries. Reject forged serialized result data/status/settings and ambiguous selections without discarding the original native parameter provenance or introducing a duplicate statistics engine.
+- Add a dependency-free two-owner Box recovery regression, with result-tampering, JSON roundtrip and invalid source/analysis cases. Shared source-cell inclusion and tab-bound native analysis recomputation remain open and are recorded under the existing C09 issue, rather than patched component-by-component.
+
+## 2026-11-09 — Shared Prism native-parameter recovery boundary
+
+- Rebuild mapped Prism statistical settings from the original native parameters and ordered source sheet/dataset identities on both import and `.graph` recovery. Remove trust in legacy serialized analysis-engine/status/settings hints; preserve unsupported native definitions without importing cached statistical answers.
+- Route ROC bridge hydration through the same parameter-only normalization already used by Line, Scatter and Survival. Remove the unused native-AUC-result accessor. Reject unfamiliar ROC option keys and incompatible source-table formats instead of silently mixing unverified native settings with Graphitix defaults. Enforce complete native dataset membership before binding an analysis bridge to an imported graph owner.
+- Add dependency-free forged-result/forged-settings, invalid source-identity, legacy recovery and two-owner tests. All 16 targeted no-install checks pass; the modern 141-project corpus's nine declared analysis mappings remain unchanged. Native Prism, browser/Electron and full Jest validation remain outstanding.
+
+## 2026-11-09 — Prism analysis execution eligibility hardening
+
+- Validate native Mann–Whitney parameters and source dataset/sheet identities through one shared rule during both modern Prism discovery and legacy `.graph` recovery. Persist only compact source-table identity metadata alongside complete native parameter JSON; native statistical outputs remain excluded.
+- Prevent persisted `status`, `engine` and `exactRecompute` hints from declaring an analysis executable. Runtime bridges stay parameter-mapped until the owning Graphitix component checks source data and performs an independent computation. Remove redundant regression `exactRecompute` fields that had no connected owner executor.
+- Add a dependency-free native eligibility/recovery regression and focused Jest expectations for altered schemas, source IDs, method options and forged result values. Full owner-bound statistical execution and browser/Electron certification remain open.
+
+## 2026-11-09 — Prism statistical architecture: native parameters only
+
+- Stop loading Prism `analyses/*/results.json` into browser-side source indexes or live analysis bridges, and stop materializing analysis-derived result CSVs and cached regression curves as Graphitix scientific results. Original ZIP bytes remain opaque for lossless native roundtripping and dependency-aware write blocking.
+- Restore every native analysis definition and its input/result-sheet identities, with exact native parameter JSON and explicit unsupported status. Sanitize legacy `.graph` analysis descriptors, regression overlays, Heatmap cached matrices and owner-tab rehydration before they can become active scientific state.
+- Resolve Prism Spearman Heatmap graph identity from native references while calculating its matrix independently from the owning original observations. Retain the existing verified bounded exact Mann–Whitney importer; unsupported nonparametric and regression settings remain nonexecutable until independent Graphitix execution is connected.
+- Restrict Prism numerical result comparisons to standalone offline certification scripts. Add independent-result tampering regressions, synthetic derived Spearman identity tests, source-only Heatmap recomputation and two-tab checks; update focused numerical oracles to load native references outside runtime.
+- Preserve the existing native saveback restriction for source edits that would invalidate dependent native analysis results. Broad statistical execution parity, native recalculation on save and browser/Electron recovery certification remain open.
+
+## 2026-11-08 — Paste routing with workspace focus
+
+- Resolve the destination table identically for Ctrl+V and native paste when focus is on a workspace tab or the page body. Ctrl+V now uses the same asynchronous plain-text read and atomic table transaction as menu Paste, while retaining active-owner, selection and stale-result checks.
+- Reproduce the previously missed native-paste escape before the fix; cover the large rich clipboard without grid focus, plus keyboard/menu parity in Scatter, Box and Heatmap. The user confirmed that the LibreOffice delay disappeared.
+- Keep paste diagnostics opt-in and clear copied-cell outlines with a decoration-only repaint, so normal pastes avoid tracing overhead without leaving the source border visible.
+
+## 2026-11-08 — Prism compatibility safeguards
+
+- Fix imported Pie/Donut containment: publish diameter and label overflow relative to the canonical frame, replace excessive vertical padding with actual label clearance, and reserve each chart's space in multi-series grids.
+- Require strict mapped native settings before exposing Mann–Whitney, Survival or Simple Linear numerical comparison contracts; unsupported Prism options remain native-results-only.
+- Record the missing C19 release-gate section and the native Pie limitation: available slices have no native object IDs, so identity remains index/label scoped.
+- Close Scatter’s remaining no-argument HOT fallback so same-type tab switches cannot validate axes or import Prism data through the previous owner’s table.
+- Make the current mounted table host and shared owner stamp authoritative after pooled Scatter remounts; stale private owner tags no longer hide valid points or reject the active table.
+- Treat the live AG Grid root's containment in the requested Scatter tab as authoritative when pooled owner metadata is stale, preserving same-tab rendering without weakening tab isolation.
+- Show native dataset-wide flags and row exclusions in the read-only unsupported-table viewer, matching its row-specific flag display.
+- Preserve grouped Prism plot-object IDs in the shared dataset presentation and resolve repeated Box traces by native group identity instead of physical column order.
+- Preserve native plot ID `0` across Box, Line and Scatter style/overlay projections; numeric zero is a valid native identity, not an absent value.
+- Preserve native plot ID `0` in Prism table-import graph bindings so the first plotted object reaches every component adapter.
+- Preserve native plot ID `0` on stored-native regression curve overlays and their style lookup.
+- Add native result materialization status to the Prism compatibility matrix, separating stored result values/data from metadata-only analysis descriptors.
+
+## 2026-11-07 — Native clipboard latency
+
+- Route grid Ctrl+V through the shared keydown boundary and read ordinary table text with the asynchronous Clipboard API before Chromium's slow native paste path; reuse the existing atomic paste transaction with selection, grid-generation and session-owner checks, while retaining native paste as the deliberate fallback when the API is unavailable or denied.
+- Read native clipboard text once through the shared import reader, removing the eager duplicate read before paste population. Count changed bulk cells and construct their payload patch in one pass.
+- Provide opt-in paste timing that separately records native clipboard access, asynchronous retrieval, table population and chart drawing. Exercise the Chromium system clipboard and visible table cells in the large-paste regression.
+- Select the large-table row buffer at grid creation, avoiding a first-growth re-layout.
+- Keep the virtualization state change separate from the row-buffer option, so crossing the large-table threshold does not reapply the same AG Grid setting.
+- Keep the bounded JSON trace available for explicit diagnostics without adding normal-paste console noise.
+
+## 2026-11-07 — Prism compatibility continuation
+
+- Keep Scatter automatic palette projection bound to the target tab's owner session, so imported Prism axis limits cannot leak from another Scatter tab.
+- Add focused paired 4PL Prism/PZFX and ROC numerical receipts while retaining native result provenance and unsupported confidence methods as explicit gaps.
+- Map the verified Prism ROC confidence settings: normal stored AUC limits and Clopper–Pearson threshold intervals, guarded by the imported source signature.
+- Add seven supplemental numerical receipts to the offline compatibility matrix without changing its 179-project, 699-graph or 19-analysis corpus denominators.
+- Expand Prism fidelity details with retained native parameter/result/view counts and mapped scalar settings, so native-only and mapped analysis state is visible without implying recalculation parity.
+- Keep parameter-mapping status separate from numerical equivalence in native-analysis bridges and the compatibility matrix; focused numerical receipts are no longer reported as merely not imported.
+- Revalidate the Data 4 Simple Linear fixture across all 14 mapped result fields and make the offline matrix prefer the strongest duplicate receipt instead of letting an older partial receipt hide newer evidence.
+- Align the standalone native-analysis audit with the shared importer and remove the typed-result-path truncation that hid large native result sets.
+- Distinguish native result metadata from materialized result values, preventing definition-only regression views from being presented as numerical results.
+- Add a guarded strict Mann–Whitney exact-p-value bridge that activates only when Prism stores the verified result field.
+- Verify source-bound selection for multiple native analyses, reject ambiguous matches, preserve the strict no-ties guard, and keep the native two-way ANOVA definition read-only.
+- Retain the complete immutable native-analysis descriptor index once per Prism source, so graph-family-specific bridges cannot lose unrelated analyses across reopen.
+- Separate the full discovered native-analysis index from graph-filtered component summaries before source retention, preventing a selected graph from narrowing the analyses available after reopen.
+- Propagate modern Prism dataset common flags into every canonical source cell and avoid parsing the same row selectors twice.
+- Normalize Prism `EXCLUDED`/`CENSORED` flags at both archive and canonical-model boundaries while preserving censoring as metadata.
+- Preserve Prism exclusions when Scatter converts line imports into grouped tables, including inactive-owner payload persistence and DataView state.
+- Close the remaining Scatter owner boundary: a requested tab can no longer reuse the previously projected AG Grid/HOT instance when its own table is unavailable.
+- Apply the Scatter owner boundary to all HOT fallback paths, including draw and payload hydration, preventing a foreign table from producing a blank or mismatched plot.
+- Fix the Scatter draw initializer so owner-safe HOT resolution cannot self-reference its shadowed local binding and leave the valid plot blank.
+- Preserve explicit ambiguous Prism fields in the shared fidelity report.
+- Preserve Box native plot styling when legacy cached traces omit their local plot ID by resolving it through the shared Prism dataset presentation.
+- Normalize `datasetUid` object references alongside Prism's other native dataset-ID shapes across source, analysis and graph-style import paths.
+- Reject ambiguous shared presentation writes instead of fanning one source edit across repeated native Prism plot occurrences; explicit plot identity or occurrence index remains supported.
+- Keep native saveback explicitly partial: the bounded writer contract passes 21 checks for proven axis/style fields, while native Prism reopen and dependent-result recalculation remain unclaimed.
+
+## 2026-11-07 — PZFX directory identity
+
+- Decode variable-length native `0x000D` table-directory records with hard payload bounds and preserve unknown repeated-entry bytes.
+- Resolve all 61 graph sections in the retained 40-file PZFX corpus by native dataset identity; malformed directory records fail closed without title fallback.
+- Add the first shared modern Prism identity/lineage index; preserve ordered multi-table graph inputs and report unsupported projections without inventing a single source table.
+- Decode graph-local `0x8020`/`0x00DB` object mirrors as read-only native integer tuples, preserving short legacy profiles and conflict diagnostics.
+- Keep axis identity tied to native segment IDs and preserve the verified 0.0/0.5 lower-bound difference as a typed semantic status.
+- Expose compositional graph-family evidence from header, object, plot and pie records without treating one family code as authoritative.
+- Carry explicit native source-cell descriptors through modern Prism and PZFX imports: table/dataset identity, role, replicate/subcolumn, physical column, row, units, provenance and cell flags remain separate from displayed values.
+- Preserve opaque native analysis definitions, parameter schemas, stored result views and derived dataset lineage in the shared source index; recursively mark dependent graphs stale and block `.prism` source-data saves before native recalculation is certified.
+- Replace broad Prism save ignores with explicit native-writable, Graphitix-local, derived-transient and native-meaningful-unwritable path dispositions; disclose local-only saves and retain the `.graph` fallback without promoting a false Prism baseline.
+- Add a read-only signature inventory for native font and layout binaries, with retention coverage that keeps those opaque members unchanged during graph saveback.
+- Use one owner-aware `NativeChangePlan` for `.prism` and PZFX preflight, and reuse immutable native identity indexes by source fingerprint.
+- Verify `.graph` round trips retain edited payload, layout, UI state, owner cache provenance, Prism bindings, notes and source bytes together.
+- Keep Survival statistical results owner-correct when a tab draws descriptive curves without calculated tests; same-type `.graph` reopen and recovery now preserve each tab's result state.
+
+## 2026-11-06 — Prism distribution save-back
+
+- Save verified grouped Bar/Individual conversions to Box/Violin through the shared Prism/PZFX writer. Initialize per-type native styles and edit coupled body/summary borders in one tab-owned transaction; preserve styles on switching and reopening.
+- Keep automatic zero reference lines out of manual axis annotations. Violin range expansion no longer blocks Prism saves; explicitly customized or hidden lines remain persistent annotations.
+- Reopen native Prism outputs and compare rendered images for both formats, including the untouched sibling graph.
+
+## 2026-11-06 — Independent title visibility
+
+- Decode grouped Box/Violin families from the shared native body-type codes instead of treating summary/replicate modes as graph types; cover both Prism containers and retain grouped Bar/Individual detection.
+- Save grouped bars as individual values through the shared Prism/PZFX codec, including older PZFX records without a property tree. Preserve the other graph and native series identity; import the verified median-only/no-summary presentations correctly. Both output formats were reopened and confirmed in Prism.
+- Save grouped individual-value graphs as mean/SD bars in Prism and PZFX, preserving group styles, recalculating plotted ranges and leaving unrelated graphs intact.
+
+- Import grouped replicate bars with their verified upper-only or bidirectional error-bar setting in Prism and PZFX files.
+
+- Preserve graph, X and Y title visibility separately when importing and saving Prism files; hidden text remains editable and survives tab switching and reopening. The graph options menu offers separate axis-title controls.
+
+## 2026-11-05 — Grouped styles and Prism legends
+
+- Restore verified Prism Column mean summaries and base-2 logarithmic scales even when unrelated axis flags differ; retain both through tab changes and archive reopen.
+
+- Recognize grouped Prism bars with replicated data, including both graphs in the KingFisher fixtures and their PZFX counterparts.
+
+- Detect flipped grouped Bar graphs in both Prism formats from their native grouped signature and orientation flags, retaining Bar type, styles and legend through reopen.
+
+- Bind Box shape, symbol and summary styles to table columns across grouped layouts, sparse conditions, edits and reopen; migrate older saved render-order maps.
+- Apply native grouped styles to every condition for both Prism formats, restore legend visibility, and draw legends with the imported marker shapes and colors.
+- Add whole-group symbol editing. Save grouped styles through the existing Prism/PZFX codec and reject condition overrides that cannot share one native series style.
+
+## 2026-11-05 — Project details and Prism notes
+
+- Add optional foldable document fields to the shared Notes UI, with custom names/values, undo, archive append/reopen and recovery.
+- Import Prism information text into the existing main Notes editor. Keep information fields and source-table notes in separate foldable sections; retain explicit source/table identities in both formats.
+- Save plain-text notes and information fields back to `.prism` and `.pzfx`, preserving unrelated source records and rejecting conflicting note edits or unsupported formatting. Guard every Notes edit by its tab/document/source owner.
+
+## 2026-11-04 — Save changes to original PZFX projects
+
+- Retain PZFX source files and save supported table and graph edits through the shared Prism graph codec, including Pie, Donut and Stacked type changes. Preserve unrelated XML, embedded graphs and trailing source data.
+- Keep linked views and repeated saves bound to their source, with conflict checks and archive recovery. Verify representative files by reopening them in Prism.
+
+## 2026-11-04 — Histogram automatic Y range
+
+- Pass only explicit Y maxima as manual axis limits. Automatic histogram and density ranges round to ticks in overlays and separate panels, including smaller initial frames; explicit linear and logarithmic limits remain exact.
+- Reuse the existing Histogram scale helper instead of a duplicated overlay wrapper. Cover the example axis, manual/automatic limits and logarithmic toggles in Chromium.
+
+## 2026-11-04 — Statistics reporting coherence: full first-/second-pass re-verification
+
+- Recheck all 29 first-pass and 25 second-pass statistical reporting findings against the uploaded 2026-11-04 implementation, rather than relying on historical "fixed" labels. Preserve Prism-compatible type-6 quartiles and Pearson-defined categorical effect sizes with disclosure.
+- Align one-sample primary-effect metadata and explanatory text with d_z/g_z and deviations from H₀; identify the one-sample design in methods and figure summaries. Use η²/ω²/ε²/Kendall's W as the primary reported omnibus effects rather than incorrectly persisting a pairwise Cohen d.
+- Suppress unavailable Hodges–Lehmann shifts and confidence limits instead of relabelling a mean difference for oversized rank-test contrasts. Carry available one-sample shifts, effect sizes, one-sided interval direction and pairwise effects into figure-summary models.
+- Verify canonical p-value rendering and legend enhancement in headless Chromium. Add standalone statistical smoke coverage for effects, omnibus/rank boundary cases, quartile compatibility and interval directions. Jest, live-workspace tab switching, archive reopen and Electron remain separate release gates.
+- See `audits/statistics-reporting-coherence-remediation-2026-11-04.md` for the full 54-finding verification matrix and still-open shared-formatting/effect-uncertainty architecture work.
+
+## 2026-11-04 — Box initial point sizing
+
+- Keep automatic point-size calibration independent of new-graph defaults: a 300 px frame now starts with smaller points than a 360 px frame. Preserve manual sizes, density adjustments and saved semantic resize baselines.
+- Validate the default-size comparison, resize/flip/manual editing and archive reopen with focused model and Chromium regressions.
+
+## 2026-11-04 — Prism parts-of-whole graph types
+
+- Save Pie, Donut and Stacked graph-type changes to supported original Prism projects using their native plot record.
+- Do not automatically add dataset columns when a linked source grid is selected or scrolled. Verify Pie numeric edits through the original Prism save path.
+- Keep Pie and Donut frames within the graph width when a legend extends the SVG viewport.
+- Preserve Pie, Donut and Stacked graph types from Prism and PZFX imports, including the owning tab's saved state.
+- Use a half-diameter donut hole and import Prism borders into the editable trace border for all three graph types. Identify graph types from the plot record, which remains stable when border settings change.
+
+## 2026-11-03 — Prism source projections and implicit Line X
+
+- Prism/PZFX import binds supported graph views by source document and native table identity. Per-view coordinates preserve different Box, XY, grouped, Survival, Pie and single-source ROC table layouts while sharing canonical cell values.
+- Empty Line X columns use observation indices without filling stored cells. Explicit or partly filled X columns preserve their coordinates and gaps. Column Line routing, imported legend visibility, shared source edits/undo, native save preparation, archive and recovery retain the mapping.
+- Imported observation rows remain linked when typed, pasted, inserted or deleted. Stable source row identities keep graph-local X and exclusions attached to their observations through cross-tab undo, archive reopen and both recovery journals. Native Prism candidates include the updated table row count and replicate ranges. Dataset-column changes, transposed Grouped replicate roles and analyses spanning several source tables remain tracked in `issues.txt`.
+
+## 2026-11-03 — Shared dataset ownership, recovery and history
+
+- Make source revisions part of save coverage for each tab and retain immutable source read views throughout asynchronous checkpoint capture. A single-tab save leaves unsaved linked siblings dirty; edits during writing stay unsaved.
+- Store shared source snapshots once in canonical journal v2, with per-tab bindings and independent graph state. Restore both local and durable journals without reading live projections, preserve older independent journals, reject incomplete directories, and retire unused source records atomically.
+- Give source transactions one shared undo history merged with each owner's local graph history. Cell edits, paste, structural replacement and row/column history no longer replay into a retired originating grid. Source changes cancel obsolete work, invalidate dependent views/caches, and reject stale table writers. Immutable rollback checkpoints preserve history after failed workspace replacement.
+- Replace Heatmap's automatic synthetic control changes with direct owner-state updates and one clustering control projection. Remove the obsolete suppression field and duplicated projection logic. Correct the stale logging references introduced during this refactor that temporarily broke Heatmap activation.
+- Retire the old linked edit hooks, physical-grid undo bridge and two one-off Python browser scripts now superseded by the standard real-browser suite; update the focused source scripts and add direct revision/history, both-journal recovery, save-race and cross-component structural regressions. Existing cross-component mapping restrictions remain explicit.
+- Validation: 26 focused Jest suites, 39 unique Chromium checks covering linking, both recovery journals and all-component isolation/persistence, six source/archive/performance scripts, targeted ESLint, generated architecture docs and test-inventory checks pass. Later focused checks also cover failed activation/history rollback and closing the originating history owner. Packaged Electron remains outside these browser checks.
+
+## 2026-11-03 — Linked-tab audit repairs
+
+- Name linked tabs through the ordinary component label and numbered collision rules, rather than concatenating source and destination titles.
+- Move a detached middle tab outside its former linked block, preserving contiguous group movement and archive reopening.
+- Accept pre-link v4 archives whose tab records omit dataset bindings; align independent worker archive metadata with the main writer.
+- Add live Chromium linking coverage and an older-v4 regression, replace the worker test's obsolete schema stub with real dependencies, and load the real signature service in its focused fixture. Register the missing Box reporting test evidence.
+- Record confirmed linked recovery and single-tab save-coverage gaps under the existing architecture issue in `issues.txt`; they require dataset-aware recovery/history/save ownership rather than local capture workarounds.
+- Validation: 85 targeted Jest checks, seven linking Chromium checks, 22 standard same-component isolation/persistence Chromium checks, six focused linked-data scripts, targeted ESLint and inventory checks pass. Heatmap's automatic clustering adds separate undo entries; this confirmed issue is recorded separately, and the linking history fixture chooses clustering explicitly before editing. These checks do not certify Electron recovery or the full suite.
+
+## 2026-11-02 — Fix Prism Spearman welcome import selecting Box instead of Heatmap
+
+- Repair shared Prism import inspection: a validated native Spearman-derived graph is chosen as the default graph view, its original graph UUID is preserved, and initial inspection reports a Heatmap even before a Heatmap component owner exists.
+- Add the missing Heatmap case to the welcome-screen component resolver; do not treat the underlying Prism column table as a Box plot when its graph is a verified Spearman correlation heatmap.
+- Avoid duplicate Box/Heatmap graph views referring to the same native derived graph; preserve explicit invalid-ID and contradicted-result fallback to the source column table without silently inventing a heatmap.
+- Verify the actual uploaded 43,197-row `.prism` file through the real welcome-screen file input in Chromium, with an editable 43,198-row source grid and 5 × 5 Spearman view; add parser and live-browser regressions. Electron and unrelated paste-workflow latency remain separately unverified.
+
+## 2026-11-02 — Linked datasets: ownership and recovery hardening
+
+- Make workspace-owned datasets immutable even through `linkedDatasetStore.get()`; unchanged frozen rows are structurally shared on cell edits while source history is revision-guarded.
+- Validate `.graph` linked dataset references and group membership before replacing the workspace; restore the previous canonical dataset registry on a failed activation or render.
+- Commit AG Grid physical-cell undo/redo into the same workspace dataset before altering the local grid; rejected stale edits cannot silently diverge linked tabs.
+- Normalize UI-only grid padding away from canonical linked source checkpoints; suppress display/export of stale computed DataViews and acknowledge successful Heatmap recalculation.
+- Load cold target component defaults before deactivation, roll back linked creation failure, and continue to block scientifically unverified cross-component schema mappings.
+- Add direct archive-corruption tests, source history / rollback tests, and production-script Chromium Box/Violin/Heatmap source edit, undo/redo, unlink, and deduplicated `.graph` round-trip tests. Electron/autosave and structural history remain open in `issues.txt`.
+
+## 2026-11-02 — Browser-validated linked datasets and safe component mappings
+
+- Complete Chromium lifecycle verification on real Box, Violin and Heatmap components; test shared-source edits, inactive tab projections, undo/redo, derived correlation-matrix invalidation/revalidation, and deduplicated linked `.graph` roundtrip.
+- Repair shared undo/redo propagation and native correlated-view invalidation, and prevent Box-shaped observations from silently entering incompatible PCA orientation.
+- Disable unverified cross-component link targets until their input shape and statistical interpretation are explicitly mapped. Same-component links and validated Box/Heatmap mappings remain available.
+- Full Electron autosave/recovery and cross-component adapter coverage remain release gates in `issues.txt`.
+
+
+### Linked workspace datasets (experimental, 2026-11-01)
+
+- Added an owner-scoped shared dataset store for explicit linked workspace tabs with revision-guarded edits, lazy inactive-tab materialization, and independent graph/analysis configuration.
+- Added tab-context linked creation/unlink, linked-group styling, atomic drag and keyboard reordering.
+- Added `.graph` archive v5 shared dataset references, a single raw CSV per linked dataset, and backward-compatible v4 reading.
+- Added regression checks for data/derived AG Grid isolation, same-source archive reconstruction, corrupt IDs and old archives, group ordering, and a 43k-row multi-tab edit benchmark. Full application and packaged Electron validation remain outstanding.
+
+## 2026-11-02 — Repair violin controls during graph-panel reflow
+
+- Remove fixed violin-only grids and sizing overrides; use the shared wrapping graph controls for bandwidth, extent and density samples. Keep visibility and values under the existing Box session controls.
+- Check control containment against each fieldset across all eleven workspace panels, and add a violin regression across wide, narrow and restored-wide layouts.
+
+## 2026-11-01 — Enable exact large-sample Mann–Whitney inference for Prism parity
+
+- Extend the **shared Box statistics engine**, not a Prism-specific calculator: an explicitly requested no-tie exact Mann–Whitney test now uses bounded rank-subset dynamic programming rather than combination enumeration or implicit Monte Carlo approximation. Preserve the existing automatic and tied-data methods.
+- Verify exact two-sided probabilities against the original and Prism-resaved 23-vs-30 observation specimens (p=0.0007270633824277209 and p=3.2081911557544113e-15) and randomized SciPy reference cases. This prepares numerical parity for importing Prism analysis definitions; automatic restoration of analysis settings/results is **not** implemented by this change.
+
+## 2026-11-01 — Persist native Heatmap analysis identity; remove shared large-matrix sampling
+
+- Cache imported Prism Spearman results against a complete content-derived source identity, not a HOT instance/revision token. Keep this identity with the owning tab across inactive import and `.graph` reopening, and reject it after relevant data, filter, exclusion, transform, or method changes. Publish the normal Heatmap render-model data/settings signatures for native-result renders.
+- Repair the shared `Main.session.serializePayloadSignature()` fallback: when a large cloned data matrix has lost its HOT revision stamp, compute a full-content exact matrix identity rather than sampling 20 rows and 5 columns. The former fallback could miss an edited observation and suppress dirty-state/render-cache invalidation. Preserve physical shape in this shared payload check; ignore only blank padding in the separate statistical-input identity.
+- Add real-Prism 43,197-row import/cache regression and source-neutral shared matrix-signature regression, with cloned/reopened inputs, independent tabs, changed observations, appended rows, blank-padding normalization, and explicit fallback when shared identity helpers are absent. Chromium/Electron `.graph` reopen tests still require execution.
+
+## 2026-11-01 — Guard large Heatmap workloads and accelerate source-neutral Spearman correlation
+
+- Import analysis-derived Prism Spearman heatmaps into Heatmap, linking the full editable source table to its native result matrix through dataset and analysis identifiers. Preserve raw source binding, graph identity and per-tab result provenance; do not divert the table into Box.
+- Fix a source-neutral quadratic-workload root cause: automatic Heatmap clustering now considers both source dimensions, and 43k-row tables no longer auto-enable row clustering. Independently guard user-requested row correlations and hierarchical clustering *before* any quadratic array allocation; show an explicit actionable message rather than freezing or silently discarding results.
+- Compute ranks once per complete Spearman column instead of independently sorting each column for every pair. Keep scientifically correct pairwise re-ranking when data are missing and preserve the existing inference path when p-values are requested. Avoid full matrix copies when no value-transforming operation is active.
+- Add source-neutral 43,197-row performance and statistical-parity checks, including tied/missing observations, user-selected oversized work, independent data contexts and transform immutability; exercise the native Prism import and result-cache invalidation separately. Full Chrome/Electron `.graph` reopening validation remains outstanding; the ephemeral source signature limitation was addressed by the subsequent persisted-matrix-identity milestone above.
+
+## 2026-11-01 — Correct native Prism physical data-column save mapping
+
+- Centralize physical CSV dataset layout for both the single-Y column writer and the existing general writer: optional row-title, optional X, and ordered Y datasets/replicates. Keep virtual graph-view order separate from native physical offsets and preserve non-edited row-title data.
+- Reject conflicting virtual cells targeting one native observation and numeric values that are non-finite; keep source-preserving ZIP writeback and explicit unsupported-edit failure behavior.
+- Verify every previously blocked row-title-column save against the six supplied `.prism` projects: 14/14 linked table observations edit and reimport, with all other visible cells and unrelated ZIP members unchanged. Add deterministic synthetic row-label/reordered-series/negative contracts plus an optional local-corpus runner. These tests do not certify Prism-native analysis recalculation.
+- Add a read-only analysis lineage inventory, based on native dataset UIDs and result-sheet references, to distinguish raw data from derived correlation heatmaps and identify projects needing a Prism-native recalculation validation.
+
+## 2026-11-01 — Fit Heatmap title reserves to final glyph bounds
+
+- Project title text at the planned scene scale before measuring its viewport extension. Temporary content fitting and the previous title's display width no longer inflate or shrink the reserve.
+- Cover column/row correlation and Data values through long and multiline title edits, redraw, and restoration of the short title, while preserving matrix geometry and text size.
+
+## 2026-11-01 — Keep long graph titles inside the published viewport
+
+- Measure visible graph-title glyph bounds in the shared SVG viewport path. Long titles now extend both sides of the SVG and visible frame while keeping their canonical center anchor, plot geometry, and glyph scale fixed across Cartesian, Venn/UpSet, Heatmap, and 3D views. Initial drag setup preserves that anchor for measurement; manual drags remain viewport-constrained.
+- Preserve the measured title envelope when Cartesian plans publish later, and carry it through 3D viewport publication without changing projector safety bounds. Add shared-unit and component-wide Chromium regressions, including Histogram panels and stacked Pie.
+
+## 2026-11-01 — Stabilize Heatmap sizing after long header edits
+
+- Fit locked correlation matrices, rotated labels, and the color-scale rail at one shared display scale. Reserve readable label and title extents before drawing, removing the label-space feedback that caused oversized blank areas and excessive matrix shrinkage.
+- Cover the reported data through real grid edits in column and row correlation views, repeated redraw, and restoration of the short header. Add label-reserve model coverage and register the regression scenario.
+
+## 2026-10-31 — Unify Prism and PZFX graph identity and automatic text
+
+- Correct the shared text decoder: `0x4000` denotes automatic/inherited text, not hidden text. Import native graph titles and literal default axis titles such as `YTitle`. This supersedes the earlier hidden-label conclusions below; genuinely empty labels remain empty.
+- Resolve active plot objects separately from source dataset dependencies. Preserve repeated dependencies, excluded slots, retired plots and auxiliary reference lines without rejecting a valid graph or shifting its styles.
+- Resolve the saved navigation only against available graph views. A removed/current-sheet hint no longer suppresses graph styling in a valid single-graph import; explicit graph selections remain strict.
+- Supply the same native dataset directory to both containers, including archive analysis-output tables. ROC views resolve only their referenced source curves and reuse the common styles, typography and axis geometry adapters; ordinary OneWay tables remain distribution graphs.
+- Serialize ROC styling, controls and results from the owning session while inactive. Preserve imported legend labels and axis targets through workspace reopen; combine the overwritten inactive-import callback.
+- Honor style receipts in the shared import handoff for active and inactive owners. Keep raw X-column headers independent of formatted axis titles. Synchronize ROC example data through its owning data-view manager before applying its default palette.
+- Add a read-only Chromium format-parity runner covering every graph in selected format pairs, stable screenshots and workspace reopen. Source automatic-range cache differences are reported separately from manual settings.
+
+## 2026-10-31 — Restore ROC comparison reporting
+
+- Publish the paired-comparison card again: its CI column label referenced an undeclared percentage, so the read threw before the card existed and aborted the tail of every two-curve draw. The card, report panel, panel-model capture, derived-results persistence, panel layout sync, statistics status and Calculate button state now all complete.
+- Derive the interval percentage through one owner-scoped helper: the stored result's `ciLevel` when present, otherwise the owner's alpha, which is the level both the DeLong and resampling paths actually use. The card, figure summary and report therefore agree, and a replayed result keeps its true level under a non-default alpha.
+- Resolve the comparison method once as a kind and branch the footnote on it, so bootstrap and permutation results report their iterations and seed instead of claiming a DeLong comparison.
+- Repair the ROC stats-panel contract assertions (dynamic card caption, current payload boundary), add source contracts for the shared percentage and method helpers, and add a Chromium contract covering DeLong and fast-bootstrap card text plus the completed draw.
+
+## 2026-10-31 — Correct Prism adapters after source review
+
+- Normalize logarithmic bounds and tick origins once in the shared import adapter. Delayed Scatter imports and Line tick origins now retain data coordinates through archive reopen; remove the duplicated conversions from Box, Line and Scatter.
+- Resolve legend text through its containing legend graphic and native plot reference, replacing numeric text-ID arithmetic. Retain independently decoded sibling styles when one dataset has an unsupported style schema, and report partial coverage.
+- Accept all literal RGB channels in uniform native color decoding. Use the shared marker-name adapter across Box, Line and Scatter, restoring Box diamonds.
+- Retire redundant Pie/Survival internal-state bridges and the generic field-name reconciliation workaround. Their explicit runtime contracts include the empty-payload template cache; Pie uses one owner-based snapshot builder. Native restore validates owner identity before hydration, unknown-owner capture stays absent, and projection requires mounted-owner agreement.
+- Extend the corpus audit to compare font sizes and mixed text runs. Color review now follows line/marker/slice roles, ignores fully transparent colors, recognizes CSS RGBA and marks non-SVG inspection as unverified. Preserve the earlier report and affected captures under `before-source-review-2026-10-31`.
+- Complete the bounded per-dataset presentation refactor: source-identified records now drive Line/Scatter connection, symbol, summary/error visibility and legends, Box equivalent point visibility, owner/runtime/archive state, and validated XY saveback. Survival and Pie retain family-specific semantics; ROC/PCA result graphs and the remaining native model gaps stay explicitly tracked in `issues.txt`.
+
+## 2026-10-31 — Preserve Prism text visibility on import
+
+- Keep explicitly hidden graph titles and axis titles blank in Survival and Pie, including inactive-tab save state. Survival no longer substitutes visible default axis titles for intentional blanks.
+- Store Line's axis-header inference mode in its owning session and payload. Explicitly hidden Prism axes stay blank through render and `.graph` reopen while ordinary tables retain inferred headers.
+- Make the corpus comparison honor Prism text-object visibility while retaining hidden text and font records for source diagnostics.
+- Recapture the eight affected corpus projects; all 21 hidden-label mismatches are resolved. The current comparison has zero visible-label and zero bold/italic mismatch signals across 313 matched text objects.
+- Preserve imported blank Pie/Survival titles during tab activation through their explicit owning-session runtime contracts.
+- Verify hidden/visible label matching, native parser/import contracts, writer regressions, linked Prism graph imports and Line archive reopen.
+
+## 2026-10-31 — Correct PZFX compact series styles and corpus pairing
+
+- Decode the compact 305-byte PZFX series record, restoring indexed symbol color and shape for affected graphs. The large DNA-methylation graph now resolves its source black instead of Graphitix's default blue.
+- Resolve series records through Prism's source dataset IDs, including duplicate references and excluded subsets, without changing table column order. Decode diamond and open-diamond markers and preserve datasets with hidden markers.
+- Route `<Table1024>` through the standard PZFX table parser. The 312-column PDX-PCA source now imports; its PCA result graphs remain derived analysis outputs without importable source tables.
+- Classify extension/content mismatches in the corpus inventory. `heatmap-tests.pzfx` contains `PCFFGRA4` binary data rather than PZFX XML and is reported as an unsupported input format.
+- Pair scripted Prism screenshots to native graph identity with per-view sheet titles and SVG labels. Ambiguous pairs remain unverified; the old parser-ordinal comparison is retired as visual evidence.
+- Complete the identity-safe browser capture of the 146-file collection: 145 supported projects and 592 stable graph tabs captured without import, page, readiness or screenshot-stability failures. Native visual comparison remains pending a Prism-closed export phase.
+- Preserve literal punctuation in grouped Line dataset names when removing replicate suffixes. The `Ezh2 -/-` groups and their imported blue series style now remain aligned in both affected graphs from `5-aza-2'-dC experiment.pzfx`.
+- Remove the old ten-replicate Line import ceiling and only strip explicit replicate suffixes. Corpus checks retain `Cecr2`, `Hey1`, `Y1`, and `Y2`, and verify all 109 Line tabs across 21 projects against their exact source replicate counts (including 54–200 replicates).
+
+## 2026-10-30 — Preserve per-dataset Prism Column Box points
+
+- Import each Prism dataset's individual-point visibility into the owning Box style, render mixed visible/hidden datasets independently, and write the visibility choice back to the original `.prism` file.
+- Verify native Prism Save As/reopen, source-byte preservation, rendered visibility, Graphitix archive reopen, and owner isolation. Scatter's Prism-preserved colors remain exempt from automatic large-dataset density coloring; CSV Scatter behavior stays data-aware.
+
+## 2026-10-30 — Import Prism graph views independently from tables
+
+- Enumerate and batch graph views for both `.prism` and PZFX, including multiple graphs backed by one table; pass each stable graph identity through welcome planning and import.
+- Keep PZFX template locators distinct from native IDs. Uniquely mapped partial/reordered views now project datasets in graph order and retain full source identity; `.prism` edits map back to original cells while preserving hidden columns.
+- Verify graph enumeration, compacted source-row mapping, selected-view writes and unchanged sibling views. Focused Prism import and writer regressions pass; full corpus validation remains pending.
+
+## 2026-10-30 — Resolve PZFX document boundaries and graph subsets
+
+- Parse the complete outer XML document when a Prism project is nested inside an XSL wrapper, and identify binary content that was given a `.pzfx` extension.
+- Keep graph identity when optional style groups are incomplete. Resolve dataset subsets and reordered graph slots back to their source table columns, and allow a unique sheet-name fallback only for unresolved, noncontradictory references.
+- Add focused coverage for wrapped XML, source subsets, missing display records, unresolved-reference fallback and binary format mismatch. The full Prism corpus rerun remains pending.
+
+## 2026-10-30 — Draw symbols that overlap the Box plot rail whole
+
+- Pad the point-symbol clip by the published marker half-extent so an observation at a manual axis bound is drawn whole instead of being sliced by the frame; box, violin, bar and summary glyphs keep the exact rail, and marks with no overlap stay hidden so a distant outlier never paints in the margins.
+- Report observations excluded by manual limits in the existing axis-panel warning style, naming the count, the bound and the extreme value on each offending side; one-ended limits and clearing the limits both update the report.
+- Add a Chromium contract for the padded symbol clip and the report, and prove it fails without the padding.
+
+## 2026-10-30 — Import single-series Prism colors and inline typography
+
+- Apply native single-series Scatter styles to the owning global symbol state, including unnamed datasets, instead of treating observation labels as dataset names. Preserve sparse-label legend behavior and reuse owner-scoped control projection.
+- Project Prism bold/italic/size runs into the existing shared inline font model. Single-style italics and mixed spans now render and persist across tab switches and `.graph` reopen.
+- Verify both PNAS containers, their bulk graph and mixed title/axis fonts in Chromium. A live bulk-color save preserves every untouched project member and all original title runs; native Prism render/save/reopen and visible-color checks pass.
+
+## 2026-10-30 — Resolve Prism graph objects through native references
+
+- Replace axis-ID sorting and positional title guessing with native object references and indexed containment. Preserve rich-text words and run metadata independently of the supported display styling.
+- Resolve dataset styles through graph plot vectors, skip unused plot slots, and keep raw observations separate from fitted curves. Import legacy 177-byte marker records without requiring the modern property tree.
+- Associate PZFX graphs through native dataset/table references, independently of graph display titles, table order and edited object IDs. Retain explicit field coverage for unsupported settings.
+- Preserve imported Scatter axis titles through the tab-owned manual-label state. Render downward triangles correctly in shared legends.
+- Add paired PNAS fixtures, structural transformation checks, source-preserving writer checks and real-browser owner/reopen checks. Native exports provide independent reference plots; remaining rich-formatting and legacy-style gaps remain in issues.txt.
+
+## 2026-10-30 — Save Prism XY Box type changes
+
+- Save verified categorical XY replicate Individual values and Box conversions in both directions, preserving raw data and native style records.
+- Retain per-type dataset and global styles in the owning Box tab across switches and archive reopen. Native Prism references confirm both conversions.
+
+## 2026-10-30 — Match Prism Box quartiles and XY whiskers
+
+- Imported Prism Box tabs use Prism's percentile calculation for graph geometry and descriptive tables, with the method retained per tab and across archive reopen.
+- Add a minimum-to-maximum whisker choice and use it for Prism's categorical XY presentation; ordinary Box tabs retain their existing default.
+- Initialize each Box tab's whisker rule and custom multiplier from its own state, preventing a fresh tab from inheriting the previous tab's settings.
+
+## 2026-10-30 — Investigate Prism Box type changes
+
+- Add repeatable native Prism probes for paired XY and Column Individual values/Box graphs, plus browser and writer checks that keep unrepresentable type changes from overwriting the source.
+- Record the shared style, quartile and whisker model needed for faithful conversion. The experimental type writer remains disabled.
+
+## 2026-10-29 — Exchange Prism point outlines and strip summaries
+
+- Import and save outlined circle, square and triangle markers with independent color and supported native widths. Use the native symbol mode and drawing records, and preserve independent Bar borders. Synchronize fill and outline opacity when Graphitix changes the shared marker opacity.
+- Import and save Strip summary color and width through the shared dataset line records. Prism-authored references match the saved graphs pixel for pixel.
+- Add expected visible-color checks to the native render pipeline; real Graphitix Line controls and the saved Prism output are checked together. Remaining per-color opacity and structural compatibility limits are in `issues.txt`.
+
+## 2026-10-29 — Compact Prism import and save prompts
+
+- Shorten the Prism import warning and reduce the save prompt to its project scope and linked-tab count. Tighten spacing and font size while keeping unsupported-field details available on demand.
+- Keep Box graph titles clickable above plot overlays. Wait for the tab-owned published graph when switching linked Prism tabs instead of a component-global statistics idle flag.
+
+## 2026-10-29 — Keep save capture from reconfiguring live tables
+
+- Table-backed graph payload capture now reads the requesting tab's existing table and DataViews managers. It no longer ensures or remounts a table during AG Grid editor teardown; inactive captures fall back to that tab's saved payload.
+- Ignore derived statistics signature/version fields during Prism saveback change detection. Box and Line browser coverage now commits numeric edits with Enter, saves to the source Prism file, and reads the edited value back.
+
+## 2026-10-29 — Save Prism Scatter display choices
+
+- Save Scatter individual, mean, mean/SD, mean/SEM, mean/95% CI and mean/range settings to their native dataset records. Preserve mixed per-dataset imports until a common mode is selected.
+- Render confidence intervals using the Student-t critical value and ranges using the observed minimum and maximum. Native Prism render/save/reopen and browser interaction checks cover these choices; median and geometric-mean modes remain open.
+
+## 2026-10-29 — Preserve numeric XY Scatter presentation
+
+- Decode Prism-authored per-dataset individual values, mean, SD and SEM choices independently of table organization. Render each series accordingly and retain its raw measurements and owner-scoped presentation on reopen.
+- Preserve a mixed SD/SEM graph and edited raw observations through the original Prism save and native reopen. Exclude derived statistics context revisions from saveback change detection. Other presentation modes and editing those settings in Prism remain open.
+
+## 2026-10-29 — Prism XY presentation and style save fixes
+
+- Route categorical XY graphs by their associated graph signature, retain editable raw replicates and render row means; real numeric XY graphs keep their Line or Scatter component. Preserve the projection across tab switches and archive reopen.
+- Correct marker shape and explicit-size encoding; compare against native Prism files and rendered Save As/reopen output. Handle empty style maps and coupled Box point color aliases, and preserve explicitly different Bar error colors.
+- Native Prism validation passes 10 cases including categorical XY and numeric XY replicates. The remaining per-dataset Scatter presentation, independent point outlines, strip summary settings and structural/analysis gaps are recorded in `issues.txt`; full interoperability is not certified.
+
+## 2026-10-29 — Prism exchange audit and native validation
+
+- Fix Line symbol-picker aliases and transparency/opacity conversions; import translucent Line and Scatter marks correctly. Save Line/Scatter global defaults through dataset overrides and persist their logarithmic/notation axis paths.
+- Validate composed title/style/numeric replacements in each stage's byte coordinates, including cancelling size changes. Reject silently rounded native stroke presets and outline edits that would recolor the fill. Remove unreachable toolbar/proof branches.
+- Add `audit:prism` and `audit:prism:native`: 106 retained projects, 123 successful data round trips; six native graph families, 34 graph fields and five numeric edits verified through Prism Save As/reopen and independent native-import pixel comparisons. The actual browser Line picker save also passes native verification.
+- Focused Jest: 203 checks passed; all nine source-save browser checks and two native combined-field imports pass. Initial targeted Chromium audit: 88/92 passed; four premature multi-table import waits were corrected and pass independently. Preserve that initial result as diagnostic history.
+- Consolidate current behavior, coupled-record evidence and the reusable no-computer-use procedure in `docs/development/prism-exchange.md`; retire obsolete saveback roadmap/progress documents. Native visual review confirms the unresolved XY individual-value presentation mismatch. Graph-presentation, structural, analysis-dependency and shared-axis gaps remain explicit deployment blockers in `issues.txt`.
+
+## 2026-10-29 — Draw manual axis frames to their bound and clip out-of-range marks
+
+- Manual bounds already set the scale frame, but Box, Histogram and ROC drew the axis spine from the first to the last generated tick, so a bound beyond that tick stayed invisible: a Y maximum of 4 on a −10..4 axis still produced an axis ending at 2.5.
+- Add `chartStyle.axisTicks.resolveFrameSpan` and draw each spine over the scale frame. ROC's normalized axes span the plot rail. Automatic ends are unchanged because their frame already equals the outermost tick.
+- Stop pinning out-of-range Box observations onto the bound. Values now project past the rail and the data layer is clipped to the plot area, so a 34 is no longer drawn as a 4, tooltips keep the true value, and marks that cross the edge are cut there as in matplotlib, Plotly and Prism. Broken axes keep their in-segment clamp.
+- A clipped layer never defines the content envelope: `stageGraphContentViewport` excludes `[data-graph-viewport-exclude="1"]`, so one far outlier cannot stretch the figure.
+- Validation: Box Chromium contracts cover the spine reaching 4/−10 with the last tick at 2.5 and out-of-range marks staying outside the rail with an unchanged canvas height (the clip case reports 2.5 and the pinned case fails without the change); frame-span, viewport and legend DOM tests plus the Histogram/ROC layout suites pass.
+
+## 2026-10-28 — Shared Prism graph saveback
+
+- Extend shared title, axis and identity-based style writers to Line, Scatter, Survival and Pie, while retaining Box/Bar support and source bytes outside edited records.
+- Save XY/grouped table edits and existing Pie categories/values through inverse source adapters; support dataset rename plus recolor in the same save.
+- Fix editable-settings mirrors for line/error/perimeter widths, manual axis ranges and Pie title visibility. Fix Pie redraws incorrectly marking imports edited.
+- Native Prism Save As retained 20 requested fields across four graph families. Add real-component browser Save tests and a reproducible candidate/native-readback tool.
+
+## 2026-10-28 — Complete Prism title and Box fill records
+
+- Match the native graph-title and Y-title samples: update the text-length mirror and edited-text flags together with the text. Preserve existing multiline/alignment flags.
+- Write Box fill changes to both legacy plot COLORREF fields, the RGBA fill/pattern records and compressed fill/pattern properties. Compare the changed dataset against the independent Prism-authored red-fill file.
+- Track patch ranges for equal-length title changes and font-only writes, so valid changes pass archive verification.
+- Validation: 42 focused writer tests, the Chromium graph/axis title save case and targeted ESLint pass. Michel confirmed the fixes work in Prism; this confirms the reported title/fill cases, not every saveback field.
+
+## 2026-10-28 — Save Prism graph and dataset titles
+
+- Write graph, X-axis and Y-axis titles, title point size and boldness back to their located Prism text records. Convert responsive CSS-pixel sizes to Prism's integer point sizes.
+- Keep Box X-axis title state owner-scoped and separate from Y-axis title state; Box column-table header edits update the matching Prism dataset title.
+- Ignore Graphitix-only title decoration fields during Prism preflight. Chromium saveback checks cover title edits and retain the existing axis thickness and length cases.
+
+## 2026-10-28 — Preserve coupled Prism dataset colors on saveback
+
+- Write Box fill changes to the legacy color record and both Prism plot-color mirrors; write Box border changes to the legacy color record and all three border/median/whisker mirrors.
+- Compare controlled graph-specific color pairs and fail closed for unimplemented color models, preventing partial writes. Scatter, Line, Bar error-bar, and Pie use separate Prism property paths.
+- Validation: 33 focused Prism writer Jest tests and targeted ESLint passed. Native Prism reopen of generated color edits remains unverified.
+
+## 2026-10-28 — Write Box column data changes to Prism
+
+- Save numeric edits in Box `column` / `y_single` tables to Prism's table CSV, row count, and changed dataset row bounds. Preserve untouched source members and validate the rewritten archive before writing.
+- Ignore the data-derived Box stats signature and automatic axis-range hints during preflight, so those recomputed values do not falsely block a supported data edit.
+- Verify axis thickness plus a sixth-row value and X-axis length in Chromium; the added cell round-trips and the tab becomes clean. Other table formats and non-encoded fields remain blocked.
+
+## 2026-10-28 — Re-audit experimental Prism original-file writeback
+
+- Fixed custom decoded axis tick lengths being dropped at import because only the Short and Normal presets were mapped. The numeric writer now rejects tick lengths that cannot be represented exactly, rather than silently rounding them.
+- Corrected Prism grid writeback to preserve Box's Y-only grid and use both axis flags for Line/Scatter/Survival; unsupported asymmetric combined-grid states remain explicit blockers. Reject an unmapped `auto` number-format request instead of mis-encoding it as decimal.
+- Reject multiple independent workspace tabs targeting the same Prism graph binary before writing; a per-graph reconciliation and save-baseline strategy remains an architectural requirement for that case.
+- Expanded CLI regression coverage to successive original-file save attempts, duplicate owners, representability checks and per-component grid semantics. Round-trip checks passed for the supplied Prism sample, but native GraphPad Prism open/re-save and browser/Electron flows were not run here.
+
+## 2026-10-28 — Honour manual axis bounds exactly
+
+- Make explicit axis minimum/maximum the frame in `chartStyle.axisTicks.buildScale`; generated major ticks are now clipped inside it instead of extending the frame. A manual 0.3–3.7 axis with interval 1 renders to 3.7 with the last tick at 3.3, matching matplotlib, Plotly, ECharts, Prism and Origin.
+- Keep automatic ends tick-aligned, so only the end the user did not pin keeps rounding, and keep an explicit tick origin authoritative.
+- Cover non-integral spans, one-ended manual limits and out-of-frame tick rejection in unit tests, plus a rendered Scatter contract.
+
+## 2026-10-28 — Certify narrow Prism axis-thickness saveback
+
+- Update both drawing widths and automatic/manual axis settings. Generated 2/3 pt Box candidates now retain those values after Prism Save As and reopen without warnings.
+- Enable only the validated Windows Prism profile; unsupported edits remain blocked.
+- Preserve captured owners/revisions through conflict checks, recovery journals, verified writes and close decisions. Serialize competing commits and protect newer edits.
+- Compare unchanged linked charts through owner-neutral full-state proofs; cancel multi-table imports when their document is replaced.
+- Fix the disabled-save path: Box serializes axis thickness at `payload.config.axis.strokeWidth`. New proofs and safe upgrades of older full-state baselines now use that canonical field.
+- Capture Prism save baselines after the owning graph settles, verify its revision, activation and capture receipt, then copy the snapshot before source-retention awaits. Inactive or changed owners do not acquire an authorized baseline. Versioned proofs ignore the generated draw counter and toolbar navigation while retaining geometry, filter and data checks.
+- Correct checkpoint coverage to identify snapshot tabs by `runtimeTabId` and retain revisions captured before asynchronous work. This removes a false changed-tab error while preserving protection against later edits.
+- Select changed Prism graph bindings by unique runtime tab ID and graph ID. Chromium verifies single- and six-graph saves, repeated thickness edits, unchanged source members and rejection of unsupported data edits using in-memory file handles.
+- When a requested axis width is outside the certified Prism values, explain the exact 1/2/3 pt Graphitix widths and disable retrying that unchanged save. After correcting the width, a fresh Save performs the normal preflight.
+- Retire completed candidate assets and remove runtime-only asset references from portable archives. Coordinate live assets across windows and collect unreachable copies only after recovery checks.
+
+## 2026-10-27 — Validate mirrored Prism axis drawing strokes
+
+- Read Prism's mirrored axis-stroke enum codes and stored width together; reject inconsistent records rather than importing a false width.
+- Candidate generation writes all three drawing fields for both axes. V2 still shows 1 pt in Prism despite decoding as 3 pt in Graphitix; original-file writes remain disabled while the editable-setting/rebuild contract is decoded.
+
+## 2026-10-27 — Retain imported Prism sources in native saves
+
+- Bind imported `.prism` tabs to their source project and Prism object IDs. Preserve exact source bytes in version 4 `.graph` archives, append imports, and recovery checkpoints, with hash and size validation in main-thread and worker archive paths.
+- Route manual Save on a linked Prism tab through a format choice. The original-file action remains disabled until its writer passes field-specific and real-Prism validation; `.graph` remains available.
+- Keep PZFX import-only and file handles out of saved archives. Restored Prism links require a new file association before future write support can use them.
+- Bind delayed imports and Save choices to captured owners, detach repeated source views, and retire obsolete source bindings when a replacement import is accepted.
+- Stage restored assets independently of live sources. Share source-schema/hash validation across archive builders and reject inconsistent binding metadata. Verify a six-table browser Save/reopen/export/append/recovery round trip with exact original source hashes.
+
+## 2026-10-27 - Normalize Scatter label-based palette defaults
+
+- Treat unlabeled points as one style, alongside identical and unique labels; use Grayscale. Repeated label groups now use Color (normal), matching grouped tables.
+- Preserve the sparse-label heuristic that keeps legends compact, explicit palette choices, and Turbo density coloring.
+- Cover rendered colors, compact legends, data edits, sibling-tab return and archive reopen.
+
+## 2026-10-27 - Default Scatter density palette to Turbo
+
+- Align the initial density selector and palette fallback to Turbo. Explicit saved palettes remain unchanged.
+- Extend the large-dataset browser regression to check the selector and captured palette.
+
 ## 2026-10-27 — Save dropped graph files to their original location
 
 - Welcome now captures Chrome's native file handle during a `.graph` drop and passes it through the same document restore path as Browse/Open. Save can request write access on its own click, including after the file has stayed open for a while.
@@ -64,7 +2778,7 @@
 
 ## 2026-10-26 — Import Prism Survival curve styles
 
-- Map a one-table Survival graph's plotted series to its unique source groups and import confirmed Prism 10.1.2 line colors and widths (Auto, 1 pt, 2 pt).
+- Map a one-table Survival graph's plotted series to its unique source groups and import confirmed Prism line colors and widths (Auto, 1 pt, 2 pt).
 - Verify imported group labels and rendered per-group widths/colors against baseline and 1 pt controlled files.
 
 ## 2026-10-25 — Inward Box borders and native vector clipping
@@ -110,12 +2824,12 @@
 
 ## 2026-10-25 — Import Prism axis tick-label fonts
 
-- Decode X/Y tick-label font size and bold state from controlled Prism 10.1.2 axis records and apply them to the owning Box tab.
+- Decode X/Y tick-label font size and bold state from controlled Prism axis records and apply them to the owning Box tab.
 - Confirm 11/14 pt and bold/nonbold changes independently on each axis in parser, import, and Chromium checks.
 
 ## 2026-10-25 — Route Prism XY graphs from connected series
 
-- Decode the per-series connecting-lines flag from controlled Prism 10.1.2 graph records and match it only to the graph's exact table datasets.
+- Decode the per-series connecting-lines flag from controlled Prism graph records and match it only to the graph's exact table datasets.
 - Route connected XY graphs to Line and unconnected graphs to Scatter, independent of whether the table stores individual values or replicates.
 - Preserve raw XY values while shaping them for the selected component; cover a same-table Prism pair in importer and Chromium tests.
 - Default PZFX XY tables to Scatter until the project-level graph bundle can be linked safely to each table.
@@ -1682,6 +4396,8 @@ Initial failures remain recorded in the artifact reports. PCA's unit fixture now
 - Hardened the new regression matrix from the same runtime evidence: deterministic worker fixtures, settled-owner parameter discovery, derived/inactive statistics classification, contextual PCA axis witnesses, and owner-panel assertions now test durable component state without treating synthetic sentinel DOM as canonical after legitimate redraws.
 
 ## Unreleased
+
+- Fixed fill patterns overlapping graph and legend borders; pattern ink is excluded from actual SVG border geometry.
 - Made lazy component contracts source-driven and fail closed, with registry-derived Node loading checks and Chromium coverage for every browser bundle. Routed loader diagnostics through the shared debug switch and repaired statistical/model test-impact selection. Focused validation passed: 33 Jest tests and one Chromium bundle-contract test; the generated contract and 608-row inventory checks pass.
 - Removed the two completed refactor roadmaps after confirming their outcomes are recorded in the changelog and current architecture docs; added a source-linked maintainability review and recorded open work and dated-audit reconciliation in the canonical issue list.
 - Case-evidence validation now rejects unknown outcomes, files with no individual test results, and empty evidence reports, keeping successful lanes fail-closed.
@@ -2328,6 +5044,8 @@ Initial failures remain recorded in the artifact reports. PCA's unit fixture now
 - Prevented partial Heatmap initialization from throwing through `workspaceTabs.ensureActiveDomBindings` and `bindPerTabRootIfNeeded`.
 # Changelog
 
+- Corrected the Prism fidelity details panel so explicitly parameter-mapped analyses are not reported as native-results-only when their mapped settings have no compact display form.
+
 
 All notable changes to this project should be documented in this file.
 
@@ -2502,6 +5220,12 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 - Validation: full pinned statistical-oracle lane passed 36 tests in 7 suites. Focused model/advisor/worker/architecture coverage passed 91 tests in 4 suites. Historical-result integration passed all 4 algorithm-version cases; 5 Chromium cases passed, including every statistical dropdown choice, missing-row paired/RM/Friedman calculations, control/MAD archive consistency and same-component isolation/reopen. ESLint, generated contracts/inventory and whitespace checks passed. The full Box controls integration file remains failing (8 passed, 3 failed); isolated calculation and violin cases pass. Its suite-order/readiness investigation is recorded under the existing integration-lane issue, and initial timeouts are not erased by diagnostic reruns. The first new raw-rank oracle run also exposed a test response-shape mistake, corrected and revalidated in the subsequent full oracle lane. No full-app or full-integration pass is claimed.
 - All three failing Box integration-file cases passed individually, confirming the bounded suite-order/readiness limitation rather than resolving it. Their initial failures remain recorded in `issues.txt`.
 
+## 2026-11-10 — Reject ownerless/detached statistical control events across components
+
+- Centralize control-event owner evidence in `Shared.componentLifecycle`: Pie, Line, ROC and Survival reject unowned, detached or mismatched controls rather than silently rebinding to the active tab. Owner-bound handlers require an existing active owner, without creating sessions from late events.
+- Route Survival's normal statistics/graph controls through its existing guarded owner callback, and reject stale ROC/Survival formatter or control-draw events before mutating a projection. Remove unused duplicate owner-target helpers.
+- Add a dependency-free two-owner event/binder regression. Native Prism statistical values are still never imported; existing component engines and caches are unchanged. Browser/Jest/Electron and `.graph` interactive certification remain outstanding.
+
 ## 2026-10-11 — Correct paired rank effects and Friedman requested calibration
 
 - Reproduced the paired rank-biserial defect before editing: seven new effect assertions failed. The decimal/missing-row example reported 0 despite W+=6, W−=4; its correct effect is .2. Differences [-1,2,3] require 2/3, rather than the sign-count result 1/3. Extracted Wilcoxon's existing signed-rank sums into one shared helper; effects now use (W+−W−)/(W++W−), average tied ranks and omit zero differences. All-zero differences leave the effect unavailable. Independent effects and common-language sign frequencies retain their existing definitions.
@@ -2524,3 +5248,42 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 - Apply palette colors and axis styling during style-only loads, alongside sibling components. Keep palette identity in the owning Pie session, payload and runtime snapshots; retain hydrated identity when older snapshots omit it.
 - Replace Pie's obsolete local palette with the shared palette resolver, including colors for newly added categories.
 - Establish two failing Chromium regressions before changing application code. Eight focused browser checks now cover default selection, matching/replacement in Pie, Donut and stacked views, unchanged data/statistics/labels, undo/redo, same-type isolation, new categories and archive reopen. Default palette selection also passes across all eleven components; both standard Pie Chromium isolation/persistence contracts, 101 shared palette DOM checks and 15 Pie integration checks pass.
+
+## 2026-11-01 — Import supported native Prism statistical definitions
+
+- Add a source-owned native analysis registry with strict dataset UUID and options validation.
+- Restore a single unambiguous no-tie exact Mann–Whitney definition into the importing Box tab, retaining its native analysis identity and other unsupported definitions as read-only metadata.
+- Retain the analysis provenance and source selection in the saved `.graph` payload; import does not copy native statistical results or modify the original Prism file.
+- Add real-specimen and negative-case import contracts. Native UI/reopen certification remains outstanding.
+
+## 2026-11-04 — 3D frame sizing
+
+- Reduce shared Plot3D safety margins by treating axis-title width as along-axis space. PCA, Scatter, Line and Surface now retain more of the 300 px frame for the projected 3D geometry while keeping label clearance and rotation behavior.
+- Add a shared regression for long axis titles.
+
+## 2026-11-10 — Shared fill-pattern overlays for Box and Histogram
+
+- Add one reusable transparent SVG hatch-pattern renderer that overlays the existing trace fill color rather than replacing it, retaining shape borders, hit targets, and exportable vector patterns.
+- Add the scoped Fill pattern selection, color-aware preview, and independent pattern-ink color to the existing trace toolbar for Box bars, boxes, notched boxes, and Histogram bars. The solid option remains the default.
+- Preserve per-trace pattern state through existing Box and Histogram owner-state and archive configuration paths, with trace toolbar Undo/Redo, plus focused SVG and scope regression coverage.
+- Native GraphPad Prism binary pattern-code mapping remains unverified; visually similar UI presets do not imply that imported `.prism`/`.pzfx` hatch codes are already decoded.
+
+
+### 2026-11-16 — Prism Scatter/Line calculated OLS import
+- Corrected the shared XY source-to-view adapter for Line-selected Prism imports irrespective of the original Prism graph classification. The native source data model/UUIDs are retained.
+- Bound Linear OLS to source-cell identities and required valid Line X/Y column ordering; no silent fitting of a Scatter Labels column.
+- Enabled normal Scatter statistics recomputation when native supported OLS parameters are imported.
+- Added owner-scoped Line statistical observation unit and auto-calculation for supported Prism XY OLS. Replicate means remain a *display* choice; the INDIVIDUAL fit uses each replicate. Line regression payload captures/restores both settings; existing Line defaults remain mean-based/manual.
+- Added a dependency-free test for the controlled six-observation Prism native fixture, independent regression calculation, mutation sensitivity and strict source mapping; pre-existing XY unit regressions pass.
+- Full mounted Chromium graph/reopen certification was attempted but did not complete in this environment. Do not claim complete statistical-method coverage.
+
+### 2026-11-16 — Native correlation confidence and complete-case statistics
+- Promoted validated 90%, 95%, 99% two-sided native Pearson/Spearman Heatmap correlation options and complete-row missingness, source/graph UUID-bound.
+- Reused ordinary Heatmap owner/DataViews/statistics; native alpha derives from confidence and inference can run without graphical significance symbols.
+- Added shared Spearman Fisher-z CI variance factor (1.06), with 30 genuine native pairwise oracles for coefficients, n, CI and non-underflowed p-values; no native cached results are imported.
+- Verified native Chromium import and `.graph` reopen for 90% and complete-case after alpha correction and 99% before alpha correction; Pearson 15-pair numerical oracle remains unchanged.
+- Recorded separately the +50 Raw view blank-row reopen discrepancy without masking or changing canonical source observations.
+### 30 November - Owner lifecycle and regression-test reconciliation
+- Preserve active inline title editor suppression during shared font style application and clearing; test save capture, wrong-owner isolation and finalization.
+- Validate linked-data recovery at the actual journal reader boundary, distinguish serialized object values from key ordering, and exercise canonical Scatter grouped presentation and settled Line regression computation. Correct Box test-frame measurements to distinguish screen zoom from graph dimensions without weakening geometry assertions.
+- Run all seven native summary save-back scenarios against the existing local-only fixture convention rather than conditionally skipping. Inventory and targeted regressions pass; full release certification remains outstanding.

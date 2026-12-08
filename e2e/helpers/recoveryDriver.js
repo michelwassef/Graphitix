@@ -1,52 +1,64 @@
 'use strict';
 
 async function clearRecoverySnapshot(page, options = {}) {
-  await page.evaluate(async ({ clearCanonicalJournal }) => {
-    const request = window.indexedDB.open('graphitix-document-state');
+  await page.evaluate(async ({ clearSnapshot, clearCanonicalJournal, clearLocalMirror }) => {
+    const keys = window.Main?.documentState?.getRecoveryStorageKeys?.() || {
+      prefix: '', snapshot: 'active-recovery', local: 'graphitix.canonical-journal.v1'
+    };
+    const request = window.indexedDB.open('graphitix-document-state', 2);
     const db = await new Promise((resolve, reject) => {
       request.onupgradeneeded = () => {
-        if (!request.result.objectStoreNames.contains('snapshots')) {
-          request.result.createObjectStore('snapshots');
+        for (const name of ['snapshots', 'canonical-journal']) {
+          if (!request.result.objectStoreNames.contains(name)) request.result.createObjectStore(name);
         }
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error || new Error('IndexedDB open failed.'));
     });
     try {
-      const stores = ['snapshots'];
-      if (clearCanonicalJournal && db.objectStoreNames.contains('canonical-journal')) {
-        stores.push('canonical-journal');
-      }
-      await new Promise((resolve, reject) => {
+      const stores = [];
+      if (clearSnapshot && db.objectStoreNames.contains('snapshots')) stores.push('snapshots');
+      if (clearCanonicalJournal && db.objectStoreNames.contains('canonical-journal')) stores.push('canonical-journal');
+      if (stores.length) await new Promise((resolve, reject) => {
         const transaction = db.transaction(stores, 'readwrite');
-        if (db.objectStoreNames.contains('snapshots')) {
-          transaction.objectStore('snapshots').delete('active-recovery');
-        }
-        if (clearCanonicalJournal && db.objectStoreNames.contains('canonical-journal')) {
-          transaction.objectStore('canonical-journal').clear();
+        if (stores.includes('snapshots')) transaction.objectStore('snapshots').delete(keys.snapshot);
+        if (stores.includes('canonical-journal')) {
+          const store = transaction.objectStore('canonical-journal');
+          const request = store.getAllKeys();
+          request.onsuccess = () => {
+            for (const key of request.result) {
+              if (keys.prefix ? String(key).startsWith(keys.prefix) : !String(key).startsWith('recovery:')) store.delete(key);
+            }
+          };
         }
         transaction.oncomplete = resolve;
         transaction.onerror = () => reject(transaction.error || new Error('Recovery state clear failed.'));
       });
     } finally {
       db.close();
-      if (clearCanonicalJournal) window.localStorage?.removeItem?.('graphitix.canonical-journal.v1');
+      if (clearLocalMirror) window.localStorage?.removeItem?.(keys.local);
     }
-  }, { clearCanonicalJournal: options.clearCanonicalJournal !== false });
+  }, {
+    clearSnapshot: options.clearSnapshot !== false,
+    clearCanonicalJournal: options.clearCanonicalJournal !== false,
+    clearLocalMirror: options.clearLocalMirror ?? options.clearCanonicalJournal !== false
+  });
 }
 
 async function seedRecoveryArchive(page, base64, options = {}) {
+  const updatedAt = options.updatedAt ?? Date.now();
   const meta = {
     app: 'Graphitix',
     kind: 'recovery',
     version: 1,
-    savedAt: new Date().toISOString(),
-    updatedAt: Date.now(),
+    savedAt: new Date(updatedAt).toISOString(),
+    updatedAt,
     reason: options.reason || 'e2e-recovery-driver',
     dirty: options.dirty !== false,
     hasData: options.hasData !== false,
     tabCount: Number(options.tabCount) || 1,
     ...(Number.isFinite(Number(options.revision)) ? { revision: Number(options.revision) } : {}),
+    ...(options.recoveryDocumentId ? { recoveryDocumentId: options.recoveryDocumentId } : {}),
     fileName: options.fileName || 'workspace.graph',
     filePath: options.filePath || '',
     fileScope: options.fileScope || 'workspace'
@@ -73,7 +85,7 @@ async function seedRecoveryArchive(page, base64, options = {}) {
         transaction.objectStore('snapshots').put({
           meta: snapshotMeta,
           blob: new Blob([bytes], { type: 'application/zip' })
-        }, 'active-recovery');
+        }, window.Main?.documentState?.getRecoveryStorageKeys().snapshot || 'active-recovery');
         transaction.oncomplete = resolve;
         transaction.onerror = () => reject(transaction.error || new Error('Recovery snapshot write failed.'));
       });

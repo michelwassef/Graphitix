@@ -4,6 +4,24 @@
   const namespace = Main.tabs = Main.tabs || {};
   console.debug('Debug: Main.tabs render helpers module initializing', { module: 'js/main/tabs/render.js' });
 
+  // Workspace chrome only: ordered palette slots are derived, never persisted.
+  const LINKED_GROUP_COLORS = Object.freeze([
+    'sage', 'blue', 'sand', 'lavender', 'rose', 'turquoise', 'peach', 'olive'
+  ]);
+
+  // The linked store guarantees contiguous groups and one source per group.
+  function getLinkedGroupIndices(tabs) {
+    const memberCounts = new Map();
+    for (const { linkGroupId } of tabs) {
+      if (linkGroupId) memberCounts.set(linkGroupId, (memberCounts.get(linkGroupId) || 0) + 1);
+    }
+    const indices = new Map();
+    for (const [groupId, count] of memberCounts) {
+      if (count > 1) indices.set(groupId, indices.size);
+    }
+    return indices;
+  }
+
   namespace.createRenderHelpers = function createRenderHelpers(options = {}) {
     const dom = options.dom;
     const previews = options.previews || {};
@@ -18,6 +36,7 @@
       ? options.applyTabDragClasses
       : () => {};
     const dragHandlers = options.dragHandlers || {};
+    const isGalleryExpanded = options.isGalleryExpanded || (() => false);
     let overflowObserver = null;
 
     if (!dom || !workspaceState || !session || typeof getTabById !== 'function') {
@@ -295,7 +314,7 @@
       } else if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
         const tabId = tabButton.dataset.tabId;
-        if (tabId && tabId !== workspaceState.activeTabId) {
+        if (tabId && (tabId !== workspaceState.activeTabId || isGalleryExpanded())) {
           activateTab(tabId);
         }
       }
@@ -390,15 +409,28 @@
       }
       dom.tabsList.innerHTML = '';
       ensureTabScrollHandlers();
+      const linkedGroupIndices = getLinkedGroupIndices(workspaceState.tabs);
       workspaceState.tabs.forEach((tab, index) => {
+        const groupIndex = linkedGroupIndices.get(tab.linkGroupId);
+        const isLinked = groupIndex !== undefined;
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'workspace-tab'
           + (tab.id === displayedTabId ? ' is-active' : '')
           + (tab.isWelcome ? ' is-welcome' : '')
           + (tab.isRenaming ? ' is-renaming' : '')
-          + (tab.activationError ? ' has-activation-error' : '');
+          + (tab.activationError ? ' has-activation-error' : '')
+          + (isLinked ? ' is-data-linked' : '');
+        if (isLinked) {
+          btn.dataset.linkGroupColor = LINKED_GROUP_COLORS[groupIndex % LINKED_GROUP_COLORS.length];
+          const nextGroupId = workspaceState.tabs[index + 1]?.linkGroupId;
+          if (nextGroupId !== tab.linkGroupId && linkedGroupIndices.has(nextGroupId)) {
+            btn.classList.add('is-linked-group-end');
+          }
+        }
         btn.dataset.tabId = tab.id;
+        if (tab.datasetId) { btn.dataset.linkedDatasetId = tab.datasetId; }
+        if (tab.linkGroupId) { btn.dataset.linkGroupId = tab.linkGroupId; }
         btn.dataset.tabIndex = String(index);
         btn.id = getTabElementId(tab.id);
         if (tab.previewMarkup) {
@@ -430,10 +462,10 @@
             event.preventDefault();
             return;
           }
-          if (handleClickForRename(tab, event)) {
+          if (!isGalleryExpanded() && handleClickForRename(tab, event)) {
             return;
           }
-          if (tab.id === workspaceState.activeTabId) {
+          if (tab.id === workspaceState.activeTabId && !isGalleryExpanded()) {
             console.debug('Debug: active workspace tab click ignored', { tabId: tab.id });
             return;
           }
@@ -465,14 +497,22 @@
 
         const label = document.createElement('span');
         label.className = 'workspace-tab__label';
-        label.textContent = displayTitle;
+        label.textContent = isLinked
+          ? `🔗 ${displayTitle}` : displayTitle;
+        const linkedDescription = isLinked
+          ? `Linked data, group ${groupIndex + 1}. Graph settings are independent.`
+          : '';
+        if (isLinked) {
+          btn.title = linkedDescription;
+          btn.setAttribute('aria-label', `${displayTitle}, linked data, group ${groupIndex + 1}`);
+        }
         const handleRenameDoubleClick = event => {
           triggerTabRename(tab, event, { reason: 'native-dblclick', source: 'dblclick-handler' });
         };
         if (!tab.isWelcome) {
           label.title = tab.activationError
             ? `Activation issue: ${tab.activationError.message || tab.activationError.reason || 'Unable to fully restore this tab'}`
-            : 'Double-click or press F2 to rename this tab';
+            : [linkedDescription, 'Double-click or press F2 to rename this tab'].filter(Boolean).join(' ');
           label.addEventListener('dblclick', handleRenameDoubleClick);
           btn.addEventListener('dblclick', handleRenameDoubleClick);
         }
@@ -579,11 +619,14 @@
         }
       });
       updateRenameInputPosition();
-      updateTabPanelRelationships(workspaceState.tabs.find(tab => tab.id === workspaceState.activeTabId) || null);
+      const activeTab = workspaceState.tabs.find(tab => tab.id === workspaceState.activeTabId) || null;
+      updateTabPanelRelationships(activeTab);
+      window.Shared?.prismFidelityDetails?.sync?.(activeTab);
       dom.tabsList.classList.toggle('is-document-operation-locked', interactionLocked);
       applyTabDragClasses();
       syncTabOverflowState();
       ensureTabOverflowObserver();
+      options.onTabsRendered?.();
       const refreshActiveTabVisibility = () => {
         ensureActiveTabVisible();
         updateTabScrollControls();

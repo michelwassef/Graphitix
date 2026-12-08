@@ -42,8 +42,11 @@ async function measureLayout(page, type) {
       const r = node.getBoundingClientRect();
       const s = getComputedStyle(node);
       if (!r.width || !r.height || s.visibility === 'hidden' || node.closest('[hidden]')) return false;
-      const bounds = controls.getBoundingClientRect();
-      return r.left < bounds.left - 1 || r.right > bounds.right + 1;
+      const containers = [controls, node.closest('fieldset')].filter(Boolean);
+      return containers.some(container => {
+        const bounds = container.getBoundingClientRect();
+        return r.left < bounds.left - 1 || r.right > bounds.right + 1;
+      });
     }).map(node => node.id || node.tagName);
     const detachedCheckboxLabels = [...controls.querySelectorAll('label')].filter(label => {
       const input = label.querySelector(':scope > input[type=checkbox], :scope > input[type=radio]');
@@ -86,7 +89,7 @@ async function measureLayout(page, type) {
 
 function expectLayout(m) {
   expect(m.regionHasLocalScrollbar, 'the plot region must not create a local horizontal scrollbar').toBe(false);
-  expect(m.escapedControls, 'controls must fit their panel').toEqual([]);
+  expect(m.escapedControls, 'controls must fit their own fieldset').toEqual([]);
   expect(m.detachedCheckboxLabels, 'checkboxes must stay beside the first line of their labels').toEqual([]);
   expect(m.row.right).toBeLessThanOrEqual(m.track.right + 1);
   expect(Math.abs(m.frame.left - m.footer.left), 'export footer stays attached to the figure').toBeLessThanOrEqual(1);
@@ -194,6 +197,69 @@ for (const component of COMPONENT_CATALOG) {
     await page.screenshot({ path: testInfo.outputPath(`${component.type}-oversized.png`) });
   });
 }
+
+for (const type of ['box', 'scatter', 'line']) {
+  test(`${type}: axis controls wrap only when they run out of room during graph resize`, async ({ page }) => {
+    test.setTimeout(90_000);
+    const component = COMPONENT_CATALOG.find(item => item.type === type);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await openExample(page, component);
+    const root = page.locator(`#${component.pageId}:not([hidden])`);
+    const handle = root.locator('.workspace-plot-region .svgbox .resizer-vertical').first();
+    let sawRoomBelowBreakpoint = false;
+    let sawWrappedRow = false;
+
+    for (let step = 0; step < 24; step += 1) {
+      const rows = await root.locator('.axis-row:visible').evaluateAll(elements => elements.map(row => {
+        const bounds = row.getBoundingClientRect();
+        const controls = Array.from(row.children, child => child.getBoundingClientRect());
+        const gap = Number.parseFloat(getComputedStyle(row).columnGap);
+        const requiredWidth = controls.reduce((width, control) => width + control.width, 0)
+          + gap * (controls.length - 1);
+        const wraps = controls.some(control => control.top >= controls[0].bottom);
+        const overflows = controls.some(control => control.right > bounds.right + 1);
+        return { width: bounds.width, requiredWidth, wraps, overflows };
+      }));
+      for (const row of rows) {
+        expect(row.overflows, JSON.stringify(row)).toBe(false);
+        if (Math.abs(row.width - row.requiredWidth) <= 1) continue;
+        expect(row.wraps, JSON.stringify(row)).toBe(row.requiredWidth > row.width);
+        sawRoomBelowBreakpoint ||= row.width < 400 && !row.wraps;
+        sawWrappedRow ||= row.wraps;
+      }
+      if (sawRoomBelowBreakpoint && sawWrappedRow) break;
+
+      await handle.scrollIntoViewIfNeeded();
+      const { x, y, width, height } = await handle.boundingBox();
+      const startX = x + width / 2;
+      const startY = y + Math.min(40, height / 2);
+      const dragWidth = Math.max(16, rows[0].width - 392);
+      await page.mouse.move(startX, startY);
+      await page.mouse.down();
+      await page.mouse.move(startX + dragWidth, startY, { steps: 4 });
+      await page.mouse.up();
+      await settledLayout(page, type);
+    }
+    expect(sawRoomBelowBreakpoint, 'controls stay on one line below the former 400px breakpoint').toBe(true);
+    expect(sawWrappedRow, 'controls wrap when space runs out').toBe(true);
+  });
+}
+
+test('box: violin controls fit their fieldset through reflow', async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await openExample(page, COMPONENT_CATALOG.find(item => item.type === 'box'));
+  await page.locator('#boxGraphType').selectOption('violin');
+  for (const width of [2560, 1920, 1440, 1024, 800, 1920]) {
+    await page.setViewportSize({ width, height: 1080 });
+    const layout = await settledLayout(page, 'box');
+    for (const id of ['boxViolinBandwidthCtl', 'boxViolinExtentCtl', 'boxViolinSamplesCtl']) {
+      await expect(page.locator(`#${id}`)).toBeVisible();
+    }
+    expectLayout(layout);
+  }
+  await page.screenshot({ path: testInfo.outputPath('violin-reflow.png') });
+});
 
 for (const type of ['hist', 'scatter']) {
   test(`${type}: shared workspace follows real browser zoom`, async ({}, testInfo) => {

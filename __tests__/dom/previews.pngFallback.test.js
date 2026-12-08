@@ -38,6 +38,91 @@ describe('tab preview PNG fallback', () => {
     };
   }
 
+  test('gallery only certifies previews with matching payload and layout evidence', () => {
+    const previews = window.Main.previews;
+    const tab = {
+      id: 'gallery-owner', type: 'box', payloadSignature: 'payload', layoutSignature: 'layout',
+      previewSignature: 'payload', previewMeta: { format: 'svg', layoutSignature: 'layout' },
+      previewMarkup: '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0 L1 1"/></svg>'
+    };
+    window.Main.session.workspaceState.tabs = [tab];
+    expect(previews.getGalleryPreview(tab).status).toBe('ready');
+    expect(previews.getGalleryPreview({ ...tab }).status).toBe('unavailable');
+    delete tab.previewMeta.layoutSignature;
+    expect(previews.getGalleryPreview(tab).status).toBe('stale');
+    tab.loadedFromArchive = true;
+    expect(previews.getGalleryPreview(tab).status).toBe('saved');
+    tab.userModified = true;
+    expect(previews.getGalleryPreview(tab).status).toBe('stale');
+    tab.previewSuppressedSignature = tab.payloadSignature;
+    expect(previews.getGalleryPreview(tab).status).toBe('unavailable');
+  });
+
+  test('recovery captures only completed, current owner previews', async () => {
+    const previews = window.Main.previews;
+    const tab = {
+      id: 'recovery-preview', type: 'scatter', userModified: true,
+      payloadSignature: 'payload', layoutSignature: 'layout', payloadVersion: 4, layoutVersion: 2
+    };
+    const { config, svg } = mountSvg(tab, '<path d="M0 0 L1 1"/>');
+    const changed = jest.fn();
+    const unsubscribe = previews.subscribePreviewChanges((owner, event) => {
+      if (event.changed) changed(owner);
+    });
+    previews.updateTabPreviewFromWorkspace(tab, config, { forceCapture: true });
+    const saved = previews.captureCurrentPreview(tab);
+    expect(saved).toMatchObject({
+      previewMarkup: tab.previewMarkup, previewSignature: 'payload',
+      previewMeta: { layoutSignature: 'layout', payloadVersion: 4, layoutVersion: 2 }
+    });
+    expect(saved.previewMeta).not.toBe(tab.previewMeta);
+    expect(changed).toHaveBeenCalledTimes(1);
+    previews.updateTabPreviewFromWorkspace(tab, config, { forceCapture: true });
+    previews.syncTabPreviewIndicator(tab);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(previews.captureCurrentPreview({ ...tab })).toBeNull();
+    tab.payloadDirty = true;
+    expect(previews.captureCurrentPreview(tab)).toBeNull();
+    tab.payloadDirty = false;
+    tab.layoutDirty = true;
+    expect(previews.captureCurrentPreview(tab)).toBeNull();
+    tab.layoutDirty = false;
+    tab.payloadVersion++;
+    expect(previews.captureCurrentPreview(tab)).toBeNull();
+    tab.payloadVersion--;
+    tab.layoutSignature = 'different-layout';
+    expect(previews.captureCurrentPreview(tab)).toBeNull();
+    tab.layoutSignature = 'layout';
+
+    const canvas = document.createElementNS('http://www.w3.org/2000/svg', 'foreignObject');
+    canvas.setAttribute('data-point-renderer', 'canvas');
+    canvas.appendChild(document.createElement('canvas'));
+    svg.appendChild(canvas);
+    previews.updateTabPreviewFromWorkspace(tab, config, { forceCapture: true });
+    expect(previews.captureCurrentPreview(tab)).toBeNull();
+    expect(changed).toHaveBeenCalledTimes(1);
+    await previews.awaitPendingCaptures([tab.id]);
+    expect(previews.captureCurrentPreview(tab)?.previewMeta.format).toBe('png');
+    expect(changed).toHaveBeenCalledTimes(2);
+    previews.clearTabPreview(tab);
+    expect(previews.captureCurrentPreview(tab)).toBeNull();
+    expect(changed).toHaveBeenCalledTimes(3);
+    previews.clearTabPreview(tab);
+    expect(changed).toHaveBeenCalledTimes(3);
+    unsubscribe();
+  });
+
+  test('gallery image sources accept only isolated SVG images and inline PNGs', () => {
+    const previews = window.Main.previews;
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0 L1 1"/></svg>';
+    expect(previews.galleryImageSource(svg)).toBe('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg));
+    expect(previews.galleryImageSource('<img src="data:image/png;base64,AAAA" data-tab-preview-format="png">'))
+      .toBe('data:image/png;base64,AAAA');
+    expect(previews.galleryImageSource('<img src="https://example.com/image.png">')).toBeNull();
+    expect(previews.galleryImageSource('<svg><broken></svg>')).toBeNull();
+    expect(previews.galleryImageSource('<div>not an image</div>')).toBeNull();
+  });
+
   test('keeps a lightweight vector preview as SVG', async () => {
     const tab = {
       id: 'line-tab',

@@ -326,7 +326,7 @@ for (const component of COMPONENTS) {
           color: style.color
         };
       }));
-      expect(forecastLabels.map(label => label.text)).toEqual(['Horizon', 'Season Length', 'ARIMA selection criterion']);
+      expect(forecastLabels.map(label => label.text)).toEqual(['Horizon', 'Season Length', 'AR order selection criterion']);
       for (const { text, fontFamily, fontSize, fontWeight, lineHeight, color } of forecastLabels) {
         expect(text).not.toMatch(/:\s*$/);
         expect({ fontFamily, fontSize, fontWeight, lineHeight, color }).toEqual(structure.expectedFieldLabelStyle);

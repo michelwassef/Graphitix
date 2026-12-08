@@ -18,7 +18,7 @@ async function readJournalTab(page, tabId) {
         return;
       }
       const transaction = db.transaction('canonical-journal', 'readonly');
-      const get = transaction.objectStore('canonical-journal').get(`tab:${tabId}`);
+      const get = transaction.objectStore('canonical-journal').get(window.Main.documentState.getRecoveryStorageKeys().prefix + 'tab:' + tabId);
       get.onsuccess = () => { db.close(); resolve(get.result || null); };
       get.onerror = () => { db.close(); resolve(null); };
     };

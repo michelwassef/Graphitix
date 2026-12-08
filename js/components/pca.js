@@ -1,6 +1,7 @@
 (function(global) {
   'use strict';
   const Shared = global.Shared = global.Shared || {};
+  if(!Shared.delimitedText && typeof require === 'function') Shared.delimitedText = require('../shared/delimitedText.js');
   const DRAW_OUTCOME = Shared.componentLifecycle.DRAW_OUTCOME;
   const pcaTableModel = Shared.pcaTableModel = Shared.pcaTableModel || {};
   if(typeof pcaTableModel.resolvePcaDataStartRow !== 'function' && typeof require === 'function'){
@@ -278,11 +279,11 @@
     }, {
       value: 'cross',
       label: 'Cross'
-    }]);
-  const GROUP_SHAPE_DEFAULTS = GROUP_SHAPE_OPTIONS.map(opt => opt.value);
+    }, { value: 'asterisk', label: 'Asterisk' }]);
+  const GROUP_SHAPE_DEFAULTS = GROUP_SHAPE_OPTIONS.filter(opt => opt.value !== 'asterisk').map(opt => opt.value);
   const GROUP_SHAPE_VALUES = Shared.getShapePickerValues ?
     Shared.getShapePickerValues() :
-    new Set(GROUP_SHAPE_DEFAULTS);
+    new Set(GROUP_SHAPE_OPTIONS.map(opt => opt.value));
   const PCA_DEFAULT_TITLES = Object.freeze({
     pca: 'PCA Plot',
     mds: 'MDS Plot',
@@ -1956,24 +1957,10 @@
     }
     if (!hotInstance.__pcaDataViewsManager) {
       hotInstance.__pcaDataViewsManager = Shared.dataViews.createManager({
+        ownerTable: hotInstance,
         componentKey: 'pca',
         maxViews: PCA_DATA_VIEW_MAX,
         initialData: hotInstance.getData() || [],
-        onViewsChanged(meta) {
-          const reason = String(meta?.reason || '').trim().toLowerCase();
-          if (pcaState.applyingPayload || !reason || reason === 'initialize' || reason === 'deserialize') {
-            return;
-          }
-          const ownerSession = getPcaSessionForHot(hotInstance, {
-            reason: 'pca-data-view-persistence'
-          }, {
-            create: false,
-            fallbackActive: false
-          });
-          if (ownerSession) {
-            markPcaPayloadDirtyForSession(ownerSession, `pca-data-view-${reason}`);
-          }
-        },
         onActiveViewChanged(view, meta) {
           if (!view || !hotInstance || typeof hotInstance.loadData !== 'function') {
             return;
@@ -2154,7 +2141,7 @@
       return false;
     }
     syncPcaActiveDataViewFromHot(hot, 'transform-before');
-    const result = manager.applyTransform(transformSpec, {
+    const transformRequest = {
       title: options.title,
       reason: options.reason || 'toolbar-transform',
       transformOptions: Object.assign({},
@@ -2163,7 +2150,10 @@
         },
         options.transformOptions || {}
       )
-    });
+    };
+    const linked = Shared.workspaceToolbar.submitLinkedTransform('pca', hot, manager, transformSpec, transformRequest);
+    if(linked) return linked;
+    const result = manager.applyTransform(transformSpec, transformRequest);
     if (!result?.ok) {
       const message = result?.error || 'Transformation failed.';
       if (typeof global.alert === 'function') {
@@ -2183,64 +2173,6 @@
     return true;
   }
 
-  const PCA_TRANSFORM_OPTION_MAP = Object.freeze({
-    cpm: {
-      spec: {
-        type: 'cpm',
-        orientation: 'column'
-      },
-      title: 'CPM'
-    },
-    log2p1: {
-      spec: {
-        type: 'log',
-        base: 2,
-        pseudoCount: 1
-      },
-      title: 'log2(x+1)'
-    },
-    centerRowsMean: {
-      spec: {
-        type: 'centerRows',
-        method: 'mean'
-      },
-      title: 'Center rows (mean)'
-    },
-    centerRowsMedian: {
-      spec: {
-        type: 'centerRows',
-        method: 'median'
-      },
-      title: 'Center rows (median)'
-    },
-    centerColsMean: {
-      spec: {
-        type: 'centerColumns',
-        method: 'mean'
-      },
-      title: 'Center cols (mean)'
-    },
-    centerColsMedian: {
-      spec: {
-        type: 'centerColumns',
-        method: 'median'
-      },
-      title: 'Center cols (median)'
-    },
-    normalizeRows: {
-      spec: {
-        type: 'normalizeRows'
-      },
-      title: 'Normalize rows (z)'
-    },
-    normalizeCols: {
-      spec: {
-        type: 'normalizeColumns'
-      },
-      title: 'Normalize cols (z)'
-    }
-  });
-
   function promptPcaCustomExpression() {
     const toolbarApi = Shared.workspaceToolbar || null;
     const expression = String(toolbarApi?.getCustomTransformExpression?.('pca') || '').trim();
@@ -2252,34 +2184,6 @@
       global.alert('Enter a custom transformation formula using x, then click "Apply custom".');
     }
     return null;
-  }
-
-  function resolvePcaToolbarTransformOption(optionKey, customExpression) {
-    const key = String(optionKey || '').trim();
-    if (!key) {
-      return null;
-    }
-    if (key === 'custom') {
-      const normalized = String(customExpression || '').trim();
-      if (!normalized) {
-        return null;
-      }
-      return {
-        spec: {
-          type: 'custom',
-          expression: normalized
-        },
-        title: `Custom: ${normalized.slice(0, 24)}${normalized.length > 24 ? '...' : ''}`
-      };
-    }
-    const preset = PCA_TRANSFORM_OPTION_MAP[key];
-    if (!preset) {
-      return null;
-    }
-    return {
-      spec: Object.assign({}, preset.spec),
-      title: preset.title
-    };
   }
 
   function applyPcaTransformPipelineToNewView(transformSpecs, options = {}) {
@@ -2300,7 +2204,7 @@
       return false;
     }
     syncPcaActiveDataViewFromHot(hot, 'transform-before');
-    const result = manager.applyPipeline(specs, {
+    const transformRequest = {
       title: options.title,
       reason: options.reason || 'toolbar-transform-pipeline',
       transformOptions: Object.assign({},
@@ -2309,7 +2213,10 @@
         },
         options.transformOptions || {}
       )
-    });
+    };
+    const linked = Shared.workspaceToolbar.submitLinkedTransform('pca', hot, manager, specs, transformRequest);
+    if(linked) return linked;
+    const result = manager.applyPipeline(specs, transformRequest);
     if (!result?.ok) {
       const message = result?.error || 'Transformation failed.';
       if (typeof global.alert === 'function') {
@@ -2343,13 +2250,13 @@
         if (!customExpression) {
           return false;
         }
-        const customTransform = resolvePcaToolbarTransformOption('custom', customExpression);
+        const customTransform = Shared.workspaceToolbar.resolveTransformOption('custom', customExpression);
         if (customTransform) {
           resolved.push(customTransform);
         }
         continue;
       }
-      const next = resolvePcaToolbarTransformOption(optionKey);
+      const next = Shared.workspaceToolbar.resolveTransformOption(optionKey);
       if (next) {
         resolved.push(next);
       }
@@ -2367,10 +2274,7 @@
           reason: 'toolbar-transform-multi'
         }
       );
-    if (ok) {
-      toolbarApi?.clearSelectedTransforms?.('pca');
-    }
-    return ok;
+    return Shared.workspaceToolbar.finishTransformSelection('pca', ok);
   }
 
   const bindPcaControlHandler = Shared.componentLifecycle.createOwnerControlBinder({
@@ -2383,9 +2287,7 @@
       return;
     }
     global.document.addEventListener('click', event => {
-      const button = event.target?.closest?.(
-        '#pcaTransformApplySelected, #pcaTransformCustomApply, #pcaTransformCpm, #pcaTransformLog2p1, #pcaTransformCenterRowsMean, #pcaTransformCenterRowsMedian, #pcaTransformCenterColsMean, #pcaTransformCenterColsMedian, #pcaTransformNormalizeRows, #pcaTransformNormalizeCols, #pcaTransformCustom'
-      );
+      const button = Shared.workspaceToolbar.getTransformActionButton(event, 'pca');
       if (!button) {
         return;
       }
@@ -2399,7 +2301,7 @@
         if (!customExpression) {
           return;
         }
-        const customTransform = resolvePcaToolbarTransformOption('custom', customExpression);
+        const customTransform = Shared.workspaceToolbar.resolveTransformOption('custom', customExpression);
         if (!customTransform) {
           return;
         }
@@ -2434,7 +2336,7 @@
         if (!customExpression) {
           return;
         }
-        const customTransform = resolvePcaToolbarTransformOption(optionKey, customExpression);
+        const customTransform = Shared.workspaceToolbar.resolveTransformOption(optionKey, customExpression);
         if (customTransform) {
           applyPcaTransformToNewView(customTransform.spec, {
             title: customTransform.title
@@ -2442,7 +2344,7 @@
         }
         return;
       }
-      const resolved = resolvePcaToolbarTransformOption(optionKey);
+      const resolved = Shared.workspaceToolbar.resolveTransformOption(optionKey);
       if (resolved) {
         applyPcaTransformToNewView(resolved.spec, {
           title: resolved.title
@@ -3367,6 +3269,8 @@
       ctx.lineTo(cx - half, cy - hb);
       ctx.lineTo(cx - hb, cy - hb);
       ctx.closePath();
+    } else if (normalized === 'asterisk') {
+      symbolGeometry.appendAsteriskPath(ctx,cx,cy,radius);
     } else if (normalized === 'star') {
       const outer = Math.max(radius, 1);
       const inner = Math.max(outer * 0.45, 1);
@@ -3389,9 +3293,11 @@
       ctx.arc(cx, cy, radius, 0, Math.PI * 2);
     }
     if (drawFill) {
+      ctx.globalAlpha = options?.fillOpacity ?? opacity;
       ctx.fill();
     }
     if (drawStroke) {
+      ctx.globalAlpha = options?.strokeOpacity ?? opacity;
       ctx.stroke();
     }
     ctx.restore();
@@ -5213,6 +5119,7 @@
       viewMode: view,
       showGrid: !!src.showGrid,
       showFrame: !!src.showFrame,
+      axisPresentation2d: Shared.cartesianAxisPresentation.fromControls(src),
       showLegend: src.showLegend !== false,
       standardizeVariables: Object.prototype.hasOwnProperty.call(src, 'standardizeVariables') ?
         !!src.standardizeVariables :
@@ -5267,6 +5174,10 @@
     }
     if (Number.isFinite(Number(src.alpha))) {
       out.alpha = Math.min(1, Math.max(0, Number(src.alpha)));
+    }
+    for (const key of ['markerFillAlpha','markerOutlineAlpha']) {
+      const alpha = symbolGeometry.normalizeAlpha(src[key]);
+      if (alpha != null) out[key] = alpha;
     }
     return out;
   }
@@ -5370,9 +5281,9 @@
     return pcaState.pointStyleScopes;
   }
 
-  function exportLegacyPcaPointStyles(scopes = null) {
+  function exportLegacyPcaPointStyles(scopes = null, controls = pcaState.controls) {
     const normalized = normalizePcaPointStyleScopes(scopes || ensurePcaPointStyleScopes(), {
-      controls: pcaState.controls
+      controls
     });
     const labelColors = {};
     const labelShapes = {};
@@ -5393,6 +5304,9 @@
       if (Number.isFinite(Number(style.borderWidth))) legacyStyle.borderWidth = Number(style.borderWidth);
       if (Number.isFinite(Number(style.size))) legacyStyle.size = Number(style.size);
       if (Number.isFinite(Number(style.alpha))) legacyStyle.alpha = Number(style.alpha);
+      for (const key of ['markerFillAlpha','markerOutlineAlpha']) {
+        if (style[key] != null) legacyStyle[key] = style[key];
+      }
       if (Object.keys(legacyStyle).length) {
         labelPointStyles[label] = legacyStyle;
       }
@@ -9744,6 +9658,9 @@
     const stroke = options?.stroke ?? 'none';
     const strokeWidth = options?.strokeWidth ?? 0;
     const opacity = options?.opacity ?? 1;
+    const paint = options?.fillOpacity != null || options?.strokeOpacity != null
+      ? { 'fill-opacity': options.fillOpacity ?? opacity, 'stroke-opacity': options.strokeOpacity ?? opacity }
+      : { opacity };
     const normalized = GROUP_SHAPE_VALUES.has(shape) ? shape : 'circle';
     if (normalized === 'square') {
       const size = Math.max(radius * 2, 2);
@@ -9756,7 +9673,7 @@
         fill,
         stroke,
         'stroke-width': strokeWidth,
-        opacity
+        ...paint
       });
     }
     if (normalized === 'triangle') {
@@ -9768,7 +9685,7 @@
         fill,
         stroke,
         'stroke-width': strokeWidth,
-        opacity
+        ...paint
       });
     }
     if (normalized === 'diamond') {
@@ -9780,7 +9697,7 @@
         fill,
         stroke,
         'stroke-width': strokeWidth,
-        opacity
+        ...paint
       });
     }
     if (normalized === 'cross') {
@@ -9808,7 +9725,7 @@
         fill,
         stroke,
         'stroke-width': strokeWidth,
-        opacity
+        ...paint
       });
     }
     if (normalized === 'plus') {
@@ -9822,8 +9739,11 @@
         fill,
         stroke,
         'stroke-width': strokeWidth,
-        opacity
+        ...paint
       });
+    }
+    if (normalized === 'asterisk') {
+      return addFunction('path', {d:symbolGeometry.asteriskPath(cx,cy,radius),fill,stroke,'stroke-width':strokeWidth,...paint});
     }
     if (normalized === 'star') {
       const outer = Math.max(radius, 1);
@@ -9847,7 +9767,7 @@
         fill,
         stroke,
         'stroke-width': strokeWidth,
-        opacity
+        ...paint
       });
     }
     return addFunction('circle', {
@@ -9857,7 +9777,7 @@
       fill,
       stroke,
       'stroke-width': strokeWidth,
-      opacity
+      ...paint
     });
   }
 
@@ -10303,7 +10223,16 @@
     });
   }
 
+  function getPcaAxisPresentationHost(){
+    return getPcaNodeById('pcaShowFrame')?.closest('fieldset')?.querySelector('[data-cartesian-axis-presentation-host="pca"]') || null;
+  }
+
   function applyAxisVisibility(viewMode) {
+    const is3d = String(viewMode || '').toLowerCase() === '3d';
+    const legacyFrameLabel = getPcaNodeById('pcaShowFrame')?.closest('[data-axis-presentation-legacy]');
+    if(legacyFrameLabel) legacyFrameLabel.hidden = !is3d;
+    const axisHost = getPcaAxisPresentationHost();
+    if(axisHost) axisHost.hidden = is3d;
     if (pcaAxis3DControl) {
       const show3d = (viewMode || '').toLowerCase() === '3d' && pcaState.axisMeta.length >= 3;
       setPcaControlVisibility(pcaAxis3DControl, show3d);
@@ -10412,6 +10341,8 @@
     if (Object.prototype.hasOwnProperty.call(controls, 'showFrame') && pcaShowFrame) {
       pcaShowFrame.checked = !!controls.showFrame;
     }
+    Shared.cartesianAxisPresentationControls.project(getPcaAxisPresentationHost(), controls.axisPresentation2d,
+      { showFrame: controls.showFrame, visible: restoredView !== '3d' });
     if (Object.prototype.hasOwnProperty.call(controls, 'showLegend') && pcaShowLegendInput) {
       pcaShowLegendInput.checked = controls.showLegend !== false;
     }
@@ -10661,6 +10592,8 @@
         stroke: entry.stroke || 'none',
         strokeWidth: Math.max(0, Number(entry.strokeWidth) || 0),
         opacity: Number.isFinite(opacity) ? Math.min(1, Math.max(0, opacity)) : 1,
+        ...(entry.fillOpacity != null ? {fillOpacity:symbolGeometry.normalizeAlpha(entry.fillOpacity)} : {}),
+        ...(entry.strokeOpacity != null ? {strokeOpacity:symbolGeometry.normalizeAlpha(entry.strokeOpacity)} : {}),
         label: entry.label != null ? String(entry.label) : '',
         sourceIndex: Number.isInteger(Number(entry.sourceIndex)) ? Number(entry.sourceIndex) : null,
         tooltip: entry.tooltip && typeof entry.tooltip === 'object'
@@ -10926,7 +10859,9 @@
           fill: descriptor.fill,
           stroke: descriptor.stroke,
           strokeWidth: descriptor.strokeWidth,
-          opacity: descriptor.opacity
+          opacity: descriptor.opacity,
+          fillOpacity: descriptor.fillOpacity,
+          strokeOpacity: descriptor.strokeOpacity
         });
         if (marker) {
           marker.setAttribute('data-plot-point', '1');
@@ -11708,12 +11643,33 @@
             radius: 1.5,
             pointId: `loading-${index}`,
             labelKey: `loading-${index}`,
-            kind: 'loading'
+            kind: 'loading',
+            preferredAngle: Math.atan2(endY - zeroY, endX - zeroX)
           });
           pointBounds.push({ cx: endX, cy: endY, r: 1.5, pointId: `loading-${index}` });
         }
       }
       svg.appendChild(line);
+      const dx = endX - zeroX;
+      const dy = endY - zeroY;
+      const length = Math.hypot(dx, dy);
+      if (length >= 5) {
+        const ux = dx / length;
+        const uy = dy / length;
+        const headLength = Math.min(5, length / 3);
+        const headWidth = headLength * 0.45;
+        const baseX = endX - ux * headLength;
+        const baseY = endY - uy * headLength;
+        const arrowhead = document.createElementNS(NS, 'path');
+        arrowhead.setAttribute('d', `M${baseX - uy * headWidth},${baseY + ux * headWidth} L${endX},${endY} L${baseX + uy * headWidth},${baseY - ux * headWidth}`);
+        arrowhead.setAttribute('fill', 'none');
+        arrowhead.setAttribute('stroke', line.getAttribute('stroke'));
+        arrowhead.setAttribute('stroke-width', '1.2');
+        arrowhead.setAttribute('stroke-linejoin', 'round');
+        arrowhead.setAttribute('pointer-events', 'none');
+        arrowhead.setAttribute('data-pca-loading-arrowhead', '1');
+        svg.appendChild(arrowhead);
+      }
     });
     pointList.forEach((point, index) => {
       if (!point?.label) return;
@@ -11736,12 +11692,12 @@
       plotRight: plotLeft + plotWidth,
       plotTop,
       plotBottom: plotTop + plotHeight,
-      containerLeft: plotLeft,
-      containerRight: plotLeft + plotWidth,
-      containerTop: plotTop,
-      containerBottom: plotTop + plotHeight,
+      containerLeft: margin.left,
+      containerRight: width - 4,
+      containerTop: 4,
+      containerBottom: height - margin.bottom + 8,
       labelFontSize: miniLabelFontSize,
-      leaderGap: 3,
+      placementMode: 'direct',
       pointBounds,
       obstacleSegments: vectorList.map(vector => ({
         x1: zeroX,
@@ -11758,18 +11714,6 @@
       const placement = result.placement;
       const entry = result.entry;
       if (!placement || !entry?.text) return;
-      const leaderPoints = placement.leaderPoints || [];
-      if (leaderPoints.length > 1) {
-        const leader = document.createElementNS(NS, 'path');
-        leader.setAttribute('d', leaderPoints.map((point, index) => `${index ? 'L' : 'M'}${point.x},${point.y}`).join(' '));
-        leader.setAttribute('fill', 'none');
-        leader.setAttribute('stroke', entry.kind === 'loading' ? (config.vectorColor || '#c7301f') : axisColor);
-        leader.setAttribute('stroke-width', '0.65');
-        leader.setAttribute('stroke-opacity', '0.65');
-        leader.setAttribute('stroke-linecap', 'round');
-        leader.setAttribute('data-pca-label-leader', entry.kind || 'sample');
-        svg.appendChild(leader);
-      }
       const label = document.createElementNS(NS, 'text');
       label.setAttribute('x', String(placement.textX));
       label.setAttribute('y', String(placement.textY));
@@ -12523,14 +12467,14 @@
       const cumulativeHeader = method === 'mds' ? 'Cumulative Inertia %' : 'Cumulative %';
       const rows = data.map(entry => {
         const comp = Number(entry.component) || 0;
-        const eigen = Number(entry.eigenvalue) || 0;
-        const pct = Number(entry.variancePercent) || 0;
-        const cumulative = Number(entry.cumulativeVariancePercent) || 0;
+        const eigen = entry.eigenvalue;
+        const pct = entry.variancePercent;
+        const cumulative = entry.cumulativeVariancePercent;
         return {
           component: entry.componentLabel || (method === 'mds' ? `Dim${comp}` : `PC${comp}`),
-          eigenvalue: eigen.toFixed(4),
-          variancePercent: `${pct.toFixed(2)}%`,
-          cumulativePercent: `${cumulative.toFixed(2)}%`
+          eigenvalue: Number.isFinite(eigen) ? eigen.toFixed(4) : '\u2014',
+          variancePercent: Number.isFinite(pct) ? pct.toFixed(2) + '%' : '\u2014',
+          cumulativePercent: Number.isFinite(cumulative) ? cumulative.toFixed(2) + '%' : '\u2014'
         };
       });
       const rendered = renderPcaSharedStatsTable(pcaEigenTableWrapper, {
@@ -12636,6 +12580,21 @@
     syncPcaSessionRefsFromActive(getActivePcaSessionForState());
   }
 
+  function buildPcaEigenExportRows(statsSnapshot){
+    const method = statsSnapshot.method;
+    const percentHeader = method === 'mds' ? 'InertiaPercent' : 'VariancePercent';
+    const cumulativeHeader = method === 'mds' ? 'CumulativeInertiaPercent' : 'CumulativePercent';
+    const numeric = value => Number.isFinite(value) ? value : null;
+    return [
+      ['Component', 'Eigenvalue', percentHeader, cumulativeHeader, 'SingularValue'],
+      ...statsSnapshot.eigenSummary.map(entry => [
+        entry.componentLabel || (method === 'mds' ? 'Dim' : 'PC') + entry.component,
+        numeric(entry.eigenvalue), numeric(entry.variancePercent),
+        numeric(entry.cumulativeVariancePercent), numeric(entry.singularValue)
+      ])
+    ];
+  }
+
   function handleEigenExport() {
     const statsSnapshot = getPcaStatsSnapshot(getActivePcaSessionForState());
     if (!statsSnapshot || !['pca', 'mds'].includes(statsSnapshot.method)) {
@@ -12652,22 +12611,8 @@
       return;
     }
     const method = statsSnapshot.method;
-    const percentHeader = method === 'mds' ? 'InertiaPercent' : 'VariancePercent';
-    const cumulativeHeader = method === 'mds' ? 'CumulativeInertiaPercent' : 'CumulativePercent';
-    const rows = [
-      ['Component', 'Eigenvalue', percentHeader, cumulativeHeader, 'SingularValue']
-    ];
-    statsSnapshot.eigenSummary.forEach(entry => {
-      const compLabel = entry.componentLabel || (method === 'mds' ? `Dim${entry.component}` : `PC${entry.component}`);
-      rows.push([
-        compLabel,
-        Number(entry.eigenvalue || 0).toFixed(6),
-        Number(entry.variancePercent || 0).toFixed(4),
-        Number(entry.cumulativeVariancePercent || 0).toFixed(4),
-        Number(entry.singularValue || 0).toFixed(6)
-      ]);
-    });
-    const csvContent = rows.map(row => row.join(',')).join('\n');
+    const rows = buildPcaEigenExportRows(statsSnapshot);
+    const csvContent = Shared.delimitedText.serialize(rows);
     try {
       const blob = new Blob([csvContent], {
         type: 'text/csv;charset=utf-8;'
@@ -13683,16 +13628,16 @@
               eigenSummary: eigenSummaryData.map(entry => ({
                 component: entry.component,
                 componentLabel: entry.componentLabel,
-                eigenvalue: Number(entry.eigenvalue),
-                varianceRatio: Number(entry.varianceRatio),
-                variancePercent: Number(entry.variancePercent),
-                cumulativeVarianceRatio: Number(entry.cumulativeVarianceRatio),
-                cumulativeVariancePercent: Number(entry.cumulativeVariancePercent),
-                singularValue: Number(entry.singularValue)
+                eigenvalue: Number.isFinite(entry.eigenvalue) ? entry.eigenvalue : null,
+                varianceRatio: Number.isFinite(entry.varianceRatio) ? entry.varianceRatio : null,
+                variancePercent: Number.isFinite(entry.variancePercent) ? entry.variancePercent : null,
+                cumulativeVarianceRatio: Number.isFinite(entry.cumulativeVarianceRatio) ? entry.cumulativeVarianceRatio : null,
+                cumulativeVariancePercent: Number.isFinite(entry.cumulativeVariancePercent) ? entry.cumulativeVariancePercent : null,
+                singularValue: Number.isFinite(entry.singularValue) ? entry.singularValue : null
               })),
               scree: eigenSummaryData.map(entry => ({
                 component: entry.component,
-                variancePercent: Number(entry.variancePercent)
+                variancePercent: Number.isFinite(entry.variancePercent) ? entry.variancePercent : null
               })),
               stress: Number(stress.toFixed(6)),
               dimensions: dimsToUse,
@@ -13890,16 +13835,16 @@
               eigenSummary: eigenSummaryData.map(entry => ({
                 component: entry.component,
                 componentLabel: entry.componentLabel,
-                eigenvalue: Number(entry.eigenvalue),
-                varianceRatio: Number(entry.varianceRatio),
-                variancePercent: Number(entry.variancePercent),
-                cumulativeVarianceRatio: Number(entry.cumulativeVarianceRatio),
-                cumulativeVariancePercent: Number(entry.cumulativeVariancePercent),
-                singularValue: Number(entry.singularValue)
+                eigenvalue: Number.isFinite(entry.eigenvalue) ? entry.eigenvalue : null,
+                varianceRatio: Number.isFinite(entry.varianceRatio) ? entry.varianceRatio : null,
+                variancePercent: Number.isFinite(entry.variancePercent) ? entry.variancePercent : null,
+                cumulativeVarianceRatio: Number.isFinite(entry.cumulativeVarianceRatio) ? entry.cumulativeVarianceRatio : null,
+                cumulativeVariancePercent: Number.isFinite(entry.cumulativeVariancePercent) ? entry.cumulativeVariancePercent : null,
+                singularValue: Number.isFinite(entry.singularValue) ? entry.singularValue : null
               })),
               scree: eigenSummaryData.map(entry => ({
                 component: entry.component,
-                variancePercent: Number(entry.variancePercent)
+                variancePercent: Number.isFinite(entry.variancePercent) ? entry.variancePercent : null
               })),
               stress: Number(stress.toFixed(6)),
               dimensions: dimsToUse,
@@ -14267,7 +14212,7 @@
               variancePercent: percent,
               cumulativeVarianceRatio: Math.min(1, cumulativeRatio),
               cumulativeVariancePercent: cumulativePercent,
-              singularValue: svd.q[idx] || 0
+              singularValue: Number.isFinite(svd.q[idx]) ? svd.q[idx] : null
             };
           });
           screeData = eigenSummaryData.map(entry => ({
@@ -14424,12 +14369,12 @@
             method: 'pca',
             eigenSummary: eigenSummaryData.map(entry => ({
               component: entry.component,
-              eigenvalue: Number(entry.eigenvalue),
-              varianceRatio: Number(entry.varianceRatio),
-              variancePercent: Number(entry.variancePercent),
-              cumulativeVarianceRatio: Number(entry.cumulativeVarianceRatio),
-              cumulativeVariancePercent: Number(entry.cumulativeVariancePercent),
-              singularValue: Number(entry.singularValue)
+              eigenvalue: Number.isFinite(entry.eigenvalue) ? entry.eigenvalue : null,
+              varianceRatio: Number.isFinite(entry.varianceRatio) ? entry.varianceRatio : null,
+              variancePercent: Number.isFinite(entry.variancePercent) ? entry.variancePercent : null,
+              cumulativeVarianceRatio: Number.isFinite(entry.cumulativeVarianceRatio) ? entry.cumulativeVarianceRatio : null,
+              cumulativeVariancePercent: Number.isFinite(entry.cumulativeVariancePercent) ? entry.cumulativeVariancePercent : null,
+              singularValue: Number.isFinite(entry.singularValue) ? entry.singularValue : null
             })),
             scree: screeData.map(item => ({
               component: item.component,
@@ -14617,13 +14562,15 @@
           });
         }
       }
-      const legendMeasureEntries = legendEntries.map(entry => ({
-        label: entry.label,
-        fill: entry.color,
-        key: entry.key,
-        shape: entry.shape,
-        editable: true
-      }));
+      const legendMeasureEntries = legendEntries.map(entry => {
+        const scopes = ensurePcaPointStyleScopes();
+        const local = entry.groupIndex != null ? scopes.groups?.[String(entry.groupIndex)]
+          : scopes.points?.[pcaLabelPointStyleKey(entry.labelValue)];
+        const style = {...scopes.global,...local};
+        const split = style.markerFillAlpha != null || style.markerOutlineAlpha != null;
+        return { label:entry.label, fill:entry.color, key:entry.key, shape:entry.shape, editable:true,
+          ...(split ? {...symbolGeometry.resolvePaint(style),stroke:style.borderColor,strokeWidth:style.borderWidth} : {}) };
+      });
       const legendLayout = chartStyle.computeLegendLayout({
         entries: legendMeasureEntries,
         fontSize: fs,
@@ -15249,6 +15196,8 @@
           });
           const markerHalfExtent = symbolGeometry.resolveEqualAreaHalfExtent(shape, markerRadius);
           const pointTransparency = Number(pointStyle.alpha);
+          const paint = pointStyle.markerFillAlpha != null || pointStyle.markerOutlineAlpha != null
+            ? symbolGeometry.resolvePaint(pointStyle) : {};
           const pointOpacity = Math.min(Math.max(1 - pointTransparency, 0), 1);
           const pointBorderWidthBase = Number(pointStyle.borderWidth);
           const pointBorderWidthPx = chartStyle.scaleStrokeWidth(pointBorderWidthBase, styleScaleInfo, {
@@ -15256,7 +15205,7 @@
             min: 0
           });
           const pointBorderColor = pointStyle.borderColor || borderColor;
-          const pointStroke = pointOpacity > 0 && pointBorderWidthPx > 0 ? pointBorderColor : 'none';
+          const pointStroke = (paint.strokeOpacity ?? pointOpacity) > 0 && pointBorderWidthPx > 0 ? pointBorderColor : 'none';
           const layoutPointId = pointBounds3d.length;
           pointBounds3d.push({
             cx: pt.x,
@@ -15288,7 +15237,8 @@
             fill: color,
             stroke: pointStroke,
             strokeWidth: pointBorderWidthPx,
-            opacity: pointOpacity
+            opacity: pointOpacity,
+            ...paint
           });
           if (pointNode) {
             pointNode.dataset.plotPoint = '1';
@@ -15492,6 +15442,8 @@
           const pointStyle = resolvePcaPointStyle({ ...original, label }, Number.isInteger(assignment) ? assignment : null, point.index);
           const pointRadiusBase = Number(pointStyle.size);
           const pointTransparency = Number(pointStyle.alpha);
+          const paint = pointStyle.markerFillAlpha != null || pointStyle.markerOutlineAlpha != null
+            ? symbolGeometry.resolvePaint(pointStyle) : {};
           const pointBorderWidthBase = Number(pointStyle.borderWidth);
           const pointBorderWidth = chartStyle.scaleStrokeWidth(pointBorderWidthBase, styleScaleInfo, {
             context: 'pca-border-label',
@@ -15514,6 +15466,7 @@
               'none',
             strokeWidth: pointBorderWidth,
             opacity: Math.min(Math.max(1 - pointTransparency, 0), 1),
+            ...paint,
             label: original.isManualLabel ? label : '',
             sourceIndex: Number.isInteger(point.index) ? point.index : null,
             tooltip: {
@@ -15590,6 +15543,8 @@
             stroke: descriptor.stroke,
             strokeWidth: descriptor.strokeWidth,
             opacity: descriptor.opacity,
+            fillOpacity: descriptor.fillOpacity,
+            strokeOpacity: descriptor.strokeOpacity,
             label: descriptor.label,
             sourceIndex: descriptor.sourceIndex,
             tooltip: descriptor.tooltip
@@ -16122,6 +16077,8 @@
       const x2px = value => margin.left + ((value - xScale.min) * plotW) / (xScale.max - xScale.min);
       const y2px = value => margin.top + plotH - ((value - yScale.min) * plotH) / (yScale.max - yScale.min);
 
+      let axisDrawingRole = null;
+      let axisRoles = null;
       const add = (tag, attrs, text) => {
         const el = document.createElementNS(NS, tag);
         for (const k in attrs) {
@@ -16130,7 +16087,7 @@
         if (text) {
           el.textContent = text;
         }
-        svg.appendChild(el);
+        ((axisDrawingRole && axisRoles?.[axisDrawingRole]) || svg).appendChild(el);
         return el;
       };
 
@@ -16207,6 +16164,18 @@
         effectiveTickInterval: axis === 'x' ? xScale.step : yScale.step,
         viewMode: '2d'
       });
+      const axisPresentation = Shared.cartesianAxisPresentation.fromControls(drawSession?.state?.controls || pcaState.controls || {});
+      const axisPlan = Shared.cartesianAxisPresentation.plan(axisPresentation, {
+        plotRect: { x: margin.left, y: margin.top, width: plotW, height: plotH },
+        xTicks: xScale.ticks.map(x2px), yTicks: yScale.ticks.map(y2px),
+        xMinorTicks: minorTicksX.filter(isFinite).map(x2px),
+        yMinorTicks: minorTicksY.filter(isFinite).map(y2px),
+        xMinorTickLength: minorTickStyle.length, yMinorTickLength: minorTickStyle.length,
+        xTickLength: xMajorTickLength, yTickLength: yMajorTickLength
+      });
+      axisRoles = Shared.cartesianAxisPresentation.createRoleGroups(svg, axisPresentation, { gap: axisPlan?.offsets.x });
+      Shared.cartesianAxisPresentation.paint(axisPlan, { parent: svg, stroke: axisStroke, strokeWidth: axisStrokeWidth });
+      axisDrawingRole = 'x';
       const xAxisLine = add('line', {
         x1: axisXStart,
         y1: margin.top + plotH,
@@ -16221,8 +16190,9 @@
         'data-axis-max': xScale.max
       });
       if (axisControls && typeof axisControls.registerAxisElement === 'function') {
-        axisControls.registerAxisElement(xAxisLine, axisControlConfig('x'));
+        if(axisRoles.visible.x) axisControls.registerAxisElement(xAxisLine, axisControlConfig('x'));
       }
+      axisDrawingRole = 'y';
       const yAxisLine = add('line', {
         x1: margin.left,
         y1: axisYStart,
@@ -16237,31 +16207,14 @@
         'data-axis-max': yScale.max
       });
       if (axisControls && typeof axisControls.registerAxisElement === 'function') {
-        axisControls.registerAxisElement(yAxisLine, axisControlConfig('y'));
+        if(axisRoles.visible.y) axisControls.registerAxisElement(yAxisLine, axisControlConfig('y'));
       }
       debugLog('Debug: pca axes stroke scaled', {
         axisStrokeWidthBase,
         axisStrokeWidth,
         axisStroke
       });
-      if (showFrame) {
-        debugLog('Debug: pca frame request', {
-          stroke: axisStroke,
-          showFrame,
-          axisStrokeWidth
-        }); // Debug: frame styling inputs
-        chartStyle.drawPlotFrame({
-          svg,
-          margin,
-          plotW,
-          plotH,
-          stroke: axisStroke,
-          strokeWidth: axisStrokeWidth,
-          sides: ['top', 'right']
-        });
-      }
-      // Frame closes PCA plot area using axis styling continuity
-
+      axisDrawingRole = 'x';
       const xTickNodes = [];
       let xTickFontCount = 0;
       if (minorTicksX.length) {
@@ -16271,12 +16224,13 @@
             x1: x,
             y1: margin.top + plotH,
             x2: x,
-            y2: margin.top + plotH + minorTickStyle.length,
+            y2: margin.top + plotH + (axisPresentation.frameStyle === 'inward' ? -minorTickStyle.length : minorTickStyle.length),
             stroke: axisStroke,
             'stroke-width': minorTickStyle.strokeWidth,
-            'stroke-linecap': 'round',
+            'stroke-linecap': minorTickStyle.strokeLinecap,
             'data-axis-tick': '1',
             'data-axis-key': 'x',
+            'data-axis-minor-tick': 'x',
             opacity: minorTickStyle.opacity
           });
         });
@@ -16287,7 +16241,7 @@
           x1: x,
           y1: margin.top + plotH,
           x2: x,
-          y2: margin.top + plotH + xMajorTickLength,
+          y2: margin.top + plotH + (axisPresentation.frameStyle === 'inward' ? -xMajorTickLength : xMajorTickLength),
           stroke: axisStroke,
           'stroke-width': axisStrokeWidth,
           'data-axis-tick': '1',
@@ -16309,21 +16263,23 @@
       });
       chartStyle.applyLabelOrientation(xTickNodes, chartStyle.resolveXAxisLabelOrientation(bottomLayout, getXAxisTickLabelAngle(drawSession)));
 
+      axisDrawingRole = 'y';
       const yTickNodes = [];
       let yTickFontCount = 0;
       if (minorTicksY.length) {
         minorTicksY.forEach(value => {
           const y = y2px(value);
           add('line', {
-            x1: margin.left - minorTickStyle.length,
+            x1: margin.left + (axisPresentation.frameStyle === 'inward' ? minorTickStyle.length : -minorTickStyle.length),
             y1: y,
             x2: margin.left,
             y2: y,
             stroke: axisStroke,
             'stroke-width': minorTickStyle.strokeWidth,
-            'stroke-linecap': 'round',
+            'stroke-linecap': minorTickStyle.strokeLinecap,
             'data-axis-tick': '1',
             'data-axis-key': 'y',
+            'data-axis-minor-tick': 'y',
             opacity: minorTickStyle.opacity
           });
         });
@@ -16331,7 +16287,7 @@
       yScale.ticks.forEach((t, i) => {
         const y = y2px(t);
         add('line', {
-          x1: margin.left - yMajorTickLength,
+          x1: margin.left + (axisPresentation.frameStyle === 'inward' ? yMajorTickLength : -yMajorTickLength),
           y1: y,
           x2: margin.left,
           y2: y,
@@ -16389,6 +16345,7 @@
         }
       }
 
+      axisDrawingRole = 'x';
       const xAxisText = add('text', {
         x: absoluteXLabelX,
         y: absoluteXLabelY,
@@ -16515,6 +16472,7 @@
         }
       }
 
+      axisDrawingRole = 'y';
       const yAxisText = add('text', {
         x: absoluteYTextX,
         y: absoluteYTextY,
@@ -16564,6 +16522,7 @@
         });
       }
 
+      axisDrawingRole = null;
       const defaultTitleX = margin.left + plotW / 2;
       const defaultTitleY = Math.max(fs, (margin.top - pcaTitleShiftY) * 0.5);
       const titlePos = pcaLabelPositionsState?.title;
@@ -16644,6 +16603,8 @@
             min: 0.5
           });
           const pointTransparency = Number(pointStyle.alpha);
+          const paint = pointStyle.markerFillAlpha != null || pointStyle.markerOutlineAlpha != null
+            ? symbolGeometry.resolvePaint(pointStyle) : {};
           const pointOpacityLocal = Math.min(Math.max(1 - pointTransparency, 0), 1);
           const pointBorderWidthBase = Number(pointStyle.borderWidth);
           const pointBorderWidthPx = chartStyle.scaleStrokeWidth(pointBorderWidthBase, styleScaleInfo, {
@@ -16651,7 +16612,7 @@
             min: 0
           });
           const pointBorderColor = pointStyle.borderColor || borderColor;
-          const pointStroke = pointOpacityLocal > 0 && pointBorderWidthPx > 0 ? pointBorderColor : 'none';
+          const pointStroke = (paint.strokeOpacity ?? pointOpacityLocal) > 0 && pointBorderWidthPx > 0 ? pointBorderColor : 'none';
           drawShapeOnCanvas(fastPointCtx, shape, {
             cx,
             cy,
@@ -16660,6 +16621,7 @@
             stroke: pointStroke,
             strokeWidth: pointBorderWidthPx,
             opacity: pointOpacityLocal,
+            ...paint,
           });
         });
       } else {
@@ -16676,6 +16638,8 @@
             min: 0.5
           });
           const pointTransparency = Number(pointStyle.alpha);
+          const paint = pointStyle.markerFillAlpha != null || pointStyle.markerOutlineAlpha != null
+            ? symbolGeometry.resolvePaint(pointStyle) : {};
           const pointOpacityLocal = Math.min(Math.max(1 - pointTransparency, 0), 1);
           const pointBorderWidthBase = Number(pointStyle.borderWidth);
           const pointBorderWidthPx = chartStyle.scaleStrokeWidth(pointBorderWidthBase, styleScaleInfo, {
@@ -16683,7 +16647,7 @@
             min: 0
           });
           const pointBorderColor = pointStyle.borderColor || borderColor;
-          const pointStroke = pointOpacityLocal > 0 && pointBorderWidthPx > 0 ? pointBorderColor : 'none';
+          const pointStroke = (paint.strokeOpacity ?? pointOpacityLocal) > 0 && pointBorderWidthPx > 0 ? pointBorderColor : 'none';
           const pointNode = drawShape(add, shape, {
             cx,
             cy,
@@ -16692,6 +16656,7 @@
             stroke: pointStroke,
             strokeWidth: pointBorderWidthPx,
             opacity: pointOpacityLocal,
+            ...paint,
           });
           if (pointNode) {
             pointNode.dataset.plotPoint = '1';
@@ -17132,30 +17097,28 @@
       }
       return null;
     }
-    const activeHot = ensurePcaHotForActiveTab();
-    const activeManager = activeHot ?
-      ensurePcaDataViewsForHot(activeHot, {
-        wrapper: getPcaNodeById('pcaHotWrapper'),
-        container: activeHot.__pcaHostContainer || getPcaNodeById('pcaHot')
-      }) :
-      (getActivePcaSessionForState()?.managers?.dataViews || null);
-    if (activeHot) {
-      syncPcaActiveDataViewFromHot(activeHot, 'payload');
-    }
-    const dataViewsPayload = activeManager?.serialize?.({
-      includeData: true
-    }) || null;
-    const includeDataViews = !!(dataViewsPayload && Array.isArray(dataViewsPayload.views) && dataViewsPayload.views.length > 1);
-    const liveTableData = activeHot?.getData?.() || [];
-    const payloadSourceData = Shared.dataViews?.resolveRawDataForPersistence?.(dataViewsPayload, liveTableData)
-      || liveTableData;
     const payloadSession = requestedTabId ?
       getPcaSession(requestedTabId, {
         tabId: requestedTabId,
         reason: 'pca-payload-owner-session'
       }, { create: false }) :
       getActivePcaSessionForState();
-
+    let activeHot = payloadSession?.managers?.hot
+      || (captureContext?.canCaptureLive === true || !requestedTabId ? pcaHotInstance : null);
+    const activeHotOwnerId = getPcaHotOwnerTabId(activeHot);
+    if(activeHot && payloadSession?.tabId
+      && ((activeHotOwnerId && activeHotOwnerId !== String(payloadSession.tabId))
+        || (!payloadSession.managers?.hot && !activeHotOwnerId))){
+      activeHot = null;
+    }
+    const activeManager = payloadSession?.managers?.dataViews || activeHot?.__pcaDataViewsManager || null;
+    const dataViewsPayload = activeManager?.serialize?.({
+      includeData: true
+    }) || null;
+    const includeDataViews = Shared.dataViewPersistence.shouldPersistDataViews(dataViewsPayload);
+    const liveTableData = activeHot?.getData?.() || [];
+    const payloadSourceData = Shared.dataViews?.resolveRawDataForPersistence?.(dataViewsPayload, liveTableData)
+      || liveTableData;
     const payloadNotes = capturePcaNotesForSession(payloadSession);
 
     const payloadRenderRuntime = getPcaRenderRuntime(payloadSession, {
@@ -17232,7 +17195,7 @@
       ...(pointStyleScopes.global || {}),
       ...createPcaGlobalPointStyle(controls)
     };
-    const legacyPointStyles = exportLegacyPcaPointStyles(pointStyleScopes);
+    const legacyPointStyles = exportLegacyPcaPointStyles(pointStyleScopes, controls);
     const ownerHot = owner?.managers?.hot || (shouldMirrorPcaSessionToActive(owner) ? pcaHotInstance : null);
     const groupedState = state.grouped && typeof state.grouped === 'object' ? state.grouped : null;
     const groupedNames = ownerHot ? getPcaGroupedNamesFromHot(ownerHot) : (Array.isArray(groupedState?.names) ? groupedState.names.slice() : []);
@@ -17281,6 +17244,7 @@
       showGrid: !!controls.showGrid,
       gridStyle,
       showFrame: !!controls.showFrame,
+      axisPresentation2d: controls.axisPresentation2d,
       showLegend: controls.showLegend !== false,
       equalAxisLengths: !!controls.equalAxisLengths,
       standardizeVariables: !!controls.standardizeVariables,
@@ -17505,7 +17469,7 @@
       const filtersToApply = obj.filters || dataManager?.getActiveView?.()?.filters || null;
       if (!skipDataLoad && pcaHotInstance && typeof pcaHotInstance.loadData === 'function') {
         markPcaDataDirty(meta?.reason || 'payload-load');
-        pcaHotInstance.loadData(dataToLoad);
+        pcaHotInstance.loadData(dataToLoad, { structureOperation: 'hydrate' });
         if (exclusionsToApply) {
           pcaHotInstance.applyExclusions?.(exclusionsToApply);
         }
@@ -17623,6 +17587,7 @@
       pcaShowGrid.checked = !!c.showGrid;
       setGridStyle(c.gridStyle, c.axis?.strokeWidth);
       pcaShowFrame.checked = c.showFrame !== false;
+      pcaState.controls = normalizePcaRuntimeControls({ ...pcaState.controls, showFrame: c.showFrame !== false, axisPresentation2d: c.axisPresentation2d });
       if (pcaShowLegendInput) {
         pcaShowLegendInput.checked = c.showLegend !== false;
         ensurePcaResizerControls();
@@ -18221,6 +18186,7 @@
     if (!targetNode || !Shared.symbolToolbar || typeof Shared.symbolToolbar.show !== 'function') {
       return;
     }
+    const toolbarOwner = getPcaCallbackOwner({target:targetNode,reason:'pca-point-toolbar'});
     const pointData = targetNode.__pcaPointData || {};
     const pointLabel = String(pointData.label || '').trim() || 'Selected point';
     const pointKey = resolvePcaPointStyleKey(pointData);
@@ -18304,6 +18270,29 @@
       target: targetNode,
       anchorId: 'pcaFontHost',
       scopeId: 'pca',
+      ownerTabId: toolbarOwner?.tabId,
+      markerPaintTransaction: {
+        isActive: () => isPcaCallbackOwnerActive(toolbarOwner),
+        capture: () => cloneSimple(getPcaSessionOwnedState(toolbarOwner.session).state.pointStyleScopes),
+        restore(snapshot){
+          const owner = toolbarOwner.session;
+          if(!owner || getPcaSession(owner.tabId,{}, {create:false}) !== owner) return false;
+          getPcaSessionOwnedState(owner).state.pointStyleScopes = cloneSimple(snapshot);
+          if(isPcaSessionActiveForModuleState(owner)) pcaState.pointStyleScopes = cloneSimple(snapshot);
+          persistPcaSessionOwnedState(owner,'pca-marker-paint-history');
+          const owned = getPcaSessionOwnedState(owner).state;
+          const legacy = exportLegacyPcaPointStyles(snapshot,owned.controls || createDefaultPcaRuntimeControls());
+          Shared.componentLifecycle.persistOwnedUserState('pca',owner,{
+            reason:'pca-marker-paint-history',payloadPatch:{config:{
+              pointStyleScopes:snapshot,labelColors:legacy.labelColors,labelShapes:legacy.labelShapes,
+              labelPointStyles:legacy.labelPointStyles,
+              ...(owned.grouped ? {grouped:{colors:legacy.colors,shapes:legacy.shapes}} : {})
+            }},replaceConfigFields:['pointStyleScopes','labelColors','labelShapes','labelPointStyles']
+          });
+          schedulePcaDrawForSession(owner,{tabId:owner.tabId,reason:'pca-marker-paint-history',renderImpact:'paint'});
+          return true;
+        }
+      },
       formClass: 'workspace-toolbar__form workspace-toolbar__form--single scatter-format-controls pca-point-controls',
       scope: {
         label: 'Scope',
@@ -18359,13 +18348,21 @@
         }
       },
       transparency: {
-        label: 'Transparency',
+        label: 'Fill transparency',
         get(ctx) {
-          return Number(getScopedStyle(ctx).alpha) || 0;
+          return 1-symbolGeometry.resolvePaint(getScopedStyle(ctx)).fillOpacity;
         },
         onChange(value, ctx) {
-          const next = Math.min(1, Math.max(0, Number(value) || 0));
-          applyScopedPatch({ alpha: next }, ctx, 'alpha-change');
+          applyScopedPatch({ markerFillAlpha: symbolGeometry.normalizeAlpha(value) }, ctx, 'fill-alpha-change');
+        }
+      },
+      outlineTransparency: {
+        label: 'Outline transparency',
+        get(ctx) {
+          return 1-symbolGeometry.resolvePaint(getScopedStyle(ctx)).strokeOpacity;
+        },
+        onChange(value, ctx) {
+          applyScopedPatch({ markerOutlineAlpha: symbolGeometry.normalizeAlpha(value) }, ctx, 'outline-alpha-change');
         }
       }
     });
@@ -18432,6 +18429,9 @@
   }
 
   pca.captureRuntimeState = function capturePcaRuntimeState(meta = {}) {
+    const captureOwner = Shared.componentLifecycle.resolveComponentRuntimeOwner('pca', meta);
+    if(!captureOwner){ return null; }
+    meta = captureOwner;
     const requestedTabId = String(meta?.tabId || meta?.workspaceTabId || meta?.tab?.id || getPcaProjectionTabId() || '').trim();
     const requestedSession = requestedTabId
       ? getPcaSession(requestedTabId, { ...(meta || {}), tabId: requestedTabId, reason: meta?.reason || 'pca-runtime-capture-owner' }, { create: false })
@@ -18514,6 +18514,9 @@
   };
 
   pca.applyRuntimeState = function applyPcaRuntimeState(snapshot, meta = {}) {
+    const restore = Shared.componentLifecycle.prepareComponentRuntimeRestore('pca', snapshot, meta);
+    if(!restore){ return false; }
+    ({ snapshot, meta } = restore);
     const effectiveMeta = {
       ...(meta || {}),
       tabId: meta.tabId || meta.workspaceTabId || meta.tab?.id || getPcaProjectionTabId() || null,
@@ -19605,6 +19608,7 @@
           return;
         }
         const hot = ensurePcaHotForActiveTab();
+        if(global.Main?.session?.canLoadExampleForTab?.(owner?.tabId || getPcaProjectionTabId()) === false) return;
         markPcaOverlayPending('example-data');
         hot?.loadData?.(pcaExample, {
           source: 'example-load',
@@ -19692,18 +19696,10 @@
         console.warn('pca import skipped: Shared.tableImport.openFile unavailable');
         return;
       }
-      const hasFile = !!(pcaFileInput?.files && pcaFileInput.files[0]);
       const importHot = ensurePcaHotForActiveTab();
       const importOwnerTabId = String(importHot?.__pcaTabId || getPcaProjectionTabId() || '').trim() || null;
-      let forcedOverlay = false;
-      if (hasFile) {
-        forcedOverlay = !!forcePcaOverlay({ reason: 'file-import', tabId: importOwnerTabId }, {
-          message: 'Importing table data...'
-        });
-        markPcaOverlayPending({ reason: 'file-import', tabId: importOwnerTabId });
-      }
       try {
-        const result = await tableImport.openFile(pcaFileInput, {
+        await tableImport.openFile(pcaFileInput, {
           hot: importHot,
           minCols: DEFAULT_COLS,
           minRows: DEFAULT_ROWS,
@@ -19745,18 +19741,9 @@
             forcePcaOverlay({ reason: renderReason, tabId }, {
               message: 'Rendering PCA view...'
             });
-          },
-          onOwnerInactive: (_result, meta) => {
-            resolvePcaOverlay({ reason: 'file-import-owner-inactive', tabId: meta?.tabId || importOwnerTabId || null });
           }
         });
-        if (!result && forcedOverlay) {
-          resolvePcaOverlay({ reason: 'file-import-empty', tabId: importOwnerTabId || null });
-        }
       } catch (err) {
-        if (forcedOverlay) {
-          resolvePcaOverlay({ reason: 'file-import-error', tabId: importOwnerTabId || null });
-        }
         console.error('pca import failed', err);
       }
     });
@@ -20126,6 +20113,21 @@
         }
       });
     }
+    const pcaAxisPresentationHost = getPcaAxisPresentationHost();
+    Shared.cartesianAxisPresentationControls.mount(pcaAxisPresentationHost);
+    Shared.cartesianAxisPresentationControls.getInputs(pcaAxisPresentationHost).forEach(input => {
+      bindPcaControlHandler(input, 'change', 'axis-presentation', (_event, owner) => {
+        const prior = normalizePcaRuntimeControls(owner?.state?.controls || pcaState.controls || {});
+        const axisPresentation2d = Shared.cartesianAxisPresentationControls.read(pcaAxisPresentationHost, prior.axisPresentation2d,
+          { showFrame: prior.showFrame });
+        const showFrame = Shared.cartesianAxisPresentation.toLegacyShowFrame(axisPresentation2d);
+        patchPcaRuntimeControlsForOwner(owner, { axisPresentation2d, showFrame }, 'pca-axis-presentation');
+        if(pcaShowFrame) pcaShowFrame.checked = showFrame;
+        Shared.cartesianAxisPresentationControls.project(pcaAxisPresentationHost, axisPresentation2d,
+          { showFrame, visible: (pcaViewMode?.value || '2d') !== '3d' });
+        requestPcaViewRefresh('axis-presentation', { tabId: owner?.tabId, renderImpact: 'layout' });
+      });
+    });
     bindPcaControlHandler(pcaShowFrame, 'change', 'show-frame', () => {
       debugLog('Debug: pca showFrame change', {
         checked: pcaShowFrame.checked
@@ -20338,6 +20340,7 @@
     calculateMedianRatioSizeFactors: matrix => dataTransformsApi.calculateMedianRatioSizeFactors(matrix),
     computeParallelAnalysis: (matrix, svdLib, options) => computePcaParallelAnalysis(matrix, svdLib, options),
     computeComponentSelectionSummary: (eigenSummary, matrix, svdLib, options) => computePcaComponentSelectionSummary(eigenSummary, matrix, svdLib, options),
+    buildEigenExportRows: buildPcaEigenExportRows,
     preprocessRnaSeqCounts: (matrix, labels, options) => dataTransformsApi.preprocessRnaSeqCounts(matrix, labels, options),
     materializeRnaSeqDataView: options => materializePcaRnaSeqDataView(options),
     normalizePointStyleScopes: (source, options) => normalizePcaPointStyleScopes(source, options),
@@ -20363,18 +20366,6 @@
     })
   });
 
-  Shared.componentLifecycle?.installInternalStateBridge?.(pca, {
-    componentKey: 'pca',
-    targets: [{
-      key: 'pcaState',
-      get: () => pcaState,
-      excludeKeys: ['hot', 'root', 'cachedRender', 'drawToken', 'rotationPending', 'rotationPendingLogged', 'lastAutoDrawEvaluation', 'performance']
-    }, {
-      key: 'notesState',
-      get: () => notesState,
-      excludeKeys: ['control']
-    }]
-  });
 
   pca.executeDesktopCommand = function executeDesktopCommand(command){
     const action = pca.__desktopCommandActions?.[command];

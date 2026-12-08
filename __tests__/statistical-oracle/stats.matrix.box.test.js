@@ -225,16 +225,24 @@ describe('Box statistics oracle matrix', () => {
     expectClose(actual.p, reference.p, 'forced MC versus exhaustive p', { abs: 0.01, rel: 0 });
   });
 
-  testWithOracle('Friedman oversized exact fallback agrees with independent NumPy rank permutations', () => {
+  testWithOracle('Friedman bounded exact DP agrees with independent permutations and oversized requests fall back', () => {
     const groups=[[1,2,1,3,1,2,1,3],[2,3,3,2,2,1,3,2],[3,1,2,1,3,3,2,1]];
     const options={resamplingMode:'exact',iterations:30000,seed:917};
     const reference=runPythonOracle([{id:'fallback',operation:'box_friedman',payload:{groups,...options}}])[0].result;
     const actual=boxHooks.friedmanTest(groups,options);
     expect(reference.method).toBe('monte-carlo');
-    expect(actual.calibrationMethod).toBe('monte-carlo');
-    expect(actual.footnote).toMatch(/exceeded.*200,000-state limit/);
-    expectClose(actual.Q,reference.Q,'fallback Q',{abs:1e-12});
-    expectClose(actual.p,reference.p,'independent fallback p',{abs:0.01,rel:0});
+    expect(actual.calibrationMethod).toBe('exact');
+    expectClose(actual.Q,reference.Q,'exact Q',{abs:1e-12});
+    // Exhaustive enumeration of the 6^8 assignments gives 1,098,966 extreme states.
+    expectClose(actual.p,1098966/1679616,'exhaustive exact p',{abs:1e-12});
+    expectClose(actual.p,reference.p,'independent Monte Carlo p',{abs:0.01,rel:0});
+    const largeGroups = Array.from({length:3}, (_, col) => Array.from({length:60}, (_, row) => (row < 9 ? col : (row + col) % 3) + 1));
+    const largeReference = runPythonOracle([{id:'large-fallback',operation:'box_friedman',payload:{groups:largeGroups,...options}}])[0].result;
+    const fallback = boxHooks.friedmanTest(largeGroups,options);
+    expect(fallback.calibrationMethod).toBe('monte-carlo');
+    expect(fallback.footnote).toMatch(/exceeded.*bounded rank-sum state\/work limits/);
+    expectClose(fallback.Q,largeReference.Q,'fallback Q',{abs:1e-12});
+    expectClose(fallback.p,largeReference.p,'independent fallback p',{abs:0.01,rel:0});
   });
 
   testWithOracle('production models preserve subject rows and screened custom comparisons against independent references', () => {
@@ -661,10 +669,14 @@ describe('Box statistics oracle matrix', () => {
     expectClose(mw1.p, mw2.p, 'mw auto deterministic', { abs: 0, rel: 0 });
     expect(mw3.p).not.toBe(mw1.p);
 
-    const wsr1 = boxHooks.wilcoxonSignedRank(wA, wB, { alternative: 'two-sided', resamplingMode: 'auto', iterations: 500, seed: 17 });
-    const wsr2 = boxHooks.wilcoxonSignedRank(wA, wB, { alternative: 'two-sided', resamplingMode: 'auto', iterations: 500, seed: 17 });
-    const wsr3 = boxHooks.wilcoxonSignedRank(wA, wB, { alternative: 'two-sided', resamplingMode: 'auto', iterations: 1000, seed: 17 });
-    expectClose(wsr1.p, wsr2.p, 'wsr auto deterministic', { abs: 0, rel: 0 });
+    const wsr1 = boxHooks.wilcoxonSignedRank(wA, wB, { alternative: 'two-sided', resamplingMode: 'monte-carlo', iterations: 500, seed: 17 });
+    const wsr2 = boxHooks.wilcoxonSignedRank(wA, wB, { alternative: 'two-sided', resamplingMode: 'monte-carlo', iterations: 500, seed: 17 });
+    const wsr3 = boxHooks.wilcoxonSignedRank(wA, wB, { alternative: 'two-sided', resamplingMode: 'monte-carlo', iterations: 1000, seed: 17 });
+    expect(wsr1.method).toBe('monte-carlo');
+    expectClose(wsr1.p, wsr2.p, 'wsr Monte Carlo deterministic', { abs: 0, rel: 0 });
+    const exact = boxHooks.wilcoxonSignedRank(wA, wB, { alternative: 'two-sided', resamplingMode: 'auto' });
+    expect(exact.method).toBe('exact');
+    expectClose(exact.p,2/2**6,'wsr exact tail',{abs:1e-12});
     expect(wsr3.p).not.toBe(wsr1.p);
 
     const fried1 = boxHooks.friedmanTest(friedmanMc, { resamplingMode: 'monte-carlo', iterations: 600, seed: 123 });
@@ -681,11 +693,12 @@ describe('Box statistics oracle matrix', () => {
     const auto = boxHooks.wilcoxonSignedRank(a, b, { alternative: 'two-sided', resamplingMode: 'auto', iterations: 10000, seed: 1337 });
     const mc = boxHooks.wilcoxonSignedRank(a, b, { alternative: 'two-sided', resamplingMode: 'monte-carlo', iterations: 10000, seed: 1337 });
     const asym = boxHooks.wilcoxonSignedRank(a, b, { alternative: 'two-sided', resamplingMode: 'asymptotic' });
-    expect(auto.method).toBe('monte-carlo');
+    expect(auto.method).toBe('exact');
     expect(mc.method).toBe('monte-carlo');
     expect(auto.p).toBeLessThan(0.01);
     expect(mc.p).toBeLessThan(0.01);
-    expectClose(auto.p, mc.p, 'wilcoxon monte-carlo auto/manual parity', { abs: 0, rel: 0 });
+    expectClose(auto.p, 2/2**12, 'wilcoxon exact tail', { abs: 1e-12, rel: 0 });
+    expectClose(auto.p, mc.p, 'wilcoxon exact/Monte Carlo agreement', { abs: 0.001, rel: 0 });
     expectClose(mc.p, asym.p, 'wilcoxon monte-carlo vs asymptotic tie-heavy shift', { abs: 0.01, rel: 0.25 });
   });
 
@@ -694,11 +707,12 @@ describe('Box statistics oracle matrix', () => {
     const auto = boxHooks.wilcoxonOneSample(values, 20, { alternative: 'two-sided', resamplingMode: 'auto', iterations: 10000, seed: 4242 });
     const mc = boxHooks.wilcoxonOneSample(values, 20, { alternative: 'two-sided', resamplingMode: 'monte-carlo', iterations: 10000, seed: 4242 });
     const asym = boxHooks.wilcoxonOneSample(values, 20, { alternative: 'two-sided', resamplingMode: 'asymptotic' });
-    expect(auto.method).toBe('monte-carlo');
+    expect(auto.method).toBe('exact');
     expect(mc.method).toBe('monte-carlo');
     expect(auto.p).toBeLessThan(0.01);
     expect(mc.p).toBeLessThan(0.01);
-    expectClose(auto.p, mc.p, 'one-sample wilcoxon monte-carlo auto/manual parity', { abs: 0, rel: 0 });
+    expectClose(auto.p, 2/2**12, 'one-sample wilcoxon exact tail', { abs: 1e-12, rel: 0 });
+    expectClose(auto.p, mc.p, 'one-sample wilcoxon exact/Monte Carlo agreement', { abs: 0.001, rel: 0 });
     expectClose(mc.p, asym.p, 'one-sample wilcoxon monte-carlo vs asymptotic tie-heavy shift', { abs: 0.01, rel: 0.25 });
   });
 

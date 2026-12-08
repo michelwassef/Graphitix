@@ -491,3 +491,59 @@ test('Pie keeps a moved legend inside the viewport during and after an extreme h
   expect(resized.legend.rect.y + resized.legend.rect.height).toBeLessThanOrEqual(resized.svg.rect.y + resized.svg.rect.height + 1);
   expect(Number.parseFloat(resized.envelope.bottom), JSON.stringify(resized)).toBeGreaterThan(0);
 });
+
+
+test('Radial Pie and Donut publish and export complete label bounds without changing the pie geometry', async ({ page }, testInfo) => {
+  test.setTimeout(120_000);
+  await installLocalCdnOverrides(page);
+  await page.setViewportSize({ width: 1500, height: 1000 });
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'pie', pageId: 'piePage', exampleButtonId: 'pieLoadExample' }, { first: true, loadExample: true });
+  for (const chartType of ['pie', 'donut']) {
+    await selectPieChartType(page, chartType);
+    const read = () => page.evaluate(() => {
+      const svg = document.querySelector('#piePage:not([hidden]) #pieSvg');
+      const labels = svg.querySelector('[data-layer="pie-labels"]').getBBox();
+      const bounds = svg.getBBox();
+      const data = svg.querySelector('[data-layer="pie-data"]').getBBox();
+      const rect = b => ({ x: b.x, y: b.y, width: b.width, height: b.height });
+      const vb = svg.viewBox.baseVal;
+      const xml = Shared.exporter.svgElementToXml(svg, 'pie-label-envelope');
+      const exported = document.importNode(new DOMParser().parseFromString(xml, 'image/svg+xml').documentElement, true);
+      // The exporter materializes the physical projection into an outer group
+      // and normalizes its viewBox to zero. Measure the actual projected labels.
+      const host = document.createElement('div');
+      host.style.cssText = 'position:fixed;left:-10000px;top:0;pointer-events:none';
+      host.appendChild(exported);
+      document.body.appendChild(host);
+      try {
+        return {
+          label: rect(labels), bounds: rect(bounds), data: rect(data),
+          viewport: rect(vb), exportViewport: rect(exported.viewBox.baseVal),
+          exportLabel: rect(exported.getBBox()),
+          paths: [...svg.querySelectorAll('[data-pie-trace="1"]')].map(node => node.getAttribute('d'))
+        };
+      } finally {
+        host.remove();
+      }
+    });
+    const first = await read();
+    for(const [viewport, label] of [[first.viewport, first.label], [first.exportViewport, first.exportLabel]]){
+      expect(Object.values(viewport).every(Number.isFinite)).toBe(true);
+      expect(viewport.x).toBeLessThanOrEqual(label.x + 0.01);
+      expect(viewport.y).toBeLessThanOrEqual(label.y + 0.01);
+      expect(viewport.x + viewport.width).toBeGreaterThanOrEqual(label.x + label.width - 0.01);
+      expect(viewport.y + viewport.height).toBeGreaterThanOrEqual(label.y + label.height - 0.01);
+    }
+    await page.locator('#pieSvg').screenshot({ path: testInfo.outputPath(chartType + '-complete.png') });
+    // The full content envelope must not feed back into the canonical radius.
+    await page.evaluate(async () => {
+      const tab = Main.session.getActiveTab();
+      await Components.pie.draw({ tabId:tab.id, reason:'verify-radial-envelope-idempotence', force:true });
+    });
+    await waitForPieDraw(page, 'verify-radial-envelope-idempotence');
+    const second = await read();
+    expect(second.paths).toEqual(first.paths);
+    expect(second.viewport).toEqual(first.viewport);
+  }
+});

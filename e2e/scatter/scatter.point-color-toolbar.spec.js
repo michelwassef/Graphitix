@@ -1,7 +1,8 @@
 const { test, expect } = require('@playwright/test');
-const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
+const { openComponentFromWelcome, waitForDocumentOpenComplete } = require('../helpers/workspaceDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
+const { buildWorkspaceArchive, openWorkspaceArchiveBuffer } = require('../helpers/archiveDriver');
 
 for (const mode of ['2d', '3d', 'density']) {
   test(`Scatter point toolbar shows the rendered color for unique example labels in ${mode}`, async ({ page }) => {
@@ -64,4 +65,42 @@ test('Scatter point color follows scope changes and preserves individual color e
   await scope.selectOption({ label: 'B' });
   await expect(chip).toHaveAttribute('data-color', '#123456');
   await expect.poll(() => page.evaluate(() => window.Components.scatter.getPayload().config.labelStyles.B.fill)).toMatch(/#123456/i);
+});
+
+test('Scatter density palette control commits the owner before switching and reopening', async ({ page }) => {
+  test.setTimeout(180_000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  const component = { type: 'scatter', pageId: 'scatterPage' };
+  const ready = () => waitForComponentOwnerReady(page, 'scatter', { requireMountedRoot: true, requireIdle: true });
+  const current = () => page.evaluate(() => window.Main.session.getActiveTab().payload.config.densityPalette);
+  const ownerId = () => page.evaluate(() => window.Main.session.getActiveTab().id);
+  await openComponentFromWelcome(page, component, { first: true, loadExample: true });
+  await ready();
+  await page.locator('#scatterColorMode').selectOption('density');
+  const picker = page.locator('#scatterDensityPalette');
+  const select = async id => {
+    await picker.selectOption(id);
+    await expect.poll(current).toBe(id);
+    await ready();
+    await expect(picker).toHaveValue(id);
+  };
+  await select('viridis');
+  await select('cividis');
+  const first = await ownerId();
+  await openComponentFromWelcome(page, component, { loadExample: true });
+  await ready();
+  await page.locator('#scatterColorMode').selectOption('density');
+  await select('magma');
+  expect(await ownerId()).not.toBe(first);
+  await page.evaluate(id => window.Main.tabs.activateTab(id, { reason: 'density-palette-return' }), first);
+  await ready();
+  await expect(picker).toHaveValue('cividis');
+  expect(await current()).toBe('cividis');
+  const archive = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'save', policyMode: 'manual-save', compression: 'STORE', useWorker: false });
+  await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'scatter' });
+  await waitForDocumentOpenComplete(page);
+  await ready();
+  await expect(picker).toHaveValue('cividis');
+  expect(await current()).toBe('cividis');
 });

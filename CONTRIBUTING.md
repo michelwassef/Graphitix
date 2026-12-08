@@ -17,7 +17,7 @@ For example, the Scatter table-format change starts at its [change handler](./js
 
 ## Prerequisites
 
-- Node.js `>=20 <25`, as declared in [package.json](./package.json).
+- Node.js 20.19+, 22.16+, or 24.x (within the supported major versions in [package.json](./package.json)). Node 24 is recommended.
 - The Python version in [.python-version](./.python-version). Install the exact pinned packages in [requirements-stats.txt](./requirements-stats.txt) for statistical-oracle checks.
 - Playwright-managed Chromium for browser tests.
 
@@ -65,6 +65,10 @@ The two focused test paths above are examples selected from the Scatter suggesti
 - scope and motivation
 - testing evidence
 - screenshots/videos for UI changes when applicable
+
+## Private native reference checks
+
+Public CI cannot redistribute private Prism references. The governed private-witness tests skip only when their fixture variables are absent; supplied invalid paths always fail. For release certification set `GRAPHITIX_REQUIRE_PRIVATE_WITNESSES=1` and provide the paths named in the seven private-witness tests before running the browser lane. A missing required path then fails rather than skips. Keep native references outside the repository and record the actual strict-run result; passing public CI alone does not certify native compatibility.
 
 ## Coding Guidelines
 

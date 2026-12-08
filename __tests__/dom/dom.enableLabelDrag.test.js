@@ -126,20 +126,15 @@ describe('Shared.enableLabelDrag', () => {
     expect(window.Shared.undoManager.recordStateChange).toHaveBeenCalledTimes(1);
   });
 
-  test('keeps graph and axis title roles inside the SVG viewport during restore and drag', () => {
+  test('keeps the initial graph-title anchor for viewport measurement and constrains later drags', () => {
     const { svg, text } = createBoundedSvgText();
     const onPositionChange = jest.fn();
 
     window.Shared.enableLabelDrag(text, svg, { onPositionChange });
 
-    expect(text.getAttribute('x')).toBe('80');
-    expect(text.getAttribute('y')).toBe('90');
-    expect(onPositionChange).toHaveBeenCalledWith(expect.objectContaining({
-      x: 80,
-      y: 90,
-      reason: 'svg-boundary-normalize',
-      initial: true
-    }));
+    expect(text.getAttribute('x')).toBe('90');
+    expect(text.getAttribute('y')).toBe('95');
+    expect(onPositionChange).not.toHaveBeenCalled();
 
     text.dispatchEvent(new window.MouseEvent('mousedown', {
       bubbles: true,
@@ -170,6 +165,57 @@ describe('Shared.enableLabelDrag', () => {
       y: 90,
       reason: 'drag-end'
     }));
+  });
+
+  test('continues to normalize axis-title positions within the SVG viewport', () => {
+    const { svg, text } = createBoundedSvgText();
+    text.dataset.fontRole = 'xTitle';
+    const onPositionChange = jest.fn();
+
+    window.Shared.enableLabelDrag(text, svg, { onPositionChange });
+
+    expect(text.getAttribute('x')).toBe('80');
+    expect(text.getAttribute('y')).toBe('90');
+    expect(onPositionChange).toHaveBeenCalledWith(expect.objectContaining({
+      x: 80,
+      y: 90,
+      reason: 'svg-boundary-normalize',
+      initial: true
+    }));
+  });
+
+  test.each(['x', 'y'])('leaves managed Cartesian %s title anchors to the viewport until an actual edit', axis => {
+    const { svg, text } = createBoundedSvgText();
+    const group = document.createElementNS(NS, 'g');
+    group.setAttribute('data-axis-presentation-role', axis);
+    svg.appendChild(group);
+    group.appendChild(text);
+    text.dataset.fontRole = axis + 'Title';
+    const onPositionChange = jest.fn();
+
+    window.Shared.enableLabelDrag(text, svg, { onPositionChange });
+
+    expect(text.getAttribute('x')).toBe('90');
+    expect(text.getAttribute('y')).toBe('95');
+    expect(onPositionChange).not.toHaveBeenCalled();
+    expect(window.Shared.undoManager.recordStateChange).not.toHaveBeenCalled();
+
+    text.dispatchEvent(new window.MouseEvent('mousedown', {
+      bubbles: true, cancelable: true, button: 0, clientX: 50, clientY: 50
+    }));
+    window.dispatchEvent(new window.MouseEvent('mousemove', {
+      bubbles: true, cancelable: true, buttons: 1, clientX: 220, clientY: 220
+    }));
+    window.dispatchEvent(new window.MouseEvent('mouseup', {
+      bubbles: true, cancelable: true, button: 0, clientX: 220, clientY: 220
+    }));
+
+    expect(text.getAttribute('x')).toBe('80');
+    expect(text.getAttribute('y')).toBe('90');
+    expect(onPositionChange).toHaveBeenLastCalledWith(expect.objectContaining({
+      x: 80, y: 90, reason: 'drag-end'
+    }));
+    expect(window.Shared.undoManager.recordStateChange).toHaveBeenCalledTimes(1);
   });
 
   test('can defer initial boundary normalization until the final SVG envelope exists', () => {
@@ -459,9 +505,9 @@ describe('Shared.enableLabelDrag', () => {
     expect(text.getAttribute('transform')).toBe('rotate(-90 10 20)');
   });
 
-  test('initial viewport normalization moves every multiline title baseline with its anchor', () => {
+  test('initial viewport normalization moves every multiline axis-title baseline with its anchor', () => {
     const { svg, text } = createSvgText(50, 10);
-    text.dataset.fontRole = 'graphTitle';
+    text.dataset.fontRole = 'xTitle';
     text.setAttribute('font-size', '10');
     window.Shared.textBlock.renderLines(text, 'First\nSecond', (row, line) => {
       row.textContent = line.text;

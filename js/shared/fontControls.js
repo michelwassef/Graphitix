@@ -277,6 +277,7 @@
   const deferredTextNodes = typeof global.WeakSet === 'function' ? new global.WeakSet() : new Set();
   // DOM-only registries. Persistent/tab-specific font state is stored in workspaceTabs shared control state.
   const nodeGroupStore = new Map();
+  const nodeRegistrationScopes = new WeakMap();
   const legendFrameGroupStore = new Map();
   const legendFrameGroupStoreKeyMap = typeof global.WeakMap === 'function' ? new global.WeakMap() : new Map();
   const toolbarHostMap = new Map();
@@ -626,12 +627,10 @@
     return parsed.numeric;
   }
 
-  function formatFontSizePx(px, precision = 2){
+  function formatFontSizePx(px){
     const numeric = Number(px);
     if(!Number.isFinite(numeric) || numeric <= 0){ return null; }
-    const factor = 10 ** Math.max(0, Number(precision) || 0);
-    const rounded = Math.round(numeric * factor) / factor;
-    return `${rounded}px`;
+    return `${numeric}px`;
   }
 
   function parsePositiveNumber(value){
@@ -745,7 +744,7 @@
       && Number.isFinite(currentDisplayScale) && currentDisplayScale > 0){
       scaledPx *= displayScaleReference / currentDisplayScale;
     }
-    return formatFontSizePx(scaledPx, Number.isFinite(displayScaleReference) ? 5 : 2) || fontSize;
+    return scaledPx === basePx ? fontSize : formatFontSizePx(scaledPx) || fontSize;
   }
 
   function currentFontResizeReference(node){
@@ -1037,17 +1036,14 @@
 
   function captureInlineStateForNode(target, inlineState, meta){
     if(!target || !inlineState){ return; }
-    const dataset = target.dataset || {};
-    const baseSnapshot = captureStyleSnapshot(target) || {};
-    if(inlineState.baseStyle && typeof inlineState.baseStyle === 'object'){
-      STYLE_KEYS.forEach(key => {
-        const value = inlineState.baseStyle[key];
-        if(value === undefined || value === null || value === ''){
-          if(baseSnapshot[key] !== undefined){ delete baseSnapshot[key]; }
-        } else {
-          baseSnapshot[key] = value;
-        }
-      });
+    const context = resolveStoreContext(target, { mode: FONT_SCOPE_SELECTION });
+    const previous = getStoredStyle(context.storeKey, { tabId: context.tabId });
+    // The inline renderer includes inherited styles and defaults. Persist only
+    // formatting explicitly applied to the text and its updated span ranges.
+    const baseSnapshot = { ...previous };
+    for(const [key, value] of Object.entries(meta?.baseStylePatch || {})){
+      if(value == null || value === '') delete baseSnapshot[key];
+      else baseSnapshot[key] = value;
     }
     const segments = inlineState.usingInlineSegments ? extractInlineSegmentsFromState(inlineState) : [];
     if(segments.length){
@@ -1055,18 +1051,14 @@
     } else {
       delete baseSnapshot.inlineSegments;
     }
-    const scopeId = dataset.fontScope || null;
-    const key = dataset.fontKey || null;
-    const hasSegments = baseSnapshot.inlineSegments && baseSnapshot.inlineSegments.length > 0;
-    const desiredMode = hasSegments ? FONT_SCOPE_SELECTION : getScopeMode(scopeId);
-    const storeContext = resolveStoreContext(target, { scopeId, key, mode: desiredMode });
+    if(stylesAreEqual(previous, baseSnapshot)) return;
     storeStyleForNode(target, baseSnapshot, {
-      ...storeContext,
+      ...context,
       suppressStyleChangedEvent: true
     });
     logDebug('captureInlineStateForNode', {
-      scope: dataset.fontScope || null,
-      key: dataset.fontKey || null,
+      scope: context.scopeId,
+      key: context.key,
       segments: segments.length,
       reason: meta?.reason || 'inline-change'
     });
@@ -2318,10 +2310,9 @@
     const sanitized = raw.replace(/[^0-9.]/g, '');
     const segments = sanitized.split('.');
     const integerPart = segments.shift() || '';
-    let decimalPart = segments.join('');
+    const decimalPart = segments.join('');
     const hadDot = sanitized.includes('.');
     const endsWithDot = sanitized.endsWith('.');
-    decimalPart = decimalPart.slice(0, 2);
     let result = integerPart;
     if(decimalPart){
       result += `.${decimalPart}`;
@@ -2340,8 +2331,7 @@
     if(!trimmed){ return ''; }
     const numeric = parseFloat(trimmed);
     if(!Number.isFinite(numeric)){ return trimmed; }
-    const rounded = Math.round(numeric * 100) / 100;
-    return rounded.toFixed(2).replace(/\.00$/, '').replace(/(\.\d*?)0+$/, '$1');
+    return String(numeric);
   }
 
   function pxToPt(px){
@@ -2357,7 +2347,9 @@
   }
 
   function normalizeFontSizeValue(value, meta){
-    const fixed = formatFontSizeToken(value);
+    const raw = String(value ?? '').trim();
+    const numeric = Number(raw);
+    const fixed = raw && Number.isFinite(numeric) ? String(numeric) : '';
     if(!fixed){ return ''; }
     logDebug('font size normalized', {
       raw: value,
@@ -3712,6 +3704,14 @@
     if(legendBorderChipValueEl){ legendBorderChipValueEl.textContent = formatLegendBorderWidth(style.legendBorderWidth); }
   }
 
+  function projectTextVisibility(node, hidden){
+    if(!node.style) return;
+    // Keep hidden titles in SVG layout. The inline editor temporarily owns the
+    // presentation of its exact target, independently of the stored style.
+    node.style.display = '';
+    node.style.visibility = hidden || Shared.isInlineTitleTargetSuppressed?.(node) ? 'hidden' : '';
+  }
+
   function applyStyleToNode(node, style, options = {}){
     if(!node || !style){ return; }
     const resolvedStyle = cloneStyleSnapshot(style) || {};
@@ -3760,11 +3760,7 @@
     applyToken('textDecoration', 'text-decoration', 'textDecoration');
     applyToken('baselineShift', 'baseline-shift', 'verticalAlign');
     if(node.style && (!requestedPatchKeys || requestedPatchKeys.has('hidden'))){
-      // Title visibility is presentation state, not layout state. Keeping the
-      // text in SVG geometry prevents title toggles from changing a user-sized
-      // graph's fitted viewport or plot proportions.
-      node.style.display = '';
-      node.style.visibility = resolvedStyle.hidden === true ? 'hidden' : '';
+      projectTextVisibility(node, resolvedStyle.hidden === true);
     }
     if(node.dataset){
       if(!requestedPatchKeys
@@ -3854,10 +3850,7 @@
       node.style.textDecoration = '';
       node.style.verticalAlign = '';
     }
-    if(node.style){
-      node.style.display = '';
-      node.style.visibility = '';
-    }
+    projectTextVisibility(node, false);
     if(node.dataset){
       delete node.dataset.fontHidden;
       delete node.dataset.titleTextAlign;
@@ -4025,13 +4018,38 @@
 
   function registerNodeForKey(node, storeKey){
     if(!node || !storeKey){ return; }
+    // A cached SVG can be adopted by a different owner. Transfer its
+    // registrations at adoption, rather than broadcasting to its old owner.
+    const scope = resolveScopeFromStoreKey(storeKey);
+    const tab = resolveTabTokenFromStoreKey(storeKey);
+    let registration = nodeRegistrationScopes.get(node);
+    if(registration && (registration.scope !== scope || registration.tab !== tab)){
+      for(const key of registration.keys){
+        const previous = nodeGroupStore.get(key);
+        if(!previous) continue;
+        if(supportsWeakRef){
+          const ref = previous.members.get(node);
+          previous.members.delete(node);
+          if(ref) previous.refs = previous.refs.filter(candidate => candidate !== ref);
+        }else previous.nodes.delete(node);
+      }
+      registration = null;
+    }
+    if(!registration){
+      registration = {scope,tab,keys:new Set()};
+      nodeRegistrationScopes.set(node,registration);
+    }
+    registration.keys.add(storeKey);
     let entry = nodeGroupStore.get(storeKey);
     if(!entry){
-      entry = supportsWeakRef ? { refs: [], cleanupCounter: 0 } : { nodes: new Set() };
+      entry = supportsWeakRef ? { refs: [], members: new WeakMap(), cleanupCounter: 0 } : { nodes: new Set() };
       nodeGroupStore.set(storeKey, entry);
     }
     if(supportsWeakRef){
-      entry.refs.push(new global.WeakRef(node));
+      if(entry.members.has(node)) return;
+      const ref = new global.WeakRef(node);
+      entry.members.set(node,ref);
+      entry.refs.push(ref);
       entry.cleanupCounter = (entry.cleanupCounter || 0) + 1;
       if(entry.cleanupCounter >= 20){
         cleanupWeakRefs(entry);
@@ -4123,10 +4141,20 @@
     }
     const entry = nodeGroupStore.get(storeKey);
     if(!entry){ return; }
+    // Visit each mounted node once and refresh each affected frame once,
+    // after traversal. Registering a frame also registers its text nodes.
+    const frames = new Set();
     if(supportsWeakRef){
+      const seen = new Set();
       entry.refs = entry.refs.filter(ref => {
         const node = ref?.deref?.();
-        if(!node || node.isConnected === false){ return false; }
+        if(!node) return false;
+        if(node.isConnected === false){
+          entry.members.delete(node);
+          return false;
+        }
+        if(seen.has(node)) return false;
+        seen.add(node);
         if(node !== sourceNode){
           applyEffectiveStyleForNode(node, {
             storeKey,
@@ -4136,7 +4164,7 @@
           });
         }
         const frameGroup = resolveLegendFrameGroupFromTarget(node);
-        if(frameGroup){ registerLegendFrameGroup(frameGroup); }
+        if(frameGroup){ frames.add(frameGroup); }
         return true;
       });
     } else {
@@ -4146,18 +4174,20 @@
           stale.push(node);
           return;
         }
-        if(node === sourceNode){ return; }
-        applyEffectiveStyleForNode(node, {
-          storeKey,
-          style,
-          patchKeys: options.patchKeys,
-          clearWhenEmpty: true
-        });
+        if(node !== sourceNode){
+          applyEffectiveStyleForNode(node, {
+            storeKey,
+            style,
+            patchKeys: options.patchKeys,
+            clearWhenEmpty: true
+          });
+        }
         const frameGroup = resolveLegendFrameGroupFromTarget(node);
-        if(frameGroup){ registerLegendFrameGroup(frameGroup); }
+        if(frameGroup){ frames.add(frameGroup); }
       });
       stale.forEach(node => entry.nodes.delete(node));
     }
+    frames.forEach(group => registerLegendFrameGroup(group));
     logDebug('broadcastStyle', { storeKey, hasStyle: !isStyleEmpty(style || null) });
   }
 
@@ -4401,6 +4431,8 @@
     if(!normalizedRoles.length){
       return false;
     }
+    const previousVisibility = Object.fromEntries(normalizedRoles.map(role => [role,
+      areRolesVisible(scope, role, { tabId: tabToken })]));
     let changed = false;
     normalizedRoles.forEach(role => {
       const storeKey = buildStoreKey(scope, role, { tabId: tabToken });
@@ -4435,13 +4467,13 @@
         Shared.styleUndo.recordStateChange({
           label: opts.undoLabel || 'title-visibility',
           scope: opts.undoScope || scope,
-          from: !visible,
-          to: !!visible,
-          apply: value => {
-            setRoleVisibility(scope, normalizedRoles, !!value, {
-              tabId: tabToken,
-              recordUndo: false
-            });
+          from: normalizedRoles.length === 1 ? previousVisibility[normalizedRoles[0]] : previousVisibility,
+          to: normalizedRoles.length === 1 ? !!visible : Object.fromEntries(normalizedRoles.map(role => [role, !!visible])),
+          apply: values => {
+            normalizedRoles.forEach(role => setRoleVisibility(scope, role,
+              typeof values === 'boolean' ? values : values[role], {
+              tabId: tabToken, recordUndo: false
+            }));
           }
         });
       }
@@ -4544,9 +4576,7 @@
       if(m){
         const num = parseFloat(m[1]);
         const unit = (m[2] || '').toLowerCase();
-        const rawPx = unit === 'pt' ? ptToPx(num) : num;
-        const displayPx = rawPx * resolveActiveFontSizeDisplayScale(styleNode);
-        const ptVal = pxToPt(displayPx);
+        const ptVal = (unit === 'pt' ? num : pxToPt(num)) * resolveActiveFontSizeDisplayScale(styleNode);
         displayVal = Number.isFinite(ptVal) ? normalizeFontSizeValue(ptVal, { source: 'target-sync' }) : '';
       }
       sizeInput.value = displayVal;
@@ -5647,9 +5677,7 @@
       if(raw){
         const numeric = parseFloat(raw);
         if(Number.isFinite(numeric)){
-          const pxVal = ptToPx(numeric) / displayScale;
-          const roundedPx = Number.isFinite(pxVal) ? Math.round(pxVal * 100) / 100 : pxVal;
-          val = `${roundedPx}px`;
+          val = `${numeric / displayScale}pt`;
         }
       }
       const inlineResult = handleInlineSelectionPatch({ fontSize: val }, {
@@ -5995,9 +6023,6 @@
         activeHost = null;
       }
     }
-    if(colorInput){
-      colorInput.__fontControlsAvoidRect = null;
-    }
     if(typeof legendBorderPickerCleanup === 'function'){
       try{ legendBorderPickerCleanup(); }catch(_err){}
       legendBorderPickerCleanup = null;
@@ -6140,22 +6165,6 @@
       panelEl.dataset.scope = currentScope;
     } else {
       delete panelEl.dataset.scope;
-    }
-
-    const rect = target.getBoundingClientRect();
-    if(colorInput){
-      colorInput.__fontControlsAvoidRect = {
-        top: rect.top,
-        right: rect.right,
-        bottom: rect.bottom,
-        left: rect.left
-      };
-      logDebug('color avoid rect updated', {
-        targetTop: rect.top,
-        targetLeft: rect.left,
-        width: rect.width,
-        height: rect.height
-      });
     }
 
     syncPanelStateFromTarget();

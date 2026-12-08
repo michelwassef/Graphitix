@@ -46,10 +46,11 @@ function createLineViewTestContext() {
   };
   const findByAttribute = (root, selector, attribute, value) => Array.from(root?.querySelectorAll?.(selector) || [])
     .find(node => node.getAttribute(attribute) === value) || null;
-  const findLineLegendSwatch = (root, seriesName) => findByAttribute(root, '[data-legend-swatch="1"]', 'data-legend-key', seriesName);
-  const findLineLegendLabel = (root, seriesName) => findByAttribute(root, 'text[data-legend-key]', 'data-legend-key', seriesName);
   const findRenderedLine = (root, seriesName) => Array.from(root?.querySelectorAll?.('path[data-render-mode="line"]') || [])
-    .find(node => node.getAttribute('data-series') === seriesName) || null;
+    .find(node => (node.getAttribute('data-series-label') || node.getAttribute('data-series')) === seriesName) || null;
+  const resolveLegendKey = (root, seriesName) => findRenderedLine(root, seriesName)?.getAttribute('data-series') || seriesName;
+  const findLineLegendSwatch = (root, seriesName) => findByAttribute(root, '[data-legend-swatch="1"]', 'data-legend-key', resolveLegendKey(root, seriesName));
+  const findLineLegendLabel = (root, seriesName) => findByAttribute(root, 'text[data-legend-key]', 'data-legend-key', resolveLegendKey(root, seriesName));
   const findRenderedMarker = (root, seriesName) => Array.from(root?.querySelectorAll?.('circle, rect, path') || [])
     .find(node => node.__linePointData?.seriesName === seriesName) || null;
   const normalizeHeaderCells = row => row.map(value => value == null ? '' : value);

@@ -252,7 +252,7 @@
     // JCB: maximum figure size 17.5 x 22.8 cm; 8 pt text; 0.5-1.0 pt strokes.
     makePublisherPreset({
       id: 'jcb_max',
-      label: 'Max width (175 mm)',
+      label: 'Target width (175 mm)',
       group: 'JCB / Rockefeller University Press',
       widthMm: 175,
       maxHeightMm: 228,
@@ -267,7 +267,7 @@
     // circle/triangle/square/diamond family already available in Graphitix.
     makePublisherPreset({
       id: 'jcs_full',
-      label: 'Max width (180 mm)',
+      label: 'Target width (180 mm)',
       group: 'Journal of Cell Science / Company of Biologists',
       widthMm: 180,
       maxHeightMm: 210,
@@ -1240,6 +1240,7 @@
       const prefix = publisher ? `${publisher}: ` : '';
       pieces.push(`${prefix}${specParts.join('; ')}.`);
     }
+    pieces.push('Preset dimensions are targets, not enforced export limits. Verify the final figure bounds, including titles and legends, before submission.');
     return pieces.join(' ');
   }
 

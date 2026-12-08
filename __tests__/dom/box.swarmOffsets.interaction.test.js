@@ -3,26 +3,7 @@ const { createBoxSwarmTestContext } = require('../../test-support/boxSwarmSuite'
 describe('Box swarm offsets — interaction proxies', () => {
   const suite = createBoxSwarmTestContext();
 
-  function createInactiveBoxTab(id, fragment){
-    const svg = fragment.querySelector('svg');
-    svg?.setAttribute('id', 'boxSvg');
-    svg?.setAttribute('data-box-tab-id', id);
-    const metadata = window.Shared.renderCacheSchema.createMetadata({
-      component: 'box',
-      tabId: id,
-      complete: true,
-      extra: { symbolGeometryVersion: window.Shared.symbolGeometry.RENDER_GEOMETRY_VERSION, renderGeometryVersion: 2 }
-    });
-    return {
-      id,
-      renderCache: {
-        cache: {
-          plot: { fragment },
-          __graphitixRenderCache: metadata
-        }
-      }
-    };
-  }
+  const { createInactiveBoxTab } = suite;
 
   test('canvas-backed point lookup ignores hidden export geometry and keeps proxy size metadata', () => {
     expect(suite.hooks).toBeDefined();
@@ -100,6 +81,8 @@ describe('Box swarm offsets — interaction proxies', () => {
     const previewSvg = window.Components.box.getPreviewSvg(createInactiveBoxTab('workspace-preview-test', frag));
     expect(previewSvg).toBe(svg);
     expect(previewSvg.querySelector('foreignObject')).toBe(foreignObject);
+    const stale = createInactiveBoxTab('workspace-stale-preview-test', frag, suite.hooks.getBoxRenderGeometryVersion() - 1);
+    expect(window.Components.box.getPreviewSvg(stale)).toBeNull();
   });
 
 });

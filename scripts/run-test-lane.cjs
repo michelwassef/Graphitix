@@ -239,30 +239,32 @@ function getLaneSpec(lane) {
   return spec.map(command => ({ ...command, args: [...command.args] }));
 }
 
-function getDiagnosticSpec(lane) {
+function getDiagnosticSpecs(lane) {
   const spec = getLaneSpec(lane);
   const appendix = RETRY_APPENDIX[lane];
-  if (!appendix || spec.length !== 1) {
-    return null;
+  if (!appendix) {
+    return [];
   }
-  const command = spec[0];
-  const args = command.args.slice();
-  if (command.executable === process.execPath && args[0] === JEST_CLI) {
-    args.splice(1, args.length - 1, ...args.slice(1).filter(arg => ![
-      '--selectProjects', 'unit-node', 'dom-unit', 'architecture', 'statistical-oracle',
-      'integration', 'workers', '--runInBand'
-    ].includes(arg)));
-    const project = lane === 'unit' ? 'unit-node'
-      : lane === 'dom' ? 'dom-unit'
-        : lane === 'architecture' ? 'architecture'
-          : lane === 'stats' ? 'statistical-oracle'
-            : lane === 'integration' ? 'integration' : lane === 'workers' ? 'workers' : null;
-    if (project) args.splice(1, 0, '--selectProjects', project);
-    args.push(...appendix);
-  } else {
-    args.push(...appendix);
-  }
-  return { ...command, label: `${command.label}-diagnostic-retry`, args };
+  return spec.map(command => {
+    const args = command.args.slice();
+    if (command.executable === process.execPath && args[0] === JEST_CLI) {
+      const projectIndex = args.indexOf('--selectProjects');
+      const project = projectIndex >= 0 ? args[projectIndex + 1] : null;
+      const filteredArgs = args.filter((arg, index) =>
+        arg !== '--runInBand'
+        && index !== projectIndex
+        && index !== projectIndex + 1
+      );
+      if (project) filteredArgs.splice(1, 0, '--selectProjects', project);
+      filteredArgs.push(...appendix);
+      return { ...command, label: `${command.label}-diagnostic-retry`, args: filteredArgs };
+    }
+    return { ...command, label: `${command.label}-diagnostic-retry`, args: [...args, ...appendix] };
+  });
+}
+
+function getDiagnosticSpec(lane) {
+  return getDiagnosticSpecs(lane)[0] || null;
 }
 
 function execute(command, options = {}) {
@@ -532,7 +534,7 @@ function expectedCaseEvidenceFrameworks(lane) {
 }
 
 function shouldContinueAfterCommandFailure(lane) {
-  return lane === 'coverage';
+  return lane === 'coverage' || lane === 'full';
 }
 
 function runLane(lane, options = {}) {
@@ -593,16 +595,15 @@ function runLane(lane, options = {}) {
   let initialStatus = initial.some(result => result.status !== 0) ? 1 : 0;
   let diagnostic = [];
   if (initialStatus !== 0 && options.diagnosticRetry === true) {
-    const retry = getDiagnosticSpec(lane);
-    if (retry) {
+    diagnostic = getDiagnosticSpecs(lane).map(retry => {
       const retryStartedAt = Date.now();
-      diagnostic = [{ ...retry, ...execute(retry, {
+      return { ...retry, ...execute(retry, {
         ...options,
         captureCaseEvidence: false,
         caseEvidenceCollector: null,
         requirePythonOracle: lane === 'stats' || lane === 'full-jest' || lane === 'full' || options.requirePythonOracle === true
-      }), durationMs: Date.now() - retryStartedAt }];
-    }
+      }), durationMs: Date.now() - retryStartedAt };
+    });
   }
 
   const manifestCollection = collectManifestEvidence(lane, getLaneSpec(lane), {
@@ -671,7 +672,9 @@ function runLane(lane, options = {}) {
     schemaVersion: 1,
     lane,
     initialStatus,
-    diagnosticStatus: diagnostic.length > 0 ? diagnostic[0].status : null,
+    diagnosticStatus: diagnostic.length > 0
+      ? (diagnostic.some(result => result.status !== 0) ? 1 : 0)
+      : null,
     durationMs: Date.now() - startedAt,
     environment: {
       ...buildTestEnvironment(resolveVendorMode(lane)),
@@ -756,6 +759,7 @@ module.exports = {
   RETRY_APPENDIX,
   isPlaywrightCommand,
   getLaneSpec,
+  getDiagnosticSpecs,
   getDiagnosticSpec,
   buildManifestEvidence,
   getCommandTestFiles,

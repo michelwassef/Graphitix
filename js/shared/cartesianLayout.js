@@ -474,6 +474,129 @@
       : null;
   };
 
+  function projectNativeLegendOffset(source){
+    const legend = source?.legend;
+    const outer = source?.outer;
+    if(!legend || !outer) return null;
+    const fields = [legend.x, legend.y, legend.gapX, legend.offsetY,
+      outer.x, outer.y, outer.width, outer.height];
+    if(fields.some(value => value == null || !Number.isFinite(Number(value)))) return null;
+    const [x, y, gapX, offsetY, left, top, width, height] = fields.map(Number);
+    if(width <= 0 || height <= 0 || x < left || x > left + width
+      || y < top || y > top + height) return null;
+    // Native objects may retain coordinates from a former frame. Only a
+    // frame-bound anchor can be promoted into the owner's editable layout;
+    // Prism provenance always retains the original coordinates separately.
+    return { gapX, offsetY };
+  }
+
+  namespace.resolveImportedFrameLayout = function resolveImportedFrameLayout(value){
+    const source = value && typeof value === 'object' ? value : null;
+    const insets = source?.insets;
+    const plot = source?.plot;
+    if(source?.confidence !== 'axis-cross-referenced' || !insets || !plot) return null;
+    const numbers = [insets.top, insets.right, insets.bottom, insets.left,
+      plot.width, plot.height].map(Number);
+    if(numbers.some(value => !Number.isFinite(value) || value < 0)
+      || !(plot.width > 0) || !(plot.height > 0)) return null;
+    return {
+      baselineMargins: {
+        top: Number(insets.top), right: Number(insets.right),
+        bottom: Number(insets.bottom), left: Number(insets.left)
+      },
+      axisFrameModel: {
+        x: { count: 1, fixed: Number(insets.left) + Number(insets.right), minimum: 20 },
+        y: { count: 1, fixed: Number(insets.top) + Number(insets.bottom), minimum: 20 }
+      },
+      source: {
+        plot: { width: Number(plot.width), height: Number(plot.height) },
+        confidence: source.confidence,
+        legend: projectNativeLegendOffset(source)
+      }
+    };
+  };
+
+  // Canonical, source-independent Cartesian frame geometry. Native Prism
+  // frames are decoded once here; no native graph records reach draw logic.
+  // Existing .graph snapshots with the older native frame object are migrated
+  // through the same normalizer, without changing their original source bytes.
+  namespace.resolveEditableFrameLayout = function resolveEditableFrameLayout(value){
+    const source = value?.confidence === 'axis-cross-referenced'
+      ? namespace.resolveImportedFrameLayout(value) : value;
+    if(!source || typeof source !== 'object') return null;
+    if(source.version != null && source.version !== 1) return null;
+    const margins = source.baselineMargins;
+    const model = source.axisFrameModel;
+    if(!margins || !model) return null;
+    const sides = ['top', 'right', 'bottom', 'left'];
+    if(sides.some(side => !Number.isFinite(Number(margins[side])) || Number(margins[side]) < 0)) return null;
+    const axes = ['x', 'y'];
+    if(axes.some(axis => {
+      const entry = model[axis];
+      return !entry || !Number.isFinite(Number(entry.count)) || Number(entry.count) <= 0
+        || !Number.isFinite(Number(entry.fixed)) || !Number.isFinite(Number(entry.minimum))
+        || Number(entry.minimum) <= 0;
+    })) return null;
+    const originalLegend = source.legendOffset || source.source?.legend;
+    const legendOffset = Number.isFinite(Number(originalLegend?.gapX))
+      && Number.isFinite(Number(originalLegend?.offsetY))
+      ? { gapX: Number(originalLegend.gapX), offsetY: Number(originalLegend.offsetY) }
+      : null;
+    return {
+      version: 1,
+      baselineMargins: Object.fromEntries(sides.map(side => [side, Number(margins[side])])),
+      axisFrameModel: Object.fromEntries(axes.map(axis => [axis, {
+        count: Number(model[axis].count), fixed: Number(model[axis].fixed),
+        minimum: Number(model[axis].minimum)
+      }])),
+      legendOffset
+    };
+  };
+
+  namespace.resolveImportedLegendPosition = function resolveImportedLegendPosition(frameLayout, plotRect, fallback = {}){
+    const legend = frameLayout?.legendOffset || frameLayout?.source?.legend;
+    const plot = plotRect && typeof plotRect === 'object' ? plotRect : null;
+    const gapX = Number(legend?.gapX);
+    const offsetY = Number(legend?.offsetY);
+    if(!plot || !Number.isFinite(gapX) || !Number.isFinite(offsetY)) return fallback;
+    return {
+      x: Number(plot.x) + Number(plot.width) + gapX,
+      y: Number(plot.y) + offsetY
+    };
+  };
+
+  namespace.applyAxisLengthTarget = function applyAxisLengthTarget({ plan, target, frame, svgBox, reason, owner }){
+    // Never resize a graph from a stale plan belonging to another workspace
+    // tab. DOM frame measurements are only meaningful for the plan's owner.
+    if(owner && !ownerMatchesContext(plan?.owner, owner, {
+      requireOwnerIdentity: true, requireContextIdentity: true
+    })) return 'pending';
+    // A nonrepresentable target cannot become valid after another draw. Drop
+    // it once, rather than keeping a native import hint in editable state.
+    const x = Number(target?.x);
+    const y = Number(target?.y);
+    if(!Number.isFinite(x) || x <= 0 || !Number.isFinite(y) || y <= 0) return 'invalid';
+    if(!plan?.axisFrameModel) return 'pending';
+    const size = namespace.resolveFrameSizeForAxisLengths(plan, { x, y });
+    if(!size) return 'invalid';
+    if(!svgBox || !Number.isFinite(Number(frame?.width)) || !Number.isFinite(Number(frame?.height))
+      || typeof Shared.applyResizableBoxSize !== 'function') return 'pending';
+    const tolerance = 0.75;
+    if(Math.abs(plan.axisLengths.x - target.x) <= tolerance
+      && Math.abs(plan.axisLengths.y - target.y) <= tolerance) return 'settled';
+    const chrome = namespace.resolveFrameChromeForDrawableSize(svgBox, frame);
+    if(!chrome) return 'pending';
+    const width = Math.max(50, Math.round(size.width + chrome.width));
+    const height = Math.max(40, Math.round(size.height + chrome.height));
+    if(Math.abs(frame.width + chrome.width - width) <= tolerance
+      && Math.abs(frame.height + chrome.height - height) <= tolerance) return 'settled';
+    return Shared.applyResizableBoxSize(svgBox, {
+      axis: 'both', width, height, forceExact: true,
+      preserveAspectLock: false, updateAspectRatio: true, updateDefaults: false,
+      authorityMode: 'transient', suppressOnResize: true, reason
+    }) ? 'applied' : 'pending';
+  };
+
   namespace.resolveFrameChromeForDrawableSize = function resolveFrameChromeForDrawableSize(svgBox, drawableSize){
     if(!svgBox || !drawableSize){
       return null;
@@ -981,7 +1104,7 @@
     return deepFreeze({ ...nextPlan, contentEnvelope: nextEnvelope });
   }
 
-  function mergeViewportReservesIntoPlan(plan, projectionTargets){
+  function resolvePublishedViewportPlan(plan, projectionTargets, presentationCommitted){
     const target = (projectionTargets || []).find(node => node?.dataset?.graphContentBaseWidth != null);
     if(!target) return plan;
     const data = target.dataset;
@@ -994,6 +1117,10 @@
     };
     const envelope = { ...plan.contentEnvelope };
     const frame = plan.userFrame || {};
+    const authoritative = presentationCommitted
+      && Math.abs(Number(data.graphContentBaseWidth) - frame.width) <= 0.001
+      && Math.abs(Number(data.graphContentBaseHeight) - frame.height) <= 0.001
+      && SIDES.every(side => Number.isFinite(Number(data[`graphContentReserve${side[0].toUpperCase()}${side.slice(1)}`])));
     const sideConfig = {
       left: ['extensionLeft', 'minX', 'width'],
       top: ['extensionTop', 'minY', 'height'],
@@ -1003,7 +1130,9 @@
     let changed = false;
     Object.entries(sideConfig).forEach(([side, [extensionKey, edgeKey, frameKey]]) => {
       const reserve = reserveBySide[side];
-      if(reserve <= finite(envelope[extensionKey]) + 0.001) return;
+      if(authoritative
+        ? Math.abs(reserve - finite(envelope[extensionKey])) <= 0.001
+        : reserve <= finite(envelope[extensionKey]) + 0.001) return;
       envelope[extensionKey] = reserve;
       envelope[edgeKey] = side === 'left' || side === 'top'
         ? -reserve
@@ -1053,7 +1182,8 @@
         && ownerContext.commitPresentation(publicationPlan) === false){
         return false;
       }
-      publicationPlan = mergeViewportReservesIntoPlan(publicationPlan, projectionTargets);
+      publicationPlan = resolvePublishedViewportPlan(publicationPlan, projectionTargets,
+        typeof ownerContext.commitPresentation === 'function');
       if(typeof resizerApi?.commitCartesianLayout === 'function'
         && resizerApi.commitCartesianLayout(publicationPlan, { ...ownerContext, __cartesianPreflightPlan: publicationPlan }) === false){
         return false;

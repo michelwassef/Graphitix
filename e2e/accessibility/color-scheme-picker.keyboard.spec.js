@@ -110,7 +110,7 @@ test('color-scheme listbox supports arrow navigation and Escape focus return', a
   const selected = menu.locator('[role="option"][aria-selected="true"]:not(:disabled)').first();
   await expect(selected).toBeFocused();
   await page.keyboard.press('End');
-  await expect(menu.locator('[role="option"]:not(:disabled)').last()).toBeFocused();
+  await expect(menu.locator('[role="option"]:not(:disabled):visible').last()).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
   await expect(trigger).toHaveAttribute('aria-expanded', 'false');
@@ -139,7 +139,7 @@ test('color-scheme selector aligns previews and selection at desktop and narrow 
       const selected = menu.locator('[aria-selected="true"]');
       await expect(selected).toHaveCount(1);
       await expect(selected.locator('.color-scheme-picker__selection')).toBeVisible();
-      const swatches = await menu.locator('.color-scheme-picker__swatches').evaluateAll(nodes => nodes.map(node => ({
+      const swatches = await menu.getByRole('option').locator('.color-scheme-picker__swatches').evaluateAll(nodes => nodes.map(node => ({
         x: node.getBoundingClientRect().x,
         background: getComputedStyle(node).backgroundColor
       })));
@@ -192,3 +192,75 @@ for (const component of COMPONENT_CATALOG) {
   });
 }
 
+
+test('palette popup remains clickable where it overlaps the main toolbar', async ({ page }) => {
+  test.setTimeout(90000);
+  await installLocalCdnOverrides(page);
+  await page.setViewportSize({ width: 1280, height: 480 });
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true, loadExample: true });
+  const root = page.locator('#boxPage:not([hidden])');
+  const trigger = root.locator('.color-scheme-picker__button');
+  await trigger.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest' }));
+  await trigger.click();
+  const menu = root.locator('.color-scheme-picker__menu');
+  await expect(menu).toBeVisible();
+  const overlap = await menu.evaluate(node => {
+    const toolbar = node.closest('.workspace-page').querySelector('.workspace-page__topbar');
+    const a = node.getBoundingClientRect();
+    const b = toolbar.getBoundingClientRect();
+    const left = Math.max(a.left, b.left);
+    const right = Math.min(a.right, b.right);
+    const top = Math.max(a.top, b.top);
+    const bottom = Math.min(a.bottom, b.bottom);
+    return {
+      width: right - left, height: bottom - top,
+      hit: right > left && bottom > top && node.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2)),
+      menuTop: a.top, toolbarBottom: b.bottom
+    };
+  });
+  expect(overlap.width).toBeGreaterThan(0);
+  expect(overlap.height).toBeGreaterThan(0);
+  expect(overlap.hit, JSON.stringify(overlap)).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(trigger).toBeFocused();
+});
+
+
+test('inactive palette controls cannot command or project into a same-type sibling', async ({ page }) => {
+  test.setTimeout(120000);
+  await installLocalCdnOverrides(page);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  const component = { type: 'line', pageId: 'linePage' };
+  await openComponentFromWelcome(page, component, { first: true, loadExample: true });
+  const first = await page.evaluate(() => window.Main.session.getActiveTab().id);
+  await openComponentFromWelcome(page, component, { loadExample: true });
+  const second = await page.evaluate(() => window.Main.session.getActiveTab().id);
+  expect(second).not.toBe(first);
+  const outcome = await page.evaluate(({first, second}) => {
+    const session = window.Main.session;
+    const tabs = window.Shared.workspaceTabs;
+    const oldRoot = tabs.getMountedRoot(first, 'line');
+    const activeRoot = tabs.getMountedRoot(second, 'line');
+    if (!oldRoot || !activeRoot || oldRoot === activeRoot) throw Error('missing independent owner roots');
+    // Simulate a queued delegated event from a retained, connected old owner.
+    const host = document.createElement('div');
+    host.hidden = true;
+    host.dataset.workspaceTabId = first;
+    const stale = oldRoot.querySelector('[data-color-scheme-fieldset]').cloneNode(true);
+    host.append(stale);
+    document.body.append(host);
+    try {
+      const before = JSON.stringify(session.getActiveTab().payload);
+      const oldBefore = JSON.stringify(tabs.resolveTab(first).payload);
+      stale.querySelector('[data-color-scheme-toggle]').click();
+      const opened = !stale.querySelector('.color-scheme-picker__menu').hidden;
+      stale.querySelector('[data-scheme-id="aaas"]').click();
+      return { opened, unchanged: before === JSON.stringify(session.getActiveTab().payload),
+        oldUnchanged: oldBefore === JSON.stringify(tabs.resolveTab(first).payload) };
+    } finally { host.remove(); }
+  }, {first, second});
+  expect(outcome).toEqual({ opened: false, unchanged: true, oldUnchanged: true });
+});

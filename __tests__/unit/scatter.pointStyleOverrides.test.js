@@ -1,11 +1,12 @@
+const { loadComponentTestBootstrap } = require('../../test-support/componentTestBootstrap');
+
 describe('Scatter point Fill/Shape overrides', () => {
   beforeEach(() => {
     jest.resetModules();
     global.Main = {};
     global.Components = {};
     global.Shared = {};
-    require('../../js/shared/componentLifecycle.js');
-    require('../../js/components/scatter.js');
+    loadComponentTestBootstrap('scatter');
   });
 
   test('keeps an edited point style when unique labels use uniform defaults', () => {
@@ -18,7 +19,8 @@ describe('Scatter point Fill/Shape overrides', () => {
       styleOverride: { fill: '#ff0000', shape: 'triangle' }
     })).toEqual({
       fill: '#ff0000',
-      shape: 'triangle'
+      shape: 'triangle',
+      legendLabel: ''
     });
 
     expect(hooks.resolveLabelVisualStyle('sample-9', {
@@ -27,7 +29,30 @@ describe('Scatter point Fill/Shape overrides', () => {
       fallbackShape: 'square'
     })).toEqual({
       fill: '#000000',
-      shape: 'circle'
+      shape: 'circle',
+      legendLabel: ''
+    });
+  });
+
+  test('orders grouped legends by dataset identity rather than first nonempty observation', () => {
+    const hooks = window.Components.scatter.__testHooks;
+    const points = [
+      { seriesId:'C', datasetIndex:2, series:'Third' },
+      { seriesId:'A', datasetIndex:0, series:'First' },
+      { seriesId:'B', datasetIndex:1, series:'Second' },
+      { seriesId:'C', datasetIndex:2, series:'Third' }
+    ];
+    expect(hooks.buildGroupedLegendSeries(points).map(e => e.id)).toEqual(['A','B','C']);
+  });
+
+  test('keeps a Prism legend label separate from the data group name', () => {
+    const hooks = window.Components.scatter.__testHooks;
+    expect(hooks.resolveLabelVisualStyle('Lymphoma', {
+      styleOverride: { fill: '#ff00ff', legendLabel: 'Lymphoma > EZH2 LOF' }
+    })).toEqual({
+      fill: '#ff00ff',
+      shape: 'circle',
+      legendLabel: 'Lymphoma > EZH2 LOF'
     });
   });
 

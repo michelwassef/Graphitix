@@ -113,58 +113,39 @@ describe('Regression controls persistence', () => {
     registerActiveProductionTab({ type: 'line', tabId: lineTabId, root: lineRoot });
     line.ensure({ tabId: lineTabId, root: lineRoot, reason: 'regression-persistence-test' });
 
-    const hot = line.getHot();
-    expect(hot).toBeTruthy();
-    const matrix = hot.getData();
-    matrix[0][0] = 'X';
-    matrix[0][1] = 'Series1';
-    matrix[0][2] = 'Series2';
-    matrix[1][0] = 0; matrix[1][1] = 1; matrix[1][2] = 1;
-    matrix[2][0] = 1; matrix[2][1] = 4; matrix[2][2] = 1;
-    matrix[3][0] = 2; matrix[3][1] = 9; matrix[3][2] = 4;
-    matrix[4][0] = 3; matrix[4][1] = 16; matrix[4][2] = 9;
-    hot.loadData(matrix);
-
-    const regressionSelect = document.getElementById('lineRegressionMode');
-    regressionSelect.value = 'linear';
-    regressionSelect.dispatchEvent(new window.Event('change'));
-
-    line.draw({ tabId: lineTabId, reason: 'regression-persistence-test', force: true });
-    await new Promise(resolve => setTimeout(resolve, 0));
+    const payload = line.createEmptyPayload();
+    payload.data = [
+      ['X', 'Series1', 'Series2'], [0, 1, 1], [1, 4, 1], [2, 9, 4], [3, 16, 9]
+    ];
+    payload.config.regression = { ...payload.config.regression, mode: 'linear' };
+    const meta = { tabId: lineTabId, reason: 'regression-persistence-test' };
+    await line.loadFromPayload(payload, meta);
+    await line.draw({ ...meta, force: true });
+    expect((await line.awaitReadyForSnapshot({ ...meta, timeoutMs: 10000, settleFrames: 1 }))?.ok).toBe(true);
     const computeBtn = document.getElementById('lineComputeStats');
     expect(computeBtn).toBeTruthy();
+    expect(computeBtn.disabled).toBe(false);
     computeBtn.click();
-    let retries = 30;
-    while(retries > 0){
-      const nextPayload = line.getPayload();
-      const nextSummaries = nextPayload?.config?.regression?.seriesSummaries;
-      if(Array.isArray(nextSummaries) && nextSummaries.length > 0){
-        break;
-      }
-      // Stats compute can settle asynchronously through the component scheduler.
-      await new Promise(resolve => setTimeout(resolve, 0));
-      retries -= 1;
-    }
+    await waitFor(() => {
+      const summaries = line.getPayload()?.config?.regression?.seriesSummaries;
+      return summaries?.length === 2 ? summaries : null;
+    }, { timeout: 10000 });
 
     const saved = line.getPayload();
     expect(saved.config.regression.mode).toBe('linear');
     const summaries = saved.config.regression.seriesSummaries;
     expect(Array.isArray(summaries)).toBe(true);
-    expect(summaries.length).toBeGreaterThan(0);
+    expect(summaries).toHaveLength(2);
+    expect(summaries.map(item => item.name)).toEqual(['Series1', 'Series2']);
     const firstSummary = summaries[0];
     expect(firstSummary).toEqual(expect.objectContaining({
       mode: 'linear'
     }));
     const normalizedName = String(firstSummary?.name || '').replace(/\s+/g, '').toLowerCase();
     expect(normalizedName).toBe('series1');
-    const summaryPayload = firstSummary.summary || firstSummary;
-    expect(summaryPayload).toBeTruthy();
-    if(summaryPayload.metrics){
-      expect(summaryPayload.metrics).toEqual(expect.objectContaining({
-        sampleSize: expect.any(Number)
-      }));
-    }else{
-      expect(summaryPayload).toBeTruthy();
+    for(const entry of summaries){
+      expect(entry.summary).toBeTruthy();
+      expect(entry.summary.metrics).toEqual(expect.objectContaining({ sampleSize: 4 }));
     }
   });
 });

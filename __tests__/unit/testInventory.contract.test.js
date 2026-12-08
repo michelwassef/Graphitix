@@ -1,10 +1,12 @@
 'use strict';
+const { isGovernedE2ESkip, parseSkipPolicy } = require('../../test-support/skipGovernance.js');
 
 const path = require('path');
 const fs = require('fs');
 const {
   EXPECTED_COMPONENT_TYPES,
   collectStaticInventory,
+  collectSkipDeclarations,
   findDuplicateJestProjectPaths,
   validateSuppressedFailurePolicy
 } = require('../../scripts/test-inventory.cjs');
@@ -94,12 +96,12 @@ describe('test inventory static contract', () => {
     expect(inventory.patterns.e2eContractSuppressedFailures.count).toBe(0);
   });
 
-  test('requires every conditional skip to state its reason and keeps E2E skips Chromium-scoped', () => {
+  test('requires every conditional skip to state its reason and governed browser or fixture scope', () => {
     const inventory = collectStaticInventory(path.resolve(__dirname, '../..'));
     expect(inventory.patterns.fixmes.count).toBe(0);
     for (const fileRecord of inventory.patterns.skipDeclarations.files) {
       for (const match of fileRecord.matches) {
-        expect(match.text).toMatch(/,\s*['"`][^'"`\r\n]+['"`]/);
+        expect(match.reasonText || /,\s*['"`][^'"`\r\n]+['"`]/.test(match.text)).toBeTruthy();
         expect(match.skipPolicy).toEqual({
           issueId: expect.any(String),
           owner: expect.any(String),
@@ -107,10 +109,100 @@ describe('test inventory static contract', () => {
           removalGate: expect.any(String)
         });
         if (fileRecord.file.startsWith('e2e/')) {
-          expect(match.text).toMatch(/browserName/);
-          expect(match.text).toMatch(/chromium/i);
+          expect(isGovernedE2ESkip(match)).toBe(true);
         }
       }
+    }
+  });
+
+  test('private witness provisioning distinguishes optional, mandatory and broken inputs', () => {
+    const os = require('node:os');
+    const { privateWitnessUnavailable } = require('../../e2e/helpers/privateWitness');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'graphitix-witness-'));
+    const filename = path.join(directory, 'fixture.prism');
+    const original = process.env;
+    const key = 'GRAPHITIX_TEST_PRIVATE_WITNESS';
+    try {
+      process.env = { ...original };
+      delete process.env[key];
+      delete process.env.GRAPHITIX_REQUIRE_PRIVATE_WITNESSES;
+      expect(() => privateWitnessUnavailable('UNRELATED_FLAG')).toThrow(TypeError);
+      expect(privateWitnessUnavailable(key)).toBe(true);
+      process.env.GRAPHITIX_REQUIRE_PRIVATE_WITNESSES = '1';
+      expect(() => privateWitnessUnavailable(key)).toThrow(key);
+      process.env[key] = filename;
+      expect(() => privateWitnessUnavailable(key)).toThrow(key);
+      fs.writeFileSync(filename, 'test');
+      expect(privateWitnessUnavailable(key)).toBe(false);
+      process.env[key] = directory;
+      expect(() => privateWitnessUnavailable(key)).toThrow(key);
+    } finally {
+      process.env = original;
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('private witness scope does not admit arbitrary skip conditions', () => {
+    const policy = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning]';
+    const governed = text => isGovernedE2ESkip({
+      text,
+      skipPolicy: parseSkipPolicy(text),
+      privateWitnessCheck: /privateWitnessUnavailable\s*\(/.test(text),
+      fixtureProvisioningCondition: /privateWitnessUnavailable\s*\(/.test(text)
+    });
+    expect(governed(`test.skip(privateWitnessUnavailable('GRAPHITIX_PRISM_A', 'GRAPHITIX_PRISM_B'), '${policy} Missing fixture');`)).toBe(true);
+    expect(governed(`test.skip(true, '${policy} Broken test');`)).toBe(false);
+    expect(governed(`test.skip(!fixture, '${policy} Missing fixture');`)).toBe(false);
+    expect(isGovernedE2ESkip({
+      skipPolicy: parseSkipPolicy(policy), privateWitnessCheck: true,
+      fixtureProvisioningCondition: false
+    })).toBe(false);
+  });
+
+  test('resolves policy constants and dynamic private witness keys through the AST', () => {
+    const rootDir = path.resolve(__dirname, '../..');
+    const declarations = collectSkipDeclarations(
+      ['e2e/prism/prism.automatic-statistical-results.spec.js'], rootDir
+    ).files[0].matches;
+    const skip = declarations.find(match => match.line === 72);
+    expect(skip.skipPolicy?.removalGate).toBe('private-native-fixture-provisioning');
+    expect(skip.reasonText).toMatch(/\[skip-policy/);
+    expect(isGovernedE2ESkip(skip)).toBe(true);
+  });
+
+  test('external fixture policy accepts only a missing fixture path condition', () => {
+    const policy = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=external-fixture-provisioning]';
+    expect(isGovernedE2ESkip({
+      skipPolicy: parseSkipPolicy(policy), externalFixtureCheck: true,
+      fixtureProvisioningCondition: true
+    })).toBe(true);
+    expect(isGovernedE2ESkip({
+      skipPolicy: parseSkipPolicy(policy), externalFixtureCheck: false
+    })).toBe(false);
+  });
+
+  test('external fixture checks reject unrelated flags and enforce strict paths', () => {
+    const os = require('node:os');
+    const { externalFixtureUnavailable } = require('../../e2e/helpers/privateWitness');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'graphitix-external-fixture-'));
+    const key = 'GRAPHITIX_TEST_EXTERNAL_FIXTURE';
+    const original = process.env;
+    try {
+      process.env = { ...original };
+      delete process.env[key];
+      delete process.env.GRAPHITIX_REQUIRE_PRIVATE_WITNESSES;
+      expect(() => externalFixtureUnavailable('UNRELATED_FLAG')).toThrow(TypeError);
+      expect(externalFixtureUnavailable(key)).toBe(true);
+      process.env.GRAPHITIX_REQUIRE_PRIVATE_WITNESSES = '1';
+      expect(() => externalFixtureUnavailable(key)).toThrow(key);
+      process.env[key] = directory;
+      expect(externalFixtureUnavailable(key)).toBe(false);
+      expect(() => externalFixtureUnavailable(key, path.join(directory, 'missing'))).toThrow(key);
+      fs.writeFileSync(path.join(directory, 'fixture.prism'), 'fixture');
+      expect(externalFixtureUnavailable(key, path.join(directory, 'fixture.prism'))).toBe(false);
+    } finally {
+      process.env = original;
+      fs.rmSync(directory, { recursive: true, force: true });
     }
   });
 

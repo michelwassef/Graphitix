@@ -421,5 +421,33 @@ describe('Component statistical engines vs Python oracle', () => {
       expect(js['survival-trend'].df).toBe(ref.df);
     }
   });
+
+  testWithOracle('DeLong uses paired subject identities and independent midrank variance',()=>{
+    const a=[4,3,2,1,6,2,3,1].map((score,i)=>({score,observationIndex:i,label:i%2}));
+    const b=a.map((row,i)=>({...row,score:[3,4,1,2,5,3,2,1][i]}));
+    const perfect=a.map(row=>({...row,score:row.label}));
+    const cases=[
+      {id:'tied',operation:'roc_delong_diff',payload:{pairs1:a,pairs2:b.slice().reverse(),alpha:0.1}},
+      {id:'missing',operation:'roc_delong_diff',payload:{pairs1:a,pairs2:b.filter(row=>row.observationIndex!==3),alpha:0.01}},
+      {id:'degenerate',operation:'roc_delong_diff',payload:{pairs1:perfect,pairs2:perfect.map(row=>({...row,score:-row.score})),alpha:0.05}}
+    ];
+    const refs=indexOracleResults(runPythonOracle(cases));
+    for(const c of cases){
+      const p=c.payload,actual=rocHooks.delongCurveDiff(p.pairs1,p.pairs2,p.alpha);
+      const ref=refs.get(c.id);
+      expect(ref.ok).toBe(true);
+      expect(actual.inferenceAvailable).toBe(ref.result.inferenceAvailable);
+      expect(actual.pairedCount).toBe(ref.result.pairedCount);
+      expectClose(actual.diff,ref.result.diff,c.id+'.diff',{abs:1e-14,rel:1e-12});
+      expectClose(actual.se,ref.result.se,c.id+'.se',{abs:1e-14,rel:1e-12});
+      if(!actual.inferenceAvailable){
+        expect(actual.p).toBeNull();expect(actual.ci).toBeNull();
+      }else{
+        expectClose(actual.p,ref.result.p,c.id+'.p',{abs:1e-10,rel:1e-9});
+        actual.ci.forEach((v,i)=>expectClose(v,ref.result.ci[i],c.id+'.ci'+i,{abs:1e-10,rel:1e-9}));
+      }
+    }
+  });
+
 });
 

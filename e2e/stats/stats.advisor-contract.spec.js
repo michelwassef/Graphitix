@@ -95,8 +95,11 @@ test('Pie does not present asymptotic G as a sparse-count remedy', async ({ page
   await page.screenshot({ path: info.outputPath('sparse-advisor.png') });
   expect(summary).not.toContain('Sparse expected counts suggest using the likelihood-ratio G-test');
   expect(summary).not.toContain('Sparse categories are better handled by the likelihood-ratio G-test');
-  await expect(advisor.getByRole('button', { name: 'Apply recommendation' })).toBeDisabled();
-  await expect(advisor.locator('.stats-advisor__summary')).toContainText('asymptotic');
+  await expect(advisor.locator('.stats-advisor__summary')).toContainText('exact conditional');
+  const apply = advisor.getByRole('button', { name: 'Apply recommendation' });
+  await expect(apply).toBeEnabled();
+  await apply.click();
+  expect(await appliedSettings(page, 'pie')).toMatchObject({ scope: 'all', test: 'exact' });
 });
 
 for (const type of ['scatter', 'line', 'roc', 'survival']) {
@@ -229,7 +232,7 @@ for(const type of Object.keys(presets)){
       box:{statsTest:'parametric',statsPaired:false,statsOmnibusParametricVariant:'welch'},
       scatter:{statType:'none',regressionMode:'linear',showLine:true,showCI:true,showPI:true},
       line:{statType:'spearman',regressionMode:'linear',showTrendLine:true,showIntervals:false},
-      pie:{scope:'all',test:'chi-square',correction:'none'},
+      pie:{scope:'all',test:'auto',correction:'none'},
       roc:{diffMethod:'bootstrap',stateMethod:'bootstrap'},
       survival:{showHazardRatios:false,fitCoxModel:false}
     }[type];
@@ -278,7 +281,10 @@ test('Scatter Apply rechecks source edits without using its previously rendered 
     const owner=window.Components.scatter.__testHooks.getSession(window.Main.session.workspaceState.activeTabId);
     const hot=owner.managers.hot;
     const data=hot.getData().map((row,index)=>index===0?row:row.map(()=>null));
-    hot.loadData(data);
+    hot.loadData(data,{source:'advisor-test-edit',recordUndo:true});
+    if(hot.getData().slice(1).some(row=>row.some(value=>value!==null && value!=='' && value!==undefined))){
+      throw new Error('Invalid-data fixture did not clear the source observations');
+    }
   });
   await apply.evaluate(node=>node.click());
   expect(await appliedSettings(page,'scatter')).toEqual(before);
@@ -297,7 +303,7 @@ for(const type of ['box','line','pie','roc','survival']){
       const component=window.Components[type];
       const owner=type==='line'?component.__testHooks.getActiveSession():component.__testHooks.getSession(window.Main.session.workspaceState.activeTabId);
       const hot=owner.managers.hot;
-      const data=hot.getData();
+      const data=hot.getData().map(row=>row.slice());
       if(type==='pie'){
         // A category with no valid counts must not disappear from eligibility.
         data[1]=data[1].map((value,column)=>column===0?value:'invalid');
@@ -305,7 +311,13 @@ for(const type of ['box','line','pie','roc','survival']){
         // Survival uses fixed column headers; its first grid row is an observation.
         for(let index=type==='survival'?0:1;index<data.length;index++){ data[index]=data[index].map(()=>null); }
       }
-      hot.loadData(data);
+      hot.loadData(data,{source:'advisor-test-edit',recordUndo:true});
+      const committed=hot.getData();
+      if(type==='pie'){
+        if(committed[1][1]!=='invalid') throw new Error('Invalid count was not committed');
+      }else if(committed.slice(type==='survival'?0:1).some(row=>row.some(value=>value!==null && value!=='' && value!==undefined))){
+        throw new Error('Invalid-data fixture did not clear the source observations');
+      }
     },type);
     await apply.evaluate(node=>node.click());
     expect(await appliedSettings(page,type)).toEqual(before);
@@ -321,9 +333,12 @@ for(const type of ['line','scatter']){
       const component=window.Components[type];
       const owner=type==='line'?component.__testHooks.getActiveSession():component.__testHooks.getSession(window.Main.session.workspaceState.activeTabId);
       const hot=owner.managers.hot;
-      const data=hot.getData();
+      const data=hot.getData().map(row=>row.slice());
       for(const row of data.slice(1)){ row[type==='line'?0:1]=1; }
-      hot.loadData(data);
+      hot.loadData(data,{source:'advisor-test-edit',recordUndo:true});
+      if(hot.getData().slice(1).some(row=>row[type==='line'?0:1]!==1)){
+        throw new Error('Constant-X fixture was not committed');
+      }
     },type);
     await advisor.locator('.stats-advisor__toggle').click();
     await configure(advisor,type);
@@ -336,9 +351,8 @@ test('Scatter second pass association-only ignores unused power-fit restrictions
   const advisor=await open(page,'scatter');
   await page.evaluate(()=>{
     const owner=window.Components.scatter.__testHooks.getSession(window.Main.session.workspaceState.activeTabId);
-    const data=owner.managers.hot.getData();
-    data[1][1]=-1;
-    owner.managers.hot.loadData(data);
+    owner.managers.hot.setDataAtCell(1,1,-1,'edit');
+    if(owner.managers.hot.getData()[1][1]!==-1) throw new Error('Negative-X fixture was not committed');
   });
   await advisor.locator('.stats-advisor__toggle').click();
   await advisor.locator('details.stats-advisor__model-options > summary').click();
@@ -352,7 +366,7 @@ test('Line second pass forecasting respects the engine minimum sample',async({pa
   const advisor=await open(page,'line');
   await page.evaluate(()=>{
     const owner=window.Components.line.__testHooks.getActiveSession();
-    owner.managers.hot.loadData(owner.managers.hot.getData().slice(0,4));
+    owner.managers.hot.loadData(owner.managers.hot.getData().slice(0,4),{source:'advisor-test-edit',recordUndo:true});
   });
   await advisor.locator('.stats-advisor__toggle').click();
   await advisor.locator('input[data-advisor-question=line-advisor-analysisGoal][value=forecast]').check();
@@ -395,7 +409,11 @@ test('Pie second pass checks sparse expectations in each requested pair',async({
   await advisor.locator('.stats-advisor__toggle').click();
   await expect(advisor.locator('.stats-advisor__hint').first()).toContainText('Detected 3');
   expect(await page.evaluate(()=>window.Components.pie.__testHooks.computeContingencyTest([[1,1,100],[10,10,90]],{}).minExpected)).toBeGreaterThanOrEqual(5);
-  await expect(advisor.getByRole('button',{name:'Apply recommendation'})).toBeDisabled();
+  await expect(advisor.locator('.stats-advisor__summary')).toContainText('exact conditional');
+  const apply=advisor.getByRole('button',{name:'Apply recommendation'});
+  await expect(apply).toBeEnabled();
+  await apply.click();
+  expect(await appliedSettings(page,'pie')).toMatchObject({scope:'all',test:'exact',correction:'holm'});
 });
 
 test('Survival second pass retains an unsupported saved time-dependent answer',async({page})=>{
@@ -419,7 +437,7 @@ test('Box second pass requires aligned rows for a paired recommendation',async({
   await page.evaluate(()=>{
     const owner=window.Components.box.__testHooks.getSession(window.Main.session.workspaceState.activeTabId);
     const header=owner.managers.hot.getData()[0];
-    owner.managers.hot.loadData([header,[1,null],[2,null],[null,3],[null,4]]);
+    owner.managers.hot.loadData([header,[1,null],[2,null],[null,3],[null,4]],{source:'advisor-test-edit',recordUndo:true});
   });
   const conditions=page.locator('#boxPage .stats-conditions-checkboxes input[type=checkbox]');
   for(let index=await conditions.count()-1;index>=2;index--){await conditions.nth(index).uncheck();}
@@ -431,7 +449,7 @@ test('Box second pass requires aligned rows for a paired recommendation',async({
   await page.evaluate(()=>{
     const owner=window.Components.box.__testHooks.getSession(window.Main.session.workspaceState.activeTabId);
     const header=owner.managers.hot.getData()[0];
-    owner.managers.hot.loadData([header,[1,3],[2,4]]);
+    owner.managers.hot.loadData([header,[1,3],[2,4]],{source:'advisor-test-edit',recordUndo:true});
   });
   await advisor.locator('.stats-advisor__toggle').click();
   await advisor.locator('.stats-advisor__toggle').click();

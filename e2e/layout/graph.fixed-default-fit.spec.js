@@ -108,7 +108,7 @@ test('all components use identical default zoom at desktop and narrow browser si
       await expect.poll(async () => {
         const figure = await readFigure(page, component);
         const browserScale = await page.evaluate(() => window.Shared.chartStyle.getDefaultGraphViewScale());
-        const expected = references.get(width) ?? Math.round(Math.max(0.5,
+        const expected = references.get(width) ?? Math.round(Math.max(0.01,
           Math.floor(browserScale * 1000) / 1000) * 100) / 100;
         return figure.zoom === expected && figure.controlsContained;
       }, { message: `${component.type} shares default zoom at ${width}px` }).toBe(true);
@@ -147,7 +147,7 @@ test('scatter: fit/manual viewing stays isolated and survives archive reopen wit
   };
   await activate(first.tabId);
   expect((await readFigure(page, component)).view.mode).toBe('fit');
-  expect((await readFigure(page, component)).base).toEqual([360, 360]);
+  expect((await readFigure(page, component)).base).toEqual([300, 300]);
   await activate(second.tabId);
   expect((await readFigure(page, component)).view).toEqual(second.view);
   const archive = await buildWorkspaceArchive(page, { useWorker: false });
@@ -176,10 +176,10 @@ test('scatter: fit/manual viewing stays isolated and survives archive reopen wit
   expect(reopenedFitTabId).not.toBe('');
   const reopenedFitFrames = await activateAndCaptureZoomFrames(page, reopenedFitTabId);
   const reopenedFit = await readFigure(page, component);
-  const viewportFitZoom = await page.evaluate(() => Math.round(Math.max(0.5,
+  const viewportFitZoom = await page.evaluate(() => Math.round(Math.max(0.01,
     Math.floor(window.Shared.chartStyle.getDefaultGraphViewScale() * 1000) / 1000) * 100) / 100);
   expect(reopenedFit.view).toEqual({ version: 1, mode: 'fit' });
-  expect(reopenedFit.base).toEqual([360, 360]);
+  expect(reopenedFit.base).toEqual([300, 300]);
   expect(reopenedFit.zoom).toBe(viewportFitZoom);
   expect(reopenedFitFrames.every(frame => frame.view?.mode === 'fit'
     && Math.abs(frame.zoom - viewportFitZoom) < 0.002
@@ -213,7 +213,7 @@ for (const component of COMPONENT_CATALOG) {
     await page.goto('/index.html');
     await installInitialFitZoomCapture(page);
     await openComponentFromWelcome(page, component, { first: true, loadExample: true });
-    await expect.poll(async () => (await readFigure(page, component)).base).toEqual([360, 360]);
+    await expect.poll(async () => (await readFigure(page, component)).base).toEqual([300, 300]);
     await waitForComponentOwnerReady(page, component, {
       requireMountedRoot: true, requirePublished: true, requireIdle: true, timeout: 30_000
     });
@@ -228,7 +228,7 @@ for (const component of COMPONENT_CATALOG) {
     expect(initial.exportSize).not.toBeNull();
     expect(initial.view).toEqual({ version: 1, mode: 'fit' });
     expect(initial.saved.graphView).toEqual(initial.view);
-    expect(initial.saved.svgBox.style.width).toBe('360px');
+    expect(initial.saved.svgBox.style.width).toBe('300px');
     expect(initial.saved.svgBox.dataset.resizerZoomLevel).toBe('1');
 
     await page.setViewportSize({ width: 1920, height: 1080 });
@@ -252,12 +252,12 @@ for (const component of COMPONENT_CATALOG) {
     expect(fitted.zoom).toBe(initial.zoom);
     expect(fitted.base).toEqual(initial.base);
     expect(fitted.exportSize).toEqual(initial.exportSize);
-    expect(fitted.saved.svgBox.style.width).toBe('360px');
+    expect(fitted.saved.svgBox.style.width).toBe('300px');
     await page.setViewportSize({ width: 640, height: 450 });
     await expect.poll(async () => {
       const narrow = await readFigure(page, component);
       return narrow.controlsContained;
     }).toBe(true);
-    expect((await readFigure(page, component)).base).toEqual([360, 360]);
+    expect((await readFigure(page, component)).base).toEqual([300, 300]);
   });
 }

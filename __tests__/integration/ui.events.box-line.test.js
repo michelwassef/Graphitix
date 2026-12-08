@@ -208,10 +208,16 @@ describe('UI events: Box and Line', () => {
 
     valueInput.value = '16.5';
     valueInput.dispatchEvent(new Event('change', { bubbles: true }));
-    toggles[1].checked = true; // line toggle
-    toggles[1].dispatchEvent(new Event('change', { bubbles: true }));
-    textInput.value = 'Threshold';
-    textInput.dispatchEvent(new Event('change', { bubbles: true }));
+    // A changed mark position rebuilds its row binding. Nonstructural
+    // edits below must keep the new projection mounted.
+    expect(row.isConnected).toBe(false);
+    const lineToggle = panel.querySelectorAll('.axis-controls-panel__extra-row input[type="checkbox"]')[1];
+    lineToggle.checked = true;
+    lineToggle.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(lineToggle.isConnected).toBe(true);
+    const liveLabel = panel.querySelector('.axis-controls-panel__extra-row input[type="text"]');
+    liveLabel.value = 'Threshold';
+    liveLabel.dispatchEvent(new Event('change', { bubbles: true }));
     await flushAsyncWork(10);
 
     const extraLine = document.querySelector('#boxPlot svg [data-additional-line-control="1"]');
@@ -310,8 +316,8 @@ describe('UI events: Box and Line', () => {
     const groupedExample = window.Shared.exampleDatasets.get('line', 'groupedDoseResponse');
     expect(groupedData[0].slice(0, 7)).toEqual([
       groupedExample.data[0][0],
-      groupedExample.data[0][1], '', '',
-      groupedExample.data[0][4], '', ''
+      groupedExample.meta.groupLabels[0], '', '',
+      groupedExample.meta.groupLabels[1], '', ''
     ]);
     expect(groupedData[1].slice(0, 7)).toEqual(groupedExample.data[1]);
     const replicatesInput = document.getElementById('lineReplicates');
@@ -364,10 +370,14 @@ describe('UI events: Box and Line', () => {
 
     valueInput.value = '60';
     valueInput.dispatchEvent(new Event('change', { bubbles: true }));
-    toggles[1].checked = true;
-    toggles[1].dispatchEvent(new Event('change', { bubbles: true }));
-    textInput.value = 'Goal';
-    textInput.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(row.isConnected).toBe(false);
+    const lineToggle = panel.querySelectorAll('.axis-controls-panel__extra-row input[type="checkbox"]')[1];
+    lineToggle.checked = true;
+    lineToggle.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(lineToggle.isConnected).toBe(true);
+    const liveLabel = panel.querySelector('.axis-controls-panel__extra-row input[type="text"]');
+    liveLabel.value = 'Goal';
+    liveLabel.dispatchEvent(new Event('change', { bubbles: true }));
     await flushAsyncWork(10);
 
     const lineComponent = window.Components?.line;
@@ -618,7 +628,7 @@ describe('UI events: Box and Line', () => {
       expect(Number(swatch.getAttribute('width'))).toBeGreaterThan(Number(swatch.getAttribute('height')));
       expect(swatch.getAttribute('fill')).toBeTruthy();
       expect(swatch.getAttribute('stroke')).toBeTruthy();
-      expect(Number(swatch.getAttribute('stroke-width'))).toBe(0);
+      expect(Number(swatch.getAttribute('stroke-width'))).toBe(1);
     });
     const swatchFills = swatches.map(swatch => swatch.getAttribute('fill')).filter(Boolean);
     expect(new Set(swatchFills).size).toBe(2);
@@ -632,10 +642,10 @@ describe('UI events: Box and Line', () => {
         expect(bodies.length).toBeGreaterThan(0);
         const legendWidth = Number(key.getAttribute('stroke-width'));
         expect(legendWidth).toBe(expectedWidths[groupIndex]);
-        bodies.forEach(body => expect(Number(body.getAttribute('stroke-width'))).toBe(legendWidth));
+        bodies.forEach(body => expect(window.Shared.svgGeometry.getStrokeWidth(body)).toBe(legendWidth));
       });
     };
-    assertOutlineAgreement([0, 0]);
+    assertOutlineAgreement([1, 1]);
     let payload = boxComponent.getPayload?.();
     payload.config.shapeGlobalStyle = { ...(payload.config.shapeGlobalStyle || {}), thickness: 2 };
     boxComponent.loadFromPayload(payload);

@@ -1,22 +1,6 @@
 describe('Shared.themeCatalog', () => {
   let catalog;
 
-  const DARK_SCHEME = {
-    id: 'dark',
-    label: 'Dark',
-    tokens: { background: '#1a1a2e', textColor: '#f2f2f2' }
-  };
-  const LIGHT_SCHEME = {
-    id: 'scientific',
-    label: 'Scientific',
-    tokens: { background: '#ffffff', textColor: '#000000' }
-  };
-  const COLORBLIND_SCHEME = {
-    id: 'colorblind',
-    label: 'Colorblind',
-    tokens: {}
-  };
-
   beforeEach(() => {
     jest.resetModules();
     delete window.Shared;
@@ -24,138 +8,100 @@ describe('Shared.themeCatalog', () => {
     catalog = window.Shared.themeCatalog;
   });
 
-  test('exposes the expected API', () => {
-    expect(typeof catalog.registerScheme).toBe('function');
-    expect(typeof catalog.registerAll).toBe('function');
-    expect(typeof catalog.getScheme).toBe('function');
-    expect(typeof catalog.list).toBe('function');
-    expect(typeof catalog.setTypeDefault).toBe('function');
-    expect(typeof catalog.getTypeDefault).toBe('function');
-    expect(typeof catalog.setTypeOptions).toBe('function');
-    expect(typeof catalog.getTypeOptions).toBe('function');
-    expect(typeof catalog.snapshot).toBe('function');
+  test('built-in definitions are available before UI initialization', () => {
+    const schemes = catalog.list();
+    expect(schemes).toHaveLength(40);
+    expect(schemes.map(s => s.id)).toEqual([...new Set(schemes.map(s => s.id))].sort());
+    expect(catalog.getScheme('normal')).toBeDefined();
+    expect(catalog.getScheme('dark-light')).toBeDefined();
+    expect(catalog.registerScheme).toBeUndefined();
+    expect(catalog.registerAll).toBeUndefined();
   });
 
-  describe('registerScheme', () => {
-    test('returns true and stores a frozen scheme', () => {
-      expect(catalog.registerScheme('dark', DARK_SCHEME)).toBe(true);
-      const retrieved = catalog.getScheme('dark');
-      expect(retrieved).not.toBeNull();
-      expect(Object.isFrozen(retrieved)).toBe(true);
-    });
-
-    test('normalises id to lowercase', () => {
-      catalog.registerScheme('SCIENTIFIC', LIGHT_SCHEME);
-      expect(catalog.getScheme('scientific')).not.toBeNull();
-      expect(catalog.getScheme('SCIENTIFIC')).not.toBeNull();
-    });
-
-    test('trims whitespace from id', () => {
-      catalog.registerScheme('  dark  ', DARK_SCHEME);
-      expect(catalog.getScheme('dark')).not.toBeNull();
-    });
-
-    test('uses scheme.id when first arg is falsy', () => {
-      catalog.registerScheme(null, DARK_SCHEME);
-      expect(catalog.getScheme('dark')).not.toBeNull();
-    });
-
-    test('returns false for missing id and scheme.id', () => {
-      expect(catalog.registerScheme('', {})).toBe(false);
-    });
-
-    test('returns false when scheme is not an object', () => {
-      expect(catalog.registerScheme('x', null)).toBe(false);
-      expect(catalog.registerScheme('x', 'string')).toBe(false);
-    });
-
-    test('overwrites an existing scheme', () => {
-      catalog.registerScheme('dark', { id: 'dark', label: 'Old' });
-      catalog.registerScheme('dark', { id: 'dark', label: 'New' });
-      expect(catalog.getScheme('dark').label).toBe('New');
-    });
-
-    test('forces id on the stored object to the normalised key', () => {
-      catalog.registerScheme('DARK', DARK_SCHEME);
-      expect(catalog.getScheme('dark').id).toBe('dark');
-    });
+  test.each(['categorical', 'sequential'])('every scheme has valid non-empty %s colors', property => {
+    for (const scheme of catalog.list()) {
+      expect(scheme[property].length).toBeGreaterThan(0);
+      expect(scheme[property].every(color => /^#[0-9a-f]{6}$/i.test(color))).toBe(true);
+    }
   });
 
-  describe('registerAll', () => {
-    test('registers multiple schemes at once', () => {
-      const result = catalog.registerAll({
-        dark: DARK_SCHEME,
-        scientific: LIGHT_SCHEME,
-        colorblind: COLORBLIND_SCHEME
-      });
-      expect(result.length).toBe(3);
-      expect(catalog.getScheme('dark')).not.toBeNull();
-      expect(catalog.getScheme('scientific')).not.toBeNull();
-      expect(catalog.getScheme('colorblind')).not.toBeNull();
-    });
-
-    test('returns current list (sorted) after registration', () => {
-      catalog.registerAll({ z: { id: 'z' }, a: { id: 'a' } });
-      const list = catalog.list();
-      expect(list[0].id).toBe('a');
-      expect(list[1].id).toBe('z');
-    });
-
-    test('handles non-object input gracefully', () => {
-      expect(() => catalog.registerAll(null)).not.toThrow();
-      expect(() => catalog.registerAll(42)).not.toThrow();
-    });
+  test('every scheme has valid diverging colors, appearance tokens and ramp references', () => {
+    for (const scheme of catalog.list()) {
+      expect(Object.keys(scheme.diverging).sort()).toEqual(['negative', 'positive', 'zero']);
+      expect(Object.keys(scheme.tokens).sort()).toEqual(['axisColor', 'background', 'borderColor', 'gridColor', 'textColor']);
+      for (const color of [...Object.values(scheme.diverging), ...Object.values(scheme.tokens)]) {
+        expect(color).toMatch(/^#[0-9a-f]{6}$/i);
+      }
+      expect(scheme.densityPalette).toBeTruthy();
+      expect(scheme.surfaceRamp).toBeTruthy();
+    }
   });
 
-  describe('getScheme', () => {
-    beforeEach(() => {
-      catalog.registerScheme('dark', DARK_SCHEME);
-      catalog.registerScheme('scientific', LIGHT_SCHEME);
-    });
-
-    test('returns scheme by id', () => {
-      const s = catalog.getScheme('dark');
-      expect(s.id).toBe('dark');
-    });
-
-    test('returns null for unknown id', () => {
-      expect(catalog.getScheme('unknown')).toBeNull();
-    });
-
-    test('uses fallbackId when primary id is unknown', () => {
-      const s = catalog.getScheme('nonexistent', 'scientific');
-      expect(s.id).toBe('scientific');
-    });
-
-    test('returns null when both id and fallback are unknown', () => {
-      expect(catalog.getScheme('x', 'y')).toBeNull();
-    });
-
-    test('is case-insensitive', () => {
-      expect(catalog.getScheme('DARK')).not.toBeNull();
-      expect(catalog.getScheme('Scientific')).not.toBeNull();
-    });
+  test('definitions and their nested values cannot be changed through lookup', () => {
+    for (const scheme of catalog.list()) {
+      expect(Object.isFrozen(scheme)).toBe(true);
+      for (const value of Object.values(scheme)) {
+        if (value && typeof value === 'object') expect(Object.isFrozen(value)).toBe(true);
+      }
+    }
+    const original = catalog.getScheme('normal').categorical[0];
+    expect(Reflect.set(catalog.getScheme('normal').categorical, 0, '#123456')).toBe(false);
+    expect(catalog.getScheme('normal').categorical[0]).toBe(original);
   });
 
-  describe('list', () => {
-    test('returns empty array when nothing registered', () => {
-      expect(catalog.list()).toEqual([]);
-    });
+  test('historical scientific colors are independent of mutable legacy globals', () => {
+    const previous = window.DEFAULT_SCATTER_COLORS;
+    try {
+      jest.resetModules();
+      delete window.Shared;
+      window.DEFAULT_SCATTER_COLORS = ['#abcdef'];
+      window.Shared = { palette: { DEFAULT_SCATTER_COLORS: ['#123456'] } };
+      require('../../js/shared/theme/themeCatalog.js');
+      expect(window.Shared.themeCatalog.getScheme('scientific').categorical[0]).toBe('#0000ff');
+    } finally {
+      if (previous === undefined) delete window.DEFAULT_SCATTER_COLORS;
+      else window.DEFAULT_SCATTER_COLORS = previous;
+    }
+  });
 
-    test('returns all registered schemes sorted by id', () => {
-      catalog.registerScheme('z', { id: 'z' });
-      catalog.registerScheme('a', { id: 'a' });
-      catalog.registerScheme('m', { id: 'm' });
-      const list = catalog.list();
-      expect(list.map(s => s.id)).toEqual(['a', 'm', 'z']);
-    });
+  test('lookup normalizes IDs, uses explicit fallback and excludes prototype properties', () => {
+    expect(catalog.getScheme(' SCIENTIFIC ')).toBe(catalog.getScheme('scientific'));
+    expect(catalog.getScheme('missing')).toBeNull();
+    expect(catalog.getScheme('missing', 'dark')).toBe(catalog.getScheme('dark'));
+    expect(catalog.getScheme('missing', 'also-missing')).toBeNull();
+    expect(catalog.getScheme('constructor')).toBeNull();
+    expect(catalog.getScheme('__proto__')).toBeNull();
+  });
 
-    test('returned array is a fresh copy each call', () => {
-      catalog.registerScheme('dark', DARK_SCHEME);
-      const list1 = catalog.list();
-      const list2 = catalog.list();
-      expect(list1).not.toBe(list2);
-    });
+  test('list returns a fresh array without exposing mutable definitions', () => {
+    const first = catalog.list();
+    const length = first.length;
+    first.pop();
+    expect(catalog.list()).toHaveLength(length);
+    expect(catalog.list()).not.toBe(first);
+  });
+
+  test('paired appearances retain their historical palette identity and categorical colors', () => {
+    for (const scheme of catalog.list()) {
+      const identity = catalog.schemeIdentity(scheme.id);
+      for (const appearance of ['light', 'dark']) {
+        const pairedId = catalog.composeSchemeId(identity.paletteId, appearance);
+        const paired = catalog.getScheme(pairedId);
+        expect(paired).not.toBeNull();
+        expect(paired.categorical).toEqual(scheme.categorical);
+        expect(catalog.schemeIdentity(pairedId)).toEqual({ paletteId: identity.paletteId, appearance });
+      }
+    }
+  });
+
+  test('component overrides are frozen and preserve Box and Venn historical semantics', () => {
+    expect(catalog.resolveCategoricalPalette('box', catalog.getScheme('grayscale')))
+      .toEqual(['#D1D1D1', '#4d4d4d', '#a6a6a6', '#000000', '#c9c9c9', '#e0e0e0']);
+    const vivid = catalog.getScheme('scientific');
+    expect(catalog.resolveCategoricalPalette('venn', vivid)).toEqual(['#0000ff', '#ff0000', '#00aa00']);
+    expect(Object.isFrozen(catalog.getScientificDefaults('venn').upset)).toBe(true);
+    expect(Object.isFrozen(catalog.resolveCategoricalPalette('box', vivid))).toBe(true);
+    expect(catalog.getScientificDefaults('missing')).toBeNull();
   });
 
   describe('setTypeDefault / getTypeDefault', () => {
@@ -165,88 +111,62 @@ describe('Shared.themeCatalog', () => {
       expect(catalog.getTypeDefault('surface')).toBe('surface-viridis');
     });
 
-    test('stores and retrieves a type default', () => {
-      catalog.setTypeDefault('scatter', 'dark');
+    test('stores and normalizes a type default without changing the catalog', () => {
+      const original = catalog.getScheme('normal');
+      expect(catalog.setTypeDefault(' SCATTER ', ' DARK ')).toBe(true);
       expect(catalog.getTypeDefault('scatter')).toBe('dark');
+      expect(catalog.getScheme('normal')).toBe(original);
     });
 
-    test('is case-insensitive for type and schemeId', () => {
-      catalog.setTypeDefault('SCATTER', 'DARK');
-      expect(catalog.getTypeDefault('scatter')).toBe('dark');
-    });
-
-    test('returns "normal" when no default set and no fallback', () => {
+    test('supports explicit fallback', () => {
+      expect(catalog.getTypeDefault('line', 'dark')).toBe('dark');
       expect(catalog.getTypeDefault('line')).toBe('normal');
     });
 
-    test('returns custom fallback when no default set', () => {
-      expect(catalog.getTypeDefault('line', 'dark')).toBe('dark');
-    });
-
-    test('setTypeDefault returns false for empty type or schemeId', () => {
+    test('rejects empty type or ID', () => {
       expect(catalog.setTypeDefault('', 'dark')).toBe(false);
       expect(catalog.setTypeDefault('scatter', '')).toBe(false);
     });
-
-    test('setTypeDefault returns true on success', () => {
-      expect(catalog.setTypeDefault('box', 'colorblind')).toBe(true);
-    });
   });
 
-  describe('setTypeOptions / getTypeOptions', () => {
-    test('stores and retrieves options for a type', () => {
-      catalog.setTypeOptions('scatter', ['dark', 'scientific', 'colorblind']);
-      expect(catalog.getTypeOptions('scatter')).toEqual(['dark', 'scientific', 'colorblind']);
-    });
-
-    test('normalises option ids to lowercase', () => {
-      catalog.setTypeOptions('box', ['DARK', 'Scientific']);
-      expect(catalog.getTypeOptions('box')).toEqual(['dark', 'scientific']);
-    });
-
-    test('filters empty strings from option list', () => {
-      catalog.setTypeOptions('pie', ['dark', '', 'scientific']);
-      expect(catalog.getTypeOptions('pie')).toEqual(['dark', 'scientific']);
-    });
-
-    test('returns [] when no options set', () => {
-      expect(catalog.getTypeOptions('venn')).toEqual([]);
-    });
-
-    test('returns a copy — mutating result does not affect stored options', () => {
-      catalog.setTypeOptions('line', ['dark', 'scientific']);
-      const options = catalog.getTypeOptions('line');
-      options.push('extra');
-      expect(catalog.getTypeOptions('line')).toHaveLength(2);
-    });
-
-    test('setTypeOptions returns false for non-array optionIds', () => {
-      expect(catalog.setTypeOptions('scatter', null)).toBe(false);
-      expect(catalog.setTypeOptions('scatter', 'dark')).toBe(false);
-    });
-
-    test('setTypeOptions returns false for empty type', () => {
-      expect(catalog.setTypeOptions('', ['dark'])).toBe(false);
-    });
+  test('type options are available before mounting and reflect the single catalog policy', () => {
+    const base = ['normal', 'scientific', 'soft', 'grayscale', 'colorblind-8', 'dark'];
+    const categorical = [...base, 'tol-bright', 'tol-muted', 'tol-high-contrast', 'aaas', 'jco', 'jama', 'npg'];
+    for (const type of ['box', 'line', 'scatter', 'pca', 'hist', 'pie', 'roc', 'survival', 'venn']) {
+      expect(catalog.getTypeOptions(type)).toEqual(categorical);
+    }
+    expect(catalog.getTypeOptions('heatmap')).toEqual(base);
+    expect(catalog.getTypeOptions(' SURFACE ')).toEqual(['surface-viridis', 'surface-plasma', 'surface-magma', 'surface-turbo', 'surface-bluered', 'surface-grayscale', 'dark']);
+    const options = catalog.getTypeOptions('box');
+    options.pop();
+    expect(catalog.getTypeOptions('box')).toEqual(categorical);
+    expect(catalog.getTypeOptions('missing')).toEqual([]);
+    expect(catalog.setTypeOptions).toBeUndefined();
   });
 
-  describe('snapshot', () => {
-    test('returns a deep clone of current state', () => {
-      catalog.registerScheme('dark', DARK_SCHEME);
-      catalog.setTypeDefault('scatter', 'dark');
-      catalog.setTypeOptions('scatter', ['dark', 'scientific']);
+  test.each([["tol-bright",7],["tol-muted",9],["tol-high-contrast",3],["aaas",10],["jco",10],["jama",7],["npg",10]])('%s has the documented categorical capacity, independent light/dark identity and no quantitative admission', (id, count) => {
+    const palette = catalog.getScheme(id);
+    expect(palette.categorical).toHaveLength(count);
+    expect(new Set(palette.categorical).size).toBe(count);
+    expect(catalog.getScheme(id + '-dark').categorical).toBe(palette.categorical);
+    expect(catalog.getTypeOptions('heatmap')).not.toContain(id);
+    expect(catalog.getTypeOptions('surface')).not.toContain(id);
+  });
 
-      const snap = catalog.snapshot();
-      expect(snap.schemes.dark).toBeDefined();
-      expect(snap.typeDefaults.scatter).toBe('dark');
-      expect(snap.typeOptions.scatter).toEqual(['dark', 'scientific']);
-    });
+  test('Science-inspired AAAS retains the exact upstream order', () => {
+    expect(catalog.getScheme('aaas').categorical).toEqual([
+      '#3b4992', '#ee0000', '#008b45', '#631879', '#008280',
+      '#bb0021', '#5f559b', '#a20056', '#808180', '#1b1919'
+    ]);
+  });
 
-    test('snapshot is isolated from future mutations', () => {
-      catalog.registerScheme('dark', DARK_SCHEME);
-      const snap = catalog.snapshot();
-      catalog.registerScheme('scientific', LIGHT_SCHEME);
-      expect(snap.schemes.scientific).toBeUndefined();
-    });
+  test('snapshot is isolated from catalog and later configuration changes', () => {
+    const snap = catalog.snapshot();
+    snap.schemes.normal.categorical[0] = '#abcdef';
+    catalog.setTypeDefault('scatter', 'dark');
+    expect(catalog.getScheme('normal').categorical[0]).not.toBe('#abcdef');
+    expect(snap.typeDefaults.scatter).toBeUndefined();
+    snap.typeOptions.scatter.pop();
+    expect(catalog.getTypeOptions('scatter')).toContain('dark');
   });
 });

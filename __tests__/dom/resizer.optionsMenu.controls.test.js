@@ -37,6 +37,7 @@ describe('Shared resizer options menu controls', () => {
     };
     window.Main = { session: { workspaceState: { activeTabId: tab.id } } };
     window.Shared.undoManager = { record: jest.fn() };
+    window.Shared.chartStyle = { getDefaultGraphViewScale: () => 0.95 };
     jest.resetModules();
     require('../../js/shared/resizer.js');
     const box = harness.createSvgBox();
@@ -57,6 +58,39 @@ describe('Shared resizer options menu controls', () => {
     expect(record.runtime.graphView).toEqual({ version: 1, mode: 'fit' });
     resizeAction.redo();
     expect(record.runtime.graphView).toEqual({ version: 1, mode: 'manual', zoomLevel: 1.25 });
+    api.destroy();
+    delete window.Main;
+  });
+
+  test('Fit displays a large imported figure at a normal footprint without changing its dimensions', () => {
+    const tab = { id: 'tab-native', type: 'box' };
+    const record = { runtime: {} };
+    window.Shared.workspaceTabs = { resolveTab: () => tab, ensureSessionRecord: () => record };
+    window.Main = { session: { workspaceState: { activeTabId: tab.id } } };
+    window.Shared.chartStyle = {
+      getDefaultGraphViewScale: () => 1,
+      getDefaultGraphSize: () => ({ width: 300, height: 300 })
+    };
+    jest.resetModules();
+    require('../../js/shared/resizer.js');
+    const box = harness.createSvgBox();
+    box.dataset.workspaceTabId = tab.id;
+    box.dataset.graphWidthPx = '1500';
+    box.dataset.graphHeightPx = '600';
+    window.Shared.attachResizableBox(box, {
+      tabId: tab.id, componentName: tab.type, defaultWidth: 300, defaultHeight: 300
+    });
+    const api = box.__sharedResizableBoxApi;
+    const baseWidth = Number(box.dataset.graphWidthPx);
+    expect(api.getFitZoomLevel()).toBeCloseTo(0.2);
+    api.setViewMode('fit', { markUserModified: false });
+    expect(api.getViewState()).toEqual({ version: 1, mode: 'fit' });
+    expect(api.getZoomLevel()).toBeCloseTo(0.2);
+    expect(Number(box.dataset.graphWidthPx)).toBe(baseWidth);
+    api.setZoomLevel(0.3, { reason: 'input' });
+    expect(api.getZoomLevel()).toBeCloseTo(0.3);
+    expect(api.getViewState()).toEqual({ version: 1, mode: 'manual', zoomLevel: 0.3 });
+    expect(Number(box.dataset.graphWidthPx)).toBe(baseWidth);
     api.destroy();
     delete window.Main;
   });
@@ -194,6 +228,9 @@ describe('Shared resizer options menu controls', () => {
       'Proportional font resize',
       'Show graph title',
       'Show axes titles',
+      'Show X axis title',
+      'Show Y axis title',
+      'Show Z axis title',
       'Show legend',
       'Axes length'
     ]);

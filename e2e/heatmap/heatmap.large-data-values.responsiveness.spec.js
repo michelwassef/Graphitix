@@ -1,4 +1,5 @@
 const path = require('path');
+const fs = require('fs');
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
@@ -24,7 +25,7 @@ async function readHeatmapLayout(page) {
   });
 }
 
-test('large Data-values heatmap stays responsive and completes exact clustering', async ({ page }, testInfo) => {
+test('large Data-values heatmap stays responsive, cancellable, and exportable without quadratic row clustering', async ({ page }, testInfo) => {
   test.setTimeout(180_000);
   const issues = registerIssueCollectors(page);
   await installLocalCdnOverrides(page);
@@ -52,6 +53,14 @@ test('large Data-values heatmap stays responsive and completes exact clustering'
   expect(initialCommitMeta?.rowCount).toBeLessThan(7358);
   expect(initialCommitMeta?.dataSignature).toBeTruthy();
   expect(initialCommitMeta?.settingsSignature).toBeTruthy();
+  // Keep the 7,358-row workload intact; only the unsupported clustering
+  // request is removed. The bounded clustering scenario below covers it.
+  await page.locator('#heatmapClusterGenes').uncheck();
+  await page.waitForFunction(() => !document.querySelector('#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="vertical"]'));
+  const baselineCommitMeta = await page.evaluate(() => (
+    window.Components.heatmap.__testHooks.getRenderCommitMeta()
+  ));
+  expect(baselineCommitMeta?.rowCount).toBe(initialCommitMeta.rowCount);
   await page.locator('#heatmapFile').evaluate(input => {
     input.dataset.importOptionsConfirmed = 'true';
   });
@@ -59,23 +68,24 @@ test('large Data-values heatmap stays responsive and completes exact clustering'
   await page.evaluate(() => {
     window.__heatmapOriginalNextFrame = window.Shared.jobs.nextFrame;
     window.__heatmapRenderCheckpointReached = false;
+    const ownerTabId = Main.session.workspaceState.activeTabId;
+    const gate = new Promise(resolve => { window.__releaseHeatmapRender = resolve; });
     window.Shared.jobs.nextFrame = () => {
+      const job = Shared.jobs.getActiveFor({ component: 'heatmap', tabId: ownerTabId, kind: 'graph' });
+      if(!job || job.signal?.aborted) return window.__heatmapOriginalNextFrame();
       window.__heatmapRenderCheckpointReached = true;
-      return new Promise(resolve => window.setTimeout(resolve, 750));
+      return gate;
     };
   });
   await page.locator('#heatmapFile').setInputFiles(LARGE_VALUES_CSV);
   await page.waitForFunction(() => {
     const overlay = document.querySelector('#heatmapGraphPanel .venn-loading-overlay:not([hidden])');
-    const workerRecords = window.Components?.heatmap?.__testHooks?.getWorkerRecords?.() || [];
-    return !!overlay
-      && window.__heatmapRenderCheckpointReached === true
-      && workerRecords.some(record => record.itemCount === 7358 && record.status === 'done');
+    return !!overlay && window.__heatmapRenderCheckpointReached === true;
   }, null, { timeout: 60_000 });
   const pendingCommitMeta = await page.evaluate(() => (
     window.Components?.heatmap?.__testHooks?.getRenderCommitMeta?.() || null
   ));
-  expect(pendingCommitMeta).toEqual(initialCommitMeta);
+  expect(pendingCommitMeta).toEqual(baselineCommitMeta);
   await page.evaluate(() => {
     const probe = { last: performance.now(), maxGapMs: 0, ticks: 0 };
     window.__heatmapResponsivenessProbe = probe;
@@ -94,30 +104,29 @@ test('large Data-values heatmap stays responsive and completes exact clustering'
   const cancelledCommitMeta = await page.evaluate(() => (
     window.Components?.heatmap?.__testHooks?.getRenderCommitMeta?.() || null
   ));
-  expect(cancelledCommitMeta).toEqual(initialCommitMeta);
+  expect(cancelledCommitMeta).toEqual(baselineCommitMeta);
   await page.evaluate(() => {
     if(window.__heatmapOriginalNextFrame){
       window.Shared.jobs.nextFrame = window.__heatmapOriginalNextFrame;
     }
+    window.__releaseHeatmapRender();
+    delete window.__releaseHeatmapRender;
     delete window.__heatmapOriginalNextFrame;
   });
   await page.locator('#heatmapGraphPanel [data-overlay-action="retry"]').click();
-  // Retry may settle within a few frames because the exact-clustering worker result
-  // is already cached. Do not require the transient loading overlay to remain
-  // observable; the stable contract is the committed owner model after Retry.
+  // Retry must publish the complete owner model, regardless of whether a
+  // transient loading overlay remains observable.
   await page.waitForFunction(() => {
     const svg = document.getElementById('heatmapSvg');
     const overlay = document.querySelector('#heatmapGraphPanel .venn-loading-overlay:not([hidden])');
     const heatmap = window.Components?.heatmap;
-    const workerRecords = heatmap?.__testHooks?.getWorkerRecords?.() || [];
     const commitMeta = heatmap?.__testHooks?.getRenderCommitMeta?.() || null;
     return svg?.dataset?.heatmapModelType === 'values'
       && !overlay
       && commitMeta?.modelType === 'values'
       && commitMeta?.rowCount === 7358
       && commitMeta?.columnCount === 3
-      && heatmap?.__getState?.()?.lastStats?.rowCount === 7358
-      && workerRecords.some(record => record.itemCount === 7358 && record.status === 'done');
+      && heatmap?.__getState?.()?.lastStats?.rowCount === 7358;
   }, null, { timeout: 180_000 });
 
   const committedLargeMeta = await page.evaluate(() => (
@@ -180,11 +189,6 @@ test('large Data-values heatmap stays responsive and completes exact clustering'
       columnDendrograms: document.querySelectorAll('#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="horizontal"]').length,
       rowDendrogramPaths: document.querySelectorAll('#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="vertical"] path').length,
       columnDendrogramPaths: document.querySelectorAll('#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="horizontal"] path').length,
-      rowDendrogramBranches: Number(document.querySelector('#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="vertical"]')?.getAttribute('data-dendrogram-branch-count') || 0),
-      rowDendrogramSegments: Number(document.querySelector('#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="vertical"]')?.getAttribute('data-dendrogram-segment-count') || 0),
-      rowDendrogramRawSegments: Number(document.querySelector('#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="vertical"]')?.getAttribute('data-dendrogram-raw-segment-count') || 0),
-      rowDendrogramInversions: Number(document.querySelector('#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="vertical"]')?.getAttribute('data-dendrogram-inversion-count') || 0),
-      rowDendrogramPathLength: document.querySelector('#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="vertical"] path')?.getAttribute('d')?.length || 0,
       denseLabelDeferredRegistrations: Array.from(document.querySelectorAll('#heatmapSvg [data-layer="row-labels"] > text, #heatmapSvg [data-layer="column-labels"] > text'))
         .filter(node => window.Shared?.fontControls?.isTextRegistrationDeferred?.(node)).length,
       denseLabelScopeAttrs: document.querySelectorAll('#heatmapSvg [data-layer="row-labels"] > text[data-font-scope], #heatmapSvg [data-layer="column-labels"] > text[data-font-scope]').length,
@@ -232,10 +236,7 @@ test('large Data-values heatmap stays responsive and completes exact clustering'
   });
   expect(metrics.rows).toBe(7358);
   expect(metrics.columns).toBe(3);
-  expect(metrics.workerRecords).toEqual(expect.arrayContaining([
-    expect.objectContaining({ status: 'done', itemCount: 7358 })
-  ]));
-  expect(metrics.workerRecords.find(record => record.itemCount === 7358)?.algorithm).toBe('average-correlation-vector');
+  expect(metrics.workerRecords.some(record => record.itemCount === 7358)).toBe(false);
   expect(metrics.sourceRowLabels).toBe(7358);
   expect(metrics.rowLabels).toBe(metrics.renderedRowLabels);
   expect(metrics.rowLabels).toBeGreaterThan(1);
@@ -255,15 +256,10 @@ test('large Data-values heatmap stays responsive and completes exact clustering'
   expect(metrics.canvasRevision).toBeGreaterThan(0);
   expect(metrics.canvasBitmapWidth).toBeGreaterThan(1);
   expect(metrics.canvasBitmapHeight).toBeGreaterThan(1);
-  expect(metrics.rowDendrograms).toBe(1);
+  expect(metrics.rowDendrograms).toBe(0);
   expect(metrics.columnDendrograms).toBe(1);
-  expect(metrics.rowDendrogramPaths).toBe(1);
+  expect(metrics.rowDendrogramPaths).toBe(0);
   expect(metrics.columnDendrogramPaths).toBe(1);
-  expect(metrics.rowDendrogramBranches).toBe(7357);
-  expect(metrics.rowDendrogramSegments).toBeGreaterThan(1);
-  expect(metrics.rowDendrogramSegments).toBeLessThanOrEqual(metrics.rowDendrogramRawSegments);
-  expect(metrics.rowDendrogramPathLength).toBeGreaterThan(100);
-  expect(metrics.rowDendrogramPathLength).toBeLessThan(650000);
   expect(metrics.denseLabelDeferredRegistrations).toBe(metrics.rowLabels + metrics.columnLabels);
   expect(metrics.denseLabelScopeAttrs).toBe(0);
   expect(metrics.denseLabelTabAttrs).toBe(0);
@@ -307,9 +303,8 @@ test('large Data-values heatmap stays responsive and completes exact clustering'
   expect(smallLayout.scale).toBeTruthy();
   expect(largeLayout.matrix.width).toBeGreaterThan(40);
   expect(largeLayout.matrix.height).toBeGreaterThan(60);
-  expect(largeLayout.rowDendrogram.width).toBeGreaterThan(20);
+  expect(largeLayout.rowDendrogram).toBeNull();
   expect(largeLayout.columnDendrogram.height).toBeGreaterThan(20);
-  expect(largeLayout.rowDendrogram.right).toBeLessThanOrEqual(largeLayout.matrix.left + 2);
   expect(largeLayout.rowLabels.left).toBeGreaterThanOrEqual(largeLayout.matrix.right - 1);
   expect(largeLayout.scale.left).toBeGreaterThan(largeLayout.rowLabels.right);
   expect(largeLayout.columnDendrogram.top).toBeGreaterThanOrEqual(largeLayout.matrix.bottom - 2);
@@ -425,5 +420,58 @@ test('large Data-values heatmap stays responsive and completes exact clustering'
   expect(resizeAfter.reuseActive).toBe(false);
   expect(resizeAfter.revision).toBeGreaterThan(resizeBefore.revision);
   expect(resizeAfter.draw?.viewOnly).toBe(true);
+  expect(issues.critical).toEqual([]);
+});
+
+test('Data-values row clustering accepts the exact 512-item boundary and rejects 513 before dispatch', async ({ page }) => {
+  test.setTimeout(120_000);
+  const issues = registerIssueCollectors(page);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'heatmap', pageId: 'heatmapPage' }, { first: true });
+  const lines = fs.readFileSync(LARGE_VALUES_CSV, 'utf8').trim().split(/\r?\n/);
+  const importRows = async count => {
+    await page.locator('#heatmapFile').evaluate(input => { input.dataset.importOptionsConfirmed = 'true'; });
+    await page.locator('#heatmapFile').setInputFiles({
+      name: 'bounded-values.csv', mimeType: 'text/csv',
+      buffer: Buffer.from(lines.slice(0, count + 1).join('\n'))
+    });
+  };
+  await page.locator('#heatmapView').selectOption('values');
+  await importRows(512);
+  await page.waitForFunction(() => window.Components.heatmap.__testHooks.getRenderCommitMeta()?.rowCount === 512);
+  await page.locator('#heatmapClusterGenes').check();
+  await page.waitForFunction(() => {
+    const tree = document.querySelector('#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="vertical"]');
+    return tree?.getAttribute('data-dendrogram-branch-count') === '511'
+      && window.Components.heatmap.__testHooks.getWorkerRecords().some(record => record.itemCount === 512 && record.status === 'done');
+  });
+  const layout = await readHeatmapLayout(page);
+  expect(layout.rowDendrogram.width).toBeGreaterThan(20);
+  expect(layout.rowDendrogram.right).toBeLessThanOrEqual(layout.matrix.left + 2);
+  const cluster = await page.evaluate(() => {
+    const tree = document.querySelector('#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="vertical"]');
+    return {
+      worker: window.Components.heatmap.__testHooks.getWorkerRecords().find(record => record.itemCount === 512 && record.status === 'done'),
+      paths: tree.querySelectorAll('path').length,
+      segments: Number(tree.getAttribute('data-dendrogram-segment-count')),
+      rawSegments: Number(tree.getAttribute('data-dendrogram-raw-segment-count')),
+      pathLength: tree.querySelector('path')?.getAttribute('d')?.length
+    };
+  });
+  expect(cluster.worker.algorithm).toBe('average-correlation-vector');
+  expect(cluster.paths).toBe(1);
+  expect(cluster.segments).toBeGreaterThan(1);
+  expect(cluster.segments).toBeLessThanOrEqual(cluster.rawSegments);
+  expect(cluster.pathLength).toBeGreaterThan(100);
+  expect(cluster.pathLength).toBeLessThan(650000);
+
+  await importRows(513);
+  await expect(page.locator('#heatmapGraphPanel')).toContainText('The supported limit is 512 items.');
+  expect(await page.evaluate(() => window.Components.heatmap.__testHooks.getWorkerRecords()
+    .some(record => record.itemCount === 513))).toBe(false);
+  await page.locator('#heatmapClusterGenes').uncheck();
+  await page.waitForFunction(() => window.Components.heatmap.__testHooks.getRenderCommitMeta()?.rowCount === 513);
+  await expect(page.locator('#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="vertical"]')).toHaveCount(0);
   expect(issues.critical).toEqual([]);
 });

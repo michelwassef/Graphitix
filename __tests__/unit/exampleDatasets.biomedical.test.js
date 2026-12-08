@@ -31,6 +31,7 @@ const STRICT_NOTES_PATTERN = /^Example dataset: [^\n]+\n\nWhat is loaded: [^\n]+
 function loadRegistry(){
   jest.resetModules();
   delete window.Shared;
+  require('../../js/shared/notes.js');
   require('../../js/shared/exampleDatasets.js');
   return window.Shared.exampleDatasets;
 }

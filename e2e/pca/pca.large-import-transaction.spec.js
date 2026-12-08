@@ -57,7 +57,8 @@ test.describe('PCA owner-scoped large import transaction', () => {
     await page.locator('#pcaPage:not([hidden]) #pcaFile').setInputFiles(LARGE_PCA_CSV);
     await page.waitForFunction(() => (
       document.querySelectorAll('#pcaPage:not([hidden]) #pcaSvg [data-plot-point="1"]').length === 20
-      && document.body.innerText.includes('Variables analysed: 75440')
+      && Array.from(document.querySelectorAll('#pcaPage:not([hidden]) dt')).some(term =>
+        term.textContent.trim() === 'Variables' && term.nextElementSibling?.textContent.trim() === '75440')
     ), null, { timeout: 60_000 });
 
     const result = await page.evaluate(id => {

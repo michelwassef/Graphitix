@@ -101,9 +101,11 @@
       const cloneFn = session.fastClonePayload || session.clonePayload;
       const shouldReuse = mode === 'reuse';
       if (shouldReuse && sourceTab?.payload && typeof cloneFn === 'function') {
+        session.projectLinkedDatasetTab?.(sourceTab);
         const clonedPayload = cloneFn.call(session, sourceTab.payload);
         const clonedLayout = cloneFn.call(session, sourceTab.layoutState);
         session.assignTabPayload(tab, clonedPayload, { reason: `${reasonPrefix}-reuse` });
+        window.Shared?.componentLifecycle?.statsCalculation?.copyForDuplicate(type, sourceTab.id, tab.id);
         tab.layoutState = clonedLayout;
         tab.layoutSignature = session.serializePayloadSignature
           ? session.serializePayloadSignature(clonedLayout)

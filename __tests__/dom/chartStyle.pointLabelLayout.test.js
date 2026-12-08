@@ -35,6 +35,44 @@ describe('chartStyle point-label layout', () => {
     require('../../js/shared/chartStyle.js');
   });
 
+  test('direct labels stay close to their anchors without leader geometry', () => {
+    const entries = [
+      { text: 'Right', cx: 170, cy: 100, radius: 1.5, pointId: 'r', preferredAngle: 0 },
+      { text: 'Left', cx: 30, cy: 100, radius: 1.5, pointId: 'l', preferredAngle: Math.PI },
+      { text: 'Top', cx: 100, cy: 30, radius: 1.5, pointId: 't', preferredAngle: -Math.PI / 2 },
+      { text: 'Bottom', cx: 100, cy: 170, radius: 1.5, pointId: 'b', preferredAngle: Math.PI / 2 },
+      { text: 'Sample', cx: 145, cy: 145, radius: 3, pointId: 's' }
+    ];
+    const options = {
+      placementMode: 'direct',
+      plotLeft: 0, plotRight: 220, plotTop: 0, plotBottom: 220,
+      labelFontSize: 8.5, maxLeaderScale: 3,
+      measureText: text => text.length * 5,
+      pointBounds: entries.map(entry => ({ ...entry, r: entry.radius })),
+      obstacleSegments: entries.slice(0, 4).map(entry => ({
+        x1: 100, y1: 100, x2: entry.cx, y2: entry.cy
+      }))
+    };
+    const layout = window.Shared.labelLayout;
+    const results = layout.computePointLabelLayout(entries, options);
+    expect(results).toHaveLength(entries.length);
+    expect(layout.computePointLabelLayout(entries, options)).toEqual(results);
+    for(const { entry, placement } of results){
+      expect(placement.leaderPoints).toEqual([]);
+      expect(placement.leaderSegments).toEqual([]);
+      expect(placement.collisionCount).toBe(0);
+      const box = placement.bbox;
+      const dx = Math.max(box.minX - entry.cx, 0, entry.cx - box.maxX);
+      const dy = Math.max(box.minY - entry.cy, 0, entry.cy - box.maxY);
+      expect(Math.hypot(dx, dy)).toBeLessThan(9);
+    }
+    const byId = Object.fromEntries(results.map(({ entry, placement }) => [entry.pointId, placement]));
+    expect(byId.r.bbox.minX).toBeGreaterThan(170);
+    expect(byId.l.bbox.maxX).toBeLessThan(30);
+    expect(byId.t.bbox.maxY).toBeLessThan(30);
+    expect(byId.b.bbox.minY).toBeGreaterThan(170);
+  });
+
   test('dense scientific labels plateau at 7 pt', () => {
     const labelLayout = window.Shared.labelLayout;
     const minimumPx = 7 * (96 / 72);

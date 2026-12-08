@@ -89,6 +89,12 @@ describe('Shared.hot UI state helpers', () => {
     expect(hot.gridApi.ensureIndexVisible).not.toHaveBeenCalled();
   });
 
+  test('explicit requested owner cannot override a stamped grid owner', () => {
+    const instance = { __workspaceTabId: 'tab-a', gridApi: { ensureIndexVisible: jest.fn() } };
+    expect(window.Shared.hot.applyHotUiState(instance, { tabId: 'tab-b', firstDisplayedRow: 2 }, { tabId: 'tab-b' })).toBe(false);
+    expect(instance.gridApi.ensureIndexVisible).not.toHaveBeenCalled();
+  });
+
   test('applyHotUiState ignores fields whose targets are unavailable', () => {
     const instance = { gridApi: {}, selectCell: undefined };
     const applied = window.Shared.hot.applyHotUiState(instance, {

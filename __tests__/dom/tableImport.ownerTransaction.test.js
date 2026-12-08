@@ -262,16 +262,9 @@ describe('tableImport owner projection transaction', () => {
         interruptedTransaction = meta.ownerProjectionTransaction;
         expect(window.Shared.hot.isOwnerProjectionTransactionCurrent(interruptedTransaction)).toBe(true);
         capturedGridOptions.onPasteStart({ source: 'paste' });
-        hot.getSourceData()[1][1] = 'pasted';
-        capturedGridOptions.onCellValueChanged({
-          node: { rowIndex: 1 },
-          rowIndex: 1,
-          column: { getColId: () => 'c1' },
-          oldValue: '1',
-          newValue: 'pasted',
-          source: 'paste',
-          api: capturedGridApi
-        });
+        // Model a real user paste through the revisioned editor API. A public
+        // getSourceData() result is intentionally read-only (GTX-049).
+        hot.setDataAtCell(1, 1, 'pasted', 'paste');
         capturedGridOptions.onPasteEnd({
           source: 'paste',
           data: [['pasted']],
@@ -280,8 +273,11 @@ describe('tableImport owner projection transaction', () => {
       },
       onCompleted
     });
+    await new Promise(resolve => window.setTimeout(resolve, 0));
+    await new Promise(resolve => window.setTimeout(resolve, 0));
 
-    expect(result.rows).toBe(2);
+    // A superseded import must not return a success receipt to its caller.
+    expect(result).toBeNull();
     expect(interruptedTransaction).toBeTruthy();
     expect(window.Shared.hot.isOwnerProjectionTransactionCurrent(interruptedTransaction)).toBe(false);
     expect(window.Shared.hot.getLastOwnerProjectionTransaction(tab)).toEqual(expect.objectContaining({

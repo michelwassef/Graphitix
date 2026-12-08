@@ -67,6 +67,7 @@
     activationSequence: 0
   };
   namespace.isActivationCurrent = token => token === moduleState.activationSequence;
+  namespace.getActivationSequence = () => moduleState.activationSequence;
 
   namespace.createDomHandles = function createDomHandles() {
     const handles = {
@@ -154,6 +155,9 @@
       styleSyncCancel: document.querySelector('#styleSyncPrompt [data-style-sync-cancel]')
       ,
       tabContextMenu: document.getElementById('tabContextMenu'),
+      tabContextCreateLinked: document.getElementById('tabContextCreateLinked'),
+      tabContextLinkedTypes: document.getElementById('tabContextLinkedTypes'),
+      tabContextUnlink: document.getElementById('tabContextUnlink'),
       tabContextDuplicateReuse: document.getElementById('tabContextDuplicateReuse'),
       tabContextDuplicateEmpty: document.getElementById('tabContextDuplicateEmpty'),
       tabContextSaveCurrent: document.getElementById('tabContextSaveCurrent'),
@@ -1384,16 +1388,6 @@
         return false;
       }
     };
-    const tabExpectsRenderedGraph = () => {
-      if (!tab || config.perTabDomInstances !== true) {
-        return false;
-      }
-      const hasPreview = typeof tab.previewSvg === 'string' && tab.previewSvg.trim().length > 0;
-      const hasRenderCache = !!(tab.renderCache || tab.archiveRenderCache);
-      const payloadLooksDirty = tab.hasPayloadChanges === true || tab.hasUserModifications === true;
-      return hasPreview || hasRenderCache || payloadLooksDirty;
-    };
-
     const canReuseWorkspaceForActivation = () => {
       const runtimeAlreadyBoundToTarget = config.perTabDomInstances !== true
         || !config.__activeRuntimeTabId
@@ -1450,6 +1444,17 @@
         || Shared.workspaceTabs?.getSessionRecord?.(tab, tab.type)?.dom?.root
         || null;
       if (!root) {
+        return false;
+      }
+      // A newly imported tab can already contain a mounted grid and decorative
+      // SVG elements without having published its graph. Only the owning
+      // component can certify that the plot itself is ready for DOM reuse.
+      if (!hasPublishedWorkspaceGraphContent(root, 'workspace-live-dom-fast-path-eligibility')) {
+        console.debug('Debug: workspace live DOM reuse blocked: owning graph unpublished', {
+          tabId: tab.id,
+          type: tab.type,
+          reason: options.reason || 'workspace-view'
+        });
         return false;
       }
       return !!Shared.componentLifecycle?.canReuseLiveDom?.(tab, {
@@ -1640,7 +1645,10 @@
         if (tab.uiState && typeof session?.applyWorkspaceUiState === 'function') {
           session.applyWorkspaceUiState(tab, { reason: fastReason });
         }
-        if (tabExpectsRenderedGraph()) {
+        // A passive rebind must not downgrade a fully published owner to an
+        // empty graph. A pristine imported dataset has no preview/dirty flags,
+        // so decide from its actual data instead of those optional markers.
+        if (tabRequiresPublishedGraph()) {
           const liveRoot = Shared.workspaceTabs?.getMountedRoot?.(tab, tab.type)
             || activeWorkspaceElement
             || Shared.workspaceTabs?.getSessionRecord?.(tab, tab.type)?.dom?.root
@@ -1962,8 +1970,9 @@
         });
       }
       if (!options.skipApply) {
+        const sourcePayload = tab.payload ? (prepared?.payload || tab.payload) : defaultPayload;
         let payload = tab.payload
-          ? mergeWorkspaceApplyPayloadWithDefaults(prepared?.payload || tab.payload, defaultPayload, cloneFn, null, !!prepared)
+          ? mergeWorkspaceApplyPayloadWithDefaults(sourcePayload, defaultPayload, cloneFn, null, !!prepared)
           : cloneWorkspaceApplyValue(defaultPayload, cloneFn);
         if (!payload && typeof config.createEmptyPayload === 'function') {
           try {
@@ -1994,6 +2003,9 @@
             suppressResizeDraw: deferInitialDraw,
             suppressStatsRecompute: deferInitialDraw,
             passiveControls: deferInitialDraw,
+            // Some persisted preferences distinguish absent from explicit defaults.
+            // Expose the source config only during this owner-scoped hydration.
+            unmergedConfig: sourcePayload?.config || payload?.config || {},
             ...drawMeta
           });
         }

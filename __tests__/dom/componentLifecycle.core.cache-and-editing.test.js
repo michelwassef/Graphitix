@@ -699,6 +699,19 @@ describe('componentLifecycle — graph edit cache invalidation', () => {
     expect(tab.archiveRenderCache).toBeNull();
   });
 
+  test('unowned interface SVG clicks and drags do not invalidate the active graph', () => {
+    document.body.innerHTML = '<button><svg><path id="icon" d="M0 0 L1 1"/></svg></button>';
+    const icon = document.getElementById('icon');
+    for (const [type, x] of [['mousedown', 0], ['mousemove', 20], ['mouseup', 20], ['click', 20]]) {
+      const event = new window.MouseEvent(type, { bubbles: true, clientX: x, clientY: 0 });
+      event.__graphitixUserTrusted = true;
+      icon.dispatchEvent(event);
+    }
+    expect(tab.renderCache).not.toBeNull();
+    expect(tab.archiveRenderCache).not.toBeNull();
+    expect(draw).not.toHaveBeenCalled();
+  });
+
   test('trusted graph click invalidates only the owning restored tab', () => {
     const otherTab = {
       id: 'tab-b',

@@ -63,6 +63,38 @@ describe('Survival statistics pipeline', () => {
     console.log = originalLog;
   });
 
+  test('Cox preparation rejects unavailable requested covariates without changing their type', async () => {
+    await selectSurvivalGraph();
+    const survival = window.Components.survival;
+    const state = survival.__getState();
+    const settings = { 4: { enabled: true, type: 'time' }, 5: { enabled: true, type: 'baseline' } };
+    state.covariateSettings = cloneForTest(settings);
+    const columns = [{ index: 4, header: 'Marker' }, { index: 5, header: 'Age' }];
+    const summary = {
+      covariateColumns: columns,
+      series: [{ name: 'Cohort', records: [
+        { time: 4, entry: 1, event: true, extras: [1, 42] },
+        { time: 7, entry: 0, event: true, extras: [2, 53] }
+      ] }]
+    };
+    const prepare = survival.__testHooks.prepareCoxData;
+    expect(prepare(summary)).toMatchObject({ available: true, design: { covariateSelections: [
+      { columnIndex: 4, type: 'time' }, { columnIndex: 5, type: 'baseline' }
+    ] } });
+    expect(prepare({ ...summary, covariateColumns: [columns[1]] })).toMatchObject({
+      available: false, message: expect.stringMatching(/covariates unavailable/i)
+    });
+    // A positive interval start in an observation excluded from the actual
+    // Cox model does not make the requested interval model executable.
+    const invalidInterval = cloneForTest(summary);
+    invalidInterval.series[0].records[0].extras[1] = '';
+    expect(prepare(invalidInterval)).toMatchObject({
+      available: false, message: expect.stringMatching(/require interval starts/i)
+    });
+    expect(state.covariateSettings).toEqual(settings);
+    expect(prepare(summary).available).toBe(true);
+  });
+
   test('Hazard ratios and Cox model stats render and persist', async () => {
     const tabId = await selectSurvivalGraph();
 
@@ -194,6 +226,26 @@ describe('Survival statistics pipeline', () => {
     await survival.draw({ tabId, force: true, reason: 'survival-legacy-stat-signature-reuse' });
     expect(survival.getPayload()?.stats?.analysisSignature).toMatch(/^survival-stats-v5-/);
     expect(survival.getPayload()?.stats?.pairwiseComparisons?.available).toBe(true);
+
+    // A previously saved result without its input signature cannot be
+    // certified as current, even when its source table is unchanged.
+    const signedPayload = cloneForTest(survival.getPayload());
+    const unsignedPayload = cloneForTest(signedPayload);
+    unsignedPayload.stats.analysisSignature = '';
+    unsignedPayload.stats.logRank.p = 0;
+    survival.loadFromPayload(unsignedPayload, { tabId, skipDraw: true, source: 'survival-unsigned-result' });
+    await survival.draw({ tabId, force: true, reason: 'survival-unsigned-result' });
+    expect(survival.__getState().lastSummary.statisticsCalculated).toBe(false);
+    expect(survival.getPayload()?.stats).toBeNull();
+    expect(session.results.stats).toBeNull();
+
+    // A signed result also becomes stale when its observations change.
+    const changedPayload = cloneForTest(signedPayload);
+    changedPayload.data[0][1] = Number(changedPayload.data[0][1]) + 1;
+    survival.loadFromPayload(changedPayload, { tabId, skipDraw: true, source: 'survival-changed-input' });
+    await survival.draw({ tabId, force: true, reason: 'survival-changed-input' });
+    expect(survival.__getState().lastSummary.statisticsCalculated).toBe(false);
+    expect(survival.getPayload()?.stats).toBeNull();
   }, 30000);
 
 

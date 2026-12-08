@@ -439,6 +439,87 @@ describe('Shared.hot AG Grid binding', () => {
     }
   });
 
+  test('resizing an editable grid replenishes spare columns even when the scrollbar is hidden', () => {
+    jest.useFakeTimers();
+    let hot;
+    try {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const scheduleDraw = jest.fn();
+      hot = global.window.Shared.hot.createStandardTable(
+        container,
+        { rows: 3, cols: 4 },
+        scheduleDraw,
+        {
+          fixedColumnWidth: 100,
+          autoGrowth: { rowCap: 3, colCap: 40, colBatchSize: 5, colBufferSize: 2 },
+          data: [['A', 'B', 'C', 'D'], [1, 2, 3, 4], [5, 6, 7, 8]]
+        }
+      );
+      const body = document.createElement('div');
+      body.className = 'ag-body-viewport';
+      const center = document.createElement('div');
+      center.className = 'ag-center-cols-viewport';
+      const scrollbar = document.createElement('div');
+      scrollbar.className = 'ag-body-horizontal-scroll-viewport';
+      let width = 100;
+      Object.defineProperties(center, {
+        clientWidth: { get: () => width },
+        scrollWidth: { get: () => Math.max(width, hot.countCols() * 100) }
+      });
+      Object.defineProperties(scrollbar, {
+        clientWidth: { get: () => hot.countCols() * 100 > width ? width : 0 },
+        scrollWidth: { get: () => hot.countCols() * 100 }
+      });
+      body.appendChild(center);
+      container.append(body, scrollbar);
+      jest.advanceTimersByTime(100);
+      const initial = hot.countCols();
+      const before = hot.getSourceData();
+      scheduleDraw.mockClear();
+
+      width = (initial + 6) * 100;
+      hot.__dataViewsReadOnly = true;
+      fixture.capturedGridOptions.onGridSizeChanged();
+      jest.advanceTimersByTime(100);
+      expect(hot.countCols()).toBe(initial);
+
+      hot.__dataViewsReadOnly = false;
+      global.window.Main = { session: { getLinkedSourceProjection: () => ({}) } };
+      fixture.capturedGridOptions.onGridSizeChanged();
+      jest.advanceTimersByTime(100);
+      expect(hot.countCols()).toBe(initial);
+
+      let activeId = 'owner';
+      global.window.Main.session = { getActiveTab: () => ({ id: activeId }) };
+      container.dataset.workspaceTabId = 'owner';
+      fixture.capturedGridOptions.onGridSizeChanged();
+      activeId = 'other';
+      jest.advanceTimersByTime(100);
+      expect(hot.countCols()).toBe(initial);
+
+      activeId = 'owner';
+      fixture.capturedGridOptions.onGridSizeChanged();
+      fixture.capturedGridOptions.onGridSizeChanged();
+      jest.advanceTimersByTime(100);
+      expect(hot.countCols()).toBe(initial + 10);
+      expect(hot.countRows()).toBe(3);
+      const expanded = hot.getSourceData();
+      expect(expanded.__graphitixMatrixRevision).toBe(before.__graphitixMatrixRevision);
+      expect(expanded.__graphitixMatrixSignature).not.toBe(before.__graphitixMatrixSignature);
+      expect(expanded).toEqual(before);
+      expect(scheduleDraw).not.toHaveBeenCalled();
+
+      width = 10000;
+      fixture.capturedGridOptions.onGridSizeChanged();
+      jest.advanceTimersByTime(500);
+      expect(hot.countCols()).toBe(40);
+    } finally {
+      hot?.destroy();
+      jest.useRealTimers();
+    }
+  });
+
   test('column capacity stays ahead of continuous scrolling without restoring an older position', () => {
     jest.useFakeTimers();
     let hot;

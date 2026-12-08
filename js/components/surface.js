@@ -50,18 +50,6 @@
     return Shared.componentLifecycle?.createRuntimeOwner?.(surface, { componentKey: 'surface' }) || null;
   }
 
-  function rememberSurfaceOwnedRuntimeRecord(tabLike = null, snapshot = null, meta = {}){
-    if(!snapshot || typeof snapshot !== 'object'){
-      return null;
-    }
-    return getSurfaceRuntimeOwner()?.capture(snapshot, {
-      ...(meta || {}),
-      tab: tabLike || meta?.tab || null,
-      componentKey: 'surface',
-      reason: meta?.reason || 'surface-owned-runtime-remember'
-    }) || snapshot;
-  }
-
   function resolveSurfaceOwnedRuntimeSnapshot(snapshot = null, meta = {}){
     return getSurfaceRuntimeOwner()?.bind(snapshot || null, {
       ...(meta || {}),
@@ -179,6 +167,8 @@
   }
   const DEFAULT_FILE_NAME = 'surface.graph';
   const DEFAULT_ROTATION = { x: -0.55, y: 0.75 };
+  // Cached mesh geometry and its report must use the same point-admission rules.
+  const SURFACE_POINT_MODEL_VERSION = 2;
   const DEFAULT_AXIS_LABELS = Object.freeze({ x: 'X', y: 'Y', z: 'Z' });
   const SURFACE_LEGEND_TEXT_ROLE = 'scaleTick';
   const SURFACE_LEGEND_HEIGHT_PX = 80;
@@ -1200,7 +1190,7 @@
   }
 
   function createDefaultSurfaceLabels(){
-    return { ...DEFAULT_SURFACE_LABELS };
+    return { ...DEFAULT_SURFACE_LABELS, axisOverrides: {} };
   }
 
   function createDefaultSurfaceRotation(){
@@ -2193,11 +2183,14 @@
       return false;
     }
     syncSurfaceActiveDataViewFromHot(hot, 'transform-before');
-    const result = manager.applyTransform(transformSpec, {
+    const transformRequest = {
       title: options.title,
       reason: options.reason || 'toolbar-transform',
-      transformOptions: Object.assign({}, SURFACE_TRANSFORM_SCOPE_DEFAULT, options.transformOptions || {})
-    });
+      transformOptions: Object.assign({}, SURFACE_TRANSFORM_SCOPE_DEFAULT, { headerRows: surfaceHeaderRows(manager.getActiveView()?.data) }, options.transformOptions || {})
+    };
+    const linked = Shared.workspaceToolbar.submitLinkedTransform('surface', hot, manager, transformSpec, transformRequest);
+    if(linked) return linked;
+    const result = manager.applyTransform(transformSpec, transformRequest);
     if(!result?.ok){
       const message = result?.error || 'Transformation failed.';
       if(typeof global.alert === 'function'){
@@ -2217,17 +2210,6 @@
     return true;
   }
 
-  const SURFACE_TRANSFORM_OPTION_MAP = Object.freeze({
-    cpm: { spec: { type: 'cpm', orientation: 'column' }, title: 'CPM' },
-    log2p1: { spec: { type: 'log', base: 2, pseudoCount: 1 }, title: 'log2(x+1)' },
-    centerRowsMean: { spec: { type: 'centerRows', method: 'mean' }, title: 'Center rows (mean)' },
-    centerRowsMedian: { spec: { type: 'centerRows', method: 'median' }, title: 'Center rows (median)' },
-    centerColsMean: { spec: { type: 'centerColumns', method: 'mean' }, title: 'Center cols (mean)' },
-    centerColsMedian: { spec: { type: 'centerColumns', method: 'median' }, title: 'Center cols (median)' },
-    normalizeRows: { spec: { type: 'normalizeRows' }, title: 'Normalize rows (z)' },
-    normalizeCols: { spec: { type: 'normalizeColumns' }, title: 'Normalize cols (z)' }
-  });
-
   function promptSurfaceCustomExpression(){
     const toolbarApi = Shared.workspaceToolbar || null;
     const expression = String(toolbarApi?.getCustomTransformExpression?.('surface') || '').trim();
@@ -2239,31 +2221,6 @@
       global.alert('Enter a custom transformation formula using x, then click "Apply custom".');
     }
     return null;
-  }
-
-  function resolveSurfaceToolbarTransformOption(optionKey, customExpression){
-    const key = String(optionKey || '').trim();
-    if(!key){
-      return null;
-    }
-    if(key === 'custom'){
-      const normalized = String(customExpression || '').trim();
-      if(!normalized){
-        return null;
-      }
-      return {
-        spec: { type: 'custom', expression: normalized },
-        title: `Custom: ${normalized.slice(0, 24)}${normalized.length > 24 ? '...' : ''}`
-      };
-    }
-    const preset = SURFACE_TRANSFORM_OPTION_MAP[key];
-    if(!preset){
-      return null;
-    }
-    return {
-      spec: Object.assign({}, preset.spec),
-      title: preset.title
-    };
   }
 
   function applySurfaceTransformPipelineToNewView(transformSpecs, options = {}){
@@ -2284,11 +2241,14 @@
       return false;
     }
     syncSurfaceActiveDataViewFromHot(hot, 'transform-before');
-    const result = manager.applyPipeline(specs, {
+    const transformRequest = {
       title: options.title,
       reason: options.reason || 'toolbar-transform-pipeline',
-      transformOptions: Object.assign({}, SURFACE_TRANSFORM_SCOPE_DEFAULT, options.transformOptions || {})
-    });
+      transformOptions: Object.assign({}, SURFACE_TRANSFORM_SCOPE_DEFAULT, { headerRows: surfaceHeaderRows(manager.getActiveView()?.data) }, options.transformOptions || {})
+    };
+    const linked = Shared.workspaceToolbar.submitLinkedTransform('surface', hot, manager, specs, transformRequest);
+    if(linked) return linked;
+    const result = manager.applyPipeline(specs, transformRequest);
     if(!result?.ok){
       const message = result?.error || 'Transformation failed.';
       if(typeof global.alert === 'function'){
@@ -2322,13 +2282,13 @@
         if(!customExpression){
           return false;
         }
-        const customTransform = resolveSurfaceToolbarTransformOption('custom', customExpression);
+        const customTransform = Shared.workspaceToolbar.resolveTransformOption('custom', customExpression);
         if(customTransform){
           resolved.push(customTransform);
         }
         continue;
       }
-      const next = resolveSurfaceToolbarTransformOption(optionKey);
+      const next = Shared.workspaceToolbar.resolveTransformOption(optionKey);
       if(next){
         resolved.push(next);
       }
@@ -2345,10 +2305,7 @@
         resolved.map(item => item.spec),
         { reason: 'toolbar-transform-multi' }
       );
-    if(ok){
-      toolbarApi?.clearSelectedTransforms?.('surface');
-    }
-    return ok;
+    return Shared.workspaceToolbar.finishTransformSelection('surface', ok);
   }
 
   function bindSurfaceDataToolbar(){
@@ -2356,9 +2313,7 @@
       return;
     }
     global.document.addEventListener('click', event => {
-      const button = event.target?.closest?.(
-        '#surfaceTransformApplySelected, #surfaceTransformCustomApply, #surfaceTransformCpm, #surfaceTransformLog2p1, #surfaceTransformCenterRowsMean, #surfaceTransformCenterRowsMedian, #surfaceTransformCenterColsMean, #surfaceTransformCenterColsMedian, #surfaceTransformNormalizeRows, #surfaceTransformNormalizeCols, #surfaceTransformCustom'
-      );
+      const button = Shared.workspaceToolbar.getTransformActionButton(event, 'surface');
       if(!button){
         return;
       }
@@ -2372,7 +2327,7 @@
         if(!customExpression){
           return;
         }
-        const customTransform = resolveSurfaceToolbarTransformOption('custom', customExpression);
+        const customTransform = Shared.workspaceToolbar.resolveTransformOption('custom', customExpression);
         if(!customTransform){
           return;
         }
@@ -2403,13 +2358,13 @@
         if(!customExpression){
           return;
         }
-        const customTransform = resolveSurfaceToolbarTransformOption(optionKey, customExpression);
+        const customTransform = Shared.workspaceToolbar.resolveTransformOption(optionKey, customExpression);
         if(customTransform){
           applySurfaceTransformToNewView(customTransform.spec, { title: customTransform.title });
         }
         return;
       }
-      const resolved = resolveSurfaceToolbarTransformOption(optionKey);
+      const resolved = Shared.workspaceToolbar.resolveTransformOption(optionKey);
       if(resolved){
         applySurfaceTransformToNewView(resolved.spec, { title: resolved.title });
       }
@@ -2642,97 +2597,92 @@
     return Math.min(Math.max(0, resolved), maxColumn);
   }
 
-  function readSurfaceHeaderLabel(hot, columnIndex){
-    const data = typeof hot?.getData === 'function' ? hot.getData() : null;
-    const value = Array.isArray(data?.[0]) ? data[0][columnIndex] : null;
-    return value == null ? '' : String(value).trim();
-  }
-
   function bindSurface3dAxisLabelEditor(node, axisKey, ownerSession){
     if(!node){ return; }
     const session = ensureSurfaceSessionOwnershipShape(ownerSession);
-    const role = axisKey ? `${axisKey}Title` : 'axisTitle';
+    const role = axisKey ? axisKey + 'Title' : 'axisTitle';
     markFontEditable(node, role, role);
     if(String(node.dataset?.titleBlockText || node.textContent || '').includes('\n')){
       Shared.fontControls?.setTitleText?.(node, node.dataset?.titleBlockText || node.textContent || '');
     }
-    if(!session || !axisKey){
-      return;
-    }
-    let editInitialValue = null;
-    const normalizeAxisLabel = value => {
-      const rawLabel = String(value == null ? '' : value).replace(/\r\n?/g, '\n');
-      return rawLabel.trim() ? rawLabel : (DEFAULT_AXIS_LABELS[axisKey] || DEFAULT_AXIS_LABELS.x);
+    if(!session || !axisKey){ return; }
+    const fallbackLabel = () => {
+      const hot = session.managers?.hot;
+      const col = resolveSurfaceAxisColumnForSession(session, axisKey, hot);
+      return surfaceHeaderLabel(hot?.getData?.(), col) || DEFAULT_AXIS_LABELS[axisKey];
     };
-    const writeAxisLabel = (value, reason = 'draft') => {
-      if(!isSurfaceAxisLabelOwnerCurrent(session, node)){
-        return session.state?.labels?.[axisKey] || DEFAULT_AXIS_LABELS[axisKey] || DEFAULT_AXIS_LABELS.x;
-      }
-      const resolved = normalizeAxisLabel(value);
-      session.state.labels[axisKey] = resolved;
-      state.labels[axisKey] = resolved;
-      const hot = session.managers?.hot || state.hot || null;
-      if(hot && typeof hot.setDataAtCell === 'function'){
-        const targetCol = resolveSurfaceAxisColumnForSession(session, axisKey, hot);
-        if(readSurfaceHeaderLabel(hot, targetCol) !== resolved){
-          hot.setDataAtCell(0, targetCol, resolved, `surface-axis-inline-${reason}`);
-        }
-      }
-      return resolved;
+    const getOverride = () => session.state?.labels?.axisOverrides?.[axisKey] ?? null;
+    const getLabel = () => getOverride() || fallbackLabel();
+    const normalizeOverride = value => {
+      const text = String(value ?? '').replace(/\r\n?/g, '\n');
+      return !text.trim() || text === fallbackLabel() ? null : text;
     };
-    const applyAxisLabel = value => {
-      const resolved = writeAxisLabel(value, 'edit');
+    const applyOverride = value => {
+      const current = getSurfaceSession(session.tabId, { reason: 'surface-axis-label-history' }, { create: false, fallbackActive: false });
+      if(current !== session || !isSurfaceSessionActive(session)) return false;
+      const axisOverrides = { ...session.state.labels.axisOverrides };
+      if(value == null) delete axisOverrides[axisKey]; else axisOverrides[axisKey] = value;
+      patchSurfaceVisualState(session, {
+        labels: { ...session.state.labels, [axisKey]: value || fallbackLabel(), axisOverrides }
+      }, { reason: 'surface-axis-label' });
+      return true;
+    };
+    const applyHistory = value => {
+      if(!applyOverride(value)) return surfaceUndoManager.BLOCKED;
       scheduleSurfaceDrawForSession(session, {
-        tabId: session.tabId,
-        renderImpact: 'layout',
-        reason: `surface-${axisKey}-label-edit`
+        tabId: session.tabId, renderImpact: 'layout', reason: 'surface-axis-label-history'
       });
+      return true;
+    };
+    const record = (from, to) => {
+      if(from === to) return false;
+      return surfaceUndoManager?.recordStateChange?.({
+        tabId: session.tabId, label: 'surface:' + axisKey + '-label',
+        scope: 'surfaceGraphPanel', from, to, apply: applyHistory
+      }) === true;
+    };
+    let initialOverride;
+    const writeDraft = value => {
+      if(isSurfaceAxisLabelOwnerCurrent(session, node)) applyOverride(normalizeOverride(value));
+      return getLabel();
+    };
+    makeEditableHelper(node, text => {
+      if(!isSurfaceAxisLabelOwnerCurrent(session, node)) return;
+      const previous = initialOverride === undefined ? getOverride() : initialOverride;
+      const next = normalizeOverride(text);
+      if(applyHistory(next) !== true) return;
+      record(previous, next);
+      const resolved = getLabel();
       if(!Shared.fontControls?.setTitleText?.(node, resolved) && node.textContent !== resolved){
         node.textContent = resolved;
       }
-      return resolved;
-    };
-    makeEditableHelper(node, text => {
-      const previous = editInitialValue != null ? editInitialValue : (session.state?.labels?.[axisKey] || DEFAULT_AXIS_LABELS[axisKey] || DEFAULT_AXIS_LABELS.x);
-      const nextValue = applyAxisLabel(text);
-      if(previous === nextValue){
-        return;
-      }
-      recordSurfaceChange(`surface:${axisKey}-label`, previous, nextValue, value => {
-        applyAxisLabel(value);
-        return true;
-      });
     }, {
-      getInitialValue: () => String(session.state?.labels?.[axisKey] || DEFAULT_AXIS_LABELS[axisKey] || DEFAULT_AXIS_LABELS.x),
+      getInitialValue: getLabel,
       scopeId: 'surface', key: role,
-      onEditCheckpoint: (currentValue, _target, reason) => {
-        const nextValue = normalizeAxisLabel(currentValue);
+      onEditCheckpoint: (value, _target, reason) => {
+        if(!isSurfaceAxisLabelOwnerCurrent(session, node)) return false;
+        const next = normalizeOverride(value);
         if(reason === 'history-restore'){
-          editInitialValue = nextValue;
+          initialOverride = next;
           return true;
         }
-        const previous = editInitialValue != null ? editInitialValue : (session.state?.labels?.[axisKey] || DEFAULT_AXIS_LABELS[axisKey] || DEFAULT_AXIS_LABELS.x);
-        if(previous === nextValue) return false;
-        recordSurfaceChange(`surface:${axisKey}-label`, previous, nextValue, value => {
-          applyAxisLabel(value);
-          return true;
-        });
-        editInitialValue = nextValue;
-        return true;
+        const previous = initialOverride === undefined ? getOverride() : initialOverride;
+        const changed = record(previous, next);
+        initialOverride = next;
+        return changed;
       },
-      onEditStart: () => { editInitialValue = session.state?.labels?.[axisKey] || DEFAULT_AXIS_LABELS[axisKey] || DEFAULT_AXIS_LABELS.x; },
+      onEditStart: () => { initialOverride = getOverride(); },
       onInput: value => {
-        const normalized = writeAxisLabel(value, 'draft');
-        Shared.textBlock?.markDraftModified?.(node, session, 'surface', `surface-${axisKey}-label-draft`);
+        const normalized = writeDraft(value);
+        Shared.textBlock?.markDraftModified?.(node, session, 'surface', 'surface-axis-label-draft');
         return normalized;
       },
       onEditEnd: (_target, finalValue) => {
-        const normalized = normalizeAxisLabel(finalValue);
-        if((session.state?.labels?.[axisKey] || DEFAULT_AXIS_LABELS[axisKey] || DEFAULT_AXIS_LABELS.x) !== normalized){
-          writeAxisLabel(normalized, 'cancel');
-          Shared.textBlock?.markDraftModified?.(node, session, 'surface', `surface-${axisKey}-label-cancel`);
+        if(isSurfaceAxisLabelOwnerCurrent(session, node) && normalizeOverride(finalValue) !== getOverride()){
+          writeDraft(finalValue);
+          Shared.textBlock?.markDraftModified?.(node, session, 'surface', 'surface-axis-label-cancel');
         }
-        editInitialValue = null;
+        initialOverride = undefined;
       }
     });
   }
@@ -2992,10 +2942,8 @@
     const columns = typeof hot.countCols === 'function' ? hot.countCols() : (hot.getData?.()[0]?.length || DEFAULT_COLS);
     const headers = [];
     const data = typeof hot.getData === 'function' ? hot.getData() : [];
-    const headerRow = Array.isArray(data?.[0]) ? data[0] : [];
     for(let col = 0; col < columns; col += 1){
-      const value = headerRow[col];
-      const normalized = value != null ? String(value).trim() : '';
+      const normalized = surfaceHeaderLabel(data, col);
       headers.push(normalized || `Column ${col + 1}`);
     }
     ['x', 'y', 'z'].forEach((axis, idx) => {
@@ -3027,61 +2975,29 @@
     });
   }
 
-  function getHeaderLabelForColumn(colIndex){
-    if(!state.hot || typeof colIndex !== 'number' || colIndex < 0){
-      return '';
-    }
-    const data = typeof state.hot.getData === 'function' ? state.hot.getData() : [];
-    const headerRow = Array.isArray(data?.[0]) ? data[0] : [];
-    const value = headerRow[colIndex];
-    return value != null ? String(value).trim() : '';
+  // The reader and transformation adapter share the same interpretation of
+  // imported headerless matrices. Hydration must never rewrite their cells.
+  function surfaceHeaderRows(data){
+    const row = Array.isArray(data?.[0]) ? data[0] : [];
+    return row.some(cell => {
+      const value = cell == null ? '' : String(cell).trim();
+      return value !== '' && Number.isNaN(Number(value));
+    }) ? 1 : 0;
+  }
+
+  function surfaceHeaderLabel(data, column){
+    if(surfaceHeaderRows(data) !== 1) return '';
+    const value = data[0][column];
+    return value == null ? '' : String(value).trim();
   }
 
   function updateAxisLabelsFromHeaders(){
+    const data = state.hot?.getData?.();
     const selected = getSelectedColumns();
-    ['x', 'y', 'z'].forEach(axis => {
-      const header = getHeaderLabelForColumn(selected[axis]);
-      state.labels[axis] = header || DEFAULT_AXIS_LABELS[axis];
-    });
-  }
-
-  function ensureHeaderRowFromConfig(config){
-    if(!state.hot || typeof state.hot.getData !== 'function'){
-      return;
+    for(const axis of ['x', 'y', 'z']){
+      state.labels[axis] = state.labels.axisOverrides?.[axis]
+        || surfaceHeaderLabel(data, selected[axis]) || DEFAULT_AXIS_LABELS[axis];
     }
-    const data = state.hot.getData();
-    if(!Array.isArray(data) || !data.length){
-      return;
-    }
-    const isHeaderTextual = (row) => Array.isArray(row) && row.some(cell => {
-      if(cell == null || cell === ''){ return false; }
-      const str = String(cell).trim();
-      if(!str){ return false; }
-      const numeric = Number(str);
-      return Number.isNaN(numeric);
-    });
-    let headerRow = Array.isArray(data[0]) ? data[0] : [];
-    if(!isHeaderTextual(headerRow)){
-      if(typeof state.hot.alter === 'function'){
-        state.hot.alter('insert_row_above', 0, 1, 'surface-header-migrate');
-      }
-      const refreshed = state.hot.getData();
-      headerRow = Array.isArray(refreshed?.[0]) ? refreshed[0] : [];
-    }
-    const labelConfig = config?.labels || {};
-    const axisMap = Object.assign({}, state.axisMap);
-    ['x', 'y', 'z'].forEach(axis => {
-      const idx = Number(axisMap[axis]);
-      if(!Number.isInteger(idx) || idx < 0){ return; }
-      const desiredRaw = labelConfig[axis];
-      const desired = desiredRaw != null && String(desiredRaw).trim()
-        ? String(desiredRaw).trim()
-        : DEFAULT_AXIS_LABELS[axis];
-      const current = getHeaderLabelForColumn(idx);
-      if(current !== desired && typeof state.hot.setDataAtCell === 'function'){
-        state.hot.setDataAtCell(0, idx, desired, 'surface-header-sync');
-      }
-    });
   }
 
   function getSelectedColumns(){
@@ -3229,6 +3145,42 @@
     return state.hot;
   }
 
+  // A 2D surface requires two independent spatial coordinates. Testing
+  // column IDs alone misses perfectly collinear data in different columns.
+  // Normalize to each axis range before the cross-product comparison so
+  // legitimately small or large coordinate units do not affect the result.
+  function hasIndependentSurfaceCoordinates(points, xArray, yArray){
+    if(points.length < 3 || xArray.length < 2 || yArray.length < 2){
+      return false;
+    }
+    const xRange = xArray[xArray.length - 1] - xArray[0];
+    const yRange = yArray[yArray.length - 1] - yArray[0];
+    if(!(xRange > 0) || !(yRange > 0)){
+      return false;
+    }
+    const origin = points[0];
+    let anchorX = 0;
+    let anchorY = 0;
+    let longest = 0;
+    for(const point of points){
+      const dx = (point.x - origin.x) / xRange;
+      const dy = (point.y - origin.y) / yRange;
+      const length = dx * dx + dy * dy;
+      if(length > longest){
+        longest = length;
+        anchorX = dx;
+        anchorY = dy;
+      }
+    }
+    if(longest === 0){ return false; }
+    const tolerance = 1e-10 * Math.sqrt(longest);
+    return points.some(point => {
+      const dx = (point.x - origin.x) / xRange;
+      const dy = (point.y - origin.y) / yRange;
+      return Math.abs(anchorX * dy - anchorY * dx) > tolerance;
+    });
+  }
+
   async function parseSurfaceTable(options = {}){
     const checkpoint = typeof options.checkpoint === 'function' ? options.checkpoint : null;
     const hot = state.hot;
@@ -3242,6 +3194,11 @@
       return { points: [], faces: [], ranges: null, stats: { skipped: 0 } };
     }
     const cols = getSelectedColumns();
+    if(cols.x === cols.y){
+      const invalidReason = 'X and Y refer to the same data column. Select two independent coordinate columns.';
+      return { points: [], faces: [], ranges: null, invalidReason,
+        stats: { skipped: 0, invalidReason } };
+    }
     const xValues = new Set();
     const yValues = new Set();
     const pointMap = new Map();
@@ -3249,15 +3206,7 @@
     let skipped = 0;
     let zMin = Infinity;
     let zMax = -Infinity;
-    const headerRow = Array.isArray(data[0]) ? data[0] : [];
-    const headerLooksText = headerRow.some(cell => {
-      if(cell == null || cell === ''){ return false; }
-      const str = String(cell).trim();
-      if(!str){ return false; }
-      const num = Number(str);
-      return Number.isNaN(num);
-    });
-    const startRow = headerLooksText ? 1 : 0;
+    const startRow = surfaceHeaderRows(data);
     const rawRowCount = Math.max(0, data.length - startRow);
     let scannedRows = 0;
     let pointLimitReached = false;
@@ -3275,6 +3224,8 @@
       const sx = rawX == null ? '' : String(rawX).trim();
       const sy = rawY == null ? '' : String(rawY).trim();
       const sz = rawZ == null ? '' : String(rawZ).trim();
+      // Blank coordinate rows are unused grid capacity, not failed measurements.
+      if(sx === '' && sy === '' && sz === ''){ continue; }
       if(sx === '' || sy === '' || sz === ''){
         skipped += 1;
         continue;
@@ -3289,8 +3240,6 @@
       const key = `${x}|${y}`;
       if(pointMap.has(key)){
         pointMap.get(key).z = z;
-        zMin = Math.min(zMin, z);
-        zMax = Math.max(zMax, z);
         continue;
       }
       if(points.length >= SURFACE_MAX_PARSE_POINTS){
@@ -3302,8 +3251,6 @@
       points.push(point);
       xValues.add(x);
       yValues.add(y);
-      zMin = Math.min(zMin, z);
-      zMax = Math.max(zMax, z);
     }
     const xArray = Array.from(xValues).sort((a, b) => a - b);
     const yArray = Array.from(yValues).sort((a, b) => a - b);
@@ -3316,6 +3263,10 @@
       matrix[yi] = new Array(xArray.length).fill(null);
     }
     pointMap.forEach(point => {
+      // A repeated coordinate replaces its preceding value. Extrema must be
+      // derived from the same retained vertices that define the mesh.
+      zMin = Math.min(zMin, point.z);
+      zMax = Math.max(zMax, point.z);
       const xi = xIndex.get(point.x);
       const yi = yIndex.get(point.y);
       if(xi === undefined || yi === undefined){ return; }
@@ -3367,6 +3318,12 @@
     };
     for(let yi = 0; yi < matrix.length; yi += 1){
       matrix[yi] = null;
+    }
+    if(points.length && !hasIndependentSurfaceCoordinates(points, xArray, yArray)){
+      const invalidReason = 'The selected X/Y coordinates are collinear or insufficient for a 2D surface. Choose independent coordinates.';
+      stats.invalidReason = invalidReason;
+      debugLog('Debug: surface coordinate geometry rejected', stats);
+      return { points: [], faces: [], ranges: null, stats, invalidReason };
     }
     debugLog('Debug: surface parsed data', stats);
     return { points, faces, xArray, yArray, ranges, stats };
@@ -3421,7 +3378,7 @@
       rows.push({ label:'Z range', value:`${formatNumber(info.zMin)} to ${formatNumber(info.zMax)}` });
     }
     if(Number(info.skipped || 0) > 0){
-      rows.push({ label:'Excluded rows', value:`${Number(info.skipped)} rows with missing or non-numeric X/Y/Z values` });
+      rows.push({ label:'Excluded rows', value:`${Number(info.skipped)} ${Number(info.skipped) === 1 ? 'row' : 'rows'} with missing or non-numeric X/Y/Z values` });
     }
     if(info.resourceLimited){
       rows.push({
@@ -3444,6 +3401,9 @@
     const previousReportModel = previousPanelModel?.reportModel || null;
     while(container.firstChild){ container.removeChild(container.firstChild); }
     const entries = [];
+    if(info?.invalidReason){
+      entries.push({ label: 'Coordinate geometry', value: info.invalidReason });
+    }
     if(info && info.vertexCount){
       entries.push({ label: 'Generated vertices', value: String(info.vertexCount) });
     }
@@ -4065,12 +4025,15 @@
     ['x', 'y', 'z'].forEach(axis => {
       const select = state.axisSelects[axis];
       if(!select){ return; }
-      bindSurfaceControlHandler(select, 'change', `axis-${axis}`, () => {
+      bindSurfaceControlHandler(select, 'change', `axis-${axis}`, (_event, owner) => {
         const next = Number(select.value);
-        if(Number.isFinite(next)){
-          state.axisMap[axis] = next;
-        }
-        scheduleActiveSurfaceDraw({ renderImpact: 'analysis', reason: `surface-${axis}-axis-change` });
+        if(!Number.isInteger(next) || next < 0 || state.axisMap[axis] === next) return;
+        const reason = `surface-${axis}-axis-change`;
+        state.axisMap[axis] = next;
+        updateAxisLabelsFromHeaders();
+        captureSurfaceSessionStateFromActive(owner.session, { reason });
+        Shared.componentLifecycle.persistOwnedUserState('surface', owner, { reason });
+        scheduleSurfaceDrawForSession(owner.session, { renderImpact: 'analysis', reason });
       });
     });
     let loadExampleData = null;
@@ -4128,12 +4091,6 @@
         const importHot = state.hot || null;
         const importSession = getSurfaceSessionForHot(importHot, { reason: 'surface-import-file' }, { create: false })
           || getActiveSurfaceSessionForState();
-        const hasFile = !!(state.controls.importFile?.files && state.controls.importFile.files[0]);
-        let forcedOverlay = false;
-        if(hasFile && isSurfaceSessionActive(importSession)){
-          forcedOverlay = !!forceSurfaceOverlay('file-import', { message: 'Importing table data...' });
-          markSurfaceOverlayPending('file-import');
-        }
         tableImport.openFile(state.controls.importFile, {
           hot: importHot,
           minCols: 3,
@@ -4166,18 +4123,8 @@
             const renderReason = 'import-load';
             markSurfaceOverlayPending(renderReason);
             forceSurfaceOverlay(renderReason, { message: 'Rendering surface plot...' });
-          },
-          onOwnerInactive: (_result, meta) => {
-            surfaceOverlayController?.resolve({ reason: 'file-import-owner-inactive', tabId: meta?.tabId || null });
-          }
-        }).then(result => {
-          if(!result && forcedOverlay && isSurfaceSessionActive(importSession)){
-            resolveSurfaceOverlay('file-import-empty');
           }
         }).catch(err => {
-          if(forcedOverlay && isSurfaceSessionActive(importSession)){
-            resolveSurfaceOverlay('file-import-error');
-          }
           console.error('surface import failed', err);
         });
       });
@@ -4310,7 +4257,7 @@
     }
     if(!parsed.points.length){
       while(svg.firstChild){ svg.removeChild(svg.firstChild); }
-      renderSurfaceEmptyPlotNotice();
+      renderSurfaceEmptyPlotNotice(parsed.invalidReason);
       updateStats(parsed.stats);
       removeLegend(svg);
       captureSurfaceSessionStateFromActive(projectedSurfaceSession, { reason: 'surface-draw-empty' });
@@ -5508,28 +5455,14 @@
   };
 
   surface.captureRuntimeState = function captureRuntimeState(meta = {}){
-    const requestedTabId = normalizeSurfaceSessionTabId(meta?.tab || meta?.tabId || null, meta || {});
-    const activeTabId = String(global.Main?.session?.workspaceState?.activeTabId || getSurfaceProjectionTabId() || '').trim() || null;
-    if(requestedTabId && activeTabId && requestedTabId !== activeTabId){
-      const storedSnapshot = resolveSurfaceOwnedRuntimeSnapshot(null, {
-        ...(meta || {}),
-        tab: meta?.tab || requestedTabId,
-        tabId: requestedTabId,
-        reason: meta.reason || 'surface-runtime-capture-inactive'
-      });
-      if(!storedSnapshot){
-        // An inactive/lazy owner is payload-led until activation. Never bind its
-        // identity to the currently mounted sibling merely to manufacture runtime.
-        return null;
-      }
-      return Shared.componentLifecycle?.rememberComponentRuntimeSnapshot?.(surface, storedSnapshot, {
-        ...(meta || {}),
-        tabId: requestedTabId,
-        reason: meta.reason || 'surface-runtime-capture-inactive'
-      }) || storedSnapshot;
-    }
-    const session = bindSurfaceSessionForTab(requestedTabId || meta?.tab || meta?.tabId || getSurfaceProjectionTabId() || null, { ...(meta || {}), reason: meta.reason || 'surface-runtime-capture-bind' }, { apply: false });
-    const capturedSession = captureSurfaceSessionStateFromActive(session, meta);
+    const captureOwner = Shared.componentLifecycle.resolveComponentRuntimeOwner('surface', meta);
+    if(!captureOwner){ return null; }
+    meta = captureOwner;
+    const session = getSurfaceSession(meta.tabId, meta, { create: false });
+    if(!session){ return null; }
+    const capturedSession = isSurfaceSessionActive(session)
+      ? captureSurfaceSessionStateFromActive(session, meta)
+      : ensureSurfaceSessionOwnershipShape(session);
     const snapshot = capturedSession
       ? Object.assign({}, capturedSession.state, {
         lastStats: cloneSimple(capturedSession.results?.lastStats) || null,
@@ -5537,20 +5470,17 @@
         notes: createDefaultSurfaceNotesState(capturedSession.notes || capturedSession.state?.notes || {})
       })
       : buildSurfaceTabContextSnapshotFromState();
-    rememberSurfaceOwnedRuntimeRecord(meta?.tab || meta?.tabId || null, snapshot, {
+    return Shared.componentLifecycle.rememberComponentRuntimeSnapshot('surface', snapshot, {
       ...(meta || {}),
       reason: meta.reason || 'surface-runtime-capture'
     });
-    return Shared.componentLifecycle?.rememberComponentRuntimeSnapshot?.(surface, snapshot, {
-      ...(meta || {}),
-      reason: meta.reason || 'surface-runtime-capture'
-    }) || snapshot;
   };
 
   surface.applyRuntimeState = function applyRuntimeState(snapshot, meta = {}){
-    const resolvedSnapshot = resolveSurfaceOwnedRuntimeSnapshot(snapshot, meta)
-      || Shared.componentLifecycle?.resolveComponentRuntimeSnapshot?.(surface, snapshot, meta)
-      || snapshot;
+    const restore = Shared.componentLifecycle.prepareComponentRuntimeRestore('surface', snapshot, meta);
+    if(!restore){ return false; }
+    ({ snapshot, meta } = restore);
+    const resolvedSnapshot = resolveSurfaceOwnedRuntimeSnapshot(snapshot, meta);
     if(!resolvedSnapshot || typeof resolvedSnapshot !== 'object'){
       return false;
     }
@@ -5558,11 +5488,6 @@
     const session = setSurfaceSessionStateFromRuntimeRecord(resolvedSnapshot, {
       ...(meta || {}),
       tabId: requestedTabId || meta?.tabId || undefined
-    });
-    rememberSurfaceOwnedRuntimeRecord(meta?.tab || requestedTabId || null, resolvedSnapshot, {
-      ...(meta || {}),
-      tabId: requestedTabId || meta?.tabId || undefined,
-      reason: meta.reason || 'surface-runtime-apply'
     });
     Shared.componentLifecycle?.rememberComponentRuntimeSnapshot?.(surface, resolvedSnapshot, {
       ...(meta || {}),
@@ -5686,7 +5611,7 @@
     const exclusionsToApply = payload.exclusions || dataManager?.getActiveView?.()?.exclusions || null;
     const filtersToApply = payload.filters || dataManager?.getActiveView?.()?.filters || null;
     if(!skipDataLoad && state.hot && typeof state.hot.loadData === 'function'){
-      state.hot.loadData(dataToLoad);
+      state.hot.loadData(dataToLoad, { structureOperation: 'hydrate' });
       if(exclusionsToApply && typeof state.hot.applyExclusions === 'function'){
         state.hot.applyExclusions(exclusionsToApply);
       }
@@ -5727,10 +5652,23 @@
     }
     setGridStyle(config.gridStyle, config.settings?.axisStroke ?? state.settings?.axisStroke);
     if(config.labels && typeof config.labels === 'object'){
-      state.labels = Object.assign({}, state.labels, config.labels);
+      const labels = config.labels;
+      const overrides = {};
+      const explicit = labels.axisOverrides && typeof labels.axisOverrides === 'object';
+      const columns = getSelectedColumns();
+      for(const axis of ['x', 'y', 'z']){
+        const value = explicit ? labels.axisOverrides[axis] : labels[axis];
+        const fallback = surfaceHeaderLabel(dataToLoad, columns[axis]) || DEFAULT_AXIS_LABELS[axis];
+        if(typeof value === 'string' && value.trim()
+          && (explicit || (value !== fallback && value !== DEFAULT_AXIS_LABELS[axis]))){
+          overrides[axis] = value;
+        }
+      }
+      state.labels = { ...createDefaultSurfaceLabels(), ...labels, axisOverrides: overrides };
+    }else if(!styleOnly){
+      state.labels = createDefaultSurfaceLabels();
     }
     state.labelPositions = normalizeSurfaceLabelPositions(config.labelPositions, config.legendPosition);
-    ensureHeaderRowFromConfig(config);
     if(config.rotation && typeof plot3d.createRotationState === 'function'){
       const restored = plot3d.createRotationState(config.rotation);
       state.rotation.x = restored.x;
@@ -5781,26 +5719,44 @@
     return true;
   }
 
-  function getPayload(){
-    const activeHot = state.ensureHotForActiveTab?.() || state.hot;
+  function getPayload(context = {}){
+    const captureContext = Shared.componentLifecycle?.resolvePayloadCaptureContext?.('surface', context, {
+      component: surface,
+      projectedSession: projectedSurfaceSession,
+      root: state.root || null
+    }) || null;
+    const requestedTabId = captureContext?.requestedTabId
+      || (typeof context?.tabId === 'string' && context.tabId.trim() ? context.tabId.trim() : null);
+    if(requestedTabId && captureContext?.canCaptureLive !== true){
+      const canonicalPayload = cloneSimple(captureContext?.requestedTab?.payload || context?.tab?.payload);
+      return canonicalPayload && typeof canonicalPayload === 'object' ? canonicalPayload : null;
+    }
+    const payloadSession = requestedTabId
+      ? getSurfaceSession(requestedTabId, { tabId: requestedTabId, reason: 'surface-payload-owner-session' }, { create: false })
+      : getActiveSurfaceSessionForState();
+    let activeHot = payloadSession?.managers?.hot
+      || (captureContext?.canCaptureLive === true || !requestedTabId ? state.hot : null);
+    const activeHotOwnerId = getSurfaceHotOwnerTabId(activeHot);
+    if(activeHot && payloadSession?.tabId
+      && ((activeHotOwnerId && activeHotOwnerId !== String(payloadSession.tabId))
+        || (!payloadSession.managers?.hot && !activeHotOwnerId))){
+      activeHot = null;
+    }
     if(!activeHot || typeof activeHot.getData !== 'function'){
-      return { type: 'surface', data: [] };
+      const canonicalPayload = cloneSimple(captureContext?.requestedTab?.payload || context?.tab?.payload);
+      return canonicalPayload && typeof canonicalPayload === 'object' ? canonicalPayload : { type: 'surface', data: [] };
     }
     const notesSnapshot = captureSurfaceNotesSnapshot();
     const notesText = notesSnapshot.text || '';
     const notesOpen = !!notesSnapshot.open;
-    const statsPanelModel = captureSurfaceStatsPanelModel(null, getActiveSurfaceSessionForState());
+    const statsPanelModel = captureSurfaceStatsPanelModel(null, payloadSession);
     const savedStats = state.lastStats ? (cloneSimple(state.lastStats) || state.lastStats) : null;
     if(savedStats && typeof savedStats === 'object'){
       savedStats.statsPanelModel = statsPanelModel;
     }
-    const activeManager = ensureSurfaceDataViewsForHot(activeHot, {
-      wrapper: getSurfaceNodeById('surfaceHotWrapper'),
-      container: activeHot.__surfaceHostContainer || getSurfaceNodeById('surfaceHot')
-    });
-    syncSurfaceActiveDataViewFromHot(activeHot, 'payload');
+    const activeManager = payloadSession?.managers?.dataViews || activeHot.__surfaceDataViewsManager || null;
     const dataViewsPayload = activeManager?.serialize?.({ includeData: true }) || null;
-    const includeDataViews = !!(dataViewsPayload && Array.isArray(dataViewsPayload.views) && dataViewsPayload.views.length > 1);
+    const includeDataViews = Shared.dataViewPersistence.shouldPersistDataViews(dataViewsPayload);
     const payloadSourceData = Shared.dataViews?.resolveRawDataForPersistence?.(dataViewsPayload, activeHot.getData())
       || activeHot.getData();
     const payload = {
@@ -5902,6 +5858,9 @@
       ? createEmpty(DEFAULT_ROWS, DEFAULT_COLS)
       : Array.from({ length: DEFAULT_ROWS }, () => Array(DEFAULT_COLS).fill(''));
     payload.data = emptyData;
+    if(payload.data[0]){
+      ['x', 'y', 'z'].forEach((axis, col) => { payload.data[0][col] = DEFAULT_AXIS_LABELS[axis]; });
+    }
     payload.exclusions = [];
     payload.filters = null;
     payload.config = payload.config && typeof payload.config === 'object' ? payload.config : {};
@@ -6082,9 +6041,9 @@
       component: 'surface',
       tabId: cacheSession?.tabId,
       complete,
-      extra: { frameLayoutVersion: plot3d.FRAME_LAYOUT_VERSION }
+      extra: { frameLayoutVersion: plot3d.FRAME_LAYOUT_VERSION, pointModelVersion: SURFACE_POINT_MODEL_VERSION }
     })
-      || { version: 2, component: 'surface', type: 'surface', tabId: cacheSession?.tabId || null, complete, frameLayoutVersion: plot3d.FRAME_LAYOUT_VERSION };
+      || { version: 2, component: 'surface', type: 'surface', tabId: cacheSession?.tabId || null, complete, frameLayoutVersion: plot3d.FRAME_LAYOUT_VERSION, pointModelVersion: SURFACE_POINT_MODEL_VERSION };
     const cache = {
       plot: svgCache,
       stats: statsCache,
@@ -6098,7 +6057,8 @@
   };
 
   surface.canRestoreRenderCache = function canRestoreRenderCache(cache, meta = {}){
-    if(cache?.__graphitixRenderCache?.frameLayoutVersion !== plot3d.FRAME_LAYOUT_VERSION){ return false; }
+    if(cache?.__graphitixRenderCache?.frameLayoutVersion !== plot3d.FRAME_LAYOUT_VERSION
+      || cache?.__graphitixRenderCache?.pointModelVersion !== SURFACE_POINT_MODEL_VERSION){ return false; }
     const cacheSession = resolveSurfaceRenderCacheSession(meta, { create: false });
     if(cacheSession && !isSurfaceSessionActive(cacheSession) && !isSurfaceSessionActivationTarget(cacheSession)){
       debugLog('Debug: surface render cache restore rejected for inactive session', {
@@ -6168,7 +6128,8 @@
 
   surface.restoreRenderCache = function restoreRenderCache(cache, _meta = {}){
     if(!cache){ return false; }
-    if(cache.__graphitixRenderCache?.frameLayoutVersion !== plot3d.FRAME_LAYOUT_VERSION){ return false; }
+    if(cache.__graphitixRenderCache?.frameLayoutVersion !== plot3d.FRAME_LAYOUT_VERSION
+      || cache.__graphitixRenderCache?.pointModelVersion !== SURFACE_POINT_MODEL_VERSION){ return false; }
     const cacheSession = resolveSurfaceRenderCacheSession(_meta, { create: false });
     if(cacheSession && !isSurfaceSessionActive(cacheSession) && !isSurfaceSessionActivationTarget(cacheSession)){
       debugLog('Debug: surface render cache restore skipped for inactive session', {
@@ -6349,13 +6310,6 @@
 
 
 
-  Shared.componentLifecycle?.installInternalStateBridge?.(surface, {
-    componentKey: 'surface',
-    targets: [
-      { key: 'state', get: () => state, excludeKeys: ['hot', 'root', 'svg', 'svgBox', 'drawPending'] },
-      { key: 'notesState', get: () => notesState, excludeKeys: ['control'] }
-    ]
-  });
 
   surface.executeDesktopCommand = function executeDesktopCommand(command){
     const action = surface.__desktopCommandActions?.[command];

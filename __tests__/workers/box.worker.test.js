@@ -4,10 +4,10 @@ function loadWorker() {
   const ctx = { onmessage: null, postMessage: jest.fn(), importScripts: jest.fn() };
   ctx.Shared = {};
   ctx.importScripts = jest.fn(script => {
-    if (String(script).includes('boxStatsModel.js')) {
+    if (/\/(?:boxStatsModel|mixedEffectsModel|mixedEffectsAnalysis)\.js$/.test(String(script))) {
       const savedSelf = global.self;
       global.self = ctx;
-      require('../../js/shared/boxStatsModel.js');
+      require('../../js/shared/' + String(script).split('/').at(-1));
       global.self = savedSelf;
     }
     if (String(script).includes('stats.js') && !ctx.Shared.stats) {
@@ -318,7 +318,8 @@ describe('box.worker — box-stats action', () => {
 
   test.each([
     ['dunnettTest','reference',[[10,12,15,19],[20,21,25],[4,8,9,11,14,18]],0.05615416756935809],
-    ['dunnettT3Test','all',[[1,2,3],[2,5,10,12],[0,1,2,3,4,5]],0.2318323482999108]
+    ['dunnettT3Test','all',[[1,2,3],[2,5,10,12],[0,1,2,3,4,5]],0.2472960472863964],
+    ['dunnettT3Reference','reference',[[0,1,2,3,4,5],[3,4,5],[1,1.1,1.2,1.3,1.4,1.5,1.6],[2,4,6,8,10]],0.3793518523537458]
   ])('%s worker returns independently referenced probabilities and serializable reports',async(statsPostHoc,statsMode,groups,expected)=>{
     const payload={statsTest:'parametric',statsParametricVariant:'classic',statsPostHoc,statsMode,statsRef:1,statsCiLevel:0.9,
       selection:groups.map((values,index)=>({index,label:`G${index}`,values}))};
@@ -372,7 +373,7 @@ describe('box.worker — box-stats action', () => {
     const msg = await send(ctx, 'paired-effect', 'box-stats', payload);
     expect(msg.ok).toBe(true);
     expect(msg.result.ok).toBe(true);
-    expect(msg.result.pairs[0].effectNonParametric).toBe('0.200');
+    expect(msg.result.pairs[0].effectNonParametric).toBe('0.2');
   });
 
   test.each(['exact','monte-carlo','asymptotic'])('Friedman worker preserves requested %s calibration and reports its actual method', async resamplingMode => {
@@ -409,4 +410,31 @@ describe('box.worker — box-stats action', () => {
     expect(msg.ok).toBe(true);
     expect(msg.result.assumptionDiagnostics).not.toBeNull();
   });
+});
+
+test('worker REML matches the independent grouped oracle and preserves subject matching', async()=>{
+  const ctx=loadWorker();
+  const c=require('../../test-support/mixedEffectsCases').buildCases().find(x=>x.id==='missing-two-way');
+  const ref=require('../fixtures/mixed-effects-kr-oracle.json').cases.find(x=>x.id===c.id);
+  const rows=[];
+  for(const obs of c.observations){
+    const row=Number(obs.subject.split(':').at(-1));
+    while(rows.length<=row)rows.push(Array(c.cellCount).fill(null));
+    rows[row][obs.cell]=obs.value;
+  }
+  await send(ctx,'bootstrap','box-swarm',{points:[]});
+  const data=ctx.Shared.boxStatsModel.collectGroupedObservations(rows,{
+    groupsCount:c.groups,conditionsCount:c.conditions,headerRows:0,parseValue:v=>v===null?NaN:v
+  });
+  const reply=await send(ctx,'reml','box-stats',{mode:'grouped',grouped:{
+    analysis:'mixedEffectsREMLPostHoc',data,comparisonScope:'groupsWithinCondition',multiplicityFamily:'global'
+  },statsCorrection:'holm',statsCiLevel:.95,statsAlpha:.05});
+  expect(reply.ok).toBe(true);
+  expect(reply.result.ok).toBe(true);
+  expect(reply.result.mixedEffects.subjectCount).toBe(23);
+  const {expectClose}=require('../../test-support/oracleComparison');
+  for(const effect of reply.result.mixedEffects.effects){
+    expectClose(effect.F,ref.grouped.effects[effect.id].F,'F',{abs:2e-8,rel:3e-6});
+    expectClose(effect.p,ref.grouped.effects[effect.id].p,'p',{abs:1e-12,rel:2e-5});
+  }
 });

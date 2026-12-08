@@ -81,4 +81,18 @@ describe('fontControls title visibility', () => {
     command.apply(true, 'undo');
     expect(title.style.display).toBe('');
   });
+
+  test('undo restores each axis title after a combined visibility change', () => {
+    const recordStateChange = jest.fn();
+    window.Shared.undoManager = { recordStateChange };
+    createTitle('xTitle', 'tab-a');
+    createTitle('yTitle', 'tab-a');
+    window.Shared.fontControls.setRoleVisibility('scatter', 'xTitle', false, { tabId: 'tab-a' });
+    window.Shared.fontControls.setRoleVisibility('scatter', ['xTitle', 'yTitle'], true,
+      { tabId: 'tab-a', recordUndo: true });
+    const command = recordStateChange.mock.calls[0][0];
+    command.apply(command.from, 'undo');
+    expect(window.Shared.fontControls.areRolesVisible('scatter', 'xTitle', { tabId: 'tab-a' })).toBe(false);
+    expect(window.Shared.fontControls.areRolesVisible('scatter', 'yTitle', { tabId: 'tab-a' })).toBe(true);
+  });
 });

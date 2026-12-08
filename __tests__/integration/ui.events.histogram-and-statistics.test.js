@@ -361,31 +361,20 @@ describe('UI events: Histogram and statistics', () => {
     try {
       await activateWorkspace('roc');
       const htmlName = 'Model <em>Injected</em>';
-      const payload = window.Components?.roc?.getPayload?.();
-      expect(payload).toBeTruthy();
-      const tableData = payload.data;
-      expect(Array.isArray(tableData)).toBe(true);
-
-      const ensureRow = index => {
-        tableData[index] = tableData[index] || [];
-        return tableData[index];
-      };
-      const header = ensureRow(0);
-      header[0] = 'Label';
-      header[1] = htmlName;
-      const rows = [
+      const roc = window.Components.roc;
+      const tabId = window.Main.session.getActiveTab().id;
+      const payload = roc.createEmptyPayload();
+      payload.data = [
+        ['Label', htmlName],
         [1, 0.92],
         [0, 0.12],
         [1, 0.88],
         [0, 0.05]
       ];
-      rows.forEach((row, idx) => {
-        const target = ensureRow(idx + 1);
-        target[0] = row[0];
-        target[1] = row[1];
-      });
-
-      await window.Components.roc.draw({ reason: 'test-roc-html-series-stats' });
+      roc.loadFromPayload(payload, { tabId, reason: 'test-roc-html-series-stats' });
+      await roc.draw({ tabId, reason: 'test-roc-html-series-stats' });
+      await roc.awaitReadyForSnapshot({ tabId, reason: 'test-roc-html-series-stats' });
+      await flushAsyncWork(20);
 
       const statsResults = document.getElementById('rocStatsResults');
       expect(statsResults).toBeTruthy();

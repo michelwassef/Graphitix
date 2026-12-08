@@ -552,19 +552,21 @@
           maxTick = { ...measured, text };
         }
       });
-      // Ticks face perpendicular to their axis, so their complete width
-      // extends outward from the tick clearance. Titles face along the
-      // axis; include their complete height beyond the title clearance.
-      // These radii cover every camera angle without changing on rotation.
+      // Tick labels face perpendicular to their axis, so their complete width
+      // extends outward from the tick clearance. Axis titles follow the axis;
+      // their width runs along the axis and must not become radial margin.
+      // Using title width here made short 3D frames reserve a large margin on
+      // every side and left the cube in a much smaller inner box.
       const tickCenterOffset = tickLength + tickLabelGap;
       const tickNormalExtent = tickCenterOffset + maxTick.width;
       const tickRadius = Math.hypot(tickNormalExtent, maxTick.height / 2);
       const titleNormalExtent = tickNormalExtent + axisTitleGap + title.height;
-      const titleRadius = Math.hypot(titleNormalExtent, title.width / 2);
+      const titleRadius = titleNormalExtent;
+      // Keep a small shared edge buffer for antialiased, rotated glyphs.
       const reserve = Math.max(
         tickRadius,
         titleRadius
-      ) + (axisStrokeWidth / 2) + 2;
+      ) + (axisStrokeWidth / 2) + 4;
       maxReserve = Math.max(maxReserve, reserve);
       axisDiagnostics[axis] = {
         title: title.width,

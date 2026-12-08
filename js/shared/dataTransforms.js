@@ -114,14 +114,16 @@
       return {
         type: 'log',
         base: 2,
-        pseudoCount: Number.isFinite(Number(input.pseudoCount)) ? Number(input.pseudoCount) : 0
+        pseudoCount: Number.isFinite(Number(input.pseudoCount)) ? Number(input.pseudoCount) : 0,
+        ...(input.invalidNumeric === 'missing' ? { invalidNumeric: 'missing' } : {})
       };
     }
     if(normalizedType === 'log10'){
       return {
         type: 'log',
         base: 10,
-        pseudoCount: Number.isFinite(Number(input.pseudoCount)) ? Number(input.pseudoCount) : 0
+        pseudoCount: Number.isFinite(Number(input.pseudoCount)) ? Number(input.pseudoCount) : 0,
+        ...(input.invalidNumeric === 'missing' ? { invalidNumeric: 'missing' } : {})
       };
     }
     if(normalizedType === 'log'){
@@ -130,7 +132,8 @@
         base: Number.isFinite(Number(input.base)) && Number(input.base) > 0 && Number(input.base) !== 1
           ? Number(input.base)
           : 2,
-        pseudoCount: Number.isFinite(Number(input.pseudoCount)) ? Number(input.pseudoCount) : 0
+        pseudoCount: Number.isFinite(Number(input.pseudoCount)) ? Number(input.pseudoCount) : 0,
+        ...(input.invalidNumeric === 'missing' ? { invalidNumeric: 'missing' } : {})
       };
     }
     if(normalizedType === 'custom' || normalizedType === 'formula'){
@@ -204,6 +207,40 @@
         excludedRows: normalizeIndexList(input.excludedRows),
         excludedCols: normalizeIndexList(input.excludedCols),
         excludedCells: normalizeCellIndexList(input.excludedCells)
+      };
+    }
+    if(normalizedType === 'rowstatistics'){
+      return {
+        type: 'rowStatistics', version: Number(input.version),
+        analysisId: String(input.analysisId || ''),
+        sourceSheetId: String(input.sourceSheetId || ''),
+        rowTitlesDataSetId: String(input.rowTitlesDataSetId || ''),
+        sourceWidth: Number(input.sourceWidth),
+        datasetIds: Array.isArray(input.datasetIds) ? input.datasetIds.map(String) : [],
+        sourceColumnIndexes: Array.isArray(input.sourceColumnIndexes)
+          ? input.sourceColumnIndexes.map(Number) : [],
+        scope: String(input.scope || ''), statistic: String(input.statistic || ''),
+        confidenceLevel: Number(input.confidenceLevel),
+        percentileLevel: Number(input.percentileLevel),
+        rows: Array.isArray(input.rows) ? input.rows.map(row => ({
+          sourceRow: row.sourceRow, label: row.label,
+          cells: Array.isArray(row.cells) ? row.cells.map(cell => ({ row: cell.row, col: cell.col })) : []
+        })) : [],
+        headers: Array.isArray(input.headers) ? input.headers.map(row => Array.isArray(row) ? row.slice() : []) : []
+      };
+    }
+    if(['descriptivestatistics','columnstatistics'].includes(normalizedType)){
+      return {
+        type: normalizedType === 'columnstatistics' ? 'columnStatistics' : 'descriptiveStatistics',
+        version: Number(input.version),
+        analysisId: String(input.analysisId || ''),
+        sourceSheetId: String(input.sourceSheetId || ''),
+        datasetIds: Array.isArray(input.datasetIds) ? input.datasetIds.map(String) : [],
+        sourceColumnIndexes: Array.isArray(input.sourceColumnIndexes)
+          ? input.sourceColumnIndexes.map(value => Number(value)) : [],
+        confidenceLevel: Number(input.confidenceLevel),
+        fields: input.fields && typeof input.fields === 'object' && !Array.isArray(input.fields)
+          ? { ...input.fields } : null
       };
     }
     return { type: normalizedType };
@@ -586,6 +623,7 @@
         const next = mapper(numeric, row, col);
         if(next === null || !Number.isFinite(next)){
           stats.skippedCells += 1;
+          if((spec.invalidNumeric ?? options?.invalidNumeric) === 'missing') targetRow[col] = '';
           continue;
         }
         targetRow[col] = next;
@@ -1105,6 +1143,8 @@
           if(!(adjusted > 0)){
             return null;
           }
+          if(spec.base === 10) return Math.log10(adjusted);
+          if(spec.base === 2) return Math.log2(adjusted);
           return Math.log(adjusted) / Math.log(spec.base);
         });
       }else if(spec.type === 'custom'){
@@ -1119,6 +1159,17 @@
         result = runCenterOrNormalizeTransform(matrix, spec, options);
       }else if(spec.type === 'rnaSeqNormalizedLog'){
         result = runRnaSeqNormalizedLogTransform(matrix, spec);
+      }else if(['rowStatistics','descriptiveStatistics','columnStatistics'].includes(spec.type)){
+        const compute = spec.type === 'rowStatistics'
+          ? Shared.prismAnalyses?.computeRowStatisticsView
+          : Shared.prismAnalyses?.computeDescriptiveStatisticsView;
+        if(typeof compute !== 'function') throw new Error('Prism statistics recipe engine is unavailable.');
+        result = compute(matrix, spec, options?.sourceExclusions || null);
+        if(result?.ok !== true){
+          throw new Error(result?.error || 'Prism statistics recipe could not be replayed.');
+        }
+        result = { data: result.data, stats: { changedCells: 0, skippedCells: 0, numericCells: 0 },
+          metadata: result.summary };
       }else{
         throw new Error(`Unsupported transform type "${spec.type}".`);
       }
@@ -1178,6 +1229,37 @@
     };
   }
 
+  // The supported ordinary raw XY layouts have a contiguous X block followed
+  // by a Y block. Resolve by the owner layout, not numeric cell detection.
+  // Scatter's label column is never a numerical operand.
+  function rawXYTransformRoles(type, config = {}){
+    if(!['scatter','line'].includes(type)||config.inputData
+      ||String(config.viewMode||'2d').toLowerCase()!=='2d'
+      ||(type==='scatter'&&String(config.graphType||'scatter').toLowerCase()!=='scatter')) return null;
+    const xStart=type==='scatter'?1:0;
+    const count=type==='scatter'&&config.tableFormat==='grouped'&&config.xReplicates===true
+      ? Number(config.replicates) : 1;
+    if(!Number.isSafeInteger(count)||count<1) return null;
+    return {xStart,xEnd:xStart+count-1,yStart:xStart+count};
+  }
+
+  function resolveRawXYTransformOptions(type,config,scope,specs){
+    const roles=rawXYTransformRoles(type,config);
+    if(!roles) return {ok:false,error:'This table does not have a supported 2D XY input layout.'};
+    if(!['x','y','xy'].includes(scope)) return {ok:false,error:'Select a valid transformation target.'};
+    if(scope!=='y'&&config.xColumnFormat) return {ok:false,error:'Duration X coordinates cannot be transformed as ordinary numbers.'};
+    const operations=(Array.isArray(specs)?specs:[specs]).map(normalizeTransformSpec);
+    if(scope==='xy'&&operations.some(spec=>['centerRows','normalizeRows'].includes(spec.type)
+      ||(spec.type==='cpm'&&spec.orientation==='row'))){
+      return {ok:false,error:'Row operations cannot mix X and Y quantities. Select one target.'};
+    }
+    const options={headerRows:1,startCol:scope==='y'?roles.yStart:roles.xStart,invalidNumeric:'missing',targetScope:scope};
+    if(scope==='x') options.endCol=roles.xEnd;
+    return {ok:true,options};
+  }
+
+  dataTransforms.rawXYTransformRoles = rawXYTransformRoles;
+  dataTransforms.resolveRawXYTransformOptions = resolveRawXYTransformOptions;
   dataTransforms.toFiniteNumber = toFiniteNumber;
   dataTransforms.cloneMatrix = cloneMatrix;
   dataTransforms.matrixShape = matrixShape;

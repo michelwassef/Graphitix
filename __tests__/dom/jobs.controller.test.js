@@ -368,6 +368,82 @@ describe('Shared.jobs and loading overlay integration', () => {
     expect(overlay.hidden).toBe(true);
   });
 
+  test('settling a queued but unshown graph does not dismiss an unrelated handle', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const api = window.Shared.loadingOverlay;
+    const controller = api.createController({ component: 'box', host, getTabId: () => 'tab-a' });
+    controller.queue({ reason: 'short-draw', delayMs: 1000 });
+    const parser = api.show(host, { message: 'Importing current file...' });
+    controller.resolve({ reason: 'short-draw-complete' });
+    await new Promise(resolve => setTimeout(resolve, 180));
+    expect(host.querySelector('.venn-loading-overlay').hidden).toBe(false);
+    expect(api.hide(parser)).toBe(true);
+  });
+
+  test('a replaced graph handle cannot change the message or publish its late error', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const api = window.Shared.loadingOverlay;
+    const controller = api.createController({ component: 'box', host, getTabId: () => 'tab-a' });
+    const obsolete = controller.queue({ reason: 'old-draw', immediate: true });
+    const parser = api.show(host, { message: 'Importing current file...', replaceExisting: true });
+    expect(api.setMessage(obsolete, 'obsolete progress')).toBe(false);
+    controller.resolve({ status: 'error', error: new Error('obsolete draw failed') });
+    const overlay = host.querySelector('.venn-loading-overlay');
+    expect(overlay.querySelector('.venn-loading-overlay__message').textContent).toBe('Importing current file...');
+    expect(overlay.dataset.jobId).toBeUndefined();
+    expect(overlay.querySelector('.venn-loading-overlay__actions').hidden).toBe(true);
+    expect(controller.isActive()).toBe(false);
+    expect(api.hide(parser)).toBe(true);
+  });
+
+  test('a superseded retry never starts a draw or leaves an active job', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const api = window.Shared.loadingOverlay;
+    const previous = window.Components;
+    const draw = jest.fn();
+    window.Components = { box: { draw, cancelCurrentDraw: jest.fn() } };
+    try {
+      const controller = api.createController({ component: 'box', host, getTabId: () => 'tab-a' });
+      controller.queue({ reason: 'draw', immediate: true });
+      const overlay = host.querySelector('.venn-loading-overlay');
+      overlay.querySelector('[data-overlay-action="cancel"]').click();
+      overlay.querySelector('[data-overlay-action="retry"]').click();
+      const replacement = api.show(host, { message: 'Importing current file...', replaceExisting: true });
+      await new Promise(resolve => setTimeout(resolve, 70));
+      expect(draw).not.toHaveBeenCalled();
+      expect(window.Shared.jobs.getSnapshot().active).toHaveLength(0);
+      expect(overlay.querySelector('.venn-loading-overlay__message').textContent).toBe('Importing current file...');
+      expect(api.hide(replacement)).toBe(true);
+    } finally { window.Components = previous; }
+  });
+
+  test('a deferred graph overlay cannot mount in a different owner root', async () => {
+    const shared = window.Shared;
+    const previousMain = window.Main, previousTabs = shared.workspaceTabs;
+    const a = document.createElement('section'), b = document.createElement('section');
+    document.body.append(a,b);
+    a.innerHTML = '<div id="boxGraphPanel"><div class="svgbox"></div></div>';
+    b.innerHTML = '<div id="boxGraphPanel"><div class="svgbox"></div></div>';
+    const tabs = [{id:'tab-a',type:'box'},{id:'tab-b',type:'box'}];
+    try {
+      window.Main = {session:{workspaceState:{tabs,activeTabId:'tab-a'}}};
+      shared.workspaceTabs = {getMountedRoot: tab => (tab.id || tab)==='tab-a' ? a : b};
+      const controller = shared.loadingOverlay.createPendingController({
+        component:'box', getTabId:()=>window.Main.session.workspaceState.activeTabId,
+        getHost:()=>b.querySelector('.svgbox')
+      });
+      controller.force('draw-a',{tabId:'tab-a'});
+      expect(b.querySelector('.venn-loading-overlay')).toBeNull();
+      expect(a.querySelector('.venn-loading-overlay')?.hidden).toBe(false);
+      controller.resolve({tabId:'tab-a',reason:'done'});
+      await new Promise(resolve=>setTimeout(resolve,180));
+      expect(a.querySelector('.venn-loading-overlay')?.hidden).toBe(true);
+    } finally { window.Main=previousMain; shared.workspaceTabs=previousTabs; }
+  });
+
   test('header cancellation updates an active graph overlay', () => {
     const activity = document.createElement('div');
     activity.dataset.jobActivity = '1';
@@ -480,5 +556,53 @@ describe('Shared.jobs and loading overlay integration', () => {
     expect(hostA.querySelector('.venn-loading-overlay')?.hidden).toBe(true);
     expect(hostB.querySelector('.venn-loading-overlay')?.hidden).toBe(false);
     expect(controller.isActive({ tabId: 'tab-b' })).toBe(true);
+  });
+  test('table parsing handles are isolated from sibling and graph render overlays', async () => {
+    const shared = window.Shared;
+    const previousMain = window.Main;
+    const previousHot = shared.hot;
+    const previousTabs = shared.workspaceTabs;
+    const tabs = [{ id: 'tab-a', type: 'box' }, { id: 'tab-b', type: 'box' }];
+    const roots = new Map(tabs.map(tab => [tab.id, document.createElement('section')]));
+    const grids = tabs.map(tab => {
+      const rootElement = document.createElement('div');
+      roots.get(tab.id).appendChild(rootElement);
+      document.body.appendChild(roots.get(tab.id));
+      return { rootElement, __workspaceTabId: tab.id };
+    });
+    const graphHost = document.createElement('div');
+    roots.get('tab-b').appendChild(graphHost);
+    const overlay = shared.loadingOverlay;
+    try {
+      window.Main = { session: { workspaceState: { tabs, activeTabId: 'tab-b' } } };
+      shared.hot = { resolveTableTabId: ({ hotInstance }) => hotInstance.__workspaceTabId };
+      shared.workspaceTabs = { getMountedRoot: tab => roots.get(tab.id) };
+      const graph = overlay.show(graphHost, { message: 'Drawing sibling...' });
+      const older = overlay.beginTableImportProgress(grids[0], 'tab-a');
+      const newer = overlay.beginTableImportProgress(grids[0], 'tab-a');
+      const sibling = overlay.beginTableImportProgress(grids[1], 'tab-b');
+      expect(older).toBeTruthy();
+      expect(newer).toBeTruthy();
+      expect(sibling).toBeTruthy();
+      expect(overlay.beginTableImportProgress(grids[0], 'tab-b')).toBeNull();
+      const parsingA = grids[0].rootElement.querySelector('.venn-loading-overlay');
+      expect(parsingA.querySelector('.venn-loading-overlay__actions').hidden).toBe(true);
+      expect(parsingA.dataset.jobId).toBeUndefined();
+      expect(overlay.hide(older)).toBe(false);
+      expect(overlay.hide(newer)).toBe(true);
+      await new Promise(resolve => setTimeout(resolve, 170));
+      expect(parsingA.hidden).toBe(true);
+      expect(grids[1].rootElement.querySelector('.venn-loading-overlay').hidden).toBe(false);
+      expect(graphHost.querySelector('.venn-loading-overlay').hidden).toBe(false);
+      roots.get('tab-a').remove();
+      expect(overlay.beginTableImportProgress(grids[0], 'tab-a')).toBeNull();
+      overlay.hide(sibling);
+      overlay.hide(graph);
+      await new Promise(resolve => setTimeout(resolve, 170));
+    } finally {
+      window.Main = previousMain;
+      shared.hot = previousHot;
+      shared.workspaceTabs = previousTabs;
+    }
   });
 });

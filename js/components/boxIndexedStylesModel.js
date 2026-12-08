@@ -8,6 +8,7 @@
     'pointStyles',
     'summaryStyles'
   ]);
+  const typeStyleFields = Object.freeze(['traceShapeStylesByType', 'summaryStylesByType']);
 
   function clonePlainValue(value) {
     if (value == null || typeof value !== 'object') return value;
@@ -105,11 +106,136 @@
         : (value && typeof value === 'object' && !Array.isArray(value) ? value : {});
       result[field] = transform(normalized, ...args);
     });
+    typeStyleFields.forEach(field => {
+      if (!source[field] || typeof source[field] !== 'object' || Array.isArray(source[field])) return;
+      result[field] = Object.fromEntries(Object.entries(source[field]).map(([type, values]) => [
+        type, transform(values && typeof values === 'object' && !Array.isArray(values) ? values : {}, ...args)
+      ]));
+    });
+    return result;
+  }
+
+  // Styles belong to table columns (group/condition pairs), never to a draw's
+  // compacted or reordered trace list. Palettes remain indexed by group.
+  function groupedColumnIndex(groupIndex, conditionIndex, conditionCount) {
+    return groupIndex * conditionCount + conditionIndex;
+  }
+
+  function normalizePayloadConfig(config, data, exclusions = {}) {
+    const source = config || {};
+    if (source.styleIndexing === 'column-v1' || source.tableFormat !== 'grouped') return source;
+    const count = Math.max(1, Number(source.grouped?.replicatesPerGroup) || 3);
+    const width = Math.max(0, ...(data || []).map(row => Array.isArray(row) ? row.length : 0));
+    const excludedCols = new Set(exclusions.cols || []);
+    const excludedRows = new Set(exclusions.rows || []);
+    const excludedCells = new Set((exclusions.cells || []).map(cell => `${cell.row}:${cell.col}`));
+    const columns = Array.from({ length: width }, (_, col) => col).filter(col => (
+      !excludedCols.has(col) && (data || []).some((row, index) => index >= 2
+        && !excludedRows.has(index) && !excludedCells.has(`${index}:${col}`)
+        && row?.[col] != null && String(row[col]).trim() !== '' && Number.isFinite(Number(row[col])))
+    ));
+    if (source.groupLayout !== 'separated') columns.sort((a, b) => (a % count) - (b % count) || a - b);
+    const migrate = values => {
+      const result = {};
+      Object.entries(values || {}).forEach(([key, value]) => {
+        const column = columns[Number(key)];
+        if (column != null) result[column] = clonePlainValue(value);
+      });
+      return result;
+    };
+    const result = { ...source, styleIndexing: 'column-v1' };
+    ['shapeStyles', 'pointStyles', 'summaryStyles'].forEach(field => { result[field] = migrate(source[field]); });
+    typeStyleFields.forEach(field => {
+      if (source[field]) result[field] = Object.fromEntries(Object.entries(source[field])
+        .map(([type, values]) => [type, migrate(values)]));
+    });
+    return result;
+  }
+
+  function projectPrismSeries(styles, metadata) {
+    if (metadata?.adapter === 'box-column-row-bars') {
+      const categories = metadata.groupedReplicatesPerGroup;
+      const groups = metadata.groupLabels?.length || 0;
+      if (!Number.isSafeInteger(categories) || categories < 1 || !Number.isSafeInteger(groups) || groups < 1) return [];
+      return styles.filter(style => Number.isInteger(style?.dataSetIndex)
+        && style.dataSetIndex >= 0 && style.dataSetIndex < categories)
+        .flatMap(style => Array.from({ length: groups }, (_, row) => ({
+          ...style,
+          groupIndex: row,
+          sourceDataSetIndex: style.dataSetIndex,
+          dataSetIndex: groupedColumnIndex(row, style.dataSetIndex, categories)
+        })));
+    }
+    if (metadata?.tableFormat !== 'grouped') return styles;
+    const count = metadata.groupedReplicatesPerGroup;
+    return styles.flatMap(style => Array.from({ length: count }, (_, condition) => ({
+      ...style,
+      groupIndex: style.dataSetIndex,
+      sourceDataSetIndex: style.dataSetIndex,
+      dataSetIndex: groupedColumnIndex(style.dataSetIndex, condition, count)
+    })));
+  }
+
+  function createCoupledDistributionPresets(records, { sourceType, defaultThickness = 1 } = {}) {
+    const result = { traceShapeStylesByType: {}, summaryStylesByType: {}, borderWidths: {} };
+    if (!Array.isArray(records) || !records.length || records.some(record =>
+      !Number.isInteger(record.index) || record.index < 0 || !record.fill || !record.borderColor)) return result;
+    for (const type of ['box', 'violin']) {
+      if (type === sourceType) continue;
+      const shapes = {}, summaries = {};
+      for (const record of records) {
+        const sourceWidth = ['box', 'violin'].includes(sourceType) ? record.bodyWidth : record.summaryWidth;
+        // These are defaults for a new type, never a clamp on an edited style.
+        // Native distribution bodies and their summaries share one border.
+        const thickness = Number.isFinite(sourceWidth) && sourceWidth > 0 ? sourceWidth : defaultThickness;
+        shapes[record.index] = { fill: record.fill, borderColor: record.borderColor, thickness };
+        summaries[record.index] = { color: record.borderColor, thickness };
+      }
+      result.traceShapeStylesByType[type] = shapes;
+      result.summaryStylesByType[type] = summaries;
+      const widths = Object.values(shapes).map(style => style.thickness);
+      result.borderWidths[type] = String(widths.every(width => width === widths[0]) ? widths[0] : defaultThickness);
+    }
+    return result;
+  }
+
+  function patchDistributionStyles(source, mapKey, indices, patch, { graphType, borderMode, global = false } = {}) {
+    const result = {
+      traceShapeStyles: clonePlainValue(source.traceShapeStyles || {}),
+      summaryStyles: clonePlainValue(source.summaryStyles || {}),
+      traceShapeGlobalStyle: clonePlainValue(source.traceShapeGlobalStyle || null),
+      summaryGlobalStyle: clonePlainValue(source.summaryGlobalStyle || null)
+    };
+    if (!['traceShapeStyles', 'summaryStyles'].includes(mapKey)) throw new Error('Unknown distribution style role.');
+    const shape = mapKey === 'traceShapeStyles';
+    const counterpartKey = shape ? 'summaryStyles' : 'traceShapeStyles';
+    const counterpart = {};
+    if (borderMode === 'coupled' && ['box', 'violin'].includes(graphType)) {
+      if (patch.thickness != null) counterpart.thickness = patch.thickness;
+      const color = shape ? patch.borderColor : patch.color;
+      if (color != null) counterpart[shape ? 'color' : 'borderColor'] = color;
+    }
+    const targets = global ? [...new Set([...Object.keys(result.traceShapeStyles), ...Object.keys(result.summaryStyles)])] : indices;
+    for (const index of targets) {
+      result[mapKey][index] = { ...result[mapKey][index], ...patch };
+      if (Object.keys(counterpart).length) result[counterpartKey][index] = { ...result[counterpartKey][index], ...counterpart };
+    }
+    if (global) {
+      const globalKey = shape ? 'traceShapeGlobalStyle' : 'summaryGlobalStyle';
+      const counterpartGlobal = shape ? 'summaryGlobalStyle' : 'traceShapeGlobalStyle';
+      result[globalKey] = { ...result[globalKey], ...patch };
+      if (Object.keys(counterpart).length) result[counterpartGlobal] = { ...result[counterpartGlobal], ...counterpart };
+    }
     return result;
   }
 
   const model = Object.freeze({
     fields: indexedStyleFields,
+    groupedColumnIndex,
+    normalizePayloadConfig,
+    projectPrismSeries,
+    createCoupledDistributionPresets,
+    patchDistributionStyles,
     reorderValues,
     spliceValues,
     captureValuesSlice,
@@ -133,6 +259,13 @@
           ? (Array.isArray(value) ? value : [])
           : (value && typeof value === 'object' && !Array.isArray(value) ? value : {});
         result[field] = restoreValuesSlice(normalized, startIndex, saved[field]);
+      });
+      typeStyleFields.forEach(field => {
+        if (!source[field] && !saved[field]) return;
+        const current = source[field] && typeof source[field] === 'object' ? source[field] : {};
+        const slices = saved[field] && typeof saved[field] === 'object' ? saved[field] : {};
+        result[field] = Object.fromEntries([...new Set([...Object.keys(current), ...Object.keys(slices)])]
+          .map(type => [type, restoreValuesSlice(current[type], startIndex, slices[type])]));
       });
       return result;
     }

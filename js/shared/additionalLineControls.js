@@ -208,22 +208,25 @@
         scope: scopeKind || null,
         scopeValue: scopeValue || null,
         scopeDataset: scopeDataset || null,
+        scopeKey: String(scopeOverride.scopeKey || '').trim() || null,
         target: scopeOverride.target || activeConfig?.target || null
       };
     }
     const rawScope = scopeOverride == null ? activeScope : scopeOverride;
     const parsedScope = decodeScopedValue(rawScope);
-    const selectedOption = scopeSelect && scopeSelect.selectedOptions && scopeSelect.selectedOptions.length
-      ? scopeSelect.selectedOptions[0]
+    const selectedOption = scopeSelect && Number.isInteger(scopeSelect.selectedIndex) && scopeSelect.selectedIndex >= 0
+      ? scopeSelect.options[scopeSelect.selectedIndex]
       : null;
     const optionDataset = String(selectedOption?.dataset?.scopeDataset || '').trim();
     const optionKind = String(selectedOption?.dataset?.scopeKind || '').trim();
+    const optionKey = String(selectedOption?.dataset?.scopeKey || '').trim();
     const scopeKind = String(parsedScope.kind || optionKind || rawScope || '').trim();
     const scopeDataset = String(parsedScope.dataset || optionDataset || '').trim();
     return {
       scope: scopeKind || null,
       scopeValue: parsedScope.raw || (rawScope == null ? null : String(rawScope)),
       scopeDataset: scopeDataset || null,
+      scopeKey: optionKey || null,
       target: activeConfig?.target || null
     };
   }
@@ -234,6 +237,7 @@
       scope: ctx.scope || null,
       scopeValue: ctx.scopeValue || null,
       scopeDataset: ctx.scopeDataset || null,
+      scopeKey: ctx.scopeKey || null,
       target: ctx.target || activeConfig?.target || null
     };
   }
@@ -243,7 +247,8 @@
     return a.target === b.target
       && String(a.scope || '') === String(b.scope || '')
       && String(a.scopeValue || '') === String(b.scopeValue || '')
-      && String(a.scopeDataset || '') === String(b.scopeDataset || '');
+      && String(a.scopeDataset || '') === String(b.scopeDataset || '')
+      && String(a.scopeKey || '') === String(b.scopeKey || '');
   }
 
   function buildContextFromScopeOption(option){
@@ -255,6 +260,7 @@
       scope: scopeKind || null,
       scopeValue: parsedScope.raw || rawScopeValue || null,
       scopeDataset: scopeDataset || null,
+      scopeKey: String(option?.dataset?.scopeKey || option?.scopeKey || '').trim() || null,
       target: activeConfig?.target || null
     };
   }
@@ -267,8 +273,16 @@
     const options = Array.from(scopeSelect.options || []);
     const scope = String(context.scope || '').trim();
     const dataset = String(context.scopeDataset || '').trim();
+    const scopeKey = String(context.scopeKey || '').trim();
     let index = -1;
-    if(scope && dataset){
+    if(scopeKey){
+      index = options.findIndex(opt => (
+        !opt.disabled
+        && (!scope || decodeScopedValue(opt.value).kind === scope)
+        && String(opt?.dataset?.scopeKey || '').trim() === scopeKey
+      ));
+    }
+    if(index < 0 && scope && dataset){
       index = options.findIndex(opt => (
         !opt.disabled
         && String(opt.value || '').trim() === scope
@@ -317,7 +331,9 @@
     if(aggregateUndo && typeof aggregateUndo.capture === 'function' && typeof aggregateUndo.apply === 'function'){
       const aggregateSnapshot = Shared.styleUndo?.captureAggregateState?.({
         field: type,
-        context,
+        // An unscoped reference line owns its underlying axis list, including
+        // the absence of an explicit override for an automatic line.
+        context: config.axis && !config.scope ? {...context,scope:'graph'} : context,
         capture: (field, captureContext) => aggregateUndo.capture(field, captureContext)
       }) || null;
       if(aggregateSnapshot){
@@ -473,7 +489,7 @@
 
   function syncPanelInputsFromConfig(config){
     if(!panelEl || panelEl.dataset.open !== '1' || !config){ return; }
-    if(activeConfig !== config){ return; }
+    if(activeConfig !== config || !isOwnerActive(config)){ return; }
     updatePanelInputs(activeConfig);
   }
 
@@ -508,6 +524,7 @@
       manager,
       label: parts.join(':'),
       scope: getUndoScope(config),
+      tabId: resolveOwnerTabId(config),
       from: previousValue,
       to: nextValue,
       equals: compare,
@@ -518,7 +535,7 @@
         ? (state, applyContext, phase) => config.aggregateUndo.apply(aggregatePrevious.field || type, state, applyContext, phase)
         : null,
       context: contextSnapshot,
-      restoreContext: restoreScopeFromSnapshot,
+      restoreContext: snapshot => isOwnerActive(config) ? restoreScopeFromSnapshot(snapshot) : snapshot,
       beforeApply(){ applyingFromUndo = true; },
       afterApply(){ applyingFromUndo = false; },
       apply: applyFn,
@@ -756,7 +773,7 @@
     panelFieldsRowEl.appendChild(transparencyField);
 
     scopeSelect.addEventListener('change', () => {
-      if(!activeConfig){ return; }
+      if(!activeConfig || !isOwnerActive(activeConfig)){ return; }
       activeScope = scopeSelect.value || null;
       const scopeCfg = activeConfig.scope;
       if(scopeCfg && typeof scopeCfg.onChange === 'function'){
@@ -767,7 +784,7 @@
 
     let thicknessInteraction = null;
     const applyThicknessFromInput = recordUndo => {
-      if(applyingFromUndo){ return; }
+      if(applyingFromUndo || !isOwnerActive(activeConfig)){ return; }
       if(!activeConfig || typeof activeConfig.onThicknessChange !== 'function'){ return; }
       const config = activeConfig;
       const context = getContext();
@@ -890,7 +907,7 @@
     }
 
     colorInput.addEventListener('input', () => {
-      if(applyingFromUndo){ return; }
+      if(applyingFromUndo || !isOwnerActive(activeConfig)){ return; }
       if(!activeConfig || (typeof activeConfig.onColorChange !== 'function' && typeof activeConfig.onColorInput !== 'function')){ return; }
       const config = activeConfig;
       const context = getContext();
@@ -913,7 +930,7 @@
     });
 
     colorInput.addEventListener('change', () => {
-      if(applyingFromUndo){ return; }
+      if(applyingFromUndo || !isOwnerActive(activeConfig)){ return; }
       if(!activeConfig || typeof activeConfig.onColorChange !== 'function'){ return; }
       const config = activeConfig;
       const context = getContext();
@@ -944,7 +961,7 @@
     });
 
     patternSelect.addEventListener('change', () => {
-      if(applyingFromUndo){ return; }
+      if(applyingFromUndo || !isOwnerActive(activeConfig)){ return; }
       if(!activeConfig || typeof activeConfig.onPatternChange !== 'function'){ return; }
       const config = activeConfig;
       const context = getContext();
@@ -967,7 +984,7 @@
     });
 
     transparencyInput.addEventListener('input', () => {
-      if(applyingFromUndo){ return; }
+      if(applyingFromUndo || !isOwnerActive(activeConfig)){ return; }
       if(!activeConfig || typeof activeConfig.onTransparencyChange !== 'function'){ return; }
       const config = activeConfig;
       const context = getContext();
@@ -1171,14 +1188,25 @@
         if(option.scopeKind != null){
           opt.dataset.scopeKind = String(option.scopeKind);
         }
+        if(option.scopeKey != null){
+          opt.dataset.scopeKey = String(option.scopeKey);
+        }
         scopeSelect.appendChild(opt);
       });
       if(scopeSelect.options.length){
         const desired = typeof scopeCfg?.value === 'string' ? scopeCfg.value : scopeSelect.options[0].value;
-        const preferred = Array.from(scopeSelect.options).some(opt => opt.value === desired && !opt.disabled)
-          ? desired
-          : (Array.from(scopeSelect.options).find(opt => !opt.disabled)?.value || scopeSelect.options[0].value);
-        scopeSelect.value = preferred;
+        const desiredKey = String(scopeCfg?.scopeKey || '').trim();
+        const desiredKeyIndex = desiredKey
+          ? Array.from(scopeSelect.options).findIndex(opt => !opt.disabled && opt.value === desired && String(opt?.dataset?.scopeKey || '').trim() === desiredKey)
+          : -1;
+        if(desiredKeyIndex >= 0){
+          scopeSelect.selectedIndex = desiredKeyIndex;
+        }else{
+          const preferred = Array.from(scopeSelect.options).some(opt => opt.value === desired && !opt.disabled)
+            ? desired
+            : (Array.from(scopeSelect.options).find(opt => !opt.disabled)?.value || scopeSelect.options[0].value);
+          scopeSelect.value = preferred;
+        }
         activeScope = scopeSelect.value || null;
       }else{
         activeScope = null;
@@ -1235,7 +1263,11 @@
       return;
     }
     const requestedDataset = String(opts.scopeDataset || '').trim();
+    const requestedKey = String(opts.scopeKey || '').trim();
     const allOptions = Array.from(scopeSelect.options || []);
+    const keyMatch = requestedKey
+      ? allOptions.find(opt => !opt.disabled && opt.value === requested && String(opt?.dataset?.scopeKey || '').trim() === requestedKey)
+      : null;
     const datasetMatch = requestedDataset
       ? allOptions.find(opt => (
           opt.value === requested
@@ -1243,12 +1275,12 @@
           && String(opt?.dataset?.scopeDataset || '').trim() === requestedDataset
         ))
       : null;
-    const hasOption = !!datasetMatch || allOptions.some(opt => opt.value === requested && !opt.disabled);
+    const hasOption = !!keyMatch || !!datasetMatch || allOptions.some(opt => opt.value === requested && !opt.disabled);
     if(!hasOption){
       return;
     }
-    if(datasetMatch){
-      const matchIndex = allOptions.findIndex(opt => opt === datasetMatch);
+    if(keyMatch || datasetMatch){
+      const matchIndex = allOptions.findIndex(opt => opt === (keyMatch || datasetMatch));
       if(matchIndex >= 0 && scopeSelect.selectedIndex !== matchIndex){
         scopeSelect.selectedIndex = matchIndex;
       }

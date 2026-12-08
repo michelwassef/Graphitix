@@ -1,6 +1,10 @@
 (function(global){
   'use strict';
   const Shared = global.Shared = global.Shared || {};
+  if(!Shared.numericMoments){
+    if(typeof require === 'function') Shared.numericMoments = require('./numericMoments.js');
+    else if(typeof global.importScripts === 'function') global.importScripts('../shared/numericMoments.js');
+  }
   const stats = Shared.stats = Shared.stats || {};
   const DEFAULT_METHOD = 'bonferroni';
   const METHOD_CONFIG = {
@@ -64,8 +68,12 @@
 
   const DEFAULT_PVALUE_SIG_DIGITS = 6;
 
-  const DEFAULT_REPORT_PVALUE_DECIMALS = 4;
-  const DEFAULT_REPORT_PVALUE_MIN = 0.0001;
+  // One presentation policy for every reported probability: three decimals with
+  // a documented floor. The exact value stays available on the token metadata
+  // (`__statsPValueRaw`) and in machine exports, so precision is never lost,
+  // only displayed consistently. See reports: APA 7 / Prism / JASP convention.
+  const DEFAULT_REPORT_PVALUE_DECIMALS = 3;
+  const DEFAULT_REPORT_PVALUE_MIN = 0.001;
   const DEFAULT_PVALUE_FORMAT_SCIENTIFIC = false;
   const MAX_REPORT_PVALUE_DECIMAL_PLACES = 20;
 
@@ -346,39 +354,95 @@
     return regularizedBeta(x, d2 / 2, d1 / 2);
   }
 
+  // Eight-point Gauss-Legendre rule (positive nodes and their weights).
+  const STUDENT_T_NODES = Object.freeze([0.1834346424956498, 0.525532409916329,
+    0.7966664774136267, 0.9602898564975363]);
+  const STUDENT_T_WEIGHTS = Object.freeze([0.362683783378362, 0.3137066458778873,
+    0.2223810344533745, 0.1012285362903763]);
+
+  // For large df, the incomplete-beta argument rounds to 1 and subtracting
+  // logGamma(df/2) from logGamma((df+1)/2) loses significant digits.
+  // Integrate the exact t density after s = sqrt(df * log1p(t^2/df)).
+  // In these coordinates its density is C * exp(-s^2/2) *
+  // sqrt(v / (1-exp(-v))), v=s^2/df. The Gaussian factor makes the
+  // integration range bounded independently of df and of the original t.
+  function largeDfStudentTProbability(t, df){
+    const ratio = t / Math.sqrt(df);
+    const logTerm = ratio <= 1 ? Math.log1p(ratio * ratio)
+      : 2 * Math.log(ratio) + Math.log1p((1 / ratio) ** 2);
+    // A tiny t may underflow when divided by sqrt(df); its tail rounds to 1.
+    const s = Math.sqrt(df * logTerm);
+    if(s >= 39) return 0; // At df >= 1024 the tail is below binary64 range.
+    // Stirling expansion of log(Gamma((df+1)/2)/Gamma(df/2)/sqrt(pi*df)).
+    // At df >= 1024 the omitted O(df^-5) term is < 5e-17.
+    const logC = -0.5 * Math.log(2 * Math.PI) - 1 / (4 * df) + 1 / (24 * df ** 3);
+    // Near the center, integrate from zero and complement. This avoids
+    // a full tail quadrature's roundoff dominating a tiny central mass.
+    if(t <= 1){
+      const half = s / 2;
+      let integral = 0;
+      const density = u => {
+        const v = u * u / df;
+        return Math.exp(-u * u / 2) * (v === 0 ? 1 : Math.sqrt(v / -Math.expm1(-v)));
+      };
+      for(let j = 0; j < STUDENT_T_NODES.length; j += 1){
+        const delta = half * STUDENT_T_NODES[j];
+        integral += STUDENT_T_WEIGHTS[j] * (density(half - delta) + density(half + delta));
+      }
+      return clampProbability(1 - 2 * Math.exp(logC) * half * integral);
+    }
+    // Integrate a factored density to retain relative accuracy in tiny tails.
+    // The omitted tail has a Gaussian factor <= exp(-40) relative to s.
+    const span = 80 / (Math.sqrt(s * s + 80) + s);
+    const segments = 8;
+    const half = span / (2 * segments);
+    const integrand = offset => {
+      const u = s + offset;
+      const v = (u * u) / df;
+      const correction = v === 0 ? 1 : Math.sqrt(v / -Math.expm1(-v));
+      return Math.exp(-offset * (s + offset / 2)) * correction;
+    };
+    let integral = 0;
+    for(let i = 0; i < segments; i += 1){
+      const mid = (2 * i + 1) * half;
+      for(let j = 0; j < STUDENT_T_NODES.length; j += 1){
+        const delta = half * STUDENT_T_NODES[j];
+        integral += STUDENT_T_WEIGHTS[j] * (integrand(mid - delta) + integrand(mid + delta));
+      }
+    }
+    return clampProbability(Math.exp(Math.log(2 * half * integral) + logC - s * s / 2));
+  }
+
   function studentTTwoSidedPValue(statistic, df){
     const t = statistic === Number.POSITIVE_INFINITY || statistic === Number.NEGATIVE_INFINITY
       ? statistic
       : toNumericPValue(statistic);
     const degrees = toNumericPValue(df);
-    if(!Number.isFinite(degrees) || degrees <= 0){
-      return NaN;
+    if(!Number.isFinite(degrees) || degrees <= 0) return NaN;
+    if(t === Number.POSITIVE_INFINITY || t === Number.NEGATIVE_INFINITY) return 0;
+    if(!Number.isFinite(t)) return NaN;
+    if(t === 0) return 1;
+    if(degrees >= 1024) return largeDfStudentTProbability(Math.abs(t), degrees);
+    // Use the small beta argument directly rather than forming 1-x when
+    // t is close to zero. For very large t, work in log space before squaring.
+    const ratio = Math.abs(t) / Math.sqrt(degrees);
+    if(ratio <= 1 && Math.abs(t) <= 1){
+      const squared = ratio * ratio;
+      return clampProbability(1 - regularizedBeta(squared / (1 + squared), 0.5, degrees / 2));
     }
-    if(t === Number.POSITIVE_INFINITY || t === Number.NEGATIVE_INFINITY){
-      return 0;
+    const logRatio = Math.log(Math.abs(t)) - 0.5 * Math.log(degrees);
+    const logX = -2 * logRatio - Math.log1p(Math.exp(-2 * logRatio));
+    const x = Math.exp(logX);
+    if(x < 1e-100){
+      // I_x(a, 1/2) = x^a / (a B(a,1/2)) * (1 + O(x)).
+      // This also covers x underflow with a fractional degree of freedom.
+      const a = degrees / 2;
+      return clampProbability(Math.exp(a * logX + logGamma(a + 0.5) - logGamma(a + 1) - logGamma(0.5)));
     }
-    if(!Number.isFinite(t)){
-      return NaN;
-    }
-    const x = degrees / (degrees + t * t);
     return regularizedBeta(x, degrees / 2, 0.5);
   }
 
-  function rankValuesAverage(values){
-    const ordered = values
-      .map((value, index) => ({ value: Number(value), index }))
-      .sort((left, right) => left.value - right.value || left.index - right.index);
-    const ranks = new Array(values.length);
-    let start = 0;
-    while(start < ordered.length){
-      let end = start + 1;
-      while(end < ordered.length && ordered[end].value === ordered[start].value){ end += 1; }
-      const averageRank = ((start + 1) + end) / 2;
-      for(let index = start; index < end; index += 1){ ranks[ordered[index].index] = averageRank; }
-      start = end;
-    }
-    return ranks;
-  }
+  const rankValuesAverage=values=>Shared.numericMoments.rankValues(values);
 
   function spearmanCorrelationFromRanks(ranksX, ranksY){
     const count = Math.min(ranksX.length, ranksY.length);
@@ -408,6 +472,35 @@
     return (hash >>> 0) || 1337;
   }
 
+  // Scale each centered variable independently before accumulating squares.
+  // The angle between normalized vectors also resolves the tail when r rounds
+  // to +/-1: a near-perfect association must not acquire an artificial p=0.
+  function pearsonAssociation(x, y){
+    const xs=[], ys=[];
+    for(let i=0;i<Math.min(x?.length||0,y?.length||0);i++){
+      const a=Shared.numericMoments.observation(x[i]), b=Shared.numericMoments.observation(y[i]);
+      if(Number.isFinite(a)&&Number.isFinite(b)){xs.push(a);ys.push(b);}
+    }
+    const n=xs.length, unavailable={r:NaN,p:NaN,n};
+    if(n<2) return unavailable;
+    const {r,sine}=Shared.numericMoments.pairedGeometry(xs,ys);
+    if(!Number.isFinite(r)) return unavailable;
+    const t=sine===0?(r<0?-Infinity:Infinity):r*Math.sqrt(n-2)/sine;
+    return {r,p:n>2?studentTTwoSidedPValue(t,n-2):NaN,n};
+  }
+
+  function computeAssociation(method, x, y, options = {}){
+    const code=method==='spearman'?'spearman':method==='none'?'none':'pearson';
+    const rank=code==='spearman'?spearmanPermutationTest(x,y,options):null;
+    const linear=code==='pearson'?pearsonAssociation(x,y):null;
+    const r=rank?.rho??linear?.r??NaN;
+    const p=rank?(rank.available?rank.pValue:NaN):(linear?.p??NaN);
+    const n=rank?.n??linear?.n??0;
+    return {methodCode:code,methodLabel:code==='none'?'None (model fit only)':code==='spearman'?'Spearman':'Pearson',
+      r,p,pMethod:rank?.method||(code==='pearson'?'Student t approximation':'not computed'),
+      ci:correlationConfidenceInterval(r,n,options.alpha,code),ciApproximate:code==='spearman'};
+  }
+
   function spearmanPermutationTest(x, y, options = {}){
     const xs = Array.isArray(x) ? x : [];
     const ys = Array.isArray(y) ? y : [];
@@ -415,10 +508,8 @@
     const cleanX = [];
     const cleanY = [];
     for(let index = 0; index < count; index += 1){
-      if(xs[index] == null || ys[index] == null || xs[index] === '' || ys[index] === ''){ continue; }
-      if(typeof xs[index] === 'boolean' || typeof ys[index] === 'boolean'){ continue; }
-      const valueX = Number(xs[index]);
-      const valueY = Number(ys[index]);
+      const valueX = Shared.numericMoments.observation(xs[index]);
+      const valueY = Shared.numericMoments.observation(ys[index]);
       if(Number.isFinite(valueX) && Number.isFinite(valueY)){
         cleanX.push(valueX);
         cleanY.push(valueY);
@@ -446,6 +537,17 @@
     const hasTies = new Set(ranksX).size < n || new Set(ranksY).size < n;
     if(!Number.isFinite(rho)){
       return unavailable('not estimable', 'Correlation is undefined for a constant variable.', { hasTies });
+    }
+    // Prism's observed XY and matrix Spearman reports use the standard
+    // two-sided t approximation, not a Monte Carlo permutation tail. Keep
+    // the calibration explicit: ordinary Graphitix permutation inference
+    // remains the default and the selected method is reported to users.
+    if(options.inference === 'asymptotic-t'){
+      const pValue = pearsonAssociation(ranksX,ranksY).p;
+      return Number.isFinite(pValue)
+        ? { available: true, rho, pValue, n, method: 'two-sided t approximation',
+            exact: false, resamples: null, hasTies }
+        : unavailable('not estimable', 'The t approximation could not be evaluated.', { rho, hasTies });
     }
     if(n > 500){
       const bounded = Math.max(-0.999999999999, Math.min(0.999999999999, rho));
@@ -582,31 +684,35 @@
     if(target === 0.5){
       return 0;
     }
-    if(target < 0.5){
-      return -studentTQuantile(1 - target, degrees);
-    }
-    const upperTailTarget = 1 - target;
+    const sign = target < 0.5 ? -1 : 1;
+    const upperTailTarget = Math.min(target, 1 - target);
     let lower = 0;
     let upper = 1;
-    while(studentTUpperTail(upper, degrees) > upperTailTarget && upper < 1e12){
-      upper *= 2;
+    let tail = studentTUpperTail(upper, degrees);
+    while(tail > upperTailTarget){
+      lower = upper;
+      if(upper === Number.MAX_VALUE) return sign * Infinity;
+      upper = Math.min(upper * 2, Number.MAX_VALUE);
+      tail = studentTUpperTail(upper, degrees);
     }
-    if(upper >= 1e12 && studentTUpperTail(upper, degrees) > upperTailTarget){
-      return Infinity;
-    }
-    for(let iteration = 0; iteration < 100; iteration += 1){
+    if(!Number.isFinite(tail)) return NaN;
+    // Once bracketed, binary64 endpoints eventually become adjacent.
+    while(true){
       const midpoint = lower + ((upper - lower) / 2);
-      if(studentTUpperTail(midpoint, degrees) > upperTailTarget){
+      if(midpoint === lower || midpoint === upper) break;
+      tail = studentTUpperTail(midpoint, degrees);
+      if(!Number.isFinite(tail)) return NaN;
+      if(tail > upperTailTarget){
         lower = midpoint;
       }else{
         upper = midpoint;
       }
     }
-    return lower + ((upper - lower) / 2);
+    return sign * (lower + ((upper - lower) / 2));
   }
 
   function summarizeEquivalenceSample(values){
-    const sample = Array.isArray(values) ? values.map(Number).filter(Number.isFinite) : [];
+    const sample = Array.isArray(values) ? values.map(Shared.numericMoments.observation).filter(Number.isFinite) : [];
     if(sample.length < 2){
       return null;
     }
@@ -647,8 +753,8 @@
       }
       const differences = [];
       for(let index = 0; index < sourceA.length; index += 1){
-        const valueA = Number(sourceA[index]);
-        const valueB = Number(sourceB[index]);
+        const valueA = Shared.numericMoments.observation(sourceA[index]);
+        const valueB = Shared.numericMoments.observation(sourceB[index]);
         if(Number.isFinite(valueA) && Number.isFinite(valueB)){
           differences.push(valueA - valueB);
         }
@@ -1214,7 +1320,10 @@
         thresholded = true;
         operator = '<';
       }else{
-        const decimalPlaces = decimalPlacesForPValue(bounded, decimals, digits);
+        const requestedPlaces = decimalPlacesForPValue(bounded, decimals, digits);
+        const decimalPlaces = Number.isInteger(options?.maxDecimals) && options.maxDecimals >= 0
+          ? Math.min(requestedPlaces, options.maxDecimals)
+          : requestedPlaces;
         if(decimalPlaces > MAX_REPORT_PVALUE_DECIMAL_PLACES){
           formatted = `<${formatDecimalPValueBoundary(decimalThreshold, decimals, digits)}`;
           thresholded = true;
@@ -1447,54 +1556,54 @@
     exponential: '#7570b3'
   };
 
-  const SQRT_TWO = Math.sqrt(2);
   const SQRT_TWO_PI = Math.sqrt(2 * Math.PI);
 
-  function erf(x){
-    const sign = x >= 0 ? 1 : -1;
-    const absX = Math.abs(x);
-    if(!Number.isFinite(absX)){ return sign; }
-    const p = 0.3275911;
-    const a1 = 0.254829592;
-    const a2 = -0.284496736;
-    const a3 = 1.421413741;
-    const a4 = -1.453152027;
-    const a5 = 1.061405429;
-    const t = 1 / (1 + p * absX);
-    const y = 1 - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * Math.exp(-absX * absX);
-    return sign * y;
-  }
-
   function normalCdf(z){
-    const value = toNumericPValue(z);
-    if(Number.isFinite(value)){
-      return 0.5 * (1 + erf(value / SQRT_TWO));
-    }
-    if(z === Number.NEGATIVE_INFINITY){ return 0; }
-    if(z === Number.POSITIVE_INFINITY){ return 1; }
-    return NaN;
+    // Use the already-validated complementary-gamma normal tail. The former
+    // fast-erf polynomial introduced ~1e-7 absolute CDF error, including an
+    // incorrect nonzero offset at z=0. This also avoids 1-CDF cancellation
+    // for negative-tail probabilities and shares the same precision policy
+    // as Graphitix's ordinary normal hypothesis tests.
+    return normalUpperTail(-z);
   }
 
+  // Acklam's inverse-standard-normal rational approximation (absolute
+  // error approximately 1e-8 or better over practical probability tails).
+  // An explicit rational inverse also avoids tail cancellation and preserves
+  // the tested numerical contract for all Fisher-z confidence intervals.
+  // Shared coefficient arrays are allocated once, not for every quantile.
+  const normalQuantileA = Object.freeze([-39.69683028665376,220.9460984245205,
+    -275.9285104469687,138.357751867269,-30.66479806614716,2.506628277459239]);
+  const normalQuantileB = Object.freeze([-54.47609879822406,161.5858368580409,
+    -155.6989798598866,66.80131188771972,-13.28068155288572]);
+  const normalQuantileC = Object.freeze([-0.007784894002430293,-0.3223964580411365,
+    -2.400758277161838,-2.549732539343734,4.374664141464968,2.938163982698783]);
+  const normalQuantileD = Object.freeze([0.007784695709041462,0.3224671290700398,
+    2.445134137142996,3.754408661907416]);
   function normalQuantile(probability){
     const p = Number(probability);
     if(!Number.isFinite(p) || p <= 0 || p >= 1){
       return p === 0 ? -Infinity : (p === 1 ? Infinity : NaN);
     }
-    let low = -8;
-    let high = 8;
-    for(let iteration = 0; iteration < 80; iteration += 1){
-      const mid = (low + high) / 2;
-      if(normalCdf(mid) < p){
-        low = mid;
-      }else{
-        high = mid;
-      }
-    }
-    return (low + high) / 2;
+    const a=normalQuantileA, b=normalQuantileB;
+    const c=normalQuantileC, d=normalQuantileD;
+    const tail = q => (((((c[0]*q+c[1])*q+c[2])*q+c[3])*q+c[4])*q+c[5])
+      / ((((d[0]*q+d[1])*q+d[2])*q+d[3])*q+1);
+    const threshold = 0.02425;
+    if(p < threshold) return tail(Math.sqrt(-2*Math.log(p)));
+    if(p > 1-threshold) return -tail(Math.sqrt(-2*Math.log1p(-p)));
+    const q = p-0.5;
+    const r = q*q;
+    return (((((a[0]*r+a[1])*r+a[2])*r+a[3])*r+a[4])*r+a[5])*q
+      / (((((b[0]*r+b[1])*r+b[2])*r+b[3])*r+b[4])*r+1);
   }
 
-  function correlationConfidenceInterval(r, sampleSize, alpha = 0.05){
-    const correlation = Number(r);
+  // Fisher-z interval for Pearson; Spearman requires its independently
+  // calibrated rank-correlation variance (1.06 / (n - 3)). The latter matches
+  // Prism's observed 90/95/99% source oracles and is an approximation, not an
+  // exact rank-distribution confidence interval.
+  function correlationConfidenceInterval(r, sampleSize, alpha = 0.05, method = 'pearson'){
+    const correlation = Shared.numericMoments.observation(r);
     const n = Number(sampleSize);
     const levelAlpha = Number(alpha);
     if(!Number.isFinite(correlation) || Math.abs(correlation) >= 1 || !Number.isFinite(n) || n <= 3){
@@ -1504,7 +1613,7 @@
       ? levelAlpha
       : 0.05;
     const fisherZ = 0.5 * Math.log((1 + correlation) / (1 - correlation));
-    const standardError = 1 / Math.sqrt(n - 3);
+    const standardError = Math.sqrt((method === 'spearman' ? 1.06 : 1) / (n - 3));
     const critical = normalQuantile(1 - (safeAlpha / 2));
     if(!Number.isFinite(standardError) || standardError <= 0 || !Number.isFinite(critical)){
       return null;
@@ -1577,34 +1686,26 @@
       label: 'Normal',
       color: CONTINUOUS_DISTRIBUTION_COLORS.normal,
       fit(values){
-        let count = 0;
-        let sum = 0;
-        let sumSq = 0;
-        for(let i = 0; i < values.length; i++){
-          const v = values[i];
-          if(!Number.isFinite(v)){ continue; }
-          count += 1;
-          sum += v;
-          sumSq += v * v;
-        }
+        const moments = Shared.numericMoments.collect(values);
+        const count = moments.count;
         if(count < 2){
           return { key: 'normal', label: 'Normal', valid: false, message: 'Need at least two numeric values.' };
         }
-        const mean = sum / count;
-        const variance = Math.max(0, sumSq / count - mean * mean);
+        const mean = Shared.numericMoments.mean(moments);
+        const variance = Shared.numericMoments.variance(moments, 0);
         const sigma = Math.sqrt(variance);
         const result = {
           key: 'normal',
           label: 'Normal',
           color: CONTINUOUS_DISTRIBUTION_COLORS.normal,
-          valid: sigma > 0,
+          valid: Number.isFinite(sigma) && sigma > 0,
           params: { mu: mean, sigma, variance },
           paramOrder: ['mu', 'sigma', 'variance'],
           warnings: [],
-          logLikelihood: Number.isFinite(variance) && variance > 0 ? (-0.5 * count * (Math.log(2 * Math.PI * variance) + 1)) : NaN
+          logLikelihood: Number.isFinite(variance) && variance > 0 ? (-0.5 * count * (Math.log(2 * Math.PI) + Math.log(variance) + 1)) : NaN
         };
         if(!result.valid){
-          result.message = 'Variance is zero; unable to fit a normal distribution.';
+          result.message = variance === 0 ? 'Variance is zero; unable to fit a normal distribution.' : 'Variance is outside the representable numerical range.';
           result.warnings.push(result.message);
         }
         result.pdf = x => sigma > 0 ? normalPdf(x, mean, sigma) : 0;
@@ -1628,21 +1729,19 @@
             warnings: ['Log-normal fitting requires all observations to be positive.']
           };
         }
-        let count = 0;
-        let logSum = 0;
-        let logSumSq = 0;
-        for(let i = 0; i < finiteValues.length; i++){
-          const v = finiteValues[i];
-          const logVal = Math.log(v);
-          count += 1;
-          logSum += logVal;
-          logSumSq += logVal * logVal;
-        }
+        const reference = finiteValues[0];
+        const logReference = Math.log(reference);
+        const moments = Shared.numericMoments.collect(finiteValues, value => {
+          const relative = (value - reference) / reference;
+          return Math.abs(relative) < 0.5 ? Math.log1p(relative) : Math.log(value) - logReference;
+        });
+        const count = moments.count;
         if(count < 2){
           return { key: 'lognormal', label: 'Log-normal', valid: false, message: 'Need at least two positive values.' };
         }
-        const mu = logSum / count;
-        const varianceLog = Math.max(0, logSumSq / count - mu * mu);
+        const mu = logReference + Shared.numericMoments.mean(moments);
+        const logSum = count * mu;
+        const varianceLog = Shared.numericMoments.variance(moments, 0);
         const sigma = Math.sqrt(varianceLog);
         const mean = Math.exp(mu + varianceLog / 2);
         const median = Math.exp(mu);
@@ -1650,7 +1749,7 @@
           key: 'lognormal',
           label: 'Log-normal',
           color: CONTINUOUS_DISTRIBUTION_COLORS.lognormal,
-          valid: sigma > 0,
+          valid: Number.isFinite(sigma) && sigma > 0,
           params: { mu, sigma, mean, median },
           paramOrder: ['mu', 'sigma', 'mean', 'median'],
           warnings: [],
@@ -1659,7 +1758,7 @@
             : NaN
         };
         if(!result.valid){
-          result.message = 'Log-scale variance is zero; unable to fit a log-normal distribution.';
+          result.message = varianceLog === 0 ? 'Log-scale variance is zero; unable to fit a log-normal distribution.' : 'Log-scale variance is outside the representable numerical range.';
           result.warnings.push(result.message);
         }
         result.pdf = x => sigma > 0 ? logNormalPdf(x, mu, sigma) : 0;
@@ -2215,12 +2314,88 @@
   stats.studentTUpperTail = studentTUpperTail;
   stats.studentTTwoSidedPValue = studentTTwoSidedPValue;
   stats.studentTQuantile = studentTQuantile;
+  // Common uncertainty kernel for raw and entered mean summaries.
+  stats.meanConfidenceInterval = function meanConfidenceInterval(mean, sem, n, level){
+    if(!Number.isFinite(mean) || !Number.isFinite(sem) || sem < 0
+      || !Number.isSafeInteger(n) || n < 2 || !(level > 0 && level < 1)) return null;
+    const critical = -studentTQuantile((1 - level) / 2, n - 1);
+    const margin = critical * sem;
+    const low = mean - margin, high = mean + margin;
+    return Number.isFinite(low) && Number.isFinite(high) ? { low, high } : null;
+  };
   stats.testMeanEquivalence = testMeanEquivalence;
   stats.spearmanPermutationTest = spearmanPermutationTest;
+  stats.pearsonAssociation = pearsonAssociation;
+  stats.computeAssociation = computeAssociation;
+  stats.associationContractVersion = "scaled-association-v2";
   stats.normalUpperTail = normalUpperTail;
   stats.normalTwoSidedPValue = normalTwoSidedPValue;
   stats.normalQuantile = normalQuantile;
   stats.correlationConfidenceInterval = correlationConfidenceInterval;
+
+  // Full maximized log likelihood, including normalizing constants. The
+  // caller declares ALL estimated parameters, including nuisance parameters.
+  // Never infer parameter counts from presentation rows or residual df.
+  stats.informationCriteria = function({family, sampleSize, meanParameterCount, nuisanceParameterCount, logLikelihood, responseScale='original', varianceModel=null, aiccSupported=true}){
+    const n=sampleSize, p=meanParameterCount, q=nuisanceParameterCount;
+    const validCounts=Number.isSafeInteger(n)&&n>0&&Number.isSafeInteger(p)&&p>=0&&Number.isSafeInteger(q)&&q>=0;
+    const k=validCounts?p+q:NaN;
+    const available=validCounts&&Number.isSafeInteger(k)&&Number.isFinite(logLikelihood);
+    const aic=available?2*k-2*logLikelihood:NaN;
+    const bic=available?k*Math.log(n)-2*logLikelihood:NaN;
+    const aicc=available&&aiccSupported&&n>k+1?aic+2*k*(k+1)/(n-k-1):NaN;
+    return {aic,aicc,bic,likelihood:{family,sampleSize:n,meanParameterCount:p,nuisanceParameterCount:q,
+      parameterCount:k,logLikelihood:available?logLikelihood:NaN,responseScale,varianceModel,
+      available,aiccAvailable:Number.isFinite(aicc),
+      aiccReason:!available?'Likelihood unavailable.':!aiccSupported?'Small-sample correction not validated for this likelihood.':n<=k+1?'AICc requires N > K + 1.':null}};
+  };
+
+  stats.gaussianRegressionCriteria = function({sse,sampleSize,meanParameterCount,family='gaussian',logJacobian=0}){
+    const n=sampleSize, p=meanParameterCount;
+    // RSS/N is the ML variance, not the unbiased residual variance. Use
+    // logarithms separately so division by N cannot underflow.
+    const meanFitAvailable=Number.isSafeInteger(n)&&Number.isSafeInteger(p)&&p>=0&&n>p
+      &&Number.isFinite(sse)&&sse>=0&&Number.isFinite(logJacobian);
+    const ll=meanFitAvailable&&sse>0
+      ? -0.5*n*(Math.log(2*Math.PI)+1+Math.log(sse)-Math.log(n))+logJacobian : NaN;
+    const result=stats.informationCriteria({family,sampleSize:n,meanParameterCount:p,nuisanceParameterCount:1,
+      logLikelihood:ll,responseScale:'original',varianceModel:'common',
+      aiccSupported:family!=='conditional-gaussian-ar'});
+    return {...result,likelihood:{...result.likelihood,meanFitAvailable,objectiveSse:sse,logJacobian,
+      residualScale:family==='lognormal-regression'?'log Y':'original'}};
+  };
+
+  // The caller establishes common observations and comparable likelihoods.
+  // An isolated finite score does not constitute a model comparison.
+  stats.preferredAicc = function(candidates){
+    const eligible=candidates.filter(entry=>Number.isFinite(entry[1]));
+    if(eligible.length<2) return null;
+    const minAicc=Math.min(...eligible.map(entry=>entry[1]));
+    const bestLabels=eligible.filter(entry=>entry[1]===minAicc).map(entry=>entry[0]);
+    return {bestLabels,minAicc,eligibleCount:eligible.length};
+  };
+
+  // Compare only two valid likelihoods over the SAME original observations.
+  // The lognormal fit already includes the log-transformation Jacobian.
+  stats.compareNormalLognormal = function(values){
+    const data=(Array.isArray(values)?values:[]).map(Shared.numericMoments.observation).filter(Number.isFinite);
+    if(data.length<2) return null;
+    const normalFit=stats.fitDistribution(data,{distribution:'normal'});
+    const positive=data.every(value=>value>0);
+    const lognormalFit=positive?stats.fitDistribution(data,{distribution:'lognormal'}):null;
+    const criterion=(fit,family)=>stats.informationCriteria({family,sampleSize:data.length,
+      meanParameterCount:1,nuisanceParameterCount:1,logLikelihood:fit?.valid===true?fit.logLikelihood:NaN,
+      varianceModel:'common'}).aicc;
+    const normalAicc=criterion(normalFit,'normal'),lognormalAicc=criterion(lognormalFit,'lognormal');
+    const comparison=stats.preferredAicc([['normal',normalAicc],['lognormal',lognormalAicc]]);
+    const available=!!comparison;
+    const deltaAicc=available?Math.abs(normalAicc-lognormalAicc):NaN;
+    return {available,normalAicc,lognormalAicc,deltaAicc,normalFit,lognormalFit,
+      preferred:available?(comparison.bestLabels.length>1?'tie':comparison.bestLabels[0]):null,
+      message:available?null:!positive?'Normal and log-normal AICc cannot be compared: non-positive observations are outside log-normal support.':
+        data.length<=3?'AICc comparison requires more than three observations for two-parameter distributions.':
+        'AICc comparison unavailable: at least one candidate likelihood could not be estimated.'};
+  };
   stats.finiteProbabilityOrFallback = finiteProbabilityOrFallback;
 
   stats.createLogFactorialCache = createLogFactorialCache;
@@ -2504,7 +2679,7 @@
       }
       processEntry(key, value, '');
     });
-    return lines.filter(line => line.value && line.value !== 'null').slice(0, 14);
+    return lines.filter(line => line.value && line.value !== 'null');
   }
 
   function appendAnalysisSummaryBlock(target, lines, documentRef, reportModel, reportTarget){
@@ -3126,23 +3301,27 @@
     const scientific = options?.scientific === true;
     if(requestedOperator !== '='){
       const boundaryText = formatPValueComparatorBoundary(numeric, { scientific, operator: requestedOperator });
-      return createPValueDisplayString(`${requestedOperator}${boundaryText}`, numeric, {
+      return createPValueDisplayString(`${requestedOperator} ${boundaryText}`, numeric, {
         scientific,
         operator: requestedOperator,
         displayOperator: requestedOperator,
         thresholded: false
       });
     }
-    const formatted = sharedFormatPValue(numeric, {
-      scientific,
-      forceScientific: scientific,
-      displayFloor: options?.displayFloor === true
-    });
+    const formatted = sharedFormatPValue(numeric, scientific
+      ? { scientific: true, forceScientific: true, displayFloor: true, decimalThreshold: 0.0001 }
+      : {
+        scientific: false,
+        decimals: DEFAULT_REPORT_PVALUE_DECIMALS,
+        maxDecimals: DEFAULT_REPORT_PVALUE_DECIMALS,
+        decimalThreshold: DEFAULT_REPORT_PVALUE_MIN,
+        displayFloor: true
+      });
     const parsed = splitFormattedPValue(formatted);
     if(parsed.operator === '='){
       return createPValueDisplayString(parsed.valueText, numeric, { scientific, operator: '=', thresholded: false });
     }
-    return createPValueDisplayString(`${parsed.operator}${parsed.valueText}`, numeric, {
+    return createPValueDisplayString(`${parsed.operator} ${parsed.valueText}`, numeric, {
       scientific,
       operator: '=',
       displayOperator: parsed.operator,
@@ -3815,10 +3994,9 @@
     return false;
   };
 
-  reporting.clearReportHost = function clearReportHost(target, options = {}){
+  reporting.clearReportHost = function clearReportHost(target){
     const reportHost = resolveReportingHost(target);
     const tabId = resolveTargetStatsTabId(target);
-    const preserveRenderedPanel = options?.preserveRenderedPanel === true;
     if(tabId){
       Shared.statsFigureSummary?.clearReportModel?.(tabId);
       deferFigureSummaryReadinessSync(tabId);
@@ -3827,14 +4005,7 @@
       return false;
     }
     if(reportHost !== target){
-      if(!preserveRenderedPanel){
-        reportHost.innerHTML = '';
-      }
-      delete reportHost.__statsReportModel;
-      delete reportHost.__statsPanelModel;
-      return true;
-    }
-    if(preserveRenderedPanel){
+      reportHost.innerHTML = '';
       delete reportHost.__statsReportModel;
       delete reportHost.__statsPanelModel;
       return true;
@@ -3857,10 +4028,16 @@
     if(!target || target.nodeType !== 1){
       return false;
     }
-    // Preserve the last render for stable layout, but detach its report models and
-    // keep it out of capture until a component publishes a fresh result.
+    // Invalidated results are no longer a valid projection. Preserve the report
+    // host's identity (including separately mounted hosts), not its contents.
+    const host = resolveReportingHost(target);
+    const attachedHost = host !== target && host?.parentNode === target ? host : null;
     target.setAttribute('data-stats-stale', 'true');
-    reporting.clearReportHost(target, { preserveRenderedPanel: true });
+    reporting.clearReportHost(target);
+    target.textContent = '';
+    if(attachedHost) target.appendChild(attachedHost);
+    delete target.__statsReportModel;
+    delete target.__statsPanelModel;
     return true;
   };
 
@@ -3869,6 +4046,56 @@
       return false;
     }
     target.removeAttribute('data-stats-stale');
+    return true;
+  };
+
+  // The component supplies scientific currentness and availability. This helper
+  // only projects the action; a rendered panel is never evidence of a valid result.
+  reporting.projectCalculationAction = function projectCalculationAction(button, options = {}){
+    if(!button) return false;
+    const policy = Shared.componentLifecycle?.statsCalculation;
+    const projection = options.presentationOnly
+      ? policy?.presentation(options.component, options.owner)
+      : policy?.project(options.component, options.owner, options.phase || 'ready', options.disabled);
+    const phase = projection?.phase || options.phase || 'ready';
+    const labels = {
+      ready: 'Calculate statistics',
+      invalidated: 'Recalculate statistics',
+      current: 'Calculate statistics again',
+      calculating: 'Calculating…',
+      recalculating: 'Recalculating…',
+      preparing: 'Preparing…'
+    };
+    button.textContent = labels[phase] || labels.ready;
+    if(projection || typeof options.disabled === 'boolean'){
+      button.disabled = projection?.disabled ?? options.disabled;
+    }
+    if(['calculating', 'recalculating', 'preparing'].includes(phase)) button.disabled = true;
+    const row = button.closest?.('.stats-action-row');
+    if(projection && row){
+      let label = row.querySelector('.stats-auto-recalculation');
+      if(!label){
+        label = button.ownerDocument.createElement('label');
+        label.className = 'stats-auto-recalculation';
+        const checkbox = button.ownerDocument.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.setAttribute('data-undo-ignore', '1');
+        label.append(checkbox, button.ownerDocument.createTextNode('Automatically recalculate when data change'));
+        row.prepend(label);
+      }
+      const checkbox = label.querySelector('input');
+      checkbox.checked = projection.autoRecalculate;
+      checkbox.disabled = projection.busy;
+      checkbox.onchange = () => policy.setAutomatic(options.component, options.owner, checkbox.checked);
+      const status = row.querySelector('[aria-live="polite"]');
+      if(status && options.statusMessage){
+        status.textContent = options.statusMessage;
+      }else if(status && projection.pendingData){
+        status.textContent = 'Updating statistics following data changes.';
+      }else if(status && options.phase === 'invalidated'){
+        status.textContent = policy.invalidationMessage(options.component, options.owner);
+      }
+    }
     return true;
   };
 
@@ -3934,6 +4161,10 @@
       return text ? { type: 'text', text } : null;
     }
     const model = { type: 'element', tag };
+    const role = node.getAttribute('role');
+    const ariaLive = node.getAttribute('aria-live');
+    if(role === 'alert' || role === 'status'){ model.role = role; }
+    if(ariaLive === 'polite' || ariaLive === 'assertive' || ariaLive === 'off'){ model.ariaLive = ariaLive; }
     const className = sanitizeStatsClassName(node.getAttribute?.('class') || '');
     if(className){
       model.className = className;
@@ -4073,6 +4304,8 @@
       ? String(model.tag).toLowerCase()
       : 'span';
     const node = documentRef.createElement(tag);
+    if(model.role === 'alert' || model.role === 'status'){ node.setAttribute('role', model.role); }
+    if(model.ariaLive === 'polite' || model.ariaLive === 'assertive' || model.ariaLive === 'off'){ node.setAttribute('aria-live', model.ariaLive); }
     const className = sanitizeStatsClassName(model.className || '');
     if(className){
       node.className = className;
@@ -4744,6 +4977,23 @@
   reporting.formatPValueExpression = formatPValueExpression;
   reporting.formatScientificNumber = formatScientificReportNumber;
   reporting.normalizeNotationText = normalizeStatNotationText;
+  // Canonical numeric probability presentation. Every surface that prints a
+  // bare p value (table cells, custom tables, graph labels, prose) uses this
+  // one policy: three decimals with a documented 0.001 floor. Scientific
+  // notation changes the notation only, never the floor.
+  reporting.formatPValueNumber = function formatPValueNumber(value, options = {}){
+    const numeric = toNumericPValue(value);
+    if(!Number.isFinite(numeric)){
+      return '—';
+    }
+    if(numeric < 0 || numeric > 1){
+      return 'unavailable (invalid probability)';
+    }
+    return String(formatPValueFromParsedInfo(
+      { value: numeric, operator: options.operator || '=' },
+      { scientific: options.scientific === true }
+    ));
+  };
 
   reporting.captureTabState = function captureStatsReportingTabState(tabLike){
     const resolved = resolveStatsTabReference(tabLike);

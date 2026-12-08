@@ -37,6 +37,8 @@ _site/
 *.[Pp][Rr][Ii][Ss][Mm]
 *.[Pp][Zz][Ff][Xx]
 *.[Pp][Zz][Ff]
+*.[Pp][Zz][Tt]
+*.[Pp][Zz][Cc]
 /*.graph
 /trace
 /graphitix-current.zip

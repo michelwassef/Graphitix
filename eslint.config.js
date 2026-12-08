@@ -14,7 +14,10 @@ const testGlobals = {
   __clearUnexpectedConsoleErrors: 'readonly',
   __consumeUnexpectedConsoleErrors: 'readonly',
   __isStrictConsoleErrorsEnabled: 'readonly',
-  Shared: 'readonly'
+  Shared: 'readonly',
+  Main: 'readonly',
+  Components: 'readonly',
+  JSZip: 'readonly'
 };
 
 const correctnessRules = {
@@ -110,6 +113,16 @@ module.exports = [
       'no-unused-vars': unusedVarsRule,
       'no-with': 'error'
     }
+  },
+  {
+    files: ['scripts/**/*.cjs'],
+    languageOptions: { sourceType: 'commonjs' }
+  },
+  {
+    // Standalone test entrypoints bootstrap browser modules on global.window.
+    // Do not expose these names to ordinary production modules.
+    files: ['scripts/test-*.cjs', 'scripts/*.test.cjs'],
+    languageOptions: { globals: { Shared: 'readonly', Main: 'readonly', Components: 'readonly', JSZip: 'readonly', jStat: 'readonly', pako: 'readonly' } }
   },
   {
     // Test code uses the globals supplied by its runner. Keep declarations

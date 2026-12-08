@@ -1,0 +1,742 @@
+{
+  "student": {
+    "id": "C34CBF2E-79B5-4B5B-A379-9B0F30DC9093",
+    "nativeDescriptor": {
+      "uid": "C34CBF2E-79B5-4B5B-A379-9B0F30DC9093",
+      "sheet": {
+        "@class": "AnalysisSheet",
+        "uid": "C34CBF2E-79B5-4B5B-A379-9B0F30DC9093",
+        "fenID": 0,
+        "title": "Imported student",
+        "$id": "analyses/sheet.schema.json",
+        "analysisClass": "T_TESTS_AND_NONPARAMETRIC",
+        "isAllDataAnalyzed": false,
+        "isCalculated": true,
+        "currentResultSheet": "021AEEEF-F315-4B5F-BA19-4AB6A99C46B2",
+        "preferredResultSheet": "021AEEEF-F315-4B5F-BA19-4AB6A99C46B2",
+        "pairwiseComparisonsDataUid": "58B435A4-7D9E-4440-9594-A5704CCFB8D6",
+        "minRequiredVersion": {
+          "major": 0,
+          "minor": 0,
+          "subminor": 0,
+          "build": 0
+        },
+        "resultSheets": [],
+        "inputDataSets": [
+          {
+            "uid": "087DEE07-2994-440C-89B2-43A8A58F874A",
+            "title": "Duplicate title",
+            "idx": "C"
+          },
+          {
+            "uid": "51A18586-28F5-477B-849C-2F2D38794A65",
+            "title": "Duplicate title",
+            "idx": "A"
+          }
+        ],
+        "inputSheets": [
+          {
+            "uid": "F31F856F-D84F-4824-89FA-383DB19C6F86",
+            "title": "Summary input"
+          }
+        ]
+      },
+      "parameters": {
+        "@class": "AnalysisParameters",
+        "$id": "analyses/two_sample_tests/parameters.schema.json",
+        "version": "0.0.0",
+        "content": {
+          "experimentalDesign": "UNPAIRED_T_TEST",
+          "calc": {
+            "modelComparisonAIC": false,
+            "ciOfDifferenceBetweenMedians": false,
+            "ciOfMedianOfDifferences": false,
+            "usePrattMethod": false
+          },
+          "residuals": {
+            "diagnostics": {
+              "normalityTests": false
+            },
+            "graphs": {
+              "residualsPlot": false,
+              "homoscedasticityPlot": false,
+              "qqPlot": false,
+              "heatMapPlot": false
+            }
+          },
+          "report": {
+            "descriptiveStatistics": false
+          },
+          "graph": {
+            "differences": false,
+            "correlation": false,
+            "ranks": false,
+            "confidenceInterval": false
+          },
+          "options": {
+            "swapDirection": true,
+            "pValueTailType": "P_VALUE_TWO_TAILED",
+            "significanceLevel": 0.05
+          },
+          "output": {
+            "significantDigitCount": 4,
+            "pValueStyle": {
+              "type": "UNKNOWN",
+              "decimalDigitCount": 2147483647
+            }
+          }
+        }
+      },
+      "inputSheets": [
+        "F31F856F-D84F-4824-89FA-383DB19C6F86"
+      ],
+      "inputDatasets": [
+        "087DEE07-2994-440C-89B2-43A8A58F874A",
+        "51A18586-28F5-477B-849C-2F2D38794A65"
+      ],
+      "sourceTable": {
+        "sheetId": "F31F856F-D84F-4824-89FA-383DB19C6F86",
+        "format": "column",
+        "dataFormat": "y_sd_n",
+        "datasetIds": [
+          "51A18586-28F5-477B-849C-2F2D38794A65",
+          "DAD9F3B2-B9F0-42E3-8E1F-28132FE9CC50",
+          "087DEE07-2994-440C-89B2-43A8A58F874A"
+        ]
+      }
+    }
+  },
+  "welch": {
+    "id": "C34CBF2E-79B5-4B5B-A379-9B0F30DC9093",
+    "nativeDescriptor": {
+      "uid": "C34CBF2E-79B5-4B5B-A379-9B0F30DC9093",
+      "sheet": {
+        "@class": "AnalysisSheet",
+        "uid": "C34CBF2E-79B5-4B5B-A379-9B0F30DC9093",
+        "fenID": 0,
+        "title": "Imported welch",
+        "$id": "analyses/sheet.schema.json",
+        "analysisClass": "T_TESTS_AND_NONPARAMETRIC",
+        "isAllDataAnalyzed": false,
+        "isCalculated": true,
+        "currentResultSheet": "021AEEEF-F315-4B5F-BA19-4AB6A99C46B2",
+        "preferredResultSheet": "021AEEEF-F315-4B5F-BA19-4AB6A99C46B2",
+        "pairwiseComparisonsDataUid": "58B435A4-7D9E-4440-9594-A5704CCFB8D6",
+        "minRequiredVersion": {
+          "major": 0,
+          "minor": 0,
+          "subminor": 0,
+          "build": 0
+        },
+        "resultSheets": [],
+        "inputDataSets": [
+          {
+            "uid": "087DEE07-2994-440C-89B2-43A8A58F874A",
+            "title": "Duplicate title",
+            "idx": "C"
+          },
+          {
+            "uid": "51A18586-28F5-477B-849C-2F2D38794A65",
+            "title": "Duplicate title",
+            "idx": "A"
+          }
+        ],
+        "inputSheets": [
+          {
+            "uid": "F31F856F-D84F-4824-89FA-383DB19C6F86",
+            "title": "Summary input"
+          }
+        ]
+      },
+      "parameters": {
+        "@class": "AnalysisParameters",
+        "$id": "analyses/two_sample_tests/parameters.schema.json",
+        "version": "0.0.0",
+        "content": {
+          "experimentalDesign": "WELCH_T_TEST",
+          "calc": {
+            "modelComparisonAIC": false,
+            "ciOfDifferenceBetweenMedians": false,
+            "ciOfMedianOfDifferences": false,
+            "usePrattMethod": false
+          },
+          "residuals": {
+            "diagnostics": {
+              "normalityTests": false
+            },
+            "graphs": {
+              "residualsPlot": false,
+              "homoscedasticityPlot": false,
+              "qqPlot": false,
+              "heatMapPlot": false
+            }
+          },
+          "report": {
+            "descriptiveStatistics": false
+          },
+          "graph": {
+            "differences": false,
+            "correlation": false,
+            "ranks": false,
+            "confidenceInterval": false
+          },
+          "options": {
+            "swapDirection": true,
+            "pValueTailType": "P_VALUE_ONE_TAILED",
+            "significanceLevel": 0.05
+          },
+          "output": {
+            "significantDigitCount": 4,
+            "pValueStyle": {
+              "type": "UNKNOWN",
+              "decimalDigitCount": 2147483647
+            }
+          }
+        }
+      },
+      "inputSheets": [
+        "F31F856F-D84F-4824-89FA-383DB19C6F86"
+      ],
+      "inputDatasets": [
+        "087DEE07-2994-440C-89B2-43A8A58F874A",
+        "51A18586-28F5-477B-849C-2F2D38794A65"
+      ],
+      "sourceTable": {
+        "sheetId": "F31F856F-D84F-4824-89FA-383DB19C6F86",
+        "format": "column",
+        "dataFormat": "y_se_n",
+        "datasetIds": [
+          "51A18586-28F5-477B-849C-2F2D38794A65",
+          "DAD9F3B2-B9F0-42E3-8E1F-28132FE9CC50",
+          "087DEE07-2994-440C-89B2-43A8A58F874A"
+        ]
+      }
+    }
+  },
+  "tukey": {
+    "id": "3548A5AE-093D-4018-9405-E50A55E3DB95",
+    "nativeDescriptor": {
+      "uid": "3548A5AE-093D-4018-9405-E50A55E3DB95",
+      "sheet": {
+        "@class": "AnalysisSheet",
+        "uid": "3548A5AE-093D-4018-9405-E50A55E3DB95",
+        "fenID": 0,
+        "title": "Imported tukey",
+        "$id": "analyses/sheet.schema.json",
+        "analysisClass": "ONE_WAY_ANOVA",
+        "isAllDataAnalyzed": true,
+        "isCalculated": true,
+        "currentResultSheet": "3C6C51D1-360B-40B0-B564-14B243F6740A",
+        "preferredResultSheet": "A276BE85-CEBF-4558-B037-7D6B68651FFF",
+        "pairwiseComparisonsDataUid": "8C70C996-BEF6-4EAC-B693-3C10BA42C3BE",
+        "minRequiredVersion": {
+          "major": 6,
+          "minor": 0,
+          "subminor": 0,
+          "build": 0
+        },
+        "resultSheets": [],
+        "inputDataSets": [
+          {
+            "uid": "51A18586-28F5-477B-849C-2F2D38794A65",
+            "title": "Duplicate title",
+            "idx": "A"
+          },
+          {
+            "uid": "DAD9F3B2-B9F0-42E3-8E1F-28132FE9CC50",
+            "title": "Duplicate title",
+            "idx": "B"
+          },
+          {
+            "uid": "087DEE07-2994-440C-89B2-43A8A58F874A",
+            "title": "Duplicate title",
+            "idx": "C"
+          }
+        ],
+        "inputSheets": [
+          {
+            "uid": "F31F856F-D84F-4824-89FA-383DB19C6F86",
+            "title": "Summary input"
+          }
+        ]
+      },
+      "parameters": {
+        "@class": "AnalysisParameters",
+        "$id": "analyses/one_way_anova/parameters.schema.json",
+        "version": "0.0.0",
+        "content": {
+          "experimentalDesign": "ORDINARY_ANOVA",
+          "calc": {
+            "modelComparisonAIC": false
+          },
+          "repeatedMeasures": {
+            "method": "GLM",
+            "assumeSphericity": false,
+            "removeNonPositiveRandomEffects": true,
+            "useInitialValuesFromGLM": true
+          },
+          "postTests": {
+            "type": "PAIRWISE_TESTS",
+            "pairwiseTests": {
+              "pairwiseDesign": {
+                "type": "ALL_VS_ALL",
+                "controlID": {
+                  "col": {
+                    "idx": 0,
+                    "title": "Control ",
+                    "uid": "64880C7E-5466-480F-A1E1-F4C1B7672A35"
+                  }
+                },
+                "selectedPairIDList": []
+              },
+              "multipleComparisons": {
+                "type": "STATISTICAL",
+                "statistical": {
+                  "test": "TUKEY",
+                  "report": {
+                    "adjustedPValues": true
+                  },
+                  "options": {
+                    "significanceLevel": 0.05
+                  }
+                },
+                "fdr": {
+                  "test": "BENJAMINI_KRIEGER_YEKUTIELI",
+                  "options": {
+                    "discoveryLevel": 0.05
+                  }
+                },
+                "noCorrection": {
+                  "options": {
+                    "significanceLevel": 0.05
+                  }
+                }
+              },
+              "graph": {
+                "differences": false,
+                "confidenceIntervals": false
+              },
+              "options": {
+                "swapDirection": false
+              }
+            }
+          },
+          "residuals": {
+            "diagnostics": {
+              "normalityTests": false,
+              "heteroscedasticityTests": false
+            },
+            "graphs": {
+              "residualsPlot": false,
+              "homoscedasticityPlot": false,
+              "qqPlot": false,
+              "heatMapPlot": false
+            }
+          },
+          "report": {
+            "descriptiveStatistics": false,
+            "goodnessOfFit": false
+          },
+          "graph": {
+            "ranks": false
+          },
+          "output": {
+            "significantDigitCount": 4,
+            "pValueStyle": {
+              "type": "P_VALUE_STYLE_GP",
+              "decimalDigitCount": 6
+            }
+          }
+        }
+      },
+      "inputSheets": [
+        "F31F856F-D84F-4824-89FA-383DB19C6F86"
+      ],
+      "inputDatasets": [
+        "51A18586-28F5-477B-849C-2F2D38794A65",
+        "DAD9F3B2-B9F0-42E3-8E1F-28132FE9CC50",
+        "087DEE07-2994-440C-89B2-43A8A58F874A"
+      ],
+      "sourceTable": {
+        "sheetId": "F31F856F-D84F-4824-89FA-383DB19C6F86",
+        "format": "column",
+        "dataFormat": "y_sd_n",
+        "datasetIds": [
+          "51A18586-28F5-477B-849C-2F2D38794A65",
+          "DAD9F3B2-B9F0-42E3-8E1F-28132FE9CC50",
+          "087DEE07-2994-440C-89B2-43A8A58F874A"
+        ]
+      }
+    }
+  },
+  "paired": {
+    "id": "C34CBF2E-79B5-4B5B-A379-9B0F30DC9093",
+    "nativeDescriptor": {
+      "uid": "C34CBF2E-79B5-4B5B-A379-9B0F30DC9093",
+      "sheet": {
+        "@class": "AnalysisSheet",
+        "uid": "C34CBF2E-79B5-4B5B-A379-9B0F30DC9093",
+        "fenID": 0,
+        "title": "Imported paired",
+        "$id": "analyses/sheet.schema.json",
+        "analysisClass": "T_TESTS_AND_NONPARAMETRIC",
+        "isAllDataAnalyzed": false,
+        "isCalculated": true,
+        "currentResultSheet": "021AEEEF-F315-4B5F-BA19-4AB6A99C46B2",
+        "preferredResultSheet": "021AEEEF-F315-4B5F-BA19-4AB6A99C46B2",
+        "pairwiseComparisonsDataUid": "58B435A4-7D9E-4440-9594-A5704CCFB8D6",
+        "minRequiredVersion": {
+          "major": 0,
+          "minor": 0,
+          "subminor": 0,
+          "build": 0
+        },
+        "resultSheets": [],
+        "inputDataSets": [
+          {
+            "uid": "087DEE07-2994-440C-89B2-43A8A58F874A",
+            "title": "Duplicate title",
+            "idx": "C"
+          },
+          {
+            "uid": "51A18586-28F5-477B-849C-2F2D38794A65",
+            "title": "Duplicate title",
+            "idx": "A"
+          }
+        ],
+        "inputSheets": [
+          {
+            "uid": "F31F856F-D84F-4824-89FA-383DB19C6F86",
+            "title": "Summary input"
+          }
+        ]
+      },
+      "parameters": {
+        "@class": "AnalysisParameters",
+        "$id": "analyses/two_sample_tests/parameters.schema.json",
+        "version": "0.0.0",
+        "content": {
+          "experimentalDesign": "PAIRED_T_TEST",
+          "calc": {
+            "modelComparisonAIC": false,
+            "ciOfDifferenceBetweenMedians": false,
+            "ciOfMedianOfDifferences": false,
+            "usePrattMethod": false
+          },
+          "residuals": {
+            "diagnostics": {
+              "normalityTests": false
+            },
+            "graphs": {
+              "residualsPlot": false,
+              "homoscedasticityPlot": false,
+              "qqPlot": false,
+              "heatMapPlot": false
+            }
+          },
+          "report": {
+            "descriptiveStatistics": false
+          },
+          "graph": {
+            "differences": false,
+            "correlation": false,
+            "ranks": false,
+            "confidenceInterval": false
+          },
+          "options": {
+            "swapDirection": true,
+            "pValueTailType": "P_VALUE_TWO_TAILED",
+            "significanceLevel": 0.05
+          },
+          "output": {
+            "significantDigitCount": 4,
+            "pValueStyle": {
+              "type": "UNKNOWN",
+              "decimalDigitCount": 2147483647
+            }
+          }
+        }
+      },
+      "inputSheets": [
+        "F31F856F-D84F-4824-89FA-383DB19C6F86"
+      ],
+      "inputDatasets": [
+        "087DEE07-2994-440C-89B2-43A8A58F874A",
+        "51A18586-28F5-477B-849C-2F2D38794A65"
+      ],
+      "sourceTable": {
+        "sheetId": "F31F856F-D84F-4824-89FA-383DB19C6F86",
+        "format": "column",
+        "dataFormat": "y_sd_n",
+        "datasetIds": [
+          "51A18586-28F5-477B-849C-2F2D38794A65",
+          "DAD9F3B2-B9F0-42E3-8E1F-28132FE9CC50",
+          "087DEE07-2994-440C-89B2-43A8A58F874A"
+        ]
+      }
+    }
+  },
+  "missing-n": {
+    "id": "C34CBF2E-79B5-4B5B-A379-9B0F30DC9093",
+    "nativeDescriptor": {
+      "uid": "C34CBF2E-79B5-4B5B-A379-9B0F30DC9093",
+      "sheet": {
+        "@class": "AnalysisSheet",
+        "uid": "C34CBF2E-79B5-4B5B-A379-9B0F30DC9093",
+        "fenID": 0,
+        "title": "Imported missing-n",
+        "$id": "analyses/sheet.schema.json",
+        "analysisClass": "T_TESTS_AND_NONPARAMETRIC",
+        "isAllDataAnalyzed": false,
+        "isCalculated": true,
+        "currentResultSheet": "021AEEEF-F315-4B5F-BA19-4AB6A99C46B2",
+        "preferredResultSheet": "021AEEEF-F315-4B5F-BA19-4AB6A99C46B2",
+        "pairwiseComparisonsDataUid": "58B435A4-7D9E-4440-9594-A5704CCFB8D6",
+        "minRequiredVersion": {
+          "major": 0,
+          "minor": 0,
+          "subminor": 0,
+          "build": 0
+        },
+        "resultSheets": [],
+        "inputDataSets": [
+          {
+            "uid": "087DEE07-2994-440C-89B2-43A8A58F874A",
+            "title": "Duplicate title",
+            "idx": "C"
+          },
+          {
+            "uid": "51A18586-28F5-477B-849C-2F2D38794A65",
+            "title": "Duplicate title",
+            "idx": "A"
+          }
+        ],
+        "inputSheets": [
+          {
+            "uid": "F31F856F-D84F-4824-89FA-383DB19C6F86",
+            "title": "Summary input"
+          }
+        ]
+      },
+      "parameters": {
+        "@class": "AnalysisParameters",
+        "$id": "analyses/two_sample_tests/parameters.schema.json",
+        "version": "0.0.0",
+        "content": {
+          "experimentalDesign": "UNPAIRED_T_TEST",
+          "calc": {
+            "modelComparisonAIC": false,
+            "ciOfDifferenceBetweenMedians": false,
+            "ciOfMedianOfDifferences": false,
+            "usePrattMethod": false
+          },
+          "residuals": {
+            "diagnostics": {
+              "normalityTests": false
+            },
+            "graphs": {
+              "residualsPlot": false,
+              "homoscedasticityPlot": false,
+              "qqPlot": false,
+              "heatMapPlot": false
+            }
+          },
+          "report": {
+            "descriptiveStatistics": false
+          },
+          "graph": {
+            "differences": false,
+            "correlation": false,
+            "ranks": false,
+            "confidenceInterval": false
+          },
+          "options": {
+            "swapDirection": true,
+            "pValueTailType": "P_VALUE_TWO_TAILED",
+            "significanceLevel": 0.05
+          },
+          "output": {
+            "significantDigitCount": 4,
+            "pValueStyle": {
+              "type": "UNKNOWN",
+              "decimalDigitCount": 2147483647
+            }
+          }
+        }
+      },
+      "inputSheets": [
+        "F31F856F-D84F-4824-89FA-383DB19C6F86"
+      ],
+      "inputDatasets": [
+        "087DEE07-2994-440C-89B2-43A8A58F874A",
+        "51A18586-28F5-477B-849C-2F2D38794A65"
+      ],
+      "sourceTable": {
+        "sheetId": "F31F856F-D84F-4824-89FA-383DB19C6F86",
+        "format": "column",
+        "dataFormat": "y_sd",
+        "datasetIds": [
+          "51A18586-28F5-477B-849C-2F2D38794A65",
+          "DAD9F3B2-B9F0-42E3-8E1F-28132FE9CC50",
+          "087DEE07-2994-440C-89B2-43A8A58F874A"
+        ]
+      }
+    }
+  },
+  "diagnostics": {
+    "id": "3548A5AE-093D-4018-9405-E50A55E3DB95",
+    "nativeDescriptor": {
+      "uid": "3548A5AE-093D-4018-9405-E50A55E3DB95",
+      "sheet": {
+        "@class": "AnalysisSheet",
+        "uid": "3548A5AE-093D-4018-9405-E50A55E3DB95",
+        "fenID": 0,
+        "title": "Imported diagnostics",
+        "$id": "analyses/sheet.schema.json",
+        "analysisClass": "ONE_WAY_ANOVA",
+        "isAllDataAnalyzed": true,
+        "isCalculated": true,
+        "currentResultSheet": "3C6C51D1-360B-40B0-B564-14B243F6740A",
+        "preferredResultSheet": "A276BE85-CEBF-4558-B037-7D6B68651FFF",
+        "pairwiseComparisonsDataUid": "8C70C996-BEF6-4EAC-B693-3C10BA42C3BE",
+        "minRequiredVersion": {
+          "major": 6,
+          "minor": 0,
+          "subminor": 0,
+          "build": 0
+        },
+        "resultSheets": [],
+        "inputDataSets": [
+          {
+            "uid": "51A18586-28F5-477B-849C-2F2D38794A65",
+            "title": "Duplicate title",
+            "idx": "A"
+          },
+          {
+            "uid": "DAD9F3B2-B9F0-42E3-8E1F-28132FE9CC50",
+            "title": "Duplicate title",
+            "idx": "B"
+          },
+          {
+            "uid": "087DEE07-2994-440C-89B2-43A8A58F874A",
+            "title": "Duplicate title",
+            "idx": "C"
+          }
+        ],
+        "inputSheets": [
+          {
+            "uid": "F31F856F-D84F-4824-89FA-383DB19C6F86",
+            "title": "Summary input"
+          }
+        ]
+      },
+      "parameters": {
+        "@class": "AnalysisParameters",
+        "$id": "analyses/one_way_anova/parameters.schema.json",
+        "version": "0.0.0",
+        "content": {
+          "experimentalDesign": "ORDINARY_ANOVA",
+          "calc": {
+            "modelComparisonAIC": false
+          },
+          "repeatedMeasures": {
+            "method": "GLM",
+            "assumeSphericity": false,
+            "removeNonPositiveRandomEffects": true,
+            "useInitialValuesFromGLM": true
+          },
+          "postTests": {
+            "type": "PAIRWISE_TESTS",
+            "pairwiseTests": {
+              "pairwiseDesign": {
+                "type": "ALL_VS_ALL",
+                "controlID": {
+                  "col": {
+                    "idx": 0,
+                    "title": "Control ",
+                    "uid": "64880C7E-5466-480F-A1E1-F4C1B7672A35"
+                  }
+                },
+                "selectedPairIDList": []
+              },
+              "multipleComparisons": {
+                "type": "STATISTICAL",
+                "statistical": {
+                  "test": "TUKEY",
+                  "report": {
+                    "adjustedPValues": true
+                  },
+                  "options": {
+                    "significanceLevel": 0.05
+                  }
+                },
+                "fdr": {
+                  "test": "BENJAMINI_KRIEGER_YEKUTIELI",
+                  "options": {
+                    "discoveryLevel": 0.05
+                  }
+                },
+                "noCorrection": {
+                  "options": {
+                    "significanceLevel": 0.05
+                  }
+                }
+              },
+              "graph": {
+                "differences": false,
+                "confidenceIntervals": false
+              },
+              "options": {
+                "swapDirection": false
+              }
+            }
+          },
+          "residuals": {
+            "diagnostics": {
+              "normalityTests": false,
+              "heteroscedasticityTests": true
+            },
+            "graphs": {
+              "residualsPlot": false,
+              "homoscedasticityPlot": false,
+              "qqPlot": false,
+              "heatMapPlot": false
+            }
+          },
+          "report": {
+            "descriptiveStatistics": false,
+            "goodnessOfFit": false
+          },
+          "graph": {
+            "ranks": false
+          },
+          "output": {
+            "significantDigitCount": 4,
+            "pValueStyle": {
+              "type": "P_VALUE_STYLE_GP",
+              "decimalDigitCount": 6
+            }
+          }
+        }
+      },
+      "inputSheets": [
+        "F31F856F-D84F-4824-89FA-383DB19C6F86"
+      ],
+      "inputDatasets": [
+        "51A18586-28F5-477B-849C-2F2D38794A65",
+        "DAD9F3B2-B9F0-42E3-8E1F-28132FE9CC50",
+        "087DEE07-2994-440C-89B2-43A8A58F874A"
+      ],
+      "sourceTable": {
+        "sheetId": "F31F856F-D84F-4824-89FA-383DB19C6F86",
+        "format": "column",
+        "dataFormat": "y_sd_n",
+        "datasetIds": [
+          "51A18586-28F5-477B-849C-2F2D38794A65",
+          "DAD9F3B2-B9F0-42E3-8E1F-28132FE9CC50",
+          "087DEE07-2994-440C-89B2-43A8A58F874A"
+        ]
+      }
+    }
+  }
+}

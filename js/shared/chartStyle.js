@@ -15,8 +15,8 @@
   const X_AXIS_ROTATION_OPTICAL_PADDING_EM = 1 / 3;
   const BASE_FONT_SIZE_PT = Number((BASE_FONT_SIZE_PX / PT_TO_PX).toFixed(2));
   // Figure dimensions are independent of the viewing window.
-  const DEFAULT_WIDTH = 360;
-  const DEFAULT_HEIGHT = 360;
+  const DEFAULT_WIDTH = 300;
+  const DEFAULT_HEIGHT = 300;
   const COLOR_SWATCH_SIZE = 20;
   function debugLog(message, payload){
     try{
@@ -1507,6 +1507,303 @@
 
   chartStyle.formatDecimal = formatDecimal;
 
+  chartStyle.normalizeLogBase = function normalizeLogBase(value){
+    return Number(value) === 2 ? 2 : 10;
+  };
+
+  chartStyle.transformLogValue = function transformLogValue(value, base = 10, plusOne = false){
+    const numeric = Number(value) + (plusOne ? 1 : 0);
+    return numeric > 0 ? Math.log(numeric) / Math.log(chartStyle.normalizeLogBase(base)) : NaN;
+  };
+
+  const LOG_DISPLAY_POLICIES = Object.freeze({ HIDE: 'hide', OFFSET: 'offset' });
+  chartStyle.logDisplayPolicies = LOG_DISPLAY_POLICIES;
+  chartStyle.normalizeLogDisplayPolicy = function normalizeLogDisplayPolicy(value, legacyPlusOne = false, fallback = LOG_DISPLAY_POLICIES.HIDE){
+    if(value === LOG_DISPLAY_POLICIES.HIDE || value === LOG_DISPLAY_POLICIES.OFFSET){ return value; }
+    if(legacyPlusOne === true){ return LOG_DISPLAY_POLICIES.OFFSET; }
+    if(fallback === null){ return null; }
+    return fallback === LOG_DISPLAY_POLICIES.OFFSET ? LOG_DISPLAY_POLICIES.OFFSET : LOG_DISPLAY_POLICIES.HIDE;
+  };
+  chartStyle.projectLogCoordinate = function projectLogCoordinate(value, base = 10, policy = LOG_DISPLAY_POLICIES.HIDE){
+    if(value == null || (typeof value === 'string' && value.trim() === '')){ return null; }
+    const numeric = Number(value);
+    if(!Number.isFinite(numeric)){ return null; }
+    const normalizedPolicy = chartStyle.normalizeLogDisplayPolicy(policy);
+    const shifted = normalizedPolicy === LOG_DISPLAY_POLICIES.OFFSET ? numeric + 1 : numeric;
+    if(!(shifted > 0) || !Number.isFinite(shifted)){ return null; }
+    const coordinate = Math.log(shifted) / Math.log(chartStyle.normalizeLogBase(base));
+    return Number.isFinite(coordinate) ? coordinate : null;
+  };
+  chartStyle.buildXYRegressionTrendPath = function buildXYRegressionTrendPath(samples, options = {}){
+    const source = Array.isArray(samples) ? samples.slice().sort((a, b) => (a?.x ?? 0) - (b?.x ?? 0)) : [];
+    const projectX = typeof options.projectX === 'function' ? options.projectX : null;
+    const projectY = typeof options.projectY === 'function' ? options.projectY : null;
+    if(!source.length || !projectX || !projectY){
+      return null;
+    }
+    const logX = !!options.logX;
+    const logY = !!options.logY;
+    const logBaseX = chartStyle.normalizeLogBase(options.logBaseX);
+    const logBaseY = chartStyle.normalizeLogBase(options.logBaseY);
+    const xMin = Number.isFinite(options.xMin) ? options.xMin : -Infinity;
+    const xMax = Number.isFinite(options.xMax) ? options.xMax : Infinity;
+    const yMin = Number.isFinite(options.yMin) ? options.yMin : -Infinity;
+    const yMax = Number.isFinite(options.yMax) ? options.yMax : Infinity;
+    const isXVisible = typeof options.isXVisible === 'function' ? options.isXVisible : (() => true);
+    const isYVisible = typeof options.isYVisible === 'function' ? options.isYVisible : (() => true);
+    const segments = [];
+    let current = [];
+    const flush = () => {
+      if(current.length >= 2){
+        segments.push(current);
+      }
+      current = [];
+    };
+    source.forEach(sample => {
+      const xRaw = sample?.x;
+      const yRaw = sample?.y;
+      if(!Number.isFinite(xRaw) || !Number.isFinite(yRaw)){
+        flush();
+        return;
+      }
+      const xValue = logX ? chartStyle.projectLogCoordinate(xRaw, logBaseX, options.logPlusOneX ? 'offset' : 'hide') : xRaw;
+      const yValue = logY ? chartStyle.projectLogCoordinate(yRaw, logBaseY, options.logPlusOneY ? 'offset' : 'hide') : yRaw;
+      if(!Number.isFinite(xValue) || !Number.isFinite(yValue)
+        || xValue < xMin || xValue > xMax || yValue < yMin || yValue > yMax
+        || !isXVisible(xValue) || !isYVisible(yValue)){
+        flush();
+        return;
+      }
+      const x = Number(projectX(xValue));
+      const y = Number(projectY(yValue));
+      if(!Number.isFinite(x) || !Number.isFinite(y)){
+        flush();
+        return;
+      }
+      current.push({ x, y });
+    });
+    flush();
+    if(!segments.length){
+      return null;
+    }
+    const commands = [];
+    segments.forEach(segment => {
+      segment.forEach((point, index) => {
+        commands.push(`${index ? 'L' : 'M'}${point.x},${point.y}`);
+      });
+    });
+    return { d: commands.join(' '), commandCount: commands.length, segmentCount: segments.length };
+  };
+
+  chartStyle.summarizeNonpositiveValues = function summarizeNonpositiveValues(values){
+    const summary = { count: 0, zeros: 0, negatives: 0, offsetInvalid: 0 };
+    for(const value of (Array.isArray(values) ? values : [])){
+      if(value == null || (typeof value === 'string' && value.trim() === '')){ continue; }
+      const numeric = Number(value);
+      if(!Number.isFinite(numeric)){ continue; }
+      if(numeric <= 0){
+        summary.count += 1;
+        if(numeric === 0){ summary.zeros += 1; } else { summary.negatives += 1; }
+      }
+      if(numeric <= -1){ summary.offsetInvalid += 1; }
+    }
+    return summary;
+  };
+  chartStyle.updateLogDisplayWarning = function updateLogDisplayWarning(options = {}){
+    const element = options.element || null;
+    const axis = options.axis === 'x' ? 'X' : 'Y';
+    const policy = chartStyle.normalizeLogDisplayPolicy(options.policy, false, LOG_DISPLAY_POLICIES.HIDE);
+    const summary = chartStyle.summarizeNonpositiveValues(options.values);
+    const logMessage = policy === LOG_DISPLAY_POLICIES.HIDE && summary.count > 0
+      ? `${summary.count} nonpositive observation${summary.count === 1 ? ' is' : 's are'} hidden on the log ${axis} axis.`
+      : '';
+    const messages = [String(options.otherMessage || '').trim(), logMessage].filter(Boolean);
+    const message = messages.join(' ');
+    if(element){
+      if(element.textContent !== message){ element.textContent = message; }
+      element.hidden = !message;
+    }
+    return { summary, logMessage, message, hidden: !message };
+  };
+  chartStyle.syncLogDisplayControl = function syncLogDisplayControl(control, options = {}){
+    if(!control) return;
+    control.value = chartStyle.normalizeLogDisplayPolicy(options.policy);
+    const row = control.closest('[data-log-display-policy-row]');
+    if(row) row.hidden = !options.enabled;
+    const offset = control.querySelector('option[value="offset"]');
+    if(offset) offset.disabled = chartStyle.summarizeNonpositiveValues(options.values).offsetInvalid > 0;
+  };
+  chartStyle.updateLogDomainWarning = function updateLogDomainWarning(host, points, axes){
+    if(!host) return;
+    let element = host.querySelector('[data-log-domain-warning]');
+    if(!element){
+      element = host.querySelector('.scatter-log-warning') || host.querySelector('.config-panel__warning:not([data-box-clipped-observations])');
+      if(!element){
+        element = host.ownerDocument.createElement('div');
+        element.className = 'config-panel__warning';
+        element.hidden = true;
+        host.appendChild(element);
+      }
+      element.dataset.logDomainWarning = '1';
+      element.setAttribute('role', 'alert');
+      element.setAttribute('aria-live', 'polite');
+    }
+    let hidden = 0;
+    const counts = axes.map(() => 0);
+    for(const point of points){
+      let invisible = false;
+      axes.forEach((axis, index) => {
+        if(!axis.enabled) return;
+        const value = point?.[axis.field];
+        if(value == null || !Number.isFinite(Number(value))) return;
+        if(chartStyle.projectLogCoordinate(value, axis.base, axis.policy) == null){
+          counts[index] += 1;
+          invisible = true;
+        }
+      });
+      if(invisible) hidden += 1;
+    }
+    const reasons = axes.flatMap((axis, index) => counts[index]
+      ? [`${axis.label}: ${counts[index]} ${axis.policy === 'offset' ? 'at or below −1' : 'nonpositive'}`] : []);
+    chartStyle.updateLogDisplayWarning({ element, values: [], otherMessage: hidden
+      ? `${hidden} observation${hidden === 1 ? ' is' : 's are'} hidden on logarithmic axes (${reasons.join('; ')}). Table data and statistical inputs are unchanged.` : '' });
+  };
+  let logDisplayRequest = null;
+  chartStyle.requestLogDisplayPolicy = function requestLogDisplayPolicy(options = {}){
+    const doc = options.document || global.document;
+    const tabId = String(options.tabId || '').trim();
+    const axis = options.axis === 'x' ? 'X' : 'Y';
+    let currentPolicy = chartStyle.normalizeLogDisplayPolicy(options.currentPolicy, options.legacyPlusOne);
+    const values = Array.isArray(options.values) ? options.values : [];
+    const summary = chartStyle.summarizeNonpositiveValues(values);
+    if(summary.offsetInvalid > 0){ currentPolicy = LOG_DISPLAY_POLICIES.HIDE; }
+    if(!doc?.body || !tabId || !Shared.modalLifecycle){ return Promise.resolve(null); }
+    if(logDisplayRequest){ return Promise.resolve(null); }
+    const activeTabId = () => String(global.Main?.session?.getActiveTab?.()?.id || '');
+    if(activeTabId() !== tabId){ return Promise.resolve(null); }
+    let dialog = doc.getElementById('logDisplayPolicyDialog');
+    if(!dialog){
+      dialog = doc.createElement('div');
+      dialog.id = 'logDisplayPolicyDialog';
+      dialog.className = 'workspace-modal';
+      dialog.hidden = true;
+      dialog.tabIndex = -1;
+      dialog.setAttribute('role', 'dialog');
+      dialog.setAttribute('aria-modal', 'true');
+      dialog.setAttribute('aria-labelledby', 'logDisplayPolicyTitle');
+      dialog.setAttribute('aria-describedby', 'logDisplayPolicyMessage');
+      dialog.dataset.sessionIgnoreDirty = '1';
+      const panel = doc.createElement('div');
+      panel.className = 'workspace-modal__panel';
+      const title = doc.createElement('h3');
+      title.id = 'logDisplayPolicyTitle';
+      title.className = 'workspace-modal__title';
+      title.textContent = 'Logarithmic scale';
+      const message = doc.createElement('p');
+      message.id = 'logDisplayPolicyMessage';
+      message.className = 'workspace-modal__message';
+      const choices = doc.createElement('fieldset');
+      choices.className = 'log-display-policy__choices';
+      choices.setAttribute('aria-label', 'Choose how nonpositive values appear on the graph');
+      const choiceList = doc.createElement('div');
+      choiceList.dataset.policyChoices = '1';
+      choices.append(choiceList);
+      const actions = doc.createElement('div');
+      actions.className = 'workspace-modal__actions';
+      const apply = doc.createElement('button');
+      apply.type = 'button';
+      apply.className = 'btn';
+      apply.dataset.policyAction = 'apply';
+      apply.textContent = 'Apply';
+      const cancel = doc.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'btn btn-secondary';
+      cancel.dataset.policyAction = 'cancel';
+      cancel.textContent = 'Cancel';
+      actions.append(apply, cancel);
+      panel.append(title, message, choices, actions);
+      dialog.append(panel);
+      doc.body.append(dialog);
+      dialog.__logDisplayPolicy = { message, choiceList, choices };
+    }
+    const controls = dialog.__logDisplayPolicy;
+    controls.message.textContent = summary.count
+      ? `${summary.count} ${summary.count === 1 ? 'value is' : 'values are'} nonpositive on the ${axis} axis. This changes graph display only; table data and statistical inputs stay unchanged.`
+      : `Choose how nonpositive values should appear on the ${axis} axis. This changes graph display only; table data and statistical inputs stay unchanged.`;
+    controls.choiceList.replaceChildren();
+    const choiceSpecs = [
+      [LOG_DISPLAY_POLICIES.HIDE, 'Hide nonpositive values', 'Leave gaps; keep the table and statistical inputs unchanged.'],
+      [LOG_DISPLAY_POLICIES.OFFSET, 'Display log(x + 1)', summary.offsetInvalid
+        ? `${summary.offsetInvalid} value${summary.offsetInvalid === 1 ? ' is' : 's are'} at or below −1, so this choice cannot display them.`
+        : 'Shift plotted values by +1; raw data stays unchanged.']
+    ];
+    choiceSpecs.forEach(([value, labelText, detailText]) => {
+      const label = doc.createElement('label');
+      label.className = 'log-display-policy__choice';
+      const input = doc.createElement('input');
+      input.type = 'radio';
+      input.name = 'logDisplayPolicy';
+      input.value = value;
+      input.checked = value === currentPolicy;
+      input.disabled = value === LOG_DISPLAY_POLICIES.OFFSET && summary.offsetInvalid > 0;
+      const copy = doc.createElement('span');
+      const title = doc.createElement('strong');
+      title.textContent = labelText;
+      const detail = doc.createElement('small');
+      detail.textContent = detailText;
+      copy.append(title, detail);
+      label.append(input, copy);
+      controls.choiceList.append(label);
+    });
+    let settled = false;
+    return new Promise(resolve => {
+      let tabObserver = null;
+      const finish = policy => {
+        if(settled){ return; }
+        settled = true;
+        dialog.removeEventListener('click', onClick);
+        dialog.removeEventListener('change', onChange);
+        tabObserver?.disconnect();
+        tabObserver = null;
+        Shared.modalLifecycle.close(dialog, { restoreFocus: true });
+        logDisplayRequest = null;
+        resolve(activeTabId() === tabId ? policy : null);
+      };
+      const onClick = event => {
+        if(event.target === dialog){ finish(null); return; }
+        const action = event.target?.closest?.('[data-policy-action]')?.dataset?.policyAction;
+        if(action === 'cancel'){ finish(null); }
+        if(action === 'apply'){
+          finish(dialog.querySelector('input[name="logDisplayPolicy"]:checked')?.value || null);
+        }
+      };
+      const onChange = event => {
+        if(event.target?.name === 'logDisplayPolicy'){ dialog.querySelector('[data-policy-action="apply"]').disabled = false; }
+      };
+      dialog.addEventListener('click', onClick);
+      dialog.addEventListener('change', onChange);
+      logDisplayRequest = { tabId, dialog };
+      const tabsList = doc.getElementById('workspaceTabsList');
+      const MutationObserverCtor = doc.defaultView?.MutationObserver || global.MutationObserver;
+      if(tabsList && MutationObserverCtor){
+        tabObserver = new MutationObserverCtor(() => {
+          if(activeTabId() !== tabId){ finish(null); }
+        });
+        tabObserver.observe(tabsList, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-selected'] });
+      }
+      Shared.modalLifecycle.open(dialog, {
+        initialFocus: 'input[name="logDisplayPolicy"]:checked',
+        onEscape: () => finish(null)
+      });
+    });
+  };
+
+  chartStyle.invertLogValue = function invertLogValue(exponent, base = 10){
+    const value = Math.pow(chartStyle.normalizeLogBase(base), Number(exponent));
+    return Number.isFinite(value) && value > 0 ? value : NaN;
+  };
+
+
   function expandExponentialDecimal(value){
     const source = String(value);
     const match = source.match(/^(-?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/);
@@ -1527,7 +1824,8 @@
     return `${sign}${digits.slice(0, decimalPosition)}.${digits.slice(decimalPosition)}`;
   }
 
-  const AXIS_NOTATION_ALLOWED = new Set(['auto','decimal','scientific']);
+  const AXIS_NOTATION_ALLOWED = new Set(['auto','decimal','scientific','logarithm','power10']);
+  const POWER10_SUPERSCRIPT_DIGITS = '⁰¹²³⁴⁵⁶⁷⁸⁹';
   const AXIS_NOTATION_DEFAULT = 'auto';
 
   function normalizeAxisNotation(value){
@@ -1567,7 +1865,7 @@
    *
    * @param {Array<number>} values - Major tick values in display units
    * @param {Object} [options] - Formatting options
-   * @returns {'auto'|'decimal'|'scientific'}
+   * @returns {'auto'|'decimal'|'scientific'|'logarithm'|'power10'}
    */
   chartStyle.resolveAxisNotationForTicks = function resolveAxisNotationForTicks(values, options){
     const opts = options || {};
@@ -1586,10 +1884,12 @@
    * Format axis ticks using the requested notation mode.
    * @param {number} value
    * @param {Object} [options]
-   * @param {'auto'|'decimal'|'scientific'} [options.notation='auto']
+   * @param {'auto'|'decimal'|'scientific'|'logarithm'|'power10'} [options.notation='auto']
    * @param {number} [options.maxDecimals=2]
    * @param {number} [options.decimalDigits]
-   * @param {boolean} [options.logScale=false] - Use logarithmic-axis notation rules.
+   * @param {boolean} [options.logScale=false] - Use logarithmic-axis numbering rules.
+   * @param {number} [options.logBase=10] - Base for logarithm-coordinate labels.
+   * @param {number} [options.logOffset=0] - Display-only offset before the logarithm.
    * @returns {string}
    */
   chartStyle.formatAxisValue = function formatAxisValue(value, options){
@@ -1597,6 +1897,22 @@
     const notation = Array.isArray(opts.axisValues)
       ? chartStyle.resolveAxisNotationForTicks(opts.axisValues, opts)
       : chartStyle.resolveAxisNotation(opts);
+    if(notation === 'power10'){
+      // An exponent-coordinate axis (for example log10 concentration) can
+      // display the original units without transforming data a second time.
+      // Unicode superscripts work in the SVG, text measurement, and export.
+      if(!Number.isFinite(value)) return '';
+      const exponent = Number(value.toPrecision(12));
+      if(!Number.isSafeInteger(exponent)) return `10^(${exponent})`;
+      const digits = String(Math.abs(exponent)).replace(/[0-9]/g, digit => POWER10_SUPERSCRIPT_DIGITS[Number(digit)]);
+      return `10${exponent < 0 ? '⁻' : ''}${digits}`;
+    }
+    if(notation === 'logarithm'){
+      const coordinate = opts.logScale === true
+        ? chartStyle.transformLogValue(value, opts.logBase, opts.logOffset === 1) : value;
+      return Number.isFinite(coordinate)
+        ? formatDecimal(coordinate, { maxDecimals: 8 }) : '';
+    }
     if(notation === 'scientific'){
       return chartStyle.formatScientific(value, {
         ...opts,
@@ -1636,8 +1952,28 @@
   chartStyle.createAxisTickFormatter = function createAxisTickFormatter(values, options){
     const opts = options || {};
     const notation = chartStyle.resolveAxisNotationForTicks(values, opts);
+    const formatOptions = { ...opts, notation };
+    const format = value => chartStyle.formatAxisValue(value, formatOptions);
+    if(notation !== 'decimal' || opts.logScale === true || opts.trimTrailingZeros != null){
+      return format;
+    }
+
+    // Derive the minimum display precision from the entire linear tick set,
+    // using the existing decimal formatter to respect its rounding policy.
+    const fractionLength = label => {
+      const decimalPoint = label.indexOf('.');
+      return decimalPoint < 0 ? 0 : label.length - decimalPoint - 1;
+    };
+    const precision = (Array.isArray(values) ? values : []).reduce((max, value) =>
+      Number.isFinite(value) ? Math.max(max, fractionLength(format(value))) : max, 0);
+    if(precision === 0) return format;
+
     return function formatAxisTick(value){
-      return chartStyle.formatAxisValue(value, { ...opts, notation });
+      const label = format(value);
+      if(!Number.isFinite(value)) return label;
+      const decimalPoint = label.indexOf('.');
+      const decimal = decimalPoint < 0 ? label + '.' : label;
+      return decimal.padEnd(decimal.indexOf('.') + 1 + precision, '0');
     };
   };
 
@@ -2167,47 +2503,8 @@
     return Number.isFinite(fallbackStep) && fallbackStep > 0 ? fallbackStep : 1;
   }
 
-  function buildAxisScale(options){
-    const {
-      dataMin,
-      dataMax,
-      autoRangeDataMin,
-      autoRangeDataMax,
-      manualMin,
-      manualMax,
-      targetTickCount,
-      fixedStep,
-      tickStart,
-      autoRangeHint
-    } = options || {};
-    const manualMinFinite = Number.isFinite(manualMin);
-    const manualMaxFinite = Number.isFinite(manualMax);
-    let normalizedManualMin = manualMinFinite ? manualMin : NaN;
-    let normalizedManualMax = manualMaxFinite ? manualMax : NaN;
-    if(manualMinFinite && manualMaxFinite && normalizedManualMax < normalizedManualMin){
-      const swap = normalizedManualMin;
-      normalizedManualMin = normalizedManualMax;
-      normalizedManualMax = swap;
-    }
-    const dataMinFinite = Number.isFinite(dataMin);
-    const dataMaxFinite = Number.isFinite(dataMax);
-    let normalizedDataMin = dataMinFinite ? dataMin : NaN;
-    let normalizedDataMax = dataMaxFinite ? dataMax : NaN;
-    if(dataMinFinite && dataMaxFinite && normalizedDataMax < normalizedDataMin){
-      const swap = normalizedDataMin;
-      normalizedDataMin = normalizedDataMax;
-      normalizedDataMax = swap;
-    }
-    const normalizedAutoRangeHint = normalizeAxisAutoRangeHint(autoRangeHint);
-    const extentMinValue = Number.isFinite(autoRangeDataMin) ? autoRangeDataMin : normalizedDataMin;
-    const extentMaxValue = Number.isFinite(autoRangeDataMax) ? autoRangeDataMax : normalizedDataMax;
-    const extentMin = Number.isFinite(extentMinValue) && Number.isFinite(extentMaxValue)
-      ? Math.min(extentMinValue, extentMaxValue)
-      : NaN;
-    const extentMax = Number.isFinite(extentMinValue) && Number.isFinite(extentMaxValue)
-      ? Math.max(extentMinValue, extentMaxValue)
-      : NaN;
-    if(!manualMinFinite && !manualMaxFinite && normalizedAutoRangeHint
+  function resolveAutoRangeScale(normalizedAutoRangeHint, extentMin, extentMax, { fixedStep, tickStart, targetTickCount } = {}){
+    if(normalizedAutoRangeHint
       && Number.isFinite(extentMin) && Number.isFinite(extentMax)){
       const preferredMin = normalizedAutoRangeHint.min;
       const preferredMax = normalizedAutoRangeHint.max;
@@ -2251,6 +2548,53 @@
           };
         }
       }
+    }
+    return null;
+  }
+
+  function buildAxisScale(options){
+    const {
+      dataMin,
+      dataMax,
+      autoRangeDataMin,
+      autoRangeDataMax,
+      manualMin,
+      manualMax,
+      targetTickCount,
+      fixedStep,
+      tickStart,
+      autoRangeHint
+    } = options || {};
+    const manualMinFinite = Number.isFinite(manualMin);
+    const manualMaxFinite = Number.isFinite(manualMax);
+    let normalizedManualMin = manualMinFinite ? manualMin : NaN;
+    let normalizedManualMax = manualMaxFinite ? manualMax : NaN;
+    if(manualMinFinite && manualMaxFinite && normalizedManualMax < normalizedManualMin){
+      const swap = normalizedManualMin;
+      normalizedManualMin = normalizedManualMax;
+      normalizedManualMax = swap;
+    }
+    const dataMinFinite = Number.isFinite(dataMin);
+    const dataMaxFinite = Number.isFinite(dataMax);
+    let normalizedDataMin = dataMinFinite ? dataMin : NaN;
+    let normalizedDataMax = dataMaxFinite ? dataMax : NaN;
+    if(dataMinFinite && dataMaxFinite && normalizedDataMax < normalizedDataMin){
+      const swap = normalizedDataMin;
+      normalizedDataMin = normalizedDataMax;
+      normalizedDataMax = swap;
+    }
+    const normalizedAutoRangeHint = normalizeAxisAutoRangeHint(autoRangeHint);
+    const extentMinValue = Number.isFinite(autoRangeDataMin) ? autoRangeDataMin : normalizedDataMin;
+    const extentMaxValue = Number.isFinite(autoRangeDataMax) ? autoRangeDataMax : normalizedDataMax;
+    const extentMin = Number.isFinite(extentMinValue) && Number.isFinite(extentMaxValue)
+      ? Math.min(extentMinValue, extentMaxValue)
+      : NaN;
+    const extentMax = Number.isFinite(extentMinValue) && Number.isFinite(extentMaxValue)
+      ? Math.max(extentMinValue, extentMaxValue)
+      : NaN;
+    if(!manualMinFinite && !manualMaxFinite){
+      const preferredScale = resolveAutoRangeScale(normalizedAutoRangeHint, extentMin, extentMax, { fixedStep, tickStart, targetTickCount });
+      if(preferredScale) return preferredScale;
     }
     const baseLowerCandidates = [];
     const baseUpperCandidates = [];
@@ -2297,12 +2641,12 @@
       for(let current = first, guard = 0; current <= requiredUpper + tolerance && guard < maxGuard; current += step, guard += 1){
         ticks.push(normalizePrecision(current));
       }
-      return {
-        min: manualMinFinite ? normalizedManualMin : requiredLower,
-        max: manualMaxFinite ? normalizedManualMax : requiredUpper,
-        ticks,
-        step
-      };
+      const frameMin = normalizePrecision(manualMinFinite ? normalizedManualMin : requiredLower);
+      const frameMax = normalizePrecision(manualMaxFinite ? normalizedManualMax : requiredUpper);
+      if(!ticks.length){
+        ticks.push(frameMin);
+      }
+      return { min: frameMin, max: frameMax, ticks, step };
     }
     if(manualMinFinite){
       let current = normalizedManualMin;
@@ -2312,7 +2656,7 @@
         current += step;
         guard += 1;
       }
-      if(ticks.length){
+      if(ticks.length && !manualMaxFinite){
         const last = ticks[ticks.length - 1];
         if(last < requiredUpper - tolerance){
           ticks.push(normalizePrecision(last + step));
@@ -2365,9 +2709,6 @@
     if(!ticks.length){
       ticks.push(normalizePrecision(requiredLower));
     }
-    if(ticks.length === 1){
-      ticks.push(normalizePrecision(ticks[0] + step));
-    }
     ticks.sort((a, b) => a - b);
     if(manualMinFinite){
       ticks[0] = normalizePrecision(normalizedManualMin);
@@ -2378,22 +2719,34 @@
     if(manualMaxFinite){
       if(Math.abs(lastTick - normalizedManualMax) <= tolerance){
         ticks[ticks.length - 1] = normalizePrecision(normalizedManualMax);
-      }else if(lastTick < normalizedManualMax - tolerance){
-        ticks.push(normalizePrecision(lastTick + step));
-        ticks[ticks.length - 1] = normalizePrecision(ticks[ticks.length - 1]);
       }
     }else if(lastTick < requiredUpper - tolerance){
       ticks.push(normalizePrecision(lastTick + step));
     }
-    if(ticks.length === 1){
-      ticks.push(normalizePrecision(ticks[0] + step));
-    }
     ticks.sort((a, b) => a - b);
-    const cleanTicks = ticks.filter(v => Number.isFinite(v)).map(normalizePrecision);
-    const minTick = cleanTicks[0];
-    const maxTick = cleanTicks[cleanTicks.length - 1];
-    const finalMin = Number.isFinite(minTick) ? minTick : requiredLower;
-    const finalMax = Number.isFinite(maxTick) ? maxTick : requiredUpper;
+    const generatedTicks = ticks.filter(Number.isFinite);
+    // A manual bound is the axis frame and ticks are decoration drawn inside it.
+    // Ends left on automatic keep their tick-aligned rounding, so only those fall
+    // back to the outermost generated tick.
+    const finalMin = manualMinFinite
+      ? normalizePrecision(normalizedManualMin)
+      : (generatedTicks.length ? normalizePrecision(generatedTicks[0]) : requiredLower);
+    const finalMax = manualMaxFinite
+      ? normalizePrecision(normalizedManualMax)
+      : (generatedTicks.length ? normalizePrecision(generatedTicks[generatedTicks.length - 1]) : requiredUpper);
+    const cleanTicks = generatedTicks
+      .filter(v => v >= finalMin - tolerance && v <= finalMax + tolerance)
+      .map(normalizePrecision);
+    if(!cleanTicks.length){
+      cleanTicks.push(finalMin);
+    }else if(cleanTicks.length === 1){
+      // Keep a two-tick scale when the frame has room, but never pad a manual
+      // frame that is narrower than one tick interval.
+      const paddedTick = normalizePrecision(cleanTicks[0] + step);
+      if(paddedTick <= finalMax + tolerance){
+        cleanTicks.push(paddedTick);
+      }
+    }
     axisTicksDebug('Debug: chartStyle.axisTicks scale computed',{
       dataMin,
       dataMax,
@@ -2412,6 +2765,23 @@
     };
   }
 
+  // A Cartesian axis spine spans the scale frame, never the outermost generated
+  // tick: a manual bound can sit beyond the last tick and must still be drawn to
+  // the requested value. Ticks stay decoration inside the frame.
+  function resolveAxisFrameSpan(scale, project){
+    const min = Number(scale?.min);
+    const max = Number(scale?.max);
+    if(typeof project !== 'function' || !Number.isFinite(min) || !Number.isFinite(max)){
+      return null;
+    }
+    const start = project(min);
+    const end = project(max);
+    if(!Number.isFinite(start) || !Number.isFinite(end)){
+      return null;
+    }
+    return { start: Math.min(start, end), end: Math.max(start, end) };
+  }
+
   function normalizeAxisAutoRangeHint(value){
     if(!value || typeof value !== 'object'){
       return null;
@@ -2428,6 +2798,7 @@
     return {
       min,
       max,
+      ...([0, 2, 10].includes(value.logBase) ? { logBase: value.logBase } : {}),
       tickInterval: Number.isFinite(tickInterval) && tickInterval > 0 ? tickInterval : null,
       tickStart: Number.isFinite(tickStart) ? tickStart : null
     };
@@ -2441,6 +2812,31 @@
     const manualMax = Number.isFinite(options?.manualMax) ? options.manualMax : null;
     const fallbackMin = Number.isFinite(options?.fallbackMin) ? options.fallbackMin : null;
     const fallbackMax = Number.isFinite(options?.fallbackMax) ? options.fallbackMax : null;
+    // Imported automatic limits are optional hints, not fallback data
+    // extrema. Validate their entire range against current plotted values.
+    const rawHint = normalizeAxisAutoRangeHint(options?.autoRangeHint);
+    const transform = options?.transformAutoRangeValue;
+    if(rawHint && typeof transform === 'function' && manualMin === null && manualMax === null
+      && Number.isFinite(fallbackMin) && Number.isFinite(fallbackMax)){
+      const min = transform(rawHint.min);
+      const max = transform(rawHint.max);
+      if(Number.isFinite(min) && Number.isFinite(max)){
+        const hint = normalizeAxisAutoRangeHint({
+          min, max, tickInterval: rawHint.tickInterval ?? 1,
+          tickStart: rawHint.tickStart == null ? null : transform(rawHint.tickStart)
+        });
+        const preferredScale = resolveAutoRangeScale(hint,
+          Math.min(fallbackMin, fallbackMax), Math.max(fallbackMin, fallbackMax));
+        if(preferredScale){
+          Object.assign(scale, preferredScale);
+          return true;
+        }
+      }
+    }
+    const intervalCandidate = Number(options?.tickInterval);
+    const tickInterval = Number.isFinite(intervalCandidate) && intervalCandidate > 0 ? intervalCandidate : 1;
+    const tickStartCandidate = Number(options?.tickStart);
+    const tickStart = Number.isFinite(tickStartCandidate) ? tickStartCandidate : 0;
     let resolvedMin = Number.isFinite(scale.min) ? scale.min : fallbackMin;
     let resolvedMax = Number.isFinite(scale.max) ? scale.max : fallbackMax;
     const autoRangeSource = { min: 'scale', max: 'scale' };
@@ -2470,7 +2866,7 @@
     }
     const epsilon = Math.max(1e-9, Math.abs(resolvedMax - resolvedMin) * 1e-6);
     if(manualMin === null){
-      const alignedMin = Math.floor(resolvedMin - epsilon);
+      const alignedMin = tickStart + Math.floor((resolvedMin - tickStart - epsilon) / tickInterval) * tickInterval;
       if(Number.isFinite(alignedMin)){
         scale.min = alignedMin;
         resolvedMin = alignedMin;
@@ -2484,7 +2880,7 @@
       resolvedMin = 0;
     }
     if(manualMax === null){
-      const alignedMax = Math.ceil(resolvedMax + epsilon);
+      const alignedMax = tickStart + Math.ceil((resolvedMax - tickStart + epsilon) / tickInterval) * tickInterval;
       if(Number.isFinite(alignedMax)){
         scale.max = alignedMax;
         resolvedMax = alignedMax;
@@ -2500,21 +2896,22 @@
     if(!Number.isFinite(resolvedMin) || !Number.isFinite(resolvedMax) || resolvedMin >= resolvedMax){
       return false;
     }
-    const tickStart = Math.ceil(resolvedMin - epsilon);
-    const tickEnd = Math.floor(resolvedMax + epsilon);
-    if(tickStart > tickEnd){
+    const firstTick = tickStart + Math.ceil((resolvedMin - tickStart - epsilon) / tickInterval) * tickInterval;
+    const lastTick = tickStart + Math.floor((resolvedMax - tickStart + epsilon) / tickInterval) * tickInterval;
+    if(firstTick > lastTick){
       return false;
     }
-    const ticks = [];
-    for(let exp = tickStart; exp <= tickEnd; exp += 1){
-      ticks.push(exp);
+    const tickCount = Math.floor((lastTick - firstTick) / tickInterval + 1e-9) + 1;
+    if(!Number.isFinite(tickCount) || tickCount < 1 || tickCount > 5000){
+      return false;
     }
+    const ticks = Array.from({ length: tickCount }, (_value, index) => firstTick + index * tickInterval);
     if(!ticks.length){
       return false;
     }
     const normalizedTicks = ticks.map(value => (Object.is(value, -0) ? 0 : value));
     scale.ticks = normalizedTicks;
-    scale.step = 1;
+    scale.step = tickInterval;
     axisTicksDebug('Debug: chartStyle.axisTicks log override',{
       min: resolvedMin,
       max: resolvedMax,
@@ -2530,112 +2927,215 @@
     selectStep: selectTickStep,
     normalizeAutoRangeHint: normalizeAxisAutoRangeHint,
     buildScale: buildAxisScale,
+    resolveFrameSpan: resolveAxisFrameSpan,
     applyLogTicks
   });
 
   const DEFAULT_MINOR_TICK_SUBDIVISIONS = 3;
   chartStyle.DEFAULT_MINOR_TICK_SUBDIVISIONS = DEFAULT_MINOR_TICK_SUBDIVISIONS;
 
-  chartStyle.computeMinorTickPositions = function computeMinorTickPositions(options){
-    const opts = options || {};
-    const majorTicks = Array.isArray(opts.majorTicks)
-      ? opts.majorTicks.filter(v => Number.isFinite(v)).slice().sort((a, b) => a - b)
-      : [];
-    if(majorTicks.length < 2){
-      return [];
-    }
-    const min = Number.isFinite(opts.min) ? opts.min : majorTicks[0];
-    const max = Number.isFinite(opts.max) ? opts.max : majorTicks[majorTicks.length - 1];
-    const scale = opts.scale === 'log' ? 'log' : 'linear';
-    const subdivisionsRaw = Number.isFinite(opts.subdivisions) ? opts.subdivisions : DEFAULT_MINOR_TICK_SUBDIVISIONS;
-    const subdivisions = Math.max(1, Math.min(12, Math.round(subdivisionsRaw)));
-    const tolerance = Math.max(Math.abs(max - min) * 1e-9, 1e-9);
-    const minors = [];
+  // Shared linear, piecewise axis geometry. Optional segment overrides
+  // are stored in the graph owner's axis settings, never in the renderer.
+  const BROKEN_AXIS_DEFAULT_GAP = 20;
+  chartStyle.normalizeBrokenAxisSegments = function normalizeBrokenAxisSegments(segments){
+    if(!Array.isArray(segments)) return [];
+    return segments.filter(seg=>seg && Number.isFinite(seg.start) && Number.isFinite(seg.end)
+      && seg.start<seg.end).map(seg=>{
+      const next={start:seg.start,end:seg.end};
+      if(Number.isFinite(seg.lengthWeight)&&seg.lengthWeight>0) next.lengthWeight=seg.lengthWeight;
+      if(Number.isFinite(seg.tickInterval)&&seg.tickInterval>0) next.tickInterval=seg.tickInterval;
+      if(Number.isFinite(seg.tickStart)) next.tickStart=seg.tickStart;
+      if(Number.isFinite(seg.gapAfterPx)&&seg.gapAfterPx>=0) next.gapAfterPx=seg.gapAfterPx;
+      if(seg.showRegularTicks===false) next.showRegularTicks=false;
+      return next;
+    });
+  };
 
-    if(
-      scale === 'log' &&
-      Number.isFinite(opts.domainMin) && opts.domainMin > 0 &&
-      Number.isFinite(opts.domainMax) && opts.domainMax > 0
-    ){
-      const base = Number.isFinite(opts.logBase) && opts.logBase > 1 ? opts.logBase : 10;
-      const logFn = typeof opts.logFn === 'function'
-        ? opts.logFn
-        : (value => Math.log(value) / Math.log(base));
-      const domainTicks = majorTicks.map(t => Math.pow(base, t));
-      for(let i = 0; i < domainTicks.length - 1; i += 1){
-        const start = domainTicks[i];
-        const end = domainTicks[i + 1];
-        if(!Number.isFinite(start) || !Number.isFinite(end) || !(start > 0) || !(end > start)){
-          continue;
-        }
-        for(let m = 2; m < base; m += 1){
-          const candidate = start * m;
-          if(candidate >= end - tolerance){
-            break;
-          }
-          if(candidate <= start + tolerance){
-            continue;
-          }
-          const logValue = logFn(candidate);
-          if(!Number.isFinite(logValue)){
-            continue;
-          }
-          if(logValue <= min - tolerance || logValue >= max + tolerance){
-            continue;
-          }
-          minors.push(logValue);
-        }
-      }
-    }else{
-      for(let i = 0; i < majorTicks.length - 1; i += 1){
-        const start = majorTicks[i];
-        const end = majorTicks[i + 1];
-        const span = end - start;
-        if(!Number.isFinite(span) || span <= tolerance){
-          continue;
-        }
-        const step = span / (subdivisions + 1);
-        for(let sub = 1; sub <= subdivisions; sub += 1){
-          const value = start + step * sub;
-          if(value <= min + tolerance || value >= max - tolerance){
-            continue;
-          }
-          minors.push(value);
-        }
-      }
-    }
+  chartStyle.normalizeBrokenAxis = function normalizeBrokenAxis(value){
+    return {enabled:value?.enabled===true,segments:chartStyle.normalizeBrokenAxisSegments(value?.segments)};
+  };
 
-    const unique = [];
-    minors.forEach(value => {
-      if(!Number.isFinite(value)){
-        return;
+  chartStyle.resolveBrokenAxisSegmentsForBounds = function resolveBrokenAxisSegmentsForBounds(segments,bounds){
+    const normalized=chartStyle.normalizeBrokenAxisSegments(segments);
+    if(!normalized.length || !Number.isFinite(bounds?.min) || !Number.isFinite(bounds?.max)
+      || bounds.min>=bounds.max) return normalized;
+    normalized[0].start=bounds.min;
+    normalized[normalized.length-1].end=bounds.max;
+    // In a narrowed viewport, retain only the visible intersection. No
+    // implicit edits to stored segment endpoints or tick overrides.
+    return normalized.map(seg=>({...seg,start:Math.max(seg.start,bounds.min),end:Math.min(seg.end,bounds.max)}))
+      .filter(seg=>seg.start<seg.end);
+  };
+
+  function resolveBrokenSegments(segments,bounds){
+    const sorted=chartStyle.resolveBrokenAxisSegmentsForBounds(segments,bounds).sort((a,b)=>a.start-b.start);
+    const merged=[];
+    for(const seg of sorted){
+      const last=merged[merged.length-1];
+      if(last && seg.start<=last.end){
+        // The legacy union remains the default for overlapping ranges.
+        // Overlapping ranges have no independent length or tick semantics.
+        merged[merged.length-1]={start:last.start,end:Math.max(last.end,seg.end)};
+      }else merged.push(seg);
+    }
+    return merged;
+  }
+
+  chartStyle.computeBrokenAxisScale = function computeBrokenAxisScale({dataMin,dataMax,segments,plotLength,orientation}){
+    const horizontal=orientation==='horizontal';
+    const map=(pixel,base,length)=>horizontal?base+pixel:base+length-pixel;
+    const merged=resolveBrokenSegments(segments,{min:dataMin,max:dataMax});
+    if(!merged.length) return {isBroken:false,min:dataMin,max:dataMax,segments:[],
+      valueToPixel:(value,base,length)=>map(length*(value-dataMin)/(dataMax-dataMin||1),base,length)};
+    const length=Math.max(0,plotLength);
+    const gaps=merged.slice(0,-1).map(seg=>seg.gapAfterPx??BROKEN_AXIS_DEFAULT_GAP);
+    const totalGap=gaps.reduce((sum,gap)=>sum+gap,0);
+    const gapFactor=totalGap>0?Math.min(1,Math.max(0,length-1)/totalGap):1;
+    const available=length-totalGap*gapFactor;
+    const weights=merged.map(seg=>seg.lengthWeight??(seg.end-seg.start));
+    const maxWeight=Math.max(...weights);
+    const normalized=weights.map(weight=>weight/maxWeight);
+    const totalWeight=normalized.reduce((sum,weight)=>sum+weight,0);
+    let offset=0;
+    const meta=merged.map((seg,i)=>{
+      const lengthPx=available*normalized[i]/totalWeight;
+      const next={...seg,dataRange:seg.end-seg.start,lengthPx,pixelStart:offset,pixelEnd:offset+lengthPx};
+      offset=next.pixelEnd+(gaps[i]??0)*gapFactor;
+      return next;
+    });
+    const valueToPixel=(value,base,plotLen)=>{
+      for(let i=0;i<meta.length;i++){
+        const seg=meta[i];
+        if(value<seg.start) return map(i===0?seg.pixelStart:meta[i-1].pixelEnd,base,plotLen);
+        if(value<=seg.end) return map(seg.pixelStart+(value-seg.start)/seg.dataRange*seg.lengthPx,base,plotLen);
       }
-      if(value < min - tolerance || value > max + tolerance){
-        return;
-      }
-      const nearMajor = majorTicks.some(major => Math.abs(major - value) <= tolerance * 1.5);
-      if(nearMajor){
-        return;
-      }
-      const duplicate = unique.some(existing => Math.abs(existing - value) <= tolerance * 0.5);
-      if(!duplicate){
-        unique.push(value);
+      return map(meta[meta.length-1].pixelEnd,base,plotLen);
+    };
+    return {isBroken:true,min:meta[0].start,max:meta[meta.length-1].end,segments:meta,
+      gapSizePx:gaps.length?gaps[0]*gapFactor:BROKEN_AXIS_DEFAULT_GAP,valueToPixel};
+  };
+
+  // Generate the same lattice before label measurement and rendering.
+  // Segments without overrides retain the existing axis-wide ticks.
+  chartStyle.resolveBrokenAxisMajorTicks = function resolveBrokenAxisMajorTicks(scale,segments){
+    const merged=resolveBrokenSegments(segments,scale);
+    if(!merged.some(seg=>seg.tickInterval!=null||seg.tickStart!=null||seg.showRegularTicks===false)) return scale.ticks;
+    return merged.flatMap(seg=>{
+      if(seg.showRegularTicks===false) return [];
+      const inherited=()=>scale.ticks.filter(t=>t>=seg.start&&t<=seg.end);
+      if(seg.tickInterval==null&&seg.tickStart==null) return inherited();
+      const step=seg.tickInterval??scale.step;
+      const origin=seg.tickStart??scale.ticks[0]??seg.start;
+      if(!Number.isFinite(step)||step<=0||!Number.isFinite(origin)) return inherited();
+      const tolerance=Math.min(step*1e-8,Math.max(1,Math.abs(seg.start),Math.abs(seg.end))*Number.EPSILON*16);
+      const first=Math.ceil((seg.start-origin-tolerance)/step);
+      const last=Math.floor((seg.end-origin+tolerance)/step);
+      const count=last-first+1;
+      if(!Number.isSafeInteger(first)||!Number.isSafeInteger(last)||count>1000) return inherited();
+      return Array.from({length:Math.max(0,count)},(_,i)=>origin+(first+i)*step)
+        .filter(t=>t>=seg.start-tolerance&&t<=seg.end+tolerance)
+        .map(t=>Math.abs(t)<tolerance?0:Math.min(seg.end,Math.max(seg.start,t)));
+    });
+  };
+
+  // Layout measures the same visible custom labels as the axis renderer,
+  // without admitting custom marks to the regular tick/minor-tick lattice.
+  chartStyle.resolveBrokenAxisTickLabels = function(scale,segments,entries,format,toScaleValue){
+    const visible=resolveBrokenSegments(segments,scale);
+    const labels=scale.ticks.filter(t=>visible.some(seg=>t>=seg.start&&t<=seg.end))
+      .map(value=>({value,label:format(value)}));
+    Shared.axisExtras?.renderLinearExtras?.({
+      entries,axisMin:scale.min,axisMax:scale.max,majorTicks:scale.ticks,
+      toScaleValue,toPixel:value=>value,
+      isValueVisible:value=>visible.some(seg=>value>=seg.start&&value<=seg.end),
+      onLabel:({scaleValue,label,nearMajor,tolerance})=>{
+        const current=nearMajor?labels.find(item=>Math.abs(item.value-scaleValue)<=tolerance):null;
+        if(current) current.label=label;
+        else labels.push({value:scaleValue,label});
       }
     });
-    unique.sort((a, b) => a - b);
-    if(Shared.isDebugEnabled?.()){
-      debugLog('Debug: chartStyle.computeMinorTickPositions', {
-        majorCount: majorTicks.length,
-        minorCount: unique.length,
-        min,
-        max,
-        scale,
-        subdivisions,
-        domainMin: opts.domainMin ?? null,
-        domainMax: opts.domainMax ?? null
-      });
+    return labels.sort((a,b)=>a.value-b.value).map(item=>item.label);
+  };
+
+  chartStyle.computeBrokenAxisMinorTicks = function computeBrokenAxisMinorTicks(options,broken){
+    const segments=broken?.segments||[];
+    if(!segments.some(seg=>seg.tickInterval!=null||seg.tickStart!=null||seg.showRegularTicks===false)) return chartStyle.computeMinorTickPositions(options);
+    return segments.filter(seg=>seg.showRegularTicks!==false).flatMap(seg=>chartStyle.computeMinorTickPositions({...options,
+      majorTicks:options.majorTicks.filter(t=>t>=seg.start&&t<=seg.end),min:seg.start,max:seg.end}));
+  };
+
+  // Spacing is a presentation preference, independent of data transforms.
+  // An absent preference is the historical contract for existing owners.
+  // Explicit Auto follows the scale/notation; explicit Equal and Logarithmic
+  // override that choice. A linear exponent axis uses base 10.
+  chartStyle.normalizeMinorTickSpacing = function normalizeMinorTickSpacing(value){
+    return ['auto','equal','logarithmic'].includes(value)?value:null;
+  };
+
+  chartStyle.resolveMinorTickSpacing = function resolveMinorTickSpacing(options){
+    const opts=options||{};
+    const spacing=chartStyle.normalizeMinorTickSpacing(opts.spacing);
+    if(spacing==='equal'||spacing==='logarithmic') return spacing;
+    if(spacing==='auto') return opts.scale==='log'||opts.notation==='power10'?'logarithmic':'equal';
+    return opts.scale==='log'&&Number.isFinite(opts.domainMin)&&opts.domainMin>0
+      &&Number.isFinite(opts.domainMax)&&opts.domainMax>0?'legacy-logarithmic':'equal';
+  };
+
+  // Interpolate equally in the original positive units, returning only
+  // exponent coordinates. Stable forms avoid both overflow and cancellation
+  // without exponentiating the absolute axis bounds.
+  function logarithmicMinorPosition(start,end,fraction,logBase){
+    const span=(end-start)*logBase;
+    return span<=1
+      ? start+Math.log1p(fraction*Math.expm1(span))/logBase
+      : end+Math.log(fraction+(1-fraction)*Math.exp(-span))/logBase;
+  }
+
+  chartStyle.computeMinorTickPositions = function computeMinorTickPositions(options){
+    const opts=options||{};
+    const majorTicks=Array.isArray(opts.majorTicks)
+      ? [...new Set(opts.majorTicks.filter(Number.isFinite))].sort((a,b)=>a-b):[];
+    if(majorTicks.length<2) return [];
+    const min=Number.isFinite(opts.min)?opts.min:majorTicks[0];
+    const max=Number.isFinite(opts.max)?opts.max:majorTicks[majorTicks.length-1];
+    if(min>=max||!Number.isFinite(max-min)) return [];
+    const scale=opts.scale==='log'?'log':'linear';
+    const raw=Number.isFinite(opts.subdivisions)?opts.subdivisions:DEFAULT_MINOR_TICK_SUBDIVISIONS;
+    const subdivisions=Math.max(1,Math.min(12,Math.round(raw)));
+    const spacing=chartStyle.resolveMinorTickSpacing(opts);
+    const base=scale==='log'&&Number.isFinite(opts.logBase)&&opts.logBase>1?opts.logBase:10;
+    const logBase=Math.log(base);
+    // All comparisons use axis coordinates, including logarithmic candidates.
+    const tolerance=Math.max(Math.abs(max-min)*1e-9,1e-9);
+    const minors=[];
+    for(let i=0;i<majorTicks.length-1;i+=1){
+      const start=majorTicks[i],end=majorTicks[i+1];
+      if(end-start<=tolerance) continue;
+      if(spacing==='legacy-logarithmic'){
+        // Retain the historical integer-multiplier lattice for old owners.
+        // Do not compare its raw concentrations with exponent tolerances.
+        for(let m=2;m<base;m+=1){
+          const value=start+Math.log(m)/logBase;
+          if(value>=end-tolerance) break;
+          if(value>start+tolerance) minors.push(value);
+        }
+      }else{
+        for(let sub=1;sub<=subdivisions;sub+=1){
+          const fraction=sub/(subdivisions+1);
+          const value=spacing==='logarithmic'
+            ? logarithmicMinorPosition(start,end,fraction,logBase)
+            : start+(end-start)*fraction;
+          if(value>min+tolerance&&value<max-tolerance) minors.push(value);
+        }
+      }
     }
-    return unique;
+    const unique=[];
+    for(const value of minors){
+      if(!Number.isFinite(value)||value<min-tolerance||value>max+tolerance) continue;
+      if(majorTicks.some(major=>Math.abs(major-value)<=tolerance*1.5)) continue;
+      if(!unique.some(existing=>Math.abs(existing-value)<=tolerance*0.5)) unique.push(value);
+    }
+    return unique.sort((a,b)=>a-b);
   };
 
   chartStyle.resolveMinorTickStyle = function resolveMinorTickStyle(options){
@@ -2644,7 +3144,7 @@
     const length = Math.max(2, Math.round(tickLength * 0.55));
     const strokeWidth = Math.max(0.5, Math.max(axisStrokeWidth * 0.75, axisStrokeWidth - 0.25));
     const opacity = Number.isFinite(options?.opacity) ? options.opacity : 0.85;
-    return { length, strokeWidth, opacity };
+    return { length, strokeWidth, opacity, strokeLinecap: 'butt' };
   };
 
   chartStyle.computeLabelPadding = function computeLabelPadding(options){
@@ -3112,21 +3612,27 @@
       const key = keyRaw == null ? '' : String(keyRaw);
       const editable = entry.editable === true;
       const seriesIndex = Number.isInteger(entry.seriesIndex) ? entry.seriesIndex : null;
+      const plotObjectIdRaw = entry.plotObjectId ?? entry.plotId ?? entry.objectId;
+      const plotObjectId = plotObjectIdRaw == null ? null : String(plotObjectIdRaw).trim() || null;
       const swatch = entry.swatch && typeof entry.swatch === 'object'
         ? entry.swatch
         : null;
-      normalizedEntries.push({ label, labelLines, fill, stroke, strokeWidth, sourceIndex: index, key, editable, seriesIndex, swatch, raw: entry });
+      normalizedEntries.push({ label, labelLines, fill, stroke, strokeWidth, sourceIndex: index, key, editable, seriesIndex, plotObjectId, swatch, raw: entry });
     });
     const fontSize = Math.max(4, Number(opts.fontSize) || 12);
     const rowGap = Number.isFinite(opts.rowGap) ? Number(opts.rowGap) : Math.max(4, Math.round(fontSize * 0.3));
     // Keep legend symbols compact by default while scaling with legend font size.
     const swatchSize = Number.isFinite(opts.swatchSize) ? Number(opts.swatchSize) : Math.max(4, Math.round(fontSize * 0.6));
+    const rectangularSwatch = opts.swatchShape === 'rectangle';
     const hasLineMarkerSwatch = normalizedEntries.some(entry => entry.swatch?.type === 'line-marker');
-    const defaultSwatchWidth = hasLineMarkerSwatch
+    const defaultSwatchWidth = rectangularSwatch
+      ? Math.max(12, Math.round(fontSize * 1.15))
+      : hasLineMarkerSwatch
       ? Math.max(swatchSize, Math.round(fontSize * 1.6))
       : swatchSize;
+    const defaultSwatchHeight = rectangularSwatch ? Math.max(6, Math.round(fontSize * 0.55)) : swatchSize;
     const swatchWidth = Number.isFinite(opts.swatchWidth) ? Math.max(1, Number(opts.swatchWidth)) : defaultSwatchWidth;
-    const swatchHeight = Number.isFinite(opts.swatchHeight) ? Math.max(1, Number(opts.swatchHeight)) : swatchSize;
+    const swatchHeight = Number.isFinite(opts.swatchHeight) ? Math.max(1, Number(opts.swatchHeight)) : defaultSwatchHeight;
     const swatchGap = Number.isFinite(opts.swatchGap) ? Number(opts.swatchGap) : Math.max(8, Math.round(fontSize * 0.4));
     const minWidth = Number.isFinite(opts.minWidth) ? Number(opts.minWidth) : Math.max(60, Math.round(fontSize * 5.5));
     const columnGap = Number.isFinite(opts.columnGap)
@@ -3194,6 +3700,9 @@
       if(entry.key){
         node.dataset.legendKey = entry.key;
       }
+      if(entry.plotObjectId){
+        node.dataset.plotObjectId = String(entry.plotObjectId);
+      }
       if(role){
         node.dataset[role] = '1';
       }
@@ -3223,9 +3732,10 @@
         node.setAttribute('cx', String(centerX));
         node.setAttribute('cy', String(centerY));
         node.setAttribute('r', String(radius));
-      }else if(shape === 'triangle'){
+      }else if(shape === 'triangle' || shape === 'triangle-up' || shape === 'triangle-down'){
         node = doc.createElementNS(NS, 'path');
-        const d = `M ${centerX} ${centerY - radius} L ${centerX + radius} ${centerY + radius} L ${centerX - radius} ${centerY + radius} Z`;
+        const direction = shape === 'triangle-down' ? -1 : 1;
+        const d = `M ${centerX} ${centerY - direction * radius} L ${centerX + radius} ${centerY + direction * radius} L ${centerX - radius} ${centerY + direction * radius} Z`;
         node.setAttribute('d', d);
       }else if(shape === 'diamond'){
         node = doc.createElementNS(NS, 'path');
@@ -3264,6 +3774,9 @@
         const halfBar = bar / 2;
         const d = `M ${centerX - halfBar} ${centerY - half} H ${centerX + halfBar} V ${centerY - halfBar} H ${centerX + half} V ${centerY + halfBar} H ${centerX + halfBar} V ${centerY + half} H ${centerX - halfBar} V ${centerY + halfBar} H ${centerX - half} V ${centerY - halfBar} H ${centerX - halfBar} Z`;
         node.setAttribute('d', d);
+      }else if(shape === 'asterisk'){
+        node = doc.createElementNS(NS,'path');
+        node.setAttribute('d',symbolGeometry.asteriskPath(centerX,centerY,radius));
       }else if(shape === 'star'){
         node = doc.createElementNS(NS, 'path');
         const outer = Math.max(radius, 1);
@@ -3305,7 +3818,10 @@
         }
       }
       node.setAttribute('fill', markerFill);
-      node.setAttribute('opacity', String(markerOpacity));
+      if(Number.isFinite(markerOptions.fillOpacity) || Number.isFinite(markerOptions.strokeOpacity)){
+        node.setAttribute('fill-opacity', String(Math.max(0,Math.min(1,markerOptions.fillOpacity ?? markerOpacity))));
+        node.setAttribute('stroke-opacity', String(Math.max(0,Math.min(1,markerOptions.strokeOpacity ?? markerOpacity))));
+      }else node.setAttribute('opacity', String(markerOpacity));
       const effectiveStrokeWidth = markerStrokeWidth > 0 ? markerStrokeWidth : 0;
       if(effectiveStrokeWidth > 0){
         node.setAttribute('stroke', markerStroke || markerFill);
@@ -3326,23 +3842,25 @@
         const markerOptions = entry.swatch.marker && typeof entry.swatch.marker === 'object'
           ? entry.swatch.marker
           : {};
-        const line = doc.createElementNS(NS, 'line');
-        line.setAttribute('x1', '0');
-        line.setAttribute('x2', String(swatchWidth));
-        line.setAttribute('y1', String(swatchCenterY));
-        line.setAttribute('y2', String(swatchCenterY));
-        line.setAttribute('stroke', typeof lineOptions.stroke === 'string' ? lineOptions.stroke : entry.fill);
-        line.setAttribute('stroke-width', String(
-          Number.isFinite(lineOptions.strokeWidth) ? Math.max(0, Number(lineOptions.strokeWidth)) : Math.max(1, entry.strokeWidth)
-        ));
-        line.setAttribute('stroke-opacity', String(
-          Number.isFinite(lineOptions.opacity) ? Math.max(0, Math.min(1, Number(lineOptions.opacity))) : 1
-        ));
-        if(typeof lineOptions.dasharray === 'string' && lineOptions.dasharray.trim()){
-          line.setAttribute('stroke-dasharray', lineOptions.dasharray.trim());
+        if(lineOptions.visible !== false){
+          const line = doc.createElementNS(NS, 'line');
+          line.setAttribute('x1', '0');
+          line.setAttribute('x2', String(swatchWidth));
+          line.setAttribute('y1', String(swatchCenterY));
+          line.setAttribute('y2', String(swatchCenterY));
+          line.setAttribute('stroke', typeof lineOptions.stroke === 'string' ? lineOptions.stroke : entry.fill);
+          line.setAttribute('stroke-width', String(
+            Number.isFinite(lineOptions.strokeWidth) ? Math.max(0, Number(lineOptions.strokeWidth)) : Math.max(1, entry.strokeWidth)
+          ));
+          line.setAttribute('stroke-opacity', String(
+            Number.isFinite(lineOptions.opacity) ? Math.max(0, Math.min(1, Number(lineOptions.opacity))) : 1
+          ));
+          if(typeof lineOptions.dasharray === 'string' && lineOptions.dasharray.trim()){
+            line.setAttribute('stroke-dasharray', lineOptions.dasharray.trim());
+          }
+          applyLegendIdentity(line, entry, idx, 'legendLine');
+          swatch.appendChild(line);
         }
-        applyLegendIdentity(line, entry, idx, 'legendLine');
-        swatch.appendChild(line);
         if(markerOptions.visible !== false){
           const marker = createLegendMarker(doc, entry, idx, {
             ...markerOptions,
@@ -3356,6 +3874,9 @@
         return swatch;
       }
       const marker = createLegendMarker(doc, entry, idx, {
+        shape: entry.raw.shape ?? opts.swatchShape,
+        fillOpacity: entry.raw.fillOpacity,
+        strokeOpacity: entry.raw.strokeOpacity,
         centerX: swatchWidth / 2,
         centerY: swatchCenterY,
         legacySizing: true
@@ -3442,6 +3963,9 @@
             });
           }
           group.appendChild(swatch);
+          if(entry.raw.fillPattern && swatch.localName === 'rect'){
+            Shared.fillPatterns?.apply(svg, swatch, entry.raw.fillPattern, { color: entry.raw.fillPatternColor });
+          }
           const text = doc.createElementNS(NS, 'text');
           text.setAttribute('x', columnX + swatchWidth + swatchGap);
           text.setAttribute('y', textCenterY - ((entry.labelLines.length - 1) * labelLineSpacing / 2));
@@ -3494,6 +4018,7 @@
       entries: opts.entries,
       fontSize: opts.fontSize,
       strokeWidth: opts.strokeWidth,
+      swatchShape: opts.swatchShape,
       swatchSize: opts.swatchSize,
       swatchWidth: opts.swatchWidth,
       swatchHeight: opts.swatchHeight,
@@ -3586,6 +4111,48 @@
     return chartStyle.computeGraphContentViewport(options);
   };
 
+  // Browser glyph bounds depend on display magnification, even when getBBox
+  // returns user coordinates. Measure the staged graph at one CSS pixel per
+  // user unit so the logical content envelope is independent of Fit mode and
+  // the previous frame. Only synchronous measurements run inside this scope;
+  // the original inline presentation (including its priorities) is restored
+  // exactly before publishing anything to the owning graph.
+  function measureAtCanonicalSvgScale(svg, measure){
+    const viewBox = svg?.viewBox?.baseVal;
+    if(!viewBox || !(viewBox.width > 0) || !(viewBox.height > 0)
+      || !svg.style || typeof svg.getScreenCTM !== 'function') return measure();
+    const before = svg.getScreenCTM();
+    // Ordinary graph roots are axis aligned. Hidden/unmounted roots and other
+    // coordinate systems retain the existing measurement behavior.
+    const hasAxisAlignedScale = matrix => matrix && matrix.a > 0 && matrix.d > 0
+      && Math.abs(matrix.b) < 1e-8 && Math.abs(matrix.c) < 1e-8;
+    if(!hasAxisAlignedScale(before)) return measure();
+    const style = svg.style;
+    const measurementStyle = {
+      width: `${viewBox.width}px`, height: `${viewBox.height}px`,
+      'max-width': 'none', 'max-height': 'none', flex: 'none',
+      transform: 'none', 'transform-origin': '0 0'
+    };
+    const original = Object.keys(measurementStyle).map(key => ({
+      key, value: style.getPropertyValue(key), priority: style.getPropertyPriority(key)
+    }));
+    const hadStyle = svg.hasAttribute('style');
+    try{
+      Object.entries(measurementStyle).forEach(([key, value]) => style.setProperty(key, value, 'important'));
+      const matrix = svg.getScreenCTM();
+      if(hasAxisAlignedScale(matrix)){
+        style.setProperty('transform', `scale(${1 / matrix.a},${1 / matrix.d})`, 'important');
+      }
+      return measure();
+    }finally{
+      original.forEach(({ key, value, priority }) => {
+        if(value) style.setProperty(key, value, priority);
+        else style.removeProperty(key);
+      });
+      if(!hadStyle && !style.length) svg.removeAttribute('style');
+    }
+  }
+
   // Prefer live SVG user-unit bounds; use renderer metadata only when live bounds are unavailable.
   function measureRenderedLegendBounds(legendNode){
     if(!legendNode){ return null; }
@@ -3629,6 +4196,67 @@
     return Math.max(0, reserve + measured.x + measured.width - declaredRight);
   }
 
+  function measureGraphTitleBounds(svg){
+    if(!svg?.querySelectorAll){ return null; }
+    const titleNodes = Array.from(svg.querySelectorAll('text[data-font-role="graphTitle"], text[data-graph-title]'));
+    if(!titleNodes.length){ return null; }
+    let rootInverse = null;
+    try{ rootInverse = svg.getScreenCTM?.()?.inverse?.() || null; }catch(_err){}
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    titleNodes.forEach(node => {
+      let ancestor = node;
+      while(ancestor && ancestor !== svg){
+        const style = global.getComputedStyle?.(ancestor);
+        if(style?.display === 'none' || style?.visibility === 'hidden' || style?.visibility === 'collapse'){
+          return;
+        }
+        ancestor = ancestor.parentElement;
+      }
+      let box = null;
+      try{ box = node.getBBox?.(); }catch(_err){ return; }
+      const x = Number(box?.x);
+      const y = Number(box?.y);
+      const width = Number(box?.width);
+      const height = Number(box?.height);
+      if(![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0){ return; }
+      let relativeTransform = null;
+      if(rootInverse){
+        try{ relativeTransform = rootInverse.multiply?.(node.getScreenCTM?.()) || null; }catch(_err){}
+      }
+      const corners = [
+        [x, y], [x + width, y], [x, y + height], [x + width, y + height]
+      ].map(([pointX, pointY]) => {
+        if(!relativeTransform){ return { x: pointX, y: pointY }; }
+        return {
+          x: relativeTransform.a * pointX + relativeTransform.c * pointY + relativeTransform.e,
+          y: relativeTransform.b * pointX + relativeTransform.d * pointY + relativeTransform.f
+        };
+      }).filter(point => Number.isFinite(point.x) && Number.isFinite(point.y));
+      if(corners.length !== 4){ return; }
+      minX = Math.min(minX, ...corners.map(point => point.x));
+      minY = Math.min(minY, ...corners.map(point => point.y));
+      maxX = Math.max(maxX, ...corners.map(point => point.x));
+      maxY = Math.max(maxY, ...corners.map(point => point.y));
+    });
+    return [minX, minY, maxX, maxY].every(Number.isFinite)
+      ? { minX, minY, maxX, maxY }
+      : null;
+  }
+
+  function mergeGraphContentBounds(current, next){
+    if(!next){ return current; }
+    if(!current){ return { ...next }; }
+    return {
+      minX: Math.min(current.minX, next.minX),
+      minY: Math.min(current.minY, next.minY),
+      maxX: Math.max(current.maxX, next.maxX),
+      maxY: Math.max(current.maxY, next.maxY)
+    };
+  }
+
   chartStyle.stageGraphContentViewport = function stageGraphContentViewport(options){
     const opts = options || {};
     const requestedContentReserves = {
@@ -3663,10 +4291,10 @@
     const renderedScaleCandidate = Number(opts.renderedScale);
     const renderedScaleXCandidate = Number(opts.renderedScaleX);
     const renderedScaleYCandidate = Number(opts.renderedScaleY);
-    const renderedScaleX = Number.isFinite(renderedScaleXCandidate) && renderedScaleXCandidate > 0
+    let renderedScaleX = Number.isFinite(renderedScaleXCandidate) && renderedScaleXCandidate > 0
       ? renderedScaleXCandidate
       : (Number.isFinite(renderedScaleCandidate) && renderedScaleCandidate > 0 ? renderedScaleCandidate : 1);
-    const renderedScaleY = Number.isFinite(renderedScaleYCandidate) && renderedScaleYCandidate > 0
+    let renderedScaleY = Number.isFinite(renderedScaleYCandidate) && renderedScaleYCandidate > 0
       ? renderedScaleYCandidate
       : (Number.isFinite(renderedScaleCandidate) && renderedScaleCandidate > 0 ? renderedScaleCandidate : 1);
     const applyRenderedScaleToSvgDimensions = opts.applyRenderedScaleToSvgDimensions === true;
@@ -3774,7 +4402,7 @@
       // The renderer estimate is useful before fonts are projected. Once the
       // legend exists, its own SVG bounds reflect the active font and label
       // styles in stable user units, independent of display zoom.
-      return measureRenderedLegendBounds(legendNode);
+      return measureAtCanonicalSvgScale(svg, () => measureRenderedLegendBounds(legendNode));
     };
     const readLegendCanonicalOrigin = (legendNode, axis = 'x') => {
       const stored = Number(axis === 'y'
@@ -3784,6 +4412,7 @@
         ? stored
         : (axis === 'y' ? readLegendTranslateY(legendNode) : readLegendTranslateX(legendNode));
     };
+    let measuredLegendExtension = null;
     const refineLegendReserveFromRenderedContent = () => {
       if(opts.refineLegendReserve === false || !svg || legendReserveWidth <= 0){
         return false;
@@ -3803,14 +4432,14 @@
       }
       const nonLegendRightReserve = Math.max(0, viewport.rightWidth - legendReserveWidth);
       const horizontalEdgePadding = chartStyle.resolveGraphHorizontalEdgePadding(opts.horizontalEdgePadding);
-      const desiredTotalExtension = Math.max(
-        nonLegendRightReserve,
-        rightEdge + horizontalEdgePadding - viewport.baseWidth
+      let desiredLegendReserve = Math.max(0,
+        rightEdge + horizontalEdgePadding - viewport.baseWidth - nonLegendRightReserve
       );
-      let desiredLegendReserve = Math.max(0, desiredTotalExtension - nonLegendRightReserve);
       if(opts.allowLegendReserveShrink === false){
         desiredLegendReserve = Math.max(legendReserveWidth, desiredLegendReserve);
       }
+      const desiredTotalExtension = nonLegendRightReserve + desiredLegendReserve;
+      measuredLegendExtension = desiredTotalExtension;
       const deltaLegendReserve = desiredLegendReserve - legendReserveWidth;
       if(Math.abs(deltaLegendReserve) <= 0.25){
         return false;
@@ -3926,11 +4555,15 @@
       applyViewportSlot(svg);
     }
     let renderedContentBounds = null;
+    let renderedTitleBounds = null;
     const refineContentBoundsFromRenderedSvg = () => {
       // Canonical layout plans opt out so display-only glyph bounds cannot resize the saved frame.
       if(opts.refineContentBounds === false || !svg || typeof svg.getBBox !== 'function') return false;
       let bounds = null;
-      const excludedNodes = Array.from(svg.querySelectorAll?.('g[data-stats-figure-summary="1"]') || [])
+      // A layer that is clipped to the plot rail can never paint outside it, so it
+      // must not define the content envelope either. Measuring it would let a
+      // single far out-of-range value stretch the figure.
+      const excludedNodes = Array.from(svg.querySelectorAll?.('g[data-stats-figure-summary="1"], [data-graph-viewport-exclude="1"]') || [])
         .map(node => ({
           node,
           parent: node.parentNode,
@@ -3943,7 +4576,7 @@
         // replacement frame cannot feed the table's height back into the
         // canonical graph frame.
         excludedNodes.forEach(entry => entry.parent.removeChild(entry.node));
-        bounds = svg.getBBox();
+        bounds = measureAtCanonicalSvgScale(svg, () => svg.getBBox());
       }catch(_err){ return false; }
       finally{
         excludedNodes.forEach(entry => {
@@ -3967,12 +4600,9 @@
       const settlesSide = side => !settleToRenderedContent || requestedSettleSides.includes(side);
       const settledReserve = side => {
         if(side !== 'right') return requestedContentReserves[side];
-        // Legend width includes the shared horizontal edge gap added by its
-        // measurement pass. Keep that semantic rail while allowing temporary
-        // SVG bounds on other sides to settle back down to their true deficit.
-        const requestedLegendRail = hasExplicitLegendWidth ? requestedLegendWidth : 0;
-        const nonLegendRightRail = Math.max(0, requestedContentReserves.right - requestedLegendRail);
-        return Math.max(requestedContentReserves.right, legendReserveWidth + nonLegendRightRail);
+        // The measured extension is an absolute right edge, already including
+        // the legend gap and any other rail present during its measurement.
+        return Math.max(requestedContentReserves.right, measuredLegendExtension ?? 0);
       };
       const next = chartStyle.computeGraphContentViewport({
         baseWidth: viewport.baseWidth,
@@ -3993,6 +4623,36 @@
         && Math.abs(next.minY - viewport.minY) <= contentTolerance
         && Math.abs(next.maxX - viewport.maxX) <= contentTolerance
         && Math.abs(next.maxY - viewport.maxY) <= contentTolerance){
+        return false;
+      }
+      viewport = next;
+      syncSvgViewportDatasets();
+      return true;
+    };
+    const refineGraphTitleBounds = () => {
+      if(opts.refineTitleBounds === false || !svg){ return false; }
+      const bounds = measureAtCanonicalSvgScale(svg, () => measureGraphTitleBounds(svg));
+      if(!bounds){ return false; }
+      renderedTitleBounds = bounds;
+      renderedContentBounds = mergeGraphContentBounds(renderedContentBounds, bounds);
+      const next = chartStyle.computeGraphContentViewport({
+        baseWidth: viewport.baseWidth,
+        baseHeight: viewport.baseHeight,
+        rightWidth: viewport.rightWidth,
+        bottomHeight: viewport.bottomHeight,
+        leftWidth: viewport.leftWidth,
+        topHeight: viewport.topHeight,
+        contentBounds: {
+          minX: Math.min(viewport.minX, bounds.minX),
+          minY: Math.min(viewport.minY, bounds.minY),
+          maxX: Math.max(viewport.maxX, bounds.maxX),
+          maxY: Math.max(viewport.maxY, bounds.maxY)
+        }
+      });
+      if(Math.abs(next.minX - viewport.minX) <= 0.01
+        && Math.abs(next.minY - viewport.minY) <= 0.01
+        && Math.abs(next.maxX - viewport.maxX) <= 0.01
+        && Math.abs(next.maxY - viewport.maxY) <= 0.01){
         return false;
       }
       viewport = next;
@@ -4025,6 +4685,39 @@
       }
       return settled;
     };
+    // A nonuniform SVG projection can lock a content geometry ratio without
+    // locking the whole graph. Resolve its padding and display scale together
+    // before publishing the final envelope, not in a separate renderer pass.
+    const resolveLockedContentProjection = () => {
+      const target = Number(opts.lockedContentProjection?.targetRatio);
+      const source = Number(opts.lockedContentProjection?.sourceRatio);
+      if(!Number.isFinite(target) || target <= 0 || !Number.isFinite(source) || source <= 0 || !svg) return;
+      const rect = svg.getBoundingClientRect?.();
+      if(!(rect?.width > 0) || !(rect?.height > 0)) return;
+      const published = getPublishedViewport();
+      const ratio = source * (rect.width / published.width) / (rect.height / published.height);
+      if(!Number.isFinite(ratio) || ratio <= 0) return;
+      const extraWidth = published.width * Math.max(0, ratio / target - 1);
+      const extraHeight = published.height * Math.max(0, target / ratio - 1);
+      viewport = chartStyle.computeGraphContentViewport({
+        baseWidth: viewport.baseWidth,
+        baseHeight: viewport.baseHeight,
+        contentBounds: {
+          minX: viewport.minX - extraWidth / 2,
+          minY: viewport.minY - extraHeight / 2,
+          maxX: viewport.maxX + extraWidth / 2,
+          maxY: viewport.maxY + extraHeight / 2
+        }
+      });
+      const corrected = getPublishedViewport();
+      const zoomCandidate = Number(svgBox?.dataset?.resizerZoomLevel || svgBox?.dataset?.resizerZoom);
+      const zoom = Number.isFinite(zoomCandidate) && zoomCandidate > 0 ? zoomCandidate : 1;
+      renderedScaleX = rect.width / (corrected.width * zoom);
+      renderedScaleY = rect.height / (corrected.height * zoom);
+      applySvgViewport();
+      applyViewportSlot(svg);
+      applyViewportSlot(plot);
+    };
     let measured = false;
     let committed = false;
     const measure = () => {
@@ -4040,10 +4733,14 @@
         }
         measured = true;
       }
+      // Some renderers append the graph title after their first layout measure.
+      // Read title bounds on every publication pass so the final commit includes it.
+      refineGraphTitleBounds();
       return {
         ...viewport,
         legendWidth: legendReserveWidth,
-        renderedContentBounds: renderedContentBounds ? { ...renderedContentBounds } : null
+        renderedContentBounds: renderedContentBounds ? { ...renderedContentBounds } : null,
+        renderedTitleBounds: renderedTitleBounds ? { ...renderedTitleBounds } : null
       };
     };
     return Object.assign({}, viewport, {
@@ -4051,7 +4748,8 @@
         return {
           ...viewport,
           legendWidth: legendReserveWidth,
-          renderedContentBounds: renderedContentBounds ? { ...renderedContentBounds } : null
+          renderedContentBounds: renderedContentBounds ? { ...renderedContentBounds } : null,
+          renderedTitleBounds: renderedTitleBounds ? { ...renderedTitleBounds } : null
         };
       },
       measure,
@@ -4069,13 +4767,17 @@
           };
           const requestedLegendRail = hasExplicitLegendWidth ? requestedLegendWidth : 0;
           const nonLegendRightRail = Math.max(0, plannedReserves.right - requestedLegendRail);
-          // The Cartesian plan includes the renderer's estimated legend width.
-          // Replace that rail with the measured width while retaining any
-          // separate right-side extension owned by axes, titles, or labels.
-          plannedReserves.right = legendReserveWidth + nonLegendRightRail;
+          // A replanned envelope can already include the measured legend edge.
+          // Union absolute extents instead of adding the measured legend to
+          // the difference between that envelope and the initial estimate.
+          // Independent rendered content is included below.
+          if(measuredLegendExtension != null){
+            plannedReserves.right = Math.max(nonLegendRightRail, measuredLegendExtension);
+          }
           Object.assign(requestedContentReserves, plannedReserves);
           const baseWidth = Number(cartesianPlan.userFrame.width) || viewport.baseWidth;
           const baseHeight = Number(cartesianPlan.userFrame.height) || viewport.baseHeight;
+          const measuredBounds = mergeGraphContentBounds(renderedContentBounds, renderedTitleBounds);
           viewport = chartStyle.computeGraphContentViewport({
             baseWidth,
             baseHeight,
@@ -4086,10 +4788,10 @@
               bottomHeight: plannedReserves.bottom
             },
             contentBounds: {
-              minX: Number(plannedEnvelope.minX) || 0,
-              minY: Number(plannedEnvelope.minY) || 0,
-              maxX: baseWidth + plannedReserves.right,
-              maxY: Number(plannedEnvelope.maxY) || baseHeight
+              minX: Math.min(Number(plannedEnvelope.minX) || 0, measuredBounds?.minX ?? 0),
+              minY: Math.min(Number(plannedEnvelope.minY) || 0, measuredBounds?.minY ?? 0),
+              maxX: Math.max(baseWidth + plannedReserves.right, measuredBounds?.maxX ?? 0),
+              maxY: Math.max(Number(plannedEnvelope.maxY) || baseHeight, measuredBounds?.maxY ?? 0)
             }
           });
           syncSvgViewportDatasets();
@@ -4101,6 +4803,7 @@
         // measured envelope can change those rendered bounds slightly, so
         // settle before returning measured geometry and again at publication.
         settleContentBoundsToRenderedSvg();
+        resolveLockedContentProjection();
         if(svgBox?.dataset && svgBox?.style){
           const clearSvgBoxEnvelope = () => {
             delete svgBox.dataset.graphContentEnvelope;
@@ -4158,7 +4861,11 @@
     const baseHeight = resolveDimension(opts.baseHeight ?? safe.baseHeight);
     const canonicalWidth = resolveDimension(opts.canonicalWidth ?? safe.baseWidth, baseWidth);
     const canonicalHeight = resolveDimension(opts.canonicalHeight ?? safe.baseHeight, baseHeight);
-    const legendWidth = resolveMeasuredLegendReserve(opts.svg, opts.legendWidth);
+    // Restored reserves already incorporate the original glyph measurement.
+    // Apply that correction only to a fresh renderer estimate.
+    const legendWidth = opts.refineLegendReserve === false
+      ? Math.max(0, Number(opts.legendWidth) || 0)
+      : resolveMeasuredLegendReserve(opts.svg, opts.legendWidth);
     const titleExtensions = opts.titleExtensions || safe.titleExtensions || {};
     const titleReserveRight = Math.max(0, Number(titleExtensions.right) || 0);
     const titleReserveBottom = Math.max(0, Number(titleExtensions.bottom) || 0);
@@ -4194,43 +4901,48 @@
     const svg = opts.svg;
     const safeWidth = Math.max(1, maxX - minX);
     const safeHeight = Math.max(1, maxY - minY);
-    // Plot3D reserves are applied to the projector margin, not to the outer
-    // SVG viewBox. Expanding the viewBox here would scale down every glyph and
-    // make the graph depend on label length.
-    const viewportMinX = 0;
-    const viewportMinY = 0;
     const formatViewportValue = value => Math.round(Number(value) * 1000) / 1000;
-    const viewportWidth = Math.max(1, formatViewportValue(Math.max(canonicalWidth, baseWidth + legendWidth + titleReserveRight)));
-    const viewportHeight = Math.max(1, formatViewportValue(Math.max(canonicalHeight, baseHeight + titleReserveBottom)));
-    const applySafeSvgViewport = () => {
-      if(!svg){
-        return;
-      }
-      svg.setAttribute('width', String(viewportWidth));
-      svg.setAttribute('height', String(viewportHeight));
-      svg.setAttribute('viewBox', `${viewportMinX} ${viewportMinY} ${viewportWidth} ${viewportHeight}`);
-      svg.setAttribute('preserveAspectRatio', opts.preserveAspectRatio || 'xMidYMid meet');
-      if(svg.style){
-        svg.style.width = '100%';
-        svg.style.height = '100%';
-        svg.style.minWidth = '0';
-        svg.style.minHeight = '0';
-        svg.style.display = 'block';
-        svg.style.overflow = 'visible';
-      }
+    const resolveOuterViewport = () => {
+      const graphViewport = projection.getViewport();
+      const viewportMinX = Math.min(0, Number(graphViewport.minX) || 0);
+      const viewportMinY = Math.min(0, Number(graphViewport.minY) || 0);
+      const viewportMaxX = Math.max(
+        canonicalWidth,
+        baseWidth + legendWidth + titleReserveRight,
+        Number(graphViewport.maxX) || 0
+      );
+      const viewportMaxY = Math.max(
+        canonicalHeight,
+        baseHeight + titleReserveBottom,
+        Number(graphViewport.maxY) || 0
+      );
+      return {
+        viewportMinX: formatViewportValue(viewportMinX),
+        viewportMinY: formatViewportValue(viewportMinY),
+        viewportMaxX: formatViewportValue(viewportMaxX),
+        viewportMaxY: formatViewportValue(viewportMaxY),
+        viewportWidth: Math.max(1, formatViewportValue(viewportMaxX - viewportMinX)),
+        viewportHeight: Math.max(1, formatViewportValue(viewportMaxY - viewportMinY)),
+        graphTitleReserveLeft: Math.max(0, -viewportMinX),
+        graphTitleReserveTop: Math.max(0, -viewportMinY),
+        graphTitleReserveRight: Math.max(0, viewportMaxX - Math.max(canonicalWidth, baseWidth + legendWidth + titleReserveRight)),
+        graphTitleReserveBottom: Math.max(0, viewportMaxY - Math.max(canonicalHeight, baseHeight + titleReserveBottom))
+      };
     };
-    if(svg?.dataset){
+    const syncPlot3dViewportMetadata = () => {
+      if(!svg?.dataset){ return resolveOuterViewport(); }
+      const outer = resolveOuterViewport();
       svg.dataset.plot3dViewport = 'true';
       svg.dataset.plot3dBaseWidth = String(baseWidth);
       svg.dataset.plot3dBaseHeight = String(baseHeight);
       svg.dataset.plot3dCanonicalWidth = String(canonicalWidth);
       svg.dataset.plot3dCanonicalHeight = String(canonicalHeight);
-      svg.dataset.plot3dViewportMinX = String(viewportMinX);
-      svg.dataset.plot3dViewportMinY = String(viewportMinY);
-      svg.dataset.plot3dViewportMaxX = String(viewportWidth);
-      svg.dataset.plot3dViewportMaxY = String(viewportHeight);
-      svg.dataset.plot3dViewportWidth = String(viewportWidth);
-      svg.dataset.plot3dViewportHeight = String(viewportHeight);
+      svg.dataset.plot3dViewportMinX = String(outer.viewportMinX);
+      svg.dataset.plot3dViewportMinY = String(outer.viewportMinY);
+      svg.dataset.plot3dViewportMaxX = String(outer.viewportMaxX);
+      svg.dataset.plot3dViewportMaxY = String(outer.viewportMaxY);
+      svg.dataset.plot3dViewportWidth = String(outer.viewportWidth);
+      svg.dataset.plot3dViewportHeight = String(outer.viewportHeight);
       svg.dataset.plot3dSafeViewportMinX = String(minX);
       svg.dataset.plot3dSafeViewportMinY = String(minY);
       svg.dataset.plot3dSafeViewportMaxX = String(maxX);
@@ -4244,20 +4956,45 @@
       svg.dataset.plot3dLegendReserveWidth = String(legendWidth);
       svg.dataset.plot3dTitleReserveRight = String(titleReserveRight);
       svg.dataset.plot3dTitleReserveBottom = String(titleReserveBottom);
+      svg.dataset.plot3dGraphTitleReserveLeft = String(formatViewportValue(outer.graphTitleReserveLeft));
+      svg.dataset.plot3dGraphTitleReserveTop = String(formatViewportValue(outer.graphTitleReserveTop));
+      svg.dataset.plot3dGraphTitleReserveRight = String(formatViewportValue(outer.graphTitleReserveRight));
+      svg.dataset.plot3dGraphTitleReserveBottom = String(formatViewportValue(outer.graphTitleReserveBottom));
       if(safe.rotationLimits){
         try{ svg.dataset.plot3dRotationLimits = JSON.stringify(safe.rotationLimits); }catch(_err){ /* metadata is optional */ }
       }
-    }
+      return outer;
+    };
+    const applySafeSvgViewport = () => {
+      if(!svg){
+        return;
+      }
+      const outer = syncPlot3dViewportMetadata();
+      svg.setAttribute('width', String(outer.viewportWidth));
+      svg.setAttribute('height', String(outer.viewportHeight));
+      svg.setAttribute('viewBox', `${outer.viewportMinX} ${outer.viewportMinY} ${outer.viewportWidth} ${outer.viewportHeight}`);
+      svg.setAttribute('preserveAspectRatio', opts.preserveAspectRatio || 'xMidYMid meet');
+      if(svg.style){
+        svg.style.width = '100%';
+        svg.style.height = '100%';
+        svg.style.minWidth = '0';
+        svg.style.minHeight = '0';
+        svg.style.display = 'block';
+        svg.style.overflow = 'visible';
+      }
+    };
+    syncPlot3dViewportMetadata();
     return Object.assign({}, projection, {
       getViewport(){
+        const outer = resolveOuterViewport();
         return {
           ...projection.getViewport(),
-          plot3dMinX: viewportMinX,
-          plot3dMinY: viewportMinY,
-          plot3dMaxX: viewportWidth,
-          plot3dMaxY: viewportHeight,
-          plot3dWidth: viewportWidth,
-          plot3dHeight: viewportHeight,
+          plot3dMinX: outer.viewportMinX,
+          plot3dMinY: outer.viewportMinY,
+          plot3dMaxX: outer.viewportMaxX,
+          plot3dMaxY: outer.viewportMaxY,
+          plot3dWidth: outer.viewportWidth,
+          plot3dHeight: outer.viewportHeight,
           plot3dSafeMinX: minX,
           plot3dSafeMinY: minY,
           plot3dSafeMaxX: maxX,
@@ -4265,10 +5002,15 @@
           plot3dSafeWidth: safeWidth,
           plot3dSafeHeight: safeHeight,
           plot3dTitleReserveRight: titleReserveRight,
-          plot3dTitleReserveBottom: titleReserveBottom
+          plot3dTitleReserveBottom: titleReserveBottom,
+          plot3dGraphTitleReserveLeft: outer.graphTitleReserveLeft,
+          plot3dGraphTitleReserveTop: outer.graphTitleReserveTop,
+          plot3dGraphTitleReserveRight: outer.graphTitleReserveRight,
+          plot3dGraphTitleReserveBottom: outer.graphTitleReserveBottom
         };
       },
       commit(){
+        projection.measure?.();
         const committed = projection.commit();
         applySafeSvgViewport();
         return committed;
@@ -4330,8 +5072,13 @@
           maxX: Number.isFinite(maxX) ? maxX : baseWidth,
           maxY: Number.isFinite(maxY) ? maxY : (Number.isFinite(baseHeight) && baseHeight > 0 ? baseHeight : fallbackHeight)
         },
+        // A cache contains the settled envelope, not provisional renderer estimates.
+        // Rehydration projects it into the mounted frame without measuring glyphs.
         applySvgViewport: false,
-        allowLegendReserveShrink: false,
+        refineLegendReserve: false,
+        refineContentBounds: false,
+        refineTitleBounds: false,
+        includeCarriedStatsFigureSummary: false,
         renderedScaleX: Number.isFinite(renderedScaleX) && renderedScaleX > 0 ? renderedScaleX : 1,
         renderedScaleY: Number.isFinite(renderedScaleY) && renderedScaleY > 0 ? renderedScaleY : 1,
         applyRenderedScaleToSvgDimensions: hasRenderedScale
@@ -4413,6 +5160,7 @@
         canonicalWidth,
         canonicalHeight,
         legendWidth: Number.isFinite(legendWidth) && legendWidth >= 0 ? legendWidth : 0,
+        refineLegendReserve: false,
         safeViewport: {
           // New caches store the physical viewport separately from the
           // rotation-safe diagnostic envelope. Older caches used the latter
@@ -5019,6 +5767,7 @@
     const labelFontSize = Math.max(6, Number(options?.labelFontSize) || 10);
     const leaderGap = Math.max(2, Number(options?.leaderGap) || 2);
     const leaderScale = Math.max(0.45, Math.min(1, Number(options?.leaderScale) || 1));
+    const directLabels = options?.placementMode === 'direct';
     const angleSteps = Math.max(8, Math.min(36, Number(options?.angleSteps) || 16));
     const maxLeaderScale = Math.max(1, Math.min(5, Number(options?.maxLeaderScale) || 5));
     const labelClearance = Math.max(1.5, labelFontSize * 0.12);
@@ -5345,16 +6094,21 @@
       }
       const candidates = [];
       const seen = new Set();
-      angles.forEach(angle => {
+      const direction = directLabels && Number.isFinite(entry.preferredAngle) ? entry.preferredAngle : null;
+      angles.forEach(offsetAngle => {
+        const angle = offsetAngle + (direction ?? 0);
         const cos = Math.cos(angle);
         const sin = Math.sin(angle);
+        if(direction !== null && Math.cos(offsetAngle) < -1e-6){ return; }
         scaleSteps.forEach(scale => {
           let textX = cx + cos * baseOffset * scale;
           let textY = cy + sin * baseOffset * scale;
-          const anchor = cos >= 0 ? 'start' : 'end';
+          const anchor = directLabels && Math.abs(cos) < 0.38 ? 'middle' : (cos >= 0 ? 'start' : 'end');
+          if(directLabels){ textY += sin * modelLabelHeight * 0.5; }
+          const leftOffset = anchor === 'middle' ? textWidth / 2 : (anchor === 'end' ? textWidth : 0);
           let bbox = {
-            minX: anchor === 'start' ? textX : textX - textWidth,
-            maxX: anchor === 'start' ? textX + textWidth : textX,
+            minX: textX - leftOffset,
+            maxX: textX - leftOffset + textWidth,
             minY: textY - modelLabelHeight * 0.5,
             maxY: textY + modelLabelHeight * 0.5
           };
@@ -5381,6 +6135,29 @@
             return;
           }
           let insideHull = boxInsideHull(bbox);
+          if(directLabels){
+            const dx = Math.max(bbox.minX - cx, 0, cx - bbox.maxX);
+            const dy = Math.max(bbox.minY - cy, 0, cy - bbox.maxY);
+            const distance = Math.hypot(dx, dy);
+            const nearestX = Math.max(bbox.minX, Math.min(cx, bbox.maxX));
+            const nearestY = Math.max(bbox.minY, Math.min(cy, bbox.maxY));
+            if(distance < (Number(entry.radius) || 0) + pointClearance
+              || distance > baseOffset * maxLeaderScale + modelLabelHeight / 2
+              || (direction !== null && (nearestX - cx) * Math.cos(direction) + (nearestY - cy) * Math.sin(direction) < -1e-6)){
+              return;
+            }
+            const key = [Math.round(textX * 10), Math.round(textY * 10), anchor].join(':');
+            if(seen.has(key)){ return; }
+            seen.add(key);
+            const candidate = {
+              id: candidateId++, textX, textY, anchor, bbox, fontSize, fontSpec,
+              leaderPoints: [], leaderSegments: [], envelope: bbox, outsidePenalty: 0,
+              aesthetic: distance / baseOffset + (direction === null ? 0 : (1 - Math.cos(offsetAngle)) * 0.8)
+            };
+            candidate.staticScore = staticCollisionScore(entry, candidate, insideHull);
+            candidates.push(candidate);
+            return;
+          }
           if(normalizedHull.length && enforceHull && !insideHull){
             const nudge = nudgeBoxInsideHull(bbox, cx, cy);
             const nudgedBox = {
@@ -5463,13 +6240,15 @@
         styles: fontStyles,
         collection: 'labels',
         role: fontKey,
-        fallbackPx: labelFontSize
+        fallbackPx: Number(entry?.fontSizePx) > 0 ? entry.fontSizePx : labelFontSize
       });
       const fontSize = Math.max(6, Number(fontMetrics?.fontSizePx) || labelFontSize);
       const fontSpec = fontMetrics?.fontSpec || font || chartStyle.makeFont(fontSize);
       const modelLabelHeight = Math.max(6, fontSize * 1.05);
       const modelLeaderGap = Math.max(2, Number(entry?.leaderGap) || Math.max(leaderGap, fontSize * 0.2));
-      const baseOffset = Math.max(fontSize * 0.85, 8, (Number(entry?.radius) || 0) * 1.6) * 2 * leaderScale;
+      const baseOffset = directLabels
+        ? Math.max(3, (Number(entry?.radius) || 0) + 2)
+        : Math.max(fontSize * 0.85, 8, (Number(entry?.radius) || 0) * 1.6) * 2 * leaderScale;
       return {
         entry,
         cx,
@@ -6189,4 +6968,4 @@
     return text;
   };
 
-})(window);
+})(typeof window !== 'undefined' ? window : globalThis);

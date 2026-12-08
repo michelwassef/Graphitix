@@ -1,6 +1,9 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain, shell, clipboard, nativeImage } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { canCloseAfterSave, canCloseWithoutSave } = require('./saveCompletion.cjs');
+const { commitPrismFileAtomic } = require('./prismFileWriter.cjs');
+const { createRecoveryStore } = require('./recoveryStore.cjs');
 
 const isDev = process.env.VENN_ELECTRON_DEV === '1';
 const defaultDevUrl = process.env.VENN_DEV_URL || 'http://127.0.0.1:4173/index.html';
@@ -148,7 +151,7 @@ function buildApplicationMenuTemplate() {
         createCommandItem('Import Data...', 'importData', 'CmdOrCtrl+I'),
         { type: 'separator' },
         createCommandItem('Save', 'saveWorkspace', 'CmdOrCtrl+S'),
-        createCommandItem('Save As...', 'saveWorkspaceAs', 'CmdOrCtrl+Shift+S'),
+        createCommandItem('Save Graphitix As...', 'saveWorkspaceAs', 'CmdOrCtrl+Shift+S'),
         { type: 'separator' },
         createCommandItem('Load Example Data', 'loadExampleData'),
         createCommandItem('Match Styles...', 'matchStyles'),
@@ -262,21 +265,10 @@ function resolveProdIndexPath() {
   return path.join(__dirname, 'app', 'index.html');
 }
 
-function resolveRecoveryPaths() {
-  const dir = path.join(app.getPath('userData'), 'recovery');
-  return {
-    dir,
-    graphPath: path.join(dir, 'active-recovery.graph'),
-    metaPath: path.join(dir, 'active-recovery.json')
-  };
-}
-
-async function writeFileAtomic(filePath, buffer) {
-  const dir = path.dirname(filePath);
-  await fs.mkdir(dir, { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.tmp`;
-  await fs.writeFile(tmpPath, buffer);
-  await fs.rename(tmpPath, filePath);
+let recoveryStore = null;
+function getRecoveryStore() {
+  if (!recoveryStore) recoveryStore = createRecoveryStore(path.join(app.getPath('userData'), 'recovery'));
+  return recoveryStore;
 }
 
 async function evaluateUnsavedState(win) {
@@ -381,7 +373,18 @@ async function requestRendererClearRecovery(win) {
 
 async function handleCloseAttempt(win) {
   const state = await evaluateUnsavedState(win);
-  if (!state.shouldWarn) {
+  if (state.ok !== true) {
+    await dialog.showMessageBox(win, {
+      type: 'error',
+      title: 'Could not check unsaved changes',
+      message: 'The workspace could not be checked. The window remains open.',
+      detail: 'Wait for the workspace to respond, then try closing again.',
+      buttons: ['OK'],
+      noLink: true
+    });
+    return;
+  }
+  if (canCloseWithoutSave(state)) {
     win.__allowClose = true;
     win.destroy();
     return;
@@ -391,7 +394,7 @@ async function handleCloseAttempt(win) {
     type: 'question',
     title: 'Unsaved Changes',
     message: 'This workspace has unsaved changes.',
-    detail: 'Save and Exit writes a .graph file. Exit without Saving discards unsaved changes.',
+    detail: 'Save opens the format choice when a Prism source is linked. Graphitix files use .graph; Exit without Saving discards unsaved changes.',
     buttons: ['Save and Exit', 'Exit without Saving', 'Cancel'],
     defaultId: 0,
     cancelId: 2,
@@ -423,8 +426,11 @@ async function handleCloseAttempt(win) {
 
   const saveResult = await requestRendererSave(win);
   if (saveResult.status === 'saved' || saveResult.status === 'downloaded') {
-    win.__allowClose = true;
-    win.destroy();
+    const afterSave = await evaluateUnsavedState(win);
+    if (canCloseAfterSave(saveResult, afterSave)) {
+      win.__allowClose = true;
+      win.destroy();
+    }
     return;
   }
 
@@ -549,59 +555,43 @@ app.whenReady().then(() => {
     return { ok: true };
   });
 
+  ipcMain.handle('desktop:commitPrismFile', async (event, payload = {}) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) {
+      throw Object.assign(new Error('Prism save request did not come from the Graphitix window.'), { code: 'PRISM_SENDER_INVALID' });
+    }
+    return commitPrismFileAtomic(
+      payload.filePath,
+      payload.expectedSourceHash,
+      payload.candidateBytes,
+      payload.candidateHash
+    );
+  });
+
   ipcMain.handle('desktop:writeRecoverySnapshot', async (_event, payload = {}) => {
     const binary = payload.dataBuffer;
     const hasBinary = binary instanceof ArrayBuffer || ArrayBuffer.isView(binary) || Buffer.isBuffer(binary);
     if (!hasBinary && typeof payload.dataBase64 !== 'string') {
       throw new Error('desktop:writeRecoverySnapshot requires binary data');
     }
-    const paths = resolveRecoveryPaths();
     const graphBuffer = hasBinary
       ? (binary instanceof ArrayBuffer
         ? Buffer.from(binary)
         : Buffer.from(binary.buffer, binary.byteOffset, binary.byteLength))
       : Buffer.from(payload.dataBase64, 'base64');
     const meta = payload.meta && typeof payload.meta === 'object' ? payload.meta : {};
-    await writeFileAtomic(paths.graphPath, graphBuffer);
-    await writeFileAtomic(paths.metaPath, Buffer.from(JSON.stringify({
-      ...meta,
-      graphPath: paths.graphPath
-    }), 'utf8'));
-    return { ok: true, graphPath: paths.graphPath };
+    await getRecoveryStore().write(meta, graphBuffer);
+    return { ok: true };
   });
 
   ipcMain.handle('desktop:readRecoverySnapshot', async () => {
-    const paths = resolveRecoveryPaths();
-    try {
-      const [graphBuffer, metaBuffer] = await Promise.all([
-        fs.readFile(paths.graphPath),
-        fs.readFile(paths.metaPath).catch(() => Buffer.from('{}'))
-      ]);
-      let meta = {};
-      try {
-        meta = JSON.parse(metaBuffer.toString('utf8'));
-      } catch (_err) {
-        meta = {};
-      }
-      return {
-        exists: true,
-        dataBase64: graphBuffer.toString('base64'),
-        meta
-      };
-    } catch (err) {
-      if (err && err.code === 'ENOENT') {
-        return { exists: false };
-      }
-      throw err;
-    }
+    const record = await getRecoveryStore().read();
+    return record
+      ? { exists: true, dataBase64: record.graph.toString('base64'), meta: record.meta }
+      : { exists: false };
   });
 
   ipcMain.handle('desktop:clearRecoverySnapshot', async () => {
-    const paths = resolveRecoveryPaths();
-    await Promise.all([
-      fs.rm(paths.graphPath, { force: true }),
-      fs.rm(paths.metaPath, { force: true })
-    ]);
+    await getRecoveryStore().clear();
     return { ok: true };
   });
 

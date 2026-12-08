@@ -20,6 +20,7 @@
       scope: ctx.scope || null,
       scopeValue: ctx.scopeValue || null,
       scopeDataset: ctx.scopeDataset || null,
+      scopeKey: ctx.scopeKey || null,
       target: ctx.target || null
     };
   }
@@ -114,6 +115,7 @@
     manager.recordStateChange({
       label: options.label || 'style',
       scope: options.scope || null,
+      tabId: options.tabId || undefined,
       from: fromValue,
       to: toValue,
       equals: (hasAggregateState || scopedFrom) ? () => false : compare,

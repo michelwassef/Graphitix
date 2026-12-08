@@ -496,7 +496,8 @@
           setIfDefined(configPatch, 'yMin', cfg.yMin);
           setIfDefined(configPatch, 'yMax', cfg.yMax);
           if (cfg.axis && typeof cfg.axis === 'object') {
-            configPatch.axis = cloneValue(cfg.axis);
+            const { categoricalSeparators: _sourceReferences, ...axisStyle } = cfg.axis;
+            configPatch.axis = cloneValue(axisStyle);
           }
           return { config: configPatch };
         },
@@ -876,7 +877,8 @@
     if (!state.workspaceState || !Array.isArray(state.workspaceState.tabs)) {
       return [];
     }
-    return state.workspaceState.tabs.filter(tab => tab && !tab.isWelcome && tab.type);
+    return state.workspaceState.tabs.filter(tab => tab && !tab.isWelcome && tab.type
+      && tab.payload?.config?.inputData === undefined);
   }
 
   function getTabById(tabId) {

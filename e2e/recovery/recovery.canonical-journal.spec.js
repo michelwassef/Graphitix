@@ -1,12 +1,15 @@
 const { test, expect } = require('@playwright/test');
 const {
   openComponentFromWelcome,
-  clickExpectedExampleButton
+  clickExpectedExampleButton,
+  waitForDocumentOpenComplete
 } = require('../helpers/workspaceDriver');
 const { buildWorkspaceArchive, openWorkspaceArchiveBuffer } = require('../helpers/archiveDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
-const { clearRecoverySnapshot } = require('../helpers/recoveryDriver');
+const { clearRecoverySnapshot, seedRecoveryArchive } = require('../helpers/recoveryDriver');
+const { getComponentByType } = require('../../test-support/componentCatalog');
+const { waitForOwnerReady } = require('../../test-support/readiness');
 
 async function readJournalMeta(page) {
   return page.evaluate(() => new Promise(resolve => {
@@ -15,7 +18,7 @@ async function readJournalMeta(page) {
       const db = request.result;
       if (!db.objectStoreNames.contains('canonical-journal')) { db.close(); resolve(null); return; }
       const tx = db.transaction('canonical-journal', 'readonly');
-      const get = tx.objectStore('canonical-journal').get('meta');
+      const get = tx.objectStore('canonical-journal').get(window.Main.documentState.getRecoveryStorageKeys().journalMeta);
       get.onsuccess = () => { db.close(); resolve(get.result || null); };
       get.onerror = () => { db.close(); resolve(null); };
     };
@@ -26,7 +29,7 @@ async function readJournalMeta(page) {
 async function readLocalJournalMeta(page) {
   return page.evaluate(() => {
     try {
-      const raw = window.localStorage.getItem('graphitix.canonical-journal.v1');
+      const raw = window.localStorage.getItem(window.Main.documentState.getRecoveryStorageKeys().local);
       return raw ? JSON.parse(raw)?.meta || null : null;
     } catch (_err) {
       return null;
@@ -37,7 +40,7 @@ async function readLocalJournalMeta(page) {
 async function readLocalJournalTab(page, tabId) {
   return page.evaluate(({ tabId }) => {
     try {
-      const raw = window.localStorage.getItem('graphitix.canonical-journal.v1');
+      const raw = window.localStorage.getItem(window.Main.documentState.getRecoveryStorageKeys().local);
       const journal = raw ? JSON.parse(raw) : null;
       return journal?.tabs?.find(tab => String(tab?.id || '') === String(tabId)) || null;
     } catch (_err) {
@@ -47,24 +50,7 @@ async function readLocalJournalTab(page, tabId) {
 }
 
 async function clearIndexedDbCanonicalJournal(page) {
-  await page.evaluate(async () => {
-    const request = window.indexedDB.open('graphitix-document-state', 2);
-    const db = await new Promise((resolve, reject) => {
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error || new Error('IndexedDB open failed.'));
-    });
-    try {
-      if (!db.objectStoreNames.contains('canonical-journal')) return;
-      await new Promise((resolve, reject) => {
-        const transaction = db.transaction('canonical-journal', 'readwrite');
-        transaction.objectStore('canonical-journal').clear();
-        transaction.oncomplete = resolve;
-        transaction.onerror = () => reject(transaction.error || new Error('Journal clear failed.'));
-      });
-    } finally {
-      db.close();
-    }
-  });
+  await clearRecoverySnapshot(page, { clearSnapshot: false, clearLocalMirror: false });
 }
 
 async function readJournalTab(page, tabId) {
@@ -74,7 +60,7 @@ async function readJournalTab(page, tabId) {
       const db = request.result;
       if (!db.objectStoreNames.contains('canonical-journal')) { db.close(); resolve(null); return; }
       const tx = db.transaction('canonical-journal', 'readonly');
-      const get = tx.objectStore('canonical-journal').get(`tab:${tabId}`);
+      const get = tx.objectStore('canonical-journal').get(window.Main.documentState.getRecoveryStorageKeys().prefix + 'tab:' + tabId);
       get.onsuccess = () => { db.close(); resolve(get.result || null); };
       get.onerror = () => { db.close(); resolve(null); };
     };
@@ -186,13 +172,13 @@ test('canonical recovery journal preserves immediate Box control changes', async
   await expect(page.locator('#boxWhiskerRule')).toBeVisible({ timeout: 10_000 });
   const whiskerRule = page.locator('#boxWhiskerRule');
   await page.evaluate(() => {
-    localStorage.removeItem('graphitix.canonical-journal.v1');
+    localStorage.removeItem(window.Main.documentState.getRecoveryStorageKeys().local);
     window.__boxCheckpointAtChange = null;
     window.addEventListener('change', event => {
       if (event.target?.id !== 'boxWhiskerRule') return;
       const state = window.Main?.session?.workspaceState || {};
       const active = (state.tabs || []).find(tab => tab.id === state.activeTabId);
-      const journal = JSON.parse(localStorage.getItem('graphitix.canonical-journal.v1') || 'null');
+      const journal = JSON.parse(localStorage.getItem(window.Main.documentState.getRecoveryStorageKeys().local) || 'null');
       window.__boxCheckpointAtChange = {
         activeGraphType: active?.payload?.config?.graphType || null,
         activeWhiskerRule: active?.payload?.config?.whisker?.rule || null,
@@ -617,5 +603,260 @@ test('discarding one unsaved tab preserves another tab in the recovery journal',
     expect(payloadAfterRecovery).toEqual(payloadBeforeDiscard);
   } finally {
     page.off('dialog', dialogHandler);
+  }
+});
+
+
+test('canonical recovery retains published previews for inactive owners', async ({ page, browser, baseURL }, testInfo) => {
+  test.setTimeout(150_000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html');
+  for (const [index, type] of ['box', 'box', 'line'].entries()) {
+    await openComponentFromWelcome(page, getComponentByType(type), { first: index === 0, loadExample: true });
+    await waitForOwnerReady(page, { type, requireIdle: true });
+    if (index === 1) {
+      const selector = page.locator('#boxGraphType');
+      const other = await selector.locator('option').evaluateAll(options =>
+        options.find(option => !option.selected && !option.disabled).value);
+      await selector.selectOption(other);
+      await waitForOwnerReady(page, { type, requireIdle: true });
+    }
+  }
+  await page.evaluate(async () => {
+    await Main.session.flushCanonicalUserMutationState();
+    await Main.previews.awaitPendingCaptures();
+  });
+  const originals = await page.evaluate(() => Main.session.workspaceState.tabs
+    .filter(tab => tab.type && tab.id !== Main.session.workspaceState.activeTabId)
+    .map(tab => ({ id: tab.id, title: tab.title, preview: Main.previews.captureCurrentPreview(tab) })));
+  expect(originals).toHaveLength(2);
+  expect(originals.every(tab => tab.preview)).toBe(true);
+  expect(new Set(originals.map(tab => tab.preview.previewMarkup)).size).toBe(2);
+
+  // The actual coalesced journal must receive preview publication without an
+  // explicit save, recovery archive build, or another user mutation.
+  for (const tab of originals) {
+    await expect.poll(async () => (await readJournalTab(page, tab.id))?.previewMarkup, {
+      timeout: 15_000
+    }).toBe(tab.preview.previewMarkup);
+  }
+  const revision = await page.evaluate(() => Main.session.workspaceState.sessionRevision);
+  const local = await page.evaluate(() => {
+    if (!Main.documentState.persistCanonicalJournalNow()) throw new Error('Local journal write failed');
+    return localStorage.getItem(window.Main.documentState.getRecoveryStorageKeys().local);
+  });
+  expect(JSON.parse(local).meta.revision).toBe(revision);
+  for (const tab of originals) {
+    expect(JSON.parse(local).tabs.find(record => record.id === tab.id).previewMarkup)
+      .toBe(tab.preview.previewMarkup);
+  }
+  const origin = new URL(baseURL).origin;
+  const durable = await page.context().storageState({ indexedDB: true });
+  const db = durable.origins.find(entry => entry.origin === origin)?.indexedDB
+    ?.find(database => database.name === 'graphitix-document-state');
+  expect(db?.stores.some(store => store.name === 'canonical-journal')).toBe(true);
+  // The competing recovery archive deliberately contains only one graph.
+  // Recovery must keep the newer three-owner canonical journal, not select
+  // an older revision merely because it has a richer render checkpoint.
+  const olderArchive = await buildWorkspaceArchive(page, { scope: 'tab', useWorker: false });
+  const localOnly = { cookies: [], origins: [{
+    origin, localStorage: [{ name: 'graphitix.canonical-journal.v1', value: local }]
+  }] };
+  const durableOnly = { cookies: [], origins: [{ origin, localStorage: [], indexedDB: [{
+    ...db, stores: db.stores.map(store => store.name === 'snapshots' ? { ...store, records: [] } : store)
+  }] }] };
+  const cases = [
+    { name: 'local-only', storageState: localOnly },
+    { name: 'indexeddb-only', storageState: durableOnly },
+    { name: 'newer-journal', storageState: localOnly, competingArchive: true }
+  ];
+  for (const { name, storageState, competingArchive } of cases) {
+    const context = await browser.newContext({ baseURL, storageState });
+    try {
+      const recovered = await context.newPage();
+      recovered.on('dialog', dialog => dialog.accept());
+      await installLocalCdnOverrides(recovered);
+      if (competingArchive) {
+        const seedUrl = origin + '/preview-recovery-seed';
+        await recovered.route(seedUrl, route => route.fulfill({ contentType: 'text/html', body: '<html></html>' }));
+        await recovered.goto(seedUrl);
+        await seedRecoveryArchive(recovered, olderArchive.base64, { revision: revision - 1, tabCount: 1 });
+      }
+      await recovered.goto('/index.html');
+      await recovered.waitForFunction(() => Main.session.workspaceState.tabs.filter(tab => tab.type).length === 3);
+      await waitForDocumentOpenComplete(recovered);
+      await waitForOwnerReady(recovered, { type: 'line', requireIdle: true });
+      const before = await recovered.evaluate(() => ({
+        active: Main.session.workspaceState.activeTabId,
+        revision: Main.session.workspaceState.sessionRevision
+      }));
+      await recovered.locator('#workspaceGalleryButton').click();
+      const gallery = recovered.locator('#workspaceGallery');
+      await expect(gallery.locator('[data-gallery-tab-id] img')).toHaveCount(3);
+      for (const original of originals) {
+        const owner = await recovered.evaluate(({ title, preview }) => {
+          const tab = Main.session.workspaceState.tabs.find(candidate => candidate.title === title);
+          if (!tab) return null;
+          return {
+            id: tab.id,
+            matches: tab.previewMarkup === Main.session.remapRuntimeWorkspaceString(preview.previewMarkup, tab.id),
+            status: Main.previews.getGalleryPreview(tab).status,
+            mounted: !!Main.session.workspaceState.loadedWorkspaces[tab.id]
+          };
+        }, original);
+        expect(owner).toMatchObject({ matches: true, status: 'ready', mounted: false });
+        const image = gallery.locator('[data-gallery-tab-id="' + owner.id + '"] img');
+        await expect(image).toBeVisible();
+        await expect.poll(() => image.evaluate(node => node.complete && node.naturalWidth > 0)).toBe(true);
+      }
+      await gallery.getByRole('button', { name: 'Expand gallery' }).click();
+      await expect(gallery.locator('[data-gallery-tab-id] img')).toHaveCount(3);
+      await recovered.screenshot({ path: testInfo.outputPath(name + '-gallery.png') });
+      await gallery.getByRole('button', { name: 'Back to graph' }).click();
+      for (const original of originals) {
+        const owner = await recovered.evaluate(title => Main.session.workspaceState.tabs.find(tab => tab.title === title).id, original.title);
+        await recovered.locator('#workspaceTabsList [data-tab-id="' + owner + '"]').hover();
+        await expect(recovered.locator('.workspace-tab__preview-tooltip[data-tab-id="' + owner + '"]')).toBeVisible();
+      }
+      expect(await recovered.evaluate(() => ({
+        active: Main.session.workspaceState.activeTabId,
+        revision: Main.session.workspaceState.sessionRevision
+      }))).toEqual(before);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+// Seed the persisted state in a new browser context, without running a graceful
+// unload or allowing a newly generated rich checkpoint to mask the witness.
+async function withSeededRecovery(browser, baseURL, archive, meta, local, inspect) {
+  const origin = new URL(baseURL).origin;
+  const context = await browser.newContext({
+    baseURL,
+    ...(local ? { storageState: { cookies: [], origins: [{
+      origin, localStorage: [{ name: 'graphitix.canonical-journal.v1', value: local }]
+    }] } } : {})
+  });
+  try {
+    const recovered = await context.newPage();
+    await installLocalCdnOverrides(recovered);
+    const seedUrl = origin + '/recovery-seed';
+    await recovered.route(seedUrl, route => route.fulfill({ contentType: 'text/html', body: '<html></html>' }));
+    await recovered.goto(seedUrl);
+    await seedRecoveryArchive(recovered, archive.base64, meta);
+    let offered = false;
+    recovered.on('dialog', dialog => {
+      offered = true;
+      return dialog.accept();
+    });
+    await recovered.goto('/index.html');
+    await recovered.waitForFunction(() => !!Main.session.getActiveTab()?.type);
+    await waitForDocumentOpenComplete(recovered);
+    expect(offered).toBe(true);
+    return await inspect(recovered);
+  } finally {
+    await context.close();
+  }
+}
+
+test('repeated recovery retains edits made after restarting the renderer', async ({ page, browser, baseURL }) => {
+  test.setTimeout(150_000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html');
+  await openComponentFromWelcome(page, getComponentByType('box'), { first: true, loadExample: true });
+  await waitForOwnerReady(page, { type: 'box', requireIdle: true });
+  const archive = await buildWorkspaceArchive(page, { scope: 'workspace' });
+  const meta = { revision: 100, tabCount: 1 };
+
+  const local = await withSeededRecovery(browser, baseURL, archive, meta, null, async recovered => {
+    await waitForOwnerReady(recovered, { type: 'box', requireIdle: true });
+    const mutation = await recovered.evaluate(() => {
+      const session = Main.session;
+      const owner = session.getActiveTab();
+      const before = session.workspaceState.sessionRevision;
+      owner.title = 'Edited after recovery';
+      session.markSessionDirty('recovery-rename', { tabId: owner.id, origin: 'user' });
+      if (!Main.documentState.persistCanonicalJournalNow()) throw new Error('Journal write failed');
+      return { before, local: localStorage.getItem(window.Main.documentState.getRecoveryStorageKeys().local) };
+    });
+    expect(mutation.before).toBeGreaterThan(meta.revision);
+    expect(JSON.parse(mutation.local).meta.revision).toBeGreaterThan(mutation.before);
+    return mutation.local;
+  });
+  await withSeededRecovery(browser, baseURL, archive, meta, local, async recovered => {
+    await waitForOwnerReady(recovered, { type: 'box', requireIdle: true });
+    expect(await recovered.evaluate(() => Main.session.getActiveTab().title)).toBe('Edited after recovery');
+  });
+});
+
+test('invalid local mirror cannot mask a valid complete checkpoint', async ({ page, browser, baseURL }) => {
+  test.setTimeout(120_000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html');
+  await openComponentFromWelcome(page, getComponentByType('box'), { first: true, loadExample: true });
+  await waitForOwnerReady(page, { type: 'box', requireIdle: true });
+  const archive = await buildWorkspaceArchive(page, { scope: 'workspace' });
+  const invalid = JSON.stringify({
+    meta: { kind: 'canonical-journal', version: 2, dirty: true, revision: 101, tabOrder: ['missing'], datasets: [] },
+    tabs: [], datasets: []
+  });
+  await withSeededRecovery(browser, baseURL, archive, { revision: 100, tabCount: 1 }, invalid, async recovered => {
+    expect(await recovered.evaluate(() => Main.session.workspaceState.tabs.filter(tab => tab.type).map(tab => tab.type)))
+      .toEqual(['box']);
+  });
+});
+
+test('newer journal reuses only exact checkpoints from the same recovery document', async ({ page, browser, baseURL }) => {
+  test.setTimeout(150_000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html');
+  for (const [index, type] of ['box', 'box', 'line'].entries()) {
+    await openComponentFromWelcome(page, getComponentByType(type), { first: index === 0, loadExample: true });
+    await waitForOwnerReady(page, { type, requireIdle: true });
+  }
+  await page.evaluate(async () => {
+    await Main.session.flushCanonicalUserMutationState();
+    await Main.previews.awaitPendingCaptures();
+    Main.documentState.persistCanonicalJournalNow();
+  });
+  const archive = await buildWorkspaceArchive(page, { scope: 'workspace' });
+  const before = await page.evaluate(() => {
+    const s = Main.session;
+    const owners = s.workspaceState.tabs.filter(tab => tab.type === 'box');
+    const journal = JSON.parse(localStorage.getItem(window.Main.documentState.getRecoveryStorageKeys().local));
+    return {
+      identity: journal.meta.recoveryDocumentId, revision: s.workspaceState.sessionRevision,
+      owners: owners.map(tab => ({ id: tab.id, title: tab.title, cache: !!s.getCurrentRenderCacheCheckpoint(tab) }))
+    };
+  });
+  expect(before.identity).toBeTruthy();
+  expect(before.owners.every(tab => tab.cache)).toBe(true);
+  const local = await page.evaluate(id => {
+    const s = Main.session;
+    const changed = s.workspaceState.tabs.find(tab => tab.id === id);
+    const payload = structuredClone(changed.payload);
+    payload.data[1][0] = 123456;
+    s.commitTabPayload(changed, payload, { reason: 'cache-provenance-witness', origin: 'user' });
+    return localStorage.getItem(window.Main.documentState.getRecoveryStorageKeys().local);
+  }, before.owners[1].id);
+  expect(JSON.parse(local).meta.revision).toBeGreaterThan(before.revision);
+  for (const sameLineage of [true, false]) {
+    const meta = { revision: before.revision, tabCount: 3,
+      updatedAt: JSON.parse(local).meta.updatedAt - 1000,
+      recoveryDocumentId: sameLineage ? before.identity : 'unrelated-document' };
+    await withSeededRecovery(browser, baseURL, archive, meta, local, async recovered => {
+      await waitForOwnerReady(recovered, { type: 'line', requireIdle: true });
+      const result = await recovered.evaluate(() => {
+        const s = Main.session;
+        return s.workspaceState.tabs.filter(tab => tab.type === 'box').map(tab => ({
+          cache: !!s.getCurrentRenderCacheCheckpoint(tab),
+          mounted: !!s.workspaceState.loadedWorkspaces[tab.id],
+          firstCell: tab.payload.data[1][0]
+        }));
+      });
+      expect(result[0]).toMatchObject({ cache: sameLineage, mounted: false });
+      expect(result[1]).toMatchObject({ cache: false, mounted: false, firstCell: 123456 });
+    });
   }
 });

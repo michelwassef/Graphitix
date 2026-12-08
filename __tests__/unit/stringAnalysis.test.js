@@ -3,6 +3,7 @@
 
 describe('Shared.stringAnalysis', () => {
   let stringAnalysis;
+  let originalFetch;
 
   function makeResponse(body, ok = true, status = 200, isJson = true) {
     return {
@@ -14,11 +15,15 @@ describe('Shared.stringAnalysis', () => {
   }
 
   beforeEach(() => {
+    originalFetch = window.fetch;
+    window.fetch = undefined;
     jest.resetModules();
     delete window.Shared;
     require('../../js/shared/stringAnalysis.js');
     stringAnalysis = window.Shared.stringAnalysis;
   });
+
+  afterEach(() => { window.fetch = originalFetch; });
 
   test('exposes expected API surface', () => {
     expect(typeof stringAnalysis.resolveSpeciesCode).toBe('function');

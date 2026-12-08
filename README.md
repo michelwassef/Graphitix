@@ -1,203 +1,142 @@
 # Graphitix
 
-Graphitix is a browser-based scientific plotting and statistics application. It turns spreadsheet-style data into publication-ready figures, statistical reports, and reusable multi-tab workspaces.
+Graphitix is free and open-source scientific graphing and statistical analysis software designed to make working with data as intuitive as possible.
 
-Open the web app here: **https://michelwassef.github.io/Graphitix/**
+[**Open Graphitix**](https://michelwassef.github.io/Graphitix/) · Runs in your browser · No account or installation required
 
-Graphitix runs in the browser and is designed for static hosting. Most work is done locally in the page: enter data, import a file, build graphs, run analyses, export figures, or save the full workspace as a `.graph` archive.
+The idea is simple: keep your data, graph and statistical results together in the same tab. You can interact directly with your graphs, adjust their appearance using context-sensitive toolbars, and organize your work across multiple independent or linked tabs.
 
-## What Graphitix Does
+Graphitix takes a graph-first approach, with an emphasis on ease of use, flexibility and fine control over data visualization. Alongside conventional scientific plots, it offers heatmaps, dimensionality reduction, Venn diagrams, UpSet plots and interactive 3D visualizations.
 
-- Creates publication-style scientific graphs from tabular data.
-- Combines editable data tables, graph controls, statistics, and exports in one workspace.
-- Supports many independent tabs in the same session.
-- Preserves tab state, graph size, styling, analysis settings, results, notes, previews, and render caches in `.graph` files.
-- Reopens saved files so they behave like the original live workspace.
-- Imports common data formats, including CSV, TSV, TXT, Excel, ODS, Graphitix archives, and experimental Prism/PZFX data tables.
-- Exports figures as SVG and PNG.
-- Provides built-in statistical summaries, tests, regression models, diagnostics, and comparison tools.
-- Includes optional GO enrichment, STRING network, and UniProt integrations for biological datasets.
-- Can be used as the hosted web app, opened locally from `index.html`, or packaged with the optional Electron desktop wrapper.
+Graphitix also offers extensive read and write support for GraphPad Prism files, going well beyond simple data import.
 
-## Main Interface
+<p align="center">
+  <img src="assets/welcome-examples/box.svg" alt="Box plot with individual points and statistical annotations" width="23%" />
+  <img src="assets/welcome-examples/pca.svg" alt="Principal component analysis plot" width="23%" />
+  <img src="assets/welcome-examples/venn.svg" alt="Set intersections" width="23%" />
+  <img src="assets/welcome-examples/surface.svg" alt="Three-dimensional surface plot" width="23%" />
+</p>
 
-The app opens on a graph finder. You can search for a graph type, start from a blank graph, load an example, drag in a file, or open an existing Graphitix archive.
+## Getting started
 
-Each workspace uses a consistent layout:
+1. [Open Graphitix](https://michelwassef.github.io/Graphitix/).
+2. Explore a built-in example, paste your own data from a spreadsheet, or open a data file.
+3. Choose a graph type, click on graph elements to customize their appearance, and run statistical analyses.
+4. Save your project as a `.graph` file to continue working on it later.
 
-- Left side: spreadsheet-like AG Grid table for data entry and import.
-- Right side: graph output, graph controls, statistics, notes, and exports.
-- Bottom tab bar: multiple graph tabs, duplication, tab saving, drag reordering, and tab-specific state.
+A searchable user guide is available under **Help & About → User guide**, accessible from the Welcome screen or the Help toolbar in any graph.
 
-Graph tabs are isolated from each other. Data, styling, statistics, cached results, graph dimensions, preview images, and undo history are stored per tab.
+## Main features
 
-## Supported Graphs
+- **Direct graph editing.** Click on traces, symbols, axes or labels to access the relevant formatting controls. Adjust colors, symbols, fill patterns, line widths, fonts and other properties, drag labels into place, and set precise figure dimensions.
+- **Excel-like data manipulation.** Work with your data directly beside the graph using familiar spreadsheet tools: copy and paste, transpose, sort, reorder rows and columns, use formulas, and undo or redo edits where supported. You can also exclude observations from an analysis without deleting them from the dataset.
+- **Independent and linked tabs.** Work on different datasets within the same project, or create multiple graphs linked to a common dataset, each with its own formatting and statistical settings. Browse your open figures in the graph gallery.
+- **Data transformations.** Apply logarithmic transformations, normalization, centering or custom mathematical expressions while preserving the original data.
+- **Consistent figure formatting.** Use Match Styles to apply selected appearance settings across compatible graphs, without changing their underlying data.
 
-| Area | Graphs and analyses |
+## Graph types
+
+| Application | Visualizations |
 | --- | --- |
-| Distribution charts | Box plots, notched box plots, violin plots, bar plots, individual-value strip plots, summary overlays, point connections, error bars, significance annotations |
-| XY plots | 2D scatter, bubble plots, 3D scatter, volcano plots, MA plots, grouped points, labels, regression, trendlines, density coloring |
-| Line and area charts | Line charts, area charts, time-series style plots, regression, correlation, forecasting, error bars |
-| Histogram and density | Histograms, frequency distributions, density plots, PDF/CDF overlays, bin controls, distribution fitting |
-| Heatmap and clustering | Data-value heatmaps, row/column correlation heatmaps, clustering, dendrograms, matrix summaries |
-| Dimensionality reduction | PCA, MDS, t-SNE, UMAP, 2D and 3D views, scree summaries, loadings tables, biplot-style outputs |
-| 3D surface | Grid and point-based 3D surface plots, interpolation, rotation, color ramps |
-| Classification curves | ROC curves, precision-recall curves, AUC/AP metrics, threshold tables, model comparisons |
-| Survival analysis | Kaplan-Meier curves, censoring, confidence intervals, log-rank tests, Cox regression |
-| Proportions | Pie charts, donut charts, stacked bars, observed/expected comparisons |
-| Sets | Venn diagrams, UpSet plots, overlap counts, region inspection, enrichment/network analysis |
+| Group comparisons | Box, notched box, violin, bar and individual-value plots |
+| Relationships between variables | Scatter and bubble plots, volcano and MA plots |
+| Changes over time or across conditions | Line and area plots, individual values and connected means |
+| Distributions | Histograms, density plots, frequency and cumulative distributions |
+| Matrix visualization | Value and correlation heatmaps, clustering and dendrograms |
+| Dimensionality reduction | PCA, MDS, t-SNE and UMAP, scree plots and loadings |
+| Three-dimensional visualization | Interactive 3D scatter, line, PCA and surface plots |
+| Classifier performance | ROC and precision–recall curves |
+| Survival analysis | Kaplan–Meier curves |
+| Proportions | Pie, donut and stacked bar charts |
+| Set intersections | Venn diagrams and UpSet plots |
 
-## Data Input
+<p align="center">
+  <img src="assets/welcome-examples/scatter.svg" alt="Scatter plot with a fitted trend" width="23%" />
+  <img src="assets/welcome-examples/heatmap.svg" alt="Clustered heatmap" width="23%" />
+  <img src="assets/welcome-examples/roc.svg" alt="Receiver operating characteristic curve" width="23%" />
+  <img src="assets/welcome-examples/survival.svg" alt="Survival curves" width="23%" />
+</p>
 
-Graphitix uses AG Grid-backed tables with spreadsheet-style behavior:
+## Statistical analysis
 
-- Paste data directly from spreadsheets.
-- Paste transposed data from the context menu.
-- Import CSV, TSV, TXT, XLS, XLSX, ODS, `.graph`, `.json`, `.prism`, and `.pzfx` files.
-- Preview imported data and choose delimiter, sheet, start row, title row, and trimming options.
-- Sort and reorder columns where supported.
-- Use undo/redo for table and graph edits.
-- Use formula-enabled cells in supported workspaces, with raw formula preservation and computed values.
-- Keep large parsed datasets cached for faster tab switching and reopening.
+Statistical analyses are integrated into the graphing workspace, allowing you to inspect and interpret results alongside the corresponding figure.
 
-Prism/PZFX import is experimental. Graphitix imports data tables from those files; it does not preserve Prism graph settings or export back to Prism/PZFX.
+Depending on the graph type and data structure, available analyses include:
 
-## Saving and Reopening Work
+- Descriptive statistics and measures of uncertainty.
+- Parametric and non-parametric tests, ANOVA, multiple comparisons and effect sizes.
+- Linear and nonlinear regression, confidence and prediction intervals, and model diagnostics.
+- Distribution fitting and forecasting.
+- Correlation analysis and clustering.
+- ROC and precision–recall analysis, AUC, average precision and model comparisons.
+- Log-rank tests and Cox regression.
+- Set overlap statistics and enrichment analysis.
 
-Graphitix saves work as `.graph` archives. A saved archive can contain one tab or the full workspace.
+Where supported, statistical results can be added directly to the figure as significance annotations, fitted curves, confidence bands or compact summary tables. Detailed results can also be inspected and exported separately.
 
-Saved archives include:
+The built-in user guide lists the statistical analyses available for each graph type. The [statistical validation framework](docs/statistical-validation-framework.md) describes how statistical implementations are tested against independent reference calculations.
 
-- data tables and headers
-- graph type and subtype
-- styling and publication settings
-- graph dimensions and layout
-- analysis settings and statistical results
-- notes and embedded result tables
-- 2D/3D view state where supported
-- cached render data for faster reopen
-- tab titles, previews, and tab order
+## Data import and export
 
-You can reopen a file into the current workspace or replace the current tabs. The app also tracks unsaved changes and prompts before destructive replacement.
+- **Data import:** CSV, TSV, TXT, Excel (`.xls`, `.xlsx`), and ODS, as well as direct paste from spreadsheets. Import options include sheet selection, delimiters and header configuration, where applicable.
+- **Input formats:** Individual observations, grouped replicates or precomputed summary statistics, such as means and uncertainty estimates, depending on the graph type.
+- **Figure export:** SVG for further editing in vector graphics software, or PNG for raster images. Some SVG exports include raster elements.
+- **Data export:** Data tables, transformed datasets and statistical results, where available.
 
-## Styling and Export
+## Saving and reopening projects
 
-Graphitix is built for figure preparation:
+A single `.graph` file can contain multiple graph tabs, including their datasets, graph dimensions, formatting, statistical settings and results, notes, linked dataset relationships and previews.
 
-- SVG export for editable vector output.
-- PNG export for direct use in documents and slides.
-- Shared styling controls for fonts, labels, axes, colors, legends, symbols, line widths, opacity, and graph sizing.
-- Publication style presets and style synchronization across selected tabs.
-- Editable labels and draggable graph text in supported workspaces.
-- 3D rotation and persisted camera/view settings for 3D graphs.
+Unlike an exported SVG or PNG figure, a `.graph` project retains the underlying data and analysis settings, allowing you to reopen it and continue editing your graphs.
 
-## Statistics
+The `.graph` format is based on a ZIP archive containing project settings and data tables.
 
-Statistics are built into the relevant graph workspaces instead of being separated into another tool.
+## GraphPad Prism compatibility
 
-| Workspace | Statistical support |
-| --- | --- |
-| Distribution charts | Group comparisons, paired/unpaired tests, ANOVA-style workflows, non-parametric alternatives, multiple comparisons, effect sizes, assumptions, trend checks, and outlier screening |
-| XY plots | Correlation, regression families, confidence/prediction intervals, residual diagnostics, grouped comparisons, and differential-expression summaries for volcano/MA views |
-| Line and area charts | Correlation, regression, model diagnostics, error summaries, ARIMA forecasting, and Holt-Winters forecasting |
-| Histogram and density | Descriptive statistics, bin summaries, density estimates, distribution fits, PDF/CDF overlays, and fit diagnostics |
-| Heatmap and clustering | Matrix summaries, row/column correlation views, clustering summaries, and dendrogram-based exploration |
-| Dimensionality reduction | PCA variance summaries, loadings, MDS stress/inertia summaries, t-SNE/UMAP projection reporting, and 2D/3D group summaries |
-| Classification curves | ROC AUC, PR average precision, threshold metrics, uncertainty summaries, DeLong comparison, bootstrap, and permutation workflows |
-| Survival analysis | Kaplan-Meier summaries, censoring-aware curves, log-rank family tests, pairwise comparisons, Cox modeling, and hazard-ratio reporting |
-| Proportions | Observed/expected summaries, chi-square goodness-of-fit, contingency-style comparisons, and part-to-whole reporting |
-| Sets | Overlap counts, hypergeometric overlap testing, region summaries, GO enrichment, STRING network retrieval, and UniProt-assisted annotation |
-| 3D surface | X/Y/Z summaries, grid/point inspection, interpolation-aware views, and persisted 3D orientation for reproducible visual review |
+Although Graphitix takes a different approach to graphing and statistical analysis, extensive support for GraphPad Prism files is an important feature of the software.
 
-## Privacy and External Services
+Compatibility goes well beyond importing data tables. Graphitix can reconstruct supported graphs, including their formatting, dimensions, axis settings, statistical analysis parameters and relationships between datasets. Supported imported graphs and analyses become native, editable Graphitix workspaces.
 
-The core app is client-side. Data entry, plotting, most statistics, saving, and exporting run in the browser.
+Graphitix supports both `.prism` and `.pzfx` files, can retain the original Prism source within a `.graph` project, and can write supported modifications back to separate Prism files. This makes it possible to continue working with existing Prism projects, exchange files with colleagues using Prism, or gradually transition to Graphitix.
 
-External network access is used for:
+Prism compatibility is under active development and, although extensive, is not yet complete. Some graph types, statistical analyses and formatting options may not be fully supported. Import and export details should be reviewed, imported data and statistical results checked against the original, and exported files verified in Prism. Original Prism files are not overwritten.
 
-- CDN-loaded runtime libraries when using the hosted/static app.
-- Optional GO enrichment requests.
-- Optional STRING network requests.
-- Optional UniProt lookups.
+## Local processing and privacy
 
-## Project Structure
+Most data processing, graph rendering and statistical analyses take place locally in your browser. Venn's automatic species detection may send up to 20 supplied gene identifiers in separate requests to MyGene.info when no cached detection is available. Optional GO enrichment, STRING network and UniProt features also contact external services and may transmit identifiers. Use these features only with data you are authorized to submit.
 
-- `index.html`: application shell and workspace markup.
-- `css/style.css`: main stylesheet.
-- `js/main/`: session, tabs, loading, previews, prompts, and workspace orchestration.
-- `js/shared/`: shared services for grids, imports, exports, archives, statistics, styling, undo, workers, themes, and integrations.
-- `js/components/`: graph-specific modules.
-- `js/workers/`: background workers for heavier archive, box, scatter, PCA, and heatmap work.
-- `libs/`: vendored browser libraries used by the static app.
-- `__tests__/`: Jest tests.
-- `e2e/`: Playwright browser tests.
-- `scripts/`: build, validation, benchmark, architecture, and diagnostic scripts.
-- `docs/`: architecture, contracts, persistence schema, and statistical validation notes.
-- `desktop/`: optional Electron wrapper. The web app is the source; desktop assets are synchronized from it.
+An optional Electron desktop version can also be built from the repository.
 
-## Development
+## Desktop versions
 
-Requirements:
+Graphitix is currently available as a browser-based application. Standalone desktop versions are planned, and an Electron-based desktop version is already under development.
 
-- Node.js 20+ recommended.
-- Python 3.10+ with NumPy and SciPy for the independent statistical oracle tests.
+## Feedback and contributions
 
-Common commands:
+Bug reports, feature requests and suggestions for improving Graphitix are welcome through [GitHub Issues](https://github.com/michelwassef/Graphitix/issues).
 
-- `npm install`
-- `npm test`
-- `npm run test:stats`
-- `npm run test:e2e`
-- `npm run test:e2e:contracts`
-- `npm run test:e2e:matrix`
-- `npm run bench`
-- `npm run pages:check`
+When reporting a problem, please include the graph type, steps to reproduce it and, where possible, a small non-confidential example dataset.
 
-Desktop commands:
+### Development
 
-- `npm run desktop:dev`
-- `npm run desktop:sync`
-- `npm run desktop:build`
-- `npm run desktop:build:portable`
-- `npm run desktop:build:installer`
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup instructions, software requirements, testing and development guidelines.
 
-## Validation
+To run Graphitix locally after installing a supported version of Node.js:
 
-The test suite covers:
+```bash
+npm ci
+npm run e2e:serve
+```
 
-- component lifecycle and tab isolation
-- file reopen and archive round trips
-- render-cache restoration
-- table import and clipboard behavior
-- formula handling
-- graph sizing and resize behavior
-- export behavior
-- shared styling and themes
-- statistical engines and statistical UI panels
-- browser-level workflows through Playwright
-- differential statistical checks against a Python/SciPy oracle
+Open [http://127.0.0.1:4173/index.html](http://127.0.0.1:4173/index.html).
 
-More detail is available in:
+Additional project documentation:
 
-- `AGENTS.md` — normative engineering and ownership rules
-- `ARCHITECTURE.md` — current runtime structure and orientation
-- `issues.txt` — verified open engineering work
-- `CHANGELOG.md` — completed changes
-- `CONTRIBUTING.md` — development and validation workflow
-- `docs/development/main-bootstrap.md`
-- `docs/development/module-call-map.md`
-- `docs/development/component-contracts.md`
-- `docs/development/state-persistence-schema.md`
-- `docs/statistical-validation-framework.md`
-
-## Deployment
-
-The web app is deployed to GitHub Pages:
-
-https://michelwassef.github.io/Graphitix/
-
-The repository includes a Pages check/build flow. `npm run pages:check` validates the static app and builds the `_site/` artifact used by the GitHub Pages workflow.
+- [Engineering guidelines](AGENTS.md)
+- [Software architecture](ARCHITECTURE.md)
+- [Known issues and planned improvements](issues.txt)
+- [Statistical validation framework](docs/statistical-validation-framework.md)
 
 ## License
 
-Graphitix is licensed under the MIT License. See `LICENSE`.
+Graphitix is released under the [MIT license](LICENSE).

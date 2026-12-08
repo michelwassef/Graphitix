@@ -9,6 +9,34 @@ const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
 const COMPONENT = { type: 'line', pageId: 'linePage', exampleButtonId: 'lineLoadExample' };
 const TOOLBAR_PANEL = '.font-toolbar-host[data-font-toolbar-scope="line"] .line-uncertainty-inline-panel:visible';
 
+test('Line keeps the full uncertainty option in the picker and its trigger inside a narrow panel', async ({page}) => {
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html');
+  await openLineTab(page, {first: true});
+
+  const display = page.getByRole('combobox', {name: 'Uncertainty display', exact: true});
+  const label = 'Individual values (replicates connected)';
+  await display.evaluate(select => { select.closest('label').style.inlineSize = '240px'; });
+  await display.selectOption('individual');
+  const option = display.locator('option[value="individual"]');
+  await expect(option).toHaveText(label);
+  await expect.poll(() => display.evaluate(select => select.scrollWidth - select.clientWidth)).toBeLessThanOrEqual(0);
+
+  if (await display.evaluate(select => CSS.supports('appearance', 'base-select'))) {
+    const selected = display.locator('selectedcontent');
+    await expect(selected).toHaveText(label);
+    expect(await selected.evaluate(node => node.scrollWidth - node.clientWidth)).toBeGreaterThan(0);
+    await expect(selected).toHaveCSS('text-overflow', 'ellipsis');
+    expect(await display.evaluate(select => getComputedStyle(select, '::picker-icon').flexShrink)).toBe('0');
+    await display.focus();
+    await page.keyboard.press('Enter');
+    await expect(option).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(display).toBeFocused();
+    await expect(display).toHaveValue('individual');
+  }
+});
+
 async function getLineTabIds(page) {
   return page.evaluate(() => {
     const state = window.Main?.session?.workspaceState;
@@ -86,7 +114,7 @@ async function openUncertaintyToolbar(page) {
 async function configureViaToolbar(page, mode, transparency = 80) {
   await openUncertaintyToolbar(page);
   const panel = page.locator(TOOLBAR_PANEL);
-  await panel.locator('select[aria-label="Uncertainty display"]').selectOption(mode);
+  await page.locator('[data-xy-uncertainty-controls]:visible select[aria-label="Uncertainty display"]').selectOption(mode);
   if (mode === 'band') {
     await panel.locator('input[aria-label="Uncertainty band transparency"]').evaluate((input, value) => {
       input.value = String(value);
@@ -152,7 +180,7 @@ async function readLineAdvisorState(page, tabId) {
       answers: { ...(advisor.answers || {}) },
       lastApplied: advisor.lastApplied ? { ...advisor.lastApplied } : null,
       payloadAnswer: tab?.payload?.config?.advisorState?.answers?.measurement || null,
-      selectedMeasurement: root?.querySelector('input[name="line-advisor-measurement"]:checked')?.value || null,
+      selectedMeasurement: root?.querySelector('input[data-advisor-question="line-advisor-measurement"]:checked')?.value || null,
       statType: root?.querySelector('#lineStatType')?.value || null
     };
   }, tabId);
@@ -165,7 +193,9 @@ async function setLineAdvisorMeasurement(page, tabId, value) {
     await toggle.click();
   }
   const before = await readLineAdvisorState(page, tabId);
-  await advisor.locator(`input[name="line-advisor-measurement"][value="${value}"]`).check();
+  const choice = advisor.locator(`input[data-advisor-question="line-advisor-measurement"][value="${value}"]`);
+  await expect(choice).toHaveAttribute('name', `line-advisor-measurement-${tabId}`);
+  await choice.check();
   await page.waitForFunction(({ id, expected }) => {
     const tab = (window.Main?.session?.workspaceState?.tabs || []).find(item => item?.id === id) || null;
     return tab?.payload?.config?.advisorState?.answers?.measurement === expected;
@@ -200,8 +230,7 @@ test('grouped Line uncertainty and advisor state stay isolated across tab switch
   const secondTabId = await openLineTab(page, { first: false });
   expect(secondTabId).not.toBe(firstTabId);
   await openUncertaintyToolbar(page);
-  const secondPanel = page.locator(TOOLBAR_PANEL);
-  await expect(secondPanel.locator('select[aria-label="Uncertainty display"]')).toHaveValue('bars');
+  await expect(page.locator('[data-xy-uncertainty-controls]:visible select[aria-label="Uncertainty display"]')).toHaveValue('bars');
   const secondDefault = await readLineUncertaintyState(page);
 
   // Mutate the second tab through the same toolbar. Distinct transparency values

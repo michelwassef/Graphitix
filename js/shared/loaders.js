@@ -12,7 +12,7 @@
     Shared.debug(`Debug: loaders.${name}.${phase}`, detail || {}); // Debug: loader lifecycle trace
   }
 
-  function createScriptLoader({ name, url, globalKey }) {
+  function createScriptLoader({ name, url, globalKey, moduleName, timeoutMs }) {
     const state = loaderState[name] = loaderState[name] || { promise: null };
     return function lazyLoader() {
       const existing = globalKey ? global[globalKey] : undefined;
@@ -23,6 +23,17 @@
       if (state.promise) {
         debugLog(name, 'pending', { url });
         return state.promise;
+      }
+      if (moduleName && typeof require === 'function') {
+        try {
+          const loaded = require(moduleName);
+          if (loaded) {
+            global[globalKey] = loaded;
+            return Promise.resolve(loaded);
+          }
+        } catch (error) {
+          debugLog(name, 'requireError', { message: error.message });
+        }
       }
       if (!global.document || !global.document.createElement) {
         debugLog(name, 'noDocument', { hasDocument: !!global.document });
@@ -37,7 +48,18 @@
         } else {
           script.setAttribute('data-loader', name);
         }
+        const finish = () => {
+          if (timer != null) global.clearTimeout(timer);
+          script.onload = script.onerror = null;
+        };
+        const timer = timeoutMs ? global.setTimeout(() => {
+          finish();
+          script.remove();
+          state.promise = null;
+          reject(new Error(`Timed out loading ${name} script`));
+        }, timeoutMs) : null;
         script.onload = () => {
+          finish();
           const loaded = globalKey ? global[globalKey] : undefined;
           if (!loaded) {
             state.promise = null;
@@ -49,6 +71,7 @@
           resolve(loaded);
         };
         script.onerror = (err) => {
+          finish();
           state.promise = null;
           const message = err?.message || 'unknown error';
           debugLog(name, 'error', { message, url });
@@ -77,5 +100,13 @@
     name: 'zip',
     url: 'libs/jszip.min.js',
     globalKey: 'JSZip'
+  });
+
+  Shared.lazyPako = Shared.lazyPako || createScriptLoader({
+    name: 'pako',
+    url: 'libs/pako.min.js',
+    globalKey: 'pako',
+    moduleName: 'pako',
+    timeoutMs: 5000
   });
 })(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));

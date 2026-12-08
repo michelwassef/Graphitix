@@ -44,8 +44,14 @@
     }
   }
 
+  // Interaction geometry is not paintable graph geometry, even when it
+  // shares the axis-control role or carries a legacy cached visual binding.
+  function isPaintable(node){
+    return node?.nodeType === 1 && node.dataset?.axisHitTarget !== '1';
+  }
+
   function isTargetFor(node, descriptor){
-    if(!node || node.getAttribute?.(TARGET_ATTR) !== '1'){
+    if(!isPaintable(node) || node.getAttribute?.(TARGET_ATTR) !== '1'){
       return false;
     }
     const dataset = node.dataset || {};
@@ -62,7 +68,7 @@
     const channel = normalizeToken(options.channel);
     const tabId = normalizeToken(options.tabId);
     const key = normalizeToken(options.key);
-    const targets = normalizeNodes(nodes);
+    const targets = normalizeNodes(nodes).filter(isPaintable);
     if(!component || !channel || !tabId || !targets.length){
       return false;
     }

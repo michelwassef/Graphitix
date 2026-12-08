@@ -3,6 +3,13 @@ const { createBoxSwarmTestContext } = require('../../test-support/boxSwarmSuite'
 describe('Box swarm offsets — point styling and layout', () => {
   const suite = createBoxSwarmTestContext();
 
+  test('Box legacy point fill opacity and explicit outline paint share a canonical resolver', () => {
+    const resolve = suite.hooks.resolveBoxPointPaint;
+    expect(resolve({opacity:0.25})).toEqual({fillOpacity:0.25,strokeOpacity:1});
+    expect(resolve({opacity:0.25,markerFillAlpha:1,markerOutlineAlpha:0})).toEqual({fillOpacity:0,strokeOpacity:1});
+    expect(resolve({markerFillAlpha:0,markerOutlineAlpha:1})).toEqual({fillOpacity:1,strokeOpacity:0});
+  });
+
   test('box point toolbar size reports rendered auto radius and exact manual radius', () => {
     expect(suite.hooks).toBeDefined();
     expect(typeof suite.hooks.resolveBoxToolbarPointSizeValue).toBe('function');
@@ -81,45 +88,35 @@ describe('Box swarm offsets — point styling and layout', () => {
     });
   });
 
-  test('point-sizing baseline survives payload layout normalization for reopen parity', () => {
-    expect(typeof suite.hooks.normalizeBoxPayloadLayoutGeometry).toBe('function');
-    const normalized = suite.hooks.normalizeBoxPayloadLayoutGeometry({
-      userFrameWidthPx: 420,
-      userFrameHeightPx: 380
-    }, {
+  test('legacy point sizing and Cartesian settings migrate without derived geometry', () => {
+    const resolve = suite.hooks.resolveBoxSavedGeometrySettings;
+    const frame = {
+      version: 1,
+      baselineMargins: { top: 20, right: 10, bottom: 30, left: 40 },
+      axisFrameModel: { x: { count: 1, fixed: 50, minimum: 20 }, y: { count: 1, fixed: 50, minimum: 20 } },
+      legendOffset: null
+    };
+    const legacy = {
       frame: { widthPx: 420, heightPx: 380 },
-      pointSizing: { baseCategorySpanPx: 220, baseValueSpanPx: 280 }
+      reserves: { xLabelPx: 49, significancePx: 7 },
+      pointSizing: { baseCategorySpanPx: 220, baseValueSpanPx: 280 },
+      plot: { cartesianFrameLayout: frame, importedMinimumPlotPx: { x: 128, y: 192 } }
+    };
+    expect(resolve({}, legacy)).toEqual({
+      pointSizing: { baseCategorySpanPx: 220, baseValueSpanPx: 280 },
+      plot: { cartesianFrameLayout: frame, importedMinimumPlotPx: { x: 128, y: 192 }, prismAxisTargetPx: null }
     });
-    expect(normalized.graphGeometry.pointSizing).toEqual({
-      baseCategorySpanPx: 220,
-      baseValueSpanPx: 280
+    // The ordinary canonical fields take precedence, including explicit null.
+    expect(resolve({ pointSizing: { baseCategorySpanPx: 301, baseValueSpanPx: 240 }, axis: {
+      cartesianFrameLayout: null, importedMinimumPlotPx: null, prismAxisTargetPx: null
+    } }, legacy)).toEqual({
+      pointSizing: { baseCategorySpanPx: 301, baseValueSpanPx: 240 },
+      plot: { cartesianFrameLayout: null, importedMinimumPlotPx: null, prismAxisTargetPx: null }
     });
-  });
-
-  test('payload layout normalization never persists derived Box reserve authority', () => {
-    expect(typeof suite.hooks.normalizeBoxPayloadLayoutGeometry).toBe('function');
-    const normalized = suite.hooks.normalizeBoxPayloadLayoutGeometry({
-      userFrameWidthPx: 420,
-      userFrameHeightPx: 380,
-      bottomViewportExtensionPx: 49,
-      significanceViewportExtensionPx: 7,
-      leftViewportExtensionPx: 3,
-      rightViewportExtensionPx: 5
-    }, {
-      frame: { widthPx: 420, heightPx: 380 },
-      reserves: { xLabelPx: 49, significancePx: 7, leftPx: 3, rightPx: 5 }
+    expect(resolve({ axis: { prismAxisTargetPx: { x: 101, y: 202 } } }, null)).toEqual({
+      pointSizing: { baseCategorySpanPx: 0, baseValueSpanPx: 0 },
+      plot: { cartesianFrameLayout: null, importedMinimumPlotPx: { x: 101, y: 202 }, prismAxisTargetPx: { x: 101, y: 202 } }
     });
-
-    expect(normalized.viewportGeometry).toEqual(expect.objectContaining({
-      authorityVersion: 2,
-      userFrameWidthPx: 420,
-      userFrameHeightPx: 380
-    }));
-    expect(normalized.viewportGeometry).not.toHaveProperty('bottomViewportExtensionPx');
-    expect(normalized.viewportGeometry).not.toHaveProperty('significanceViewportExtensionPx');
-    expect(normalized.viewportGeometry).not.toHaveProperty('leftViewportExtensionPx');
-    expect(normalized.viewportGeometry).not.toHaveProperty('rightViewportExtensionPx');
-    expect(normalized.graphGeometry).not.toHaveProperty('reserves');
   });
 
   test('box point toolbar border width enables the selected default stroke color', () => {
@@ -171,7 +168,7 @@ describe('Box swarm offsets — point styling and layout', () => {
     ];
     expect(suite.hooks.resolveBoxTraceStyleIndex(visibleTraces[0], 0)).toBe(0);
     expect(suite.hooks.resolveBoxTraceStyleIndex(visibleTraces[1], 1)).toBe(2);
-    expect(suite.hooks.resolveBoxTraceStyleIndex({ groupName: 'A', columnIndex: 2 }, 1)).toBe(1);
+    expect(suite.hooks.resolveBoxTraceStyleIndex({ groupName: 'A', columnIndex: 2 }, 1)).toBe(2);
     expect(suite.hooks.resolveBoxTraceStyleIndex({ name: 'Legacy trace' }, 1)).toBe(1);
   });
 

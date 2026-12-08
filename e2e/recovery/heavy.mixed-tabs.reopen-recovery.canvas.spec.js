@@ -744,7 +744,7 @@ async function seedRecoverySnapshot(page) {
       return new Promise((resolve, reject) => {
         const tx = db.transaction(['snapshots', 'canonical-journal'], 'readwrite');
         tx.objectStore('canonical-journal').clear();
-        tx.objectStore('snapshots').put(record, 'active-recovery');
+        tx.objectStore('snapshots').put(record, window.Main.documentState.getRecoveryStorageKeys().snapshot);
         tx.oncomplete = () => resolve(true);
         tx.onerror = () => reject(tx.error || new Error('IndexedDB snapshot write failed.'));
       });

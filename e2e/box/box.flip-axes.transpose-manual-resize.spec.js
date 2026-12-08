@@ -525,6 +525,28 @@ function verticalReserveAllowance(metrics, fallback = 16) {
 test.describe('Box flip axes with manual resize', () => {
   test.setTimeout(120_000);
 
+  test('axis flips retain the selected aspect lock in both orientations', async ({ page }) => {
+    await installLocalCdnOverrides(page);
+    await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+    await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
+    await loadStripExample(page);
+    await shrinkBoxWidthByHalf(page);
+    const readLock = () => page.evaluate(() =>
+      document.querySelector('#boxGraphPanel .svgbox').__sharedResizableBoxApi.getState().aspectLocked);
+    for(const locked of [false, true]){
+      await page.evaluate(value => {
+        document.querySelector('#boxGraphPanel .svgbox').__sharedResizableBoxApi.setAspectLocked(value);
+      }, locked);
+      expect(await readLock()).toBe(locked);
+      const before = await page.evaluate(readFlipTransposeMetrics);
+      await setFlipAxes(page, true);
+      expect(await readLock()).toBe(locked);
+      expectTransposePair(before, await page.evaluate(readFlipTransposeMetrics), { label: 'lock-preserving flip', axisTolerance: 1.5 });
+      await setFlipAxes(page, false);
+      expect(await readLock()).toBe(locked);
+    }
+  });
+
   test('repeated flips preserve exact drawable-axis transposition after manual resizing', async ({ page }) => {
     const issues = registerIssueCollectors(page);
     await installLocalCdnOverrides(page);

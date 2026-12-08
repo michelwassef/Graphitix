@@ -3,6 +3,29 @@ const { createSessionActionsSaveTestContext } = require('../../test-support/sess
 describe('sessionActions — owner readiness and recovery snapshots', () => {
   const { installSessionActions, createContext } = createSessionActionsSaveTestContext();
 
+  test('Prism checkpoint coverage identifies the captured runtime tab and its revision', async () => {
+    const sessionActions = installSessionActions();
+    const context = createContext();
+    const tab = context.workspaceState.tabs[0];
+    tab.prismBinding = { sourceId: 'source-a' };
+    tab.userRevision = 4;
+    window.Main.prismDocuments = {
+      captureArchiveState: jest.fn(async () => {
+        tab.userRevision = 5;
+        return { documents: [], assets: [] };
+      })
+    };
+
+    const checkpoint = await sessionActions.createDocumentCheckpoint(context, {
+      sourceId: 'source-a', snapshotKind: 'document-snapshot', reason: 'prism-original-save',
+      captureRenderCacheBeforeSnapshot: false, includeRenderCacheInSnapshot: false
+    });
+
+    expect(checkpoint.snapshot.tabs[0].runtimeTabId).toBe(tab.id);
+    expect(checkpoint.coverage).toEqual([{ tab, userRevision: 4 }]);
+    expect(tab.userRevision).toBe(5);
+  });
+
   test('tab-scoped autosave cannot overwrite a file owned by an inactive sibling tab', async () => {
     const sessionActions = installSessionActions();
     const context = createContext();

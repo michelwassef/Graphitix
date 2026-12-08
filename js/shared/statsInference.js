@@ -11,7 +11,7 @@
   const FDR_METHODS = new Set(['bh', 'by']);
   const FWER_METHODS = new Set([
     'bonferroni', 'holm', 'holm-sidak', 'sidak', 'hochberg',
-    'tukey', 'games-howell', 'tamhane-t2', 'dunnett', 'dunnett-t3', 'dunnett-test', 'dunnett-t3-test', 'nemenyi'
+    'tukey', 'games-howell', 'tamhane-t2', 'dunnett', 'dunnett-t3', 'dunnett-test', 'dunnett-t3-test', 'dunnett-paired', 'paired-max-t', 'dunnett-t3-reference', 'nemenyi'
   ]);
   const METHOD_ALIASES = Object.freeze({
     'unadjusted': 'none',
@@ -360,6 +360,28 @@
     });
   }
 
+  // Figure labels are presentation only. The inference decision and its
+  // table/report token remain unchanged when graded stars are selected.
+  function normalizeSignificanceLabelMode(value){
+    return value === 'decision' || value === 'stars' ? value : 'p';
+  }
+
+  function formatSignificanceToken(pValue, spec, mode){
+    const decision = classifyPValue(pValue, spec);
+    if(!decision.valid) return '';
+    // Conventional stars are meaningful only for the conventional 5% alpha
+    // criterion. Never relabel FDR discoveries or another alpha as such.
+    if(mode !== 'stars' || decision.criterion !== 'alpha' || decision.level !== 0.05){
+      return decision.token;
+    }
+    const p = toNumericPValue(pValue);
+    if(p > 0.05) return 'ns';
+    if(p <= 0.0001) return '****';
+    if(p <= 0.001) return '***';
+    if(p <= 0.01) return '**';
+    return '*';
+  }
+
   function formatLevel(value){
     const numeric = Number(value);
     if(!Number.isFinite(numeric)){
@@ -409,8 +431,37 @@
   }
 
   function getMountTabId(config){
-    const provided = config?.tabIdProvider?.();
-    return normalizeTabId(provided) || resolveTabId({});
+    const rootOwner = normalizeTabId(Shared.componentLifecycle?.resolveTabIdFromTarget?.(config?.host));
+    return rootOwner || normalizeTabId(config?.tabIdProvider?.()) || resolveTabId({});
+  }
+
+  // A mounted field is only a projection. An event from a detached, replaced,
+  // or inactive projection cannot authorize either a write or its callback.
+  function isCurrentInferenceMount(host, config, tabId){
+    if(!host?.isConnected || host.__statsInferenceMount !== config) return false;
+    const rootOwner = normalizeTabId(Shared.componentLifecycle?.resolveTabIdFromTarget?.(host));
+    const projectedOwner = normalizeTabId(config.tabIdProvider());
+    const activeOwner = resolveTabId({});
+    return !!tabId && activeOwner === tabId
+      && (!rootOwner || rootOwner === tabId)
+      && (!projectedOwner || projectedOwner === tabId);
+  }
+
+  function bindLevelChange(field, host, config, tabId, method, key){
+    field.input.addEventListener('change', () => {
+      if(!host.contains(field.input) || !isCurrentInferenceMount(host,config,tabId)) return;
+      const previous = readState({ tabId });
+      const next = setState({ [key]: field.input.value }, {
+        tabId, source: config.source,
+        reason: key === 'alpha' ? 'stats-inference-alpha-change' : 'stats-inference-fdr-change',
+        persist: true
+      });
+      // setState publishes synchronously and may replace the field. The
+      // callback still belongs to the validated mount, never another owner.
+      if(isCurrentInferenceMount(host,config,tabId)){
+        config.onChange?.({ key, previous, next, tabId, method });
+      }
+    });
   }
 
   function syncMountedHost(host){
@@ -419,6 +470,7 @@
       return false;
     }
     const tabId = getMountTabId(config);
+    if(tabId && !isCurrentInferenceMount(host,config,tabId)) return false;
     const method = normalizeMethod(config.methodProvider());
     const semantics = getMethodSemantics(method);
     const includeOverall = !!config.includeOverallProvider();
@@ -441,17 +493,7 @@
           : 'Significance level (α)');
       const field = createLevelField(host.ownerDocument, { key: 'alpha', label: alphaLabel });
       field.input.value = formatLevel(state.alpha);
-      field.input.addEventListener('change', () => {
-        const previous = readState({ tabId });
-        const next = setState({ alpha: field.input.value }, {
-          tabId,
-          source: config.source,
-          reason: 'stats-inference-alpha-change',
-          persist: true
-        });
-        field.input.value = formatLevel(next.alpha);
-        config.onChange?.({ key: 'alpha', previous, next, tabId, method });
-      });
+      bindLevelChange(field,host,config,tabId,method,'alpha');
       host.appendChild(field.label);
     }
 
@@ -461,17 +503,7 @@
         label: includeOverall ? 'Pairwise target FDR' : 'Target FDR'
       });
       field.input.value = formatLevel(state.targetFdr);
-      field.input.addEventListener('change', () => {
-        const previous = readState({ tabId });
-        const next = setState({ targetFdr: field.input.value }, {
-          tabId,
-          source: config.source,
-          reason: 'stats-inference-fdr-change',
-          persist: true
-        });
-        field.input.value = formatLevel(next.targetFdr);
-        config.onChange?.({ key: 'targetFdr', previous, next, tabId, method });
-      });
+      bindLevelChange(field,host,config,tabId,method,'targetFdr');
       host.appendChild(field.label);
     }
 
@@ -549,11 +581,35 @@
     return semantics.criterion === 'fdr' ? state.targetFdr : state.alpha;
   };
   inference.createDecisionSpec = makeDecisionSpec;
+  // Dataset identities are source identities, not positions in a compact plot.
+  // An explicit empty request differs from the initial automatic selection.
+  inference.resolveDatasetSelection = function resolveDatasetSelection(available, requested, initialized){
+    const identities = new Set(available);
+    const selection = new Set(initialized ? requested : identities);
+    return {
+      requested: selection,
+      effective: new Set([...selection].filter(identity => identities.has(identity)))
+    };
+  };
+
   inference.createSnapshot = createSnapshot;
   inference.classifyPValue = classifyPValue;
+  inference.normalizeSignificanceLabelMode = normalizeSignificanceLabelMode;
+  inference.formatSignificanceToken = formatSignificanceToken;
   inference.formatLevel = formatLevel;
   inference.mountControls = mountControls;
   inference.refreshMountedControls = refreshMountedControlsForTab;
+  // Reattach projections from the actual mounted owner root. Detached roots
+  // are intentionally not retained by the connected-host registry.
+  inference.activateOwner = function activateOwner(root, tabId){
+    const key = normalizeTabId(tabId);
+    if(!root?.isConnected || !key || resolveTabId({}) !== key) return;
+    for(const host of root.querySelectorAll('.stats-inference-controls')){
+      const config = host.__statsInferenceMount;
+      if(!config || getMountTabId(config) !== key) continue;
+      if(syncMountedHost(host)) mountedHosts.add(host);
+    }
+  };
   inference.persistStateForTab = persistStateForTab;
 
   inference.captureTabState = function captureTabState(tabLike){
@@ -591,6 +647,44 @@
     });
     refreshMountedControlsForTab(tabId);
     return next;
+  };
+
+  // Both XY components project a method plan; the owner is the only
+  // authority that may mutate the preference.
+  inference.projectParameterConfidenceControl = ({select,plan,hidden=false}) => {
+    if(!select) return;
+    const label=select.closest('label');
+    if(label) label.hidden=hidden||!plan.available;
+    select.value=plan.requested;
+    const automatic=Array.from(select.options).find(option=>option.value==='auto');
+    if(automatic) automatic.textContent=plan.recommended==='profile-likelihood'
+      ? 'Automatic (profile likelihood)' : 'Automatic (Wald)';
+    select.title='Parameter intervals only. Curve confidence bands use local covariance; profile likelihood may take longer.';
+  };
+
+  // The selector is a projection of the analysis plan, never its owner.
+  inference.projectXYComparisonControl = ({select,note,plan,seriesCount,hidden=false}) => {
+    if(!select || !note) return;
+    const entries=plan.choices.map(([value,label])=>({value,label,disabled:false}));
+    if(!plan.available) entries.push({value:plan.requested,label:'Saved selection (unavailable)',disabled:true});
+    const key=JSON.stringify(entries);
+    if(select.dataset.optionsKey!==key){
+      select.replaceChildren(...entries.map(entry=>{
+        const option=select.ownerDocument.createElement('option');
+        option.value=entry.value; option.textContent=entry.label; option.disabled=entry.disabled;
+        return option;
+      }));
+      select.dataset.optionsKey=key;
+    }
+    select.value=plan.requested;
+    const hide=hidden||(seriesCount<2&&plan.requested==='none');
+    select.closest('label').hidden=hide;
+    note.hidden=hide;
+    note.textContent=!plan.available?plan.reason:plan.requested==='legacy'
+      ?'Legacy comparison procedure. Select a planned comparison to use the current inference method.'
+      :plan.requested==='pairwiseSlopes'
+        ?((seriesCount*(seriesCount-1)/2)===1?'1 planned contrast':(seriesCount*(seriesCount-1)/2)+' planned contrasts')+'; one Holm-adjusted family. '+plan.assumption
+        :plan.requested==='none'?'Separate fits. Individual observations must be independent.':plan.assumption;
   };
 
 })(window);

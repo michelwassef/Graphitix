@@ -216,11 +216,9 @@ describe('PCA color scheme survives a tab round-trip (regression)', () => {
     expect(svg.hasAttribute('data-color-scheme-bg-color')).toBe(false);
   });
 
-  // Root-cause coverage for the switch-back revert: a same-component tab switch restores
-  // the per-tab runtime snapshot instead of re-applying the payload. The snapshot must
-  // carry the resolved colors, otherwise the redraw uses the previously rendered tab's
-  // palette (scheme id grayscale, graph default, picker -> Custom).
-  test('runtime snapshot restores per-tab colors, not just the scheme id', async () => {
+  // The earlier test exercises actual sibling activation. This one verifies
+  // both complete color capture and rejection of an obsolete same-owner record.
+  test('runtime captures resolved colors and rejects obsolete same-owner colors', async () => {
     const Main = window.Main;
     await handleGraphSelection(Main, 'pca');
     expect(Main.tabs.getActiveTab()?.type).toBe('pca');
@@ -242,21 +240,27 @@ describe('PCA color scheme survives a tab round-trip (regression)', () => {
     const snapshot = component.captureRuntimeState({ tabId: activeTabId, reason: 'test-capture-runtime' });
     expect(snapshot).toBeTruthy();
 
-    // Simulate a sibling default-tab render clobbering the shared singleton colors.
+    // Commit a real newer edit on the same owner.
     schemeSelect.value = 'scientific';
     schemeSelect.dispatchEvent(new Event('change', { bubbles: true }));
     await flushAll(20);
     expect(readColorState(workspace).fill).toBe('#0000ff');
 
-    // Switch-back path restores the runtime snapshot. It must bring the colors back,
-    // not just the scheme id.
-    component.applyRuntimeState(snapshot, { reason: 'test-apply-runtime', tabId: Main.tabs.getActiveTab()?.id });
+    const scientific = readColorState(workspace);
+    const meta = { tabId: activeTabId };
+    expect(component.applyRuntimeState(snapshot, { ...meta, reason: 'reject-obsolete-colors' })).toBe(false);
+    expect(readColorState(workspace)).toEqual(scientific);
+    const fresh = component.captureRuntimeState(meta);
+    expect(component.applyRuntimeState(fresh, { ...meta, reason: 'restore-current-colors' })).toBe(true);
     await flushAll(10);
+    expect(readColorState(workspace)).toEqual(scientific);
 
-    const grayAfter = readColorState(workspace);
-    expect(grayAfter.colorScheme).toBe('grayscale');
-    expect(grayAfter.fill).toBe('#000000');
-    expect(grayAfter.labelColors).toBe(grayBefore.labelColors);
+    // Reapplying Grayscale through the actual owner control must reproduce
+    // the original resolved colors rather than just changing the scheme ID.
+    schemeSelect.value = 'grayscale';
+    schemeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await flushAll(20);
+    expect(readColorState(workspace)).toEqual(grayBefore);
   });
 
 });

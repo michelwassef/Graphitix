@@ -17,8 +17,14 @@ const ledgerPath = ledgerOverride
 const checkOnly = process.argv.includes('--check');
 const helperDepthArgument = process.argv.find(arg => arg.startsWith('--helper-depth='));
 
-function candidateId(item) {
+function candidateBaseId(item) {
   return `${item.file}:${item.line}:${item.callback}`;
+}
+
+function candidateId(item, duplicateBases = new Set()) {
+  const base = candidateBaseId(item);
+  if(!duplicateBases.has(base)) return base;
+  return `${base}:${item.sourceHash || item.kind || 'candidate'}`;
 }
 
 function candidateIdentity(item) {
@@ -85,8 +91,12 @@ const priorIdentityGroups = new Map();
   priorIdentityGroups.set(identity, matches);
 });
 const seen = new Set();
+const baseCounts = countBy(scan.findings, candidateBaseId);
+const duplicateBases = new Set(Object.entries(baseCounts)
+  .filter(([, count]) => count > 1)
+  .map(([base]) => base));
 const candidates = scan.findings.map(item => {
-  const id = candidateId(item);
+  const id = candidateId(item, duplicateBases);
   if (seen.has(id)) throw new Error(`Duplicate scanner candidate id: ${id}`);
   seen.add(id);
   const identity = candidateIdentity(item);

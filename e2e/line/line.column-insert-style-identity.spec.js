@@ -75,14 +75,15 @@ async function captureLineSeriesIdentity(page) {
     const rendered = {};
     labels.forEach(label => {
       const seriesIndex = header.slice(1).findIndex(value => String(value ?? '').trim() === label);
+      const styleKey = 'group:' + seriesIndex;
       const markerGroup = Array.from(root?.querySelectorAll?.('g[data-line-style-role="markers"]') || [])
-        .find(node => String(node.dataset?.series || '').trim() === label);
+        .find(node => String(node.dataset?.series || '').trim() === styleKey);
       const marker = markerGroup?.querySelector?.('circle, rect, path') || null;
       const linePath = Array.from(root?.querySelectorAll?.('path[data-line-style-role="line"]') || [])
-        .find(node => String(node.dataset?.series || '').trim() === label);
+        .find(node => String(node.dataset?.series || '').trim() === styleKey);
       rendered[label] = {
         seriesIndex,
-        stateColor: colors[label] || null,
+        stateColor: colors[styleKey] || null,
         stateShape: seriesIndex >= 0 ? shapes[seriesIndex] || null : null,
         markerShape: inferMarkerShape(marker),
         markerFill: marker?.getAttribute?.('fill') || null,
@@ -167,5 +168,40 @@ test('Line keeps colors and marker symbols attached to existing series across co
     expect(restored.rendered[label]).toEqual(before.rendered[label]);
   });
   expect(restored.shapes).toEqual(before.shapes);
+  expect(issues.critical).toEqual([]);
+});
+
+test('Line keeps duplicate and renamed series independently styled through archive reopen', async ({ page }) => {
+  const { buildWorkspaceArchive, openWorkspaceArchiveBuffer } = require('../helpers/archiveDriver');
+  test.setTimeout(120_000);
+  const issues = registerIssueCollectors(page);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'line', pageId: 'linePage' }, { first: true });
+  await clickExpectedExampleButton(page, 'lineLoadExample');
+  await waitForLineIdle(page);
+  const read = () => page.evaluate(() => {
+    const payload = Components.line.getPayload();
+    const paths = [...document.querySelectorAll('#linePlot path[data-line-style-role="line"]')];
+    return { keys: paths.map(path => path.dataset.series), labels: paths.map(path => path.dataset.seriesLabel),
+      colors: paths.map(path => path.getAttribute('stroke')), styles: payload.config.seriesStyles,
+      version: payload.config.linePresentationIdentity };
+  });
+  const before = await read();
+  expect(before.keys.slice(0, 2)).toEqual(['group:0', 'group:1']);
+  expect(before.colors[0]).not.toBe(before.colors[1]);
+  await page.evaluate(() => {
+    const hot = Components.line.getHot();
+    hot.setDataAtCell(0, 1, 'Duplicate', 'edit');
+    hot.setDataAtCell(0, 2, 'Duplicate', 'edit');
+  });
+  await expect.poll(async () => (await read()).labels.slice(0, 2)).toEqual(['Duplicate', 'Duplicate']);
+  const duplicate = await read();
+  expect(duplicate.colors.slice(0, 2)).toEqual(before.colors.slice(0, 2));
+  expect(duplicate.keys).toEqual(before.keys);
+  const archive = await buildWorkspaceArchive(page, { scope: 'workspace', useWorker: false });
+  await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'line' });
+  await waitForLineIdle(page);
+  expect(await read()).toEqual(duplicate);
   expect(issues.critical).toEqual([]);
 });

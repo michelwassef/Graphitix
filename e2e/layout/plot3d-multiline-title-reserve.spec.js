@@ -4,6 +4,7 @@ const { readContainment, expectContained } = require('../helpers/plot3dContainme
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
 const { openComponentFromWelcome, clickExpectedExampleButton } = require('../helpers/workspaceDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
+const { buildWorkspaceArchive, openWorkspaceArchiveBuffer, parseWorkspaceArchive } = require('../helpers/archiveDriver');
 
 async function read3dTitleGeometry(page){
   return page.evaluate(() => {
@@ -15,6 +16,9 @@ async function read3dTitleGeometry(page){
     const viewBox = String(svg?.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
     const svgBox = svg?.closest('.svgbox') || null;
     const frame = svgBox?.getBoundingClientRect?.() || null;
+    const svgRect = svg?.getBoundingClientRect?.() || null;
+    const titleRect = title?.getBoundingClientRect?.() || null;
+    const screenMatrix = svg?.getScreenCTM?.() || null;
     const frameStyle = svgBox ? getComputedStyle(svgBox) : null;
     const zoom = Number(svgBox?.dataset.resizerZoomLevel || 1);
     const frameFlowHeight = frame
@@ -37,7 +41,14 @@ async function read3dTitleGeometry(page){
     });
     return {
       titleText: title?.dataset?.titleBlockText || title?.textContent || '',
+      titleFontPx: title ? Number.parseFloat(getComputedStyle(title).fontSize) : 0,
+      titleRect: titleRect ? { left: titleRect.left, right: titleRect.right, top: titleRect.top, bottom: titleRect.bottom, height: titleRect.height } : null,
+      svgRect: svgRect ? { left: svgRect.left, right: svgRect.right, top: svgRect.top, bottom: svgRect.bottom } : null,
+      frameRect: frame ? { left: frame.left, right: frame.right, top: frame.top, bottom: frame.bottom } : null,
+      renderedScaleX: Number(screenMatrix?.a) || 0,
+      renderedScaleY: Number(screenMatrix?.d) || 0,
       titleLineHeight: Number(title?.dataset?.titleLineHeight) || Number.parseFloat(title?.getAttribute('font-size') || '') || 0,
+      titleAnchorX: Number(title?.getAttribute('x')),
       titleBaselines: lines.length
         ? lines.map(line => Number(line.getAttribute('y')))
         : (title ? [Number(title.getAttribute('y'))] : []),
@@ -46,8 +57,18 @@ async function read3dTitleGeometry(page){
       frameHeight: Number(frame?.height) || 0,
       frameFlowHeight: frameFlowHeight / zoom,
       frameFlowWidth: frameFlowWidth / zoom,
+      frameExtraLeft: Number.parseFloat(svgBox?.style?.getPropertyValue('--graph-content-extra-left') || '0') || 0,
+      frameExtraRight: Number.parseFloat(svgBox?.style?.getPropertyValue('--graph-content-extra-right') || '0') || 0,
+      frameExtraTop: Number.parseFloat(svgBox?.style?.getPropertyValue('--graph-content-extra-top') || '0') || 0,
+      frameExtraBottom: Number.parseFloat(svgBox?.style?.getPropertyValue('--graph-content-extra-bottom') || '0') || 0,
       baseHeight: Number(svg?.dataset?.plot3dBaseHeight) || 0,
+      baseWidth: Number(svg?.dataset?.plot3dBaseWidth) || 0,
       canonicalHeight: Number(svg?.dataset?.plot3dCanonicalHeight) || 0,
+      viewportMinX: Number(svg?.dataset?.plot3dViewportMinX),
+      graphTitleReserveLeft: Number(svg?.dataset?.plot3dGraphTitleReserveLeft) || 0,
+      graphTitleReserveRight: Number(svg?.dataset?.plot3dGraphTitleReserveRight) || 0,
+      contentReserveLeft: Number(svg?.dataset?.graphContentReserveLeft) || 0,
+      contentReserveRight: Number(svg?.dataset?.graphContentReserveRight) || 0,
       canonicalWidth: Number(svg?.dataset?.plot3dCanonicalWidth) || 0,
       titleReserveBottom: Number(svg?.dataset?.plot3dTitleReserveBottom) || 0,
       titleReserveRight: Number(svg?.dataset?.plot3dTitleReserveRight) || 0,
@@ -131,6 +152,9 @@ async function read3dFixtureGeometry(page, fixture){
     const title = svg?.querySelector('text[data-font-role="graphTitle"]') || null;
     const frame = svg?.closest('.svgbox') || null;
     const frameRect = frame?.getBoundingClientRect?.() || null;
+    const svgRect = svg?.getBoundingClientRect?.() || null;
+    const titleRect = title?.getBoundingClientRect?.() || null;
+    const screenMatrix = svg?.getScreenCTM?.() || null;
     const frameStyle = frame ? getComputedStyle(frame) : null;
     const zoom = Number(frame?.dataset.resizerZoomLevel || 1);
     const boxes = Array.from(svg?.querySelectorAll(geometrySelector) || []).map(node => {
@@ -158,8 +182,15 @@ async function read3dFixtureGeometry(page, fixture){
     const viewBox = String(svg?.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
     return {
       titleText: title?.dataset?.titleBlockText || title?.textContent || '',
+      titleFontPx: title ? Number.parseFloat(getComputedStyle(title).fontSize) : 0,
+      titleRect: titleRect ? { left: titleRect.left, right: titleRect.right, top: titleRect.top, bottom: titleRect.bottom, height: titleRect.height } : null,
+      svgRect: svgRect ? { left: svgRect.left, right: svgRect.right, top: svgRect.top, bottom: svgRect.bottom } : null,
+      frameRect: frameRect ? { left: frameRect.left, right: frameRect.right, top: frameRect.top, bottom: frameRect.bottom } : null,
+      renderedScaleX: Number(screenMatrix?.a) || 0,
+      renderedScaleY: Number(screenMatrix?.d) || 0,
       titleLineHeight: Number(title?.dataset?.titleLineHeight) || Number.parseFloat(title?.getAttribute('font-size') || '') || 0,
       titleBaseline: Number(title?.querySelector('tspan[data-title-line="1"]')?.getAttribute('y') || title?.getAttribute('y')) || 0,
+      titleAnchorX: Number(title?.getAttribute('x')),
       geometry,
       zoom,
       scaleBar: scaleBar ? { width: Number(scaleBar.getAttribute('width')), height: Number(scaleBar.getAttribute('height')) } : null,
@@ -167,9 +198,18 @@ async function read3dFixtureGeometry(page, fixture){
       viewBox,
       canonicalWidth: Number(svg?.dataset?.plot3dCanonicalWidth) || 0,
       canonicalHeight: Number(svg?.dataset?.plot3dCanonicalHeight) || 0,
+      viewportMinX: Number(svg?.dataset?.plot3dViewportMinX),
+      graphTitleReserveLeft: Number(svg?.dataset?.plot3dGraphTitleReserveLeft) || 0,
+      graphTitleReserveRight: Number(svg?.dataset?.plot3dGraphTitleReserveRight) || 0,
+      contentReserveLeft: Number(svg?.dataset?.graphContentReserveLeft) || 0,
+      contentReserveRight: Number(svg?.dataset?.graphContentReserveRight) || 0,
       titleReserveRight: Number(svg?.dataset?.plot3dTitleReserveRight) || 0,
       titleReserveBottom: Number(svg?.dataset?.plot3dTitleReserveBottom) || 0,
       frameFlowWidth: frameRect ? (frameRect.width + (parseFloat(frameStyle?.marginLeft || '0') || 0) + (parseFloat(frameStyle?.marginRight || '0') || 0)) / zoom : 0,
+      frameExtraLeft: Number.parseFloat(frame?.style?.getPropertyValue('--graph-content-extra-left') || '0') || 0,
+      frameExtraRight: Number.parseFloat(frame?.style?.getPropertyValue('--graph-content-extra-right') || '0') || 0,
+      frameExtraTop: Number.parseFloat(frame?.style?.getPropertyValue('--graph-content-extra-top') || '0') || 0,
+      frameExtraBottom: Number.parseFloat(frame?.style?.getPropertyValue('--graph-content-extra-bottom') || '0') || 0,
       frameFlowHeight: frameRect ? (frameRect.height + (parseFloat(frameStyle?.marginTop || '0') || 0) + (parseFloat(frameStyle?.marginBottom || '0') || 0)) / zoom : 0
     };
   }, {
@@ -192,6 +232,38 @@ async function append3dLineToText(page, selector, value){
   await editor.type(value);
   await page.mouse.click(3, 3);
   await expect(editor).toBeHidden();
+}
+
+async function replaceFixtureGraphTitle(page, fixture, value){
+  const title = page.locator(`${fixture.rootSelector} ${fixture.svgSelector} text[data-font-role="graphTitle"]`).first();
+  await title.dblclick();
+  const editor = page.locator('.inline-edit-input').last();
+  await expect(editor).toBeVisible();
+  await editor.fill(value);
+  await page.mouse.click(3, 3);
+  await expect(editor).toBeHidden();
+  await expect.poll(() => title.evaluate(node => node.dataset.titleBlockText || node.textContent || '')).toBe(value);
+  await waitForComponentOwnerReady(page, fixture.type, { requireMountedRoot: true, requireIdle: true, timeout: 40_000 });
+}
+
+function expectRenderedLong3dTitle(before, after){
+  expect(after.titleAnchorX).toBeCloseTo(before.titleAnchorX, 0);
+  expect(after.titleFontPx).toBeCloseTo(before.titleFontPx, 2);
+  expect(after.titleRect.height).toBeCloseTo(before.titleRect.height, 0);
+  expect(after.renderedScaleX).toBeCloseTo(before.renderedScaleX, 2);
+  expect(after.renderedScaleY).toBeCloseTo(before.renderedScaleY, 2);
+  const visibleFrame = {
+    left: after.frameRect.left - after.frameExtraLeft,
+    right: after.frameRect.right + after.frameExtraRight,
+    top: after.frameRect.top - after.frameExtraTop,
+    bottom: after.frameRect.bottom + after.frameExtraBottom
+  };
+  for(const outer of [after.svgRect, visibleFrame]){
+    expect(after.titleRect.left).toBeGreaterThanOrEqual(outer.left - 1);
+    expect(after.titleRect.right).toBeLessThanOrEqual(outer.right + 1);
+    expect(after.titleRect.top).toBeGreaterThanOrEqual(outer.top - 1);
+    expect(after.titleRect.bottom).toBeLessThanOrEqual(outer.bottom + 1);
+  }
 }
 
 test('Scatter 3D graph-title lines add one exact outer reserve and keep the projected data frame fixed', async ({ page }) => {
@@ -224,6 +296,33 @@ test('Scatter 3D graph-title lines add one exact outer reserve and keep the proj
   }
   expect(before.pointBox).toBeTruthy();
   expect(before.titleReserveBottom).toBe(0);
+
+  const longTitle = `Centered ${'wide 3D title '.repeat(24)}`;
+  await commit3dTitle(page, longTitle);
+  const afterLongTitle = await read3dTitleGeometry(page);
+  expect(afterLongTitle.titleText).toBe(longTitle);
+  expect(afterLongTitle.graphTitleReserveLeft).toBeGreaterThan(before.graphTitleReserveLeft);
+  expect(afterLongTitle.graphTitleReserveRight).toBeGreaterThan(before.graphTitleReserveRight);
+  expect(afterLongTitle.contentReserveLeft).toBeGreaterThan(before.contentReserveLeft);
+  expect(afterLongTitle.contentReserveRight).toBeGreaterThan(before.contentReserveRight);
+  expect(afterLongTitle.viewBox[0]).toBeCloseTo(-afterLongTitle.contentReserveLeft, 2);
+  expect(afterLongTitle.viewBox[2] - before.viewBox[2]).toBeCloseTo(
+    afterLongTitle.contentReserveLeft - before.contentReserveLeft
+      + afterLongTitle.contentReserveRight - before.contentReserveRight,
+    2
+  );
+  expect(afterLongTitle.titleAnchorX).toBeCloseTo(before.titleAnchorX, 0);
+  expect(afterLongTitle.canonicalWidth).toBeCloseTo(before.canonicalWidth, 2);
+  expect(afterLongTitle.pointBox.x).toBeCloseTo(before.pointBox.x, 2);
+  expect(afterLongTitle.pointBox.y).toBeCloseTo(before.pointBox.y, 2);
+  expect(afterLongTitle.pointBox.width).toBeCloseTo(before.pointBox.width, 2);
+  expect(afterLongTitle.pointBox.height).toBeCloseTo(before.pointBox.height, 2);
+  expect(afterLongTitle.frameFlowWidth).toBeGreaterThan(before.frameFlowWidth);
+    expectRenderedLong3dTitle(before, afterLongTitle);
+  expect(afterLongTitle.frameExtraLeft).toBeGreaterThan(before.frameExtraLeft);
+  expect(afterLongTitle.frameExtraRight).toBeGreaterThan(before.frameExtraRight);
+  await commit3dTitle(page, before.titleText);
+  before = await read3dTitleGeometry(page);
 
   const title = page.locator('#scatterPage:not([hidden]) #scatterSvg text[data-font-role="graphTitle"]').first();
   await title.dblclick();
@@ -308,6 +407,42 @@ test('Scatter 3D graph-title lines add one exact outer reserve and keep the proj
   expectContained(await readContainment(page, '#scatterPage:not([hidden]) #scatterSvg'), 'Scatter multiline titles');
 });
 
+test('Scatter 3D archive cache restores the negative viewport origin for a wide graph title', async ({ page }) => {
+  test.setTimeout(120_000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'scatter', pageId: 'scatterPage' }, { first: true });
+  await clickExpectedExampleButton(page, 'scatterLoadExample');
+  await waitForComponentOwnerReady(page, 'scatter', { requireMountedRoot: true, requireIdle: true, timeout: 30_000 });
+  await page.locator('#scatterPage:not([hidden]) #scatterViewMode').selectOption('3d');
+  await clickExpectedExampleButton(page, 'scatterLoadExample');
+  await waitForComponentOwnerReady(page, 'scatter', { requireMountedRoot: true, requireIdle: true, timeout: 30_000 });
+
+  const wideTitle = `Centered ${'wide archive title '.repeat(24)}`;
+  await commit3dTitle(page, wideTitle);
+  const before = await read3dTitleGeometry(page);
+  expect(before.viewportMinX).toBeLessThan(0);
+  expect(before.viewBox[0]).toBeCloseTo(before.viewportMinX, 1);
+
+  const archive = await buildWorkspaceArchive(page, { scope: 'workspace', reason: 'wide-3d-title-cache-restore' });
+  const parsed = await parseWorkspaceArchive(page, archive.base64, 'wide-3d-title.graph');
+  const tab = parsed?.session?.tabs?.find(entry => entry.type === 'scatter');
+  expect(tab?.archiveRenderCache, 'the saved tab carries its render cache').toBeTruthy();
+  expect(Number(tab.archiveRenderCache?.__graphitixRenderCache?.viewBox?.split(/[\s,]+/)[0]))
+    .toBeLessThan(0);
+
+  await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'scatter' });
+  await waitForComponentOwnerReady(page, 'scatter', { requireMountedRoot: true, requireIdle: true, timeout: 40_000 });
+  const restored = await read3dTitleGeometry(page);
+  expect(restored.titleText).toBe(wideTitle);
+  expect(restored.viewportMinX).toBeLessThan(0);
+  expect(restored.viewBox[0]).toBeCloseTo(restored.viewportMinX, 1);
+  expect(restored.viewportMinX).toBeCloseTo(before.viewportMinX, 1);
+  expect(restored.canonicalWidth).toBeCloseTo(before.canonicalWidth, 2);
+  expect(restored.pointBox).toEqual(before.pointBox);
+  expectRenderedLong3dTitle(before, restored);
+});
+
 const threeDComponentFixtures = [
   {
     type: 'line',
@@ -351,10 +486,37 @@ for(const fixture of threeDComponentFixtures){
       await waitForComponentOwnerReady(page, fixture.type, { requireMountedRoot: true, requireIdle: true, timeout: 40_000 });
     }
 
+    const initialGraph = await read3dFixtureGeometry(page, fixture);
+    if(fixture.zoom){ expect(initialGraph.zoom).toBe(fixture.zoom / 100); }
+    expect(initialGraph.geometry, `${fixture.type} projected geometry should exist`).toBeTruthy();
+    expect(initialGraph.titleText.trim()).not.toBe('');
+    const longTitle = `Centered ${'wide 3D title '.repeat(24)}`;
+    await replaceFixtureGraphTitle(page, fixture, longTitle);
+    const afterLongTitle = await read3dFixtureGeometry(page, fixture);
+    expect(afterLongTitle.titleText).toBe(longTitle);
+    expect(afterLongTitle.graphTitleReserveLeft).toBeGreaterThan(initialGraph.graphTitleReserveLeft);
+    expect(afterLongTitle.graphTitleReserveRight).toBeGreaterThan(initialGraph.graphTitleReserveRight);
+    expect(afterLongTitle.contentReserveLeft).toBeGreaterThan(initialGraph.contentReserveLeft);
+    expect(afterLongTitle.contentReserveRight).toBeGreaterThan(initialGraph.contentReserveRight);
+    expect(afterLongTitle.viewBox[0]).toBeCloseTo(-afterLongTitle.contentReserveLeft, 2);
+    expect(afterLongTitle.viewBox[2]).toBeCloseTo(
+      afterLongTitle.canonicalWidth + afterLongTitle.contentReserveLeft + afterLongTitle.contentReserveRight,
+      2
+    );
+    expect(afterLongTitle.titleAnchorX).toBeCloseTo(initialGraph.titleAnchorX, 0);
+    expect(afterLongTitle.geometry.x).toBeCloseTo(initialGraph.geometry.x, 2);
+    expect(afterLongTitle.geometry.y).toBeCloseTo(initialGraph.geometry.y, 2);
+    expect(afterLongTitle.geometry.width).toBeCloseTo(initialGraph.geometry.width, 2);
+    expect(afterLongTitle.geometry.height).toBeCloseTo(initialGraph.geometry.height, 2);
+    expect(afterLongTitle.canonicalWidth).toBeCloseTo(initialGraph.canonicalWidth, 2);
+    expect(afterLongTitle.canonicalHeight).toBeCloseTo(initialGraph.canonicalHeight, 2);
+    expect(afterLongTitle.frameFlowWidth).toBeGreaterThan(initialGraph.frameFlowWidth);
+    expect(afterLongTitle.frameExtraLeft).toBeGreaterThan(initialGraph.frameExtraLeft);
+    expect(afterLongTitle.frameExtraRight).toBeGreaterThan(initialGraph.frameExtraRight);
+    expectRenderedLong3dTitle(initialGraph, afterLongTitle);
+
+    await replaceFixtureGraphTitle(page, fixture, initialGraph.titleText);
     const beforeGraph = await read3dFixtureGeometry(page, fixture);
-    if(fixture.zoom){ expect(beforeGraph.zoom).toBe(fixture.zoom / 100); }
-    expect(beforeGraph.geometry, `${fixture.type} projected geometry should exist`).toBeTruthy();
-    expect(beforeGraph.titleText.trim()).not.toBe('');
     expect(beforeGraph.titleReserveBottom).toBe(0);
     await append3dLineToText(page, `${fixture.rootSelector} ${fixture.svgSelector} text[data-font-role="graphTitle"]`, `${fixture.type} continued`);
     await waitForComponentOwnerReady(page, fixture.type, { requireMountedRoot: true, requireIdle: true, timeout: 40_000 });

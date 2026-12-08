@@ -56,7 +56,7 @@ async function prepareGroupedBand(page, { transparency = 65 } = {}) {
 
   const panel = page.locator('.font-toolbar-host[data-font-toolbar-scope="line"] .line-uncertainty-inline-panel:visible');
   await expect(panel).toBeVisible();
-  await panel.locator('select[aria-label="Uncertainty display"]').selectOption('band');
+  await page.locator('[data-xy-uncertainty-controls]:visible select[aria-label="Uncertainty display"]').selectOption('band');
   await panel.locator('input[aria-label="Uncertainty band transparency"]').evaluate((input, value) => {
     input.value = String(value);
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -168,6 +168,20 @@ test('Line shaded uncertainty band survives manual .graph reopen', async ({ page
   await prepareGroupedBand(page, { transparency: 65 });
 
   const before = await readBandState(page);
+  const cacheAdmission = await page.evaluate(() => {
+    const line = window.Components.line;
+    const tabId = window.Main.session.getActiveTab().id;
+    const cache = line.captureRenderCache({ tabId });
+    const legacy = { ...cache, __graphitixRenderCache: { ...cache.__graphitixRenderCache } };
+    delete legacy.__graphitixRenderCache.lineUncertaintyBoundsVersion;
+    return {
+      version: cache.__graphitixRenderCache.lineUncertaintyBoundsVersion,
+      current: line.canRestoreRenderCache(cache, { tabId }),
+      legacy: line.canRestoreRenderCache(legacy, { tabId }),
+      otherOwner: line.canRestoreRenderCache(cache, { tabId: 'other-line-owner' })
+    };
+  });
+  expect(cacheAdmission).toEqual({ version: 4, current: true, legacy: false, otherOwner: false });
   const archive = await captureWorkspaceArchive(page, {
     snapshotKind: 'document-snapshot',
     policyMode: 'manual-save',

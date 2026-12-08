@@ -140,23 +140,19 @@ describe('Box layout reserves — base geometry', () => {
 
     const state = window.Components?.box?.__getState?.() || null;
     const payload = window.Components?.box?.getPayload?.() || null;
-    const viewportGeometry = payload?.layout?.boxGeometry?.viewportGeometry || null;
-    const graphGeometry = payload?.layout?.boxGeometry?.graphGeometry || null;
+    const pointSizing = payload?.config?.pointSizing || null;
     const metrics = readBoxAxisMetrics();
 
     expect(state).toBeTruthy();
     expect(payload).toBeTruthy();
     expect(Number(state.graphGeometry?.reserves?.xLabelPx) || 0).toBeGreaterThan(0);
-    expect(viewportGeometry).not.toHaveProperty('bottomViewportExtensionPx');
-    expect(viewportGeometry).not.toHaveProperty('significanceViewportExtensionPx');
-    expect(viewportGeometry).not.toHaveProperty('leftViewportExtensionPx');
-    expect(viewportGeometry).not.toHaveProperty('rightViewportExtensionPx');
-    expect(graphGeometry).not.toHaveProperty('reserves');
-    expect(Number(viewportGeometry?.userFrameWidthPx) || 0).toBeGreaterThan(0);
-    expect(Number(viewportGeometry?.userFrameHeightPx) || 0).toBeGreaterThan(0);
+    expect(payload.layout).toBeUndefined();
+    expect(payload.config.stats).not.toHaveProperty('graphGeometry');
+    expect(payload.config.stats).not.toHaveProperty('viewportGeometry');
+    expect(pointSizing).toEqual({ baseCategorySpanPx: expect.any(Number), baseValueSpanPx: expect.any(Number) });
     expect(metrics.cartesianPlan).toBeTruthy();
-    expect(metrics.cartesianPlan.userFrame.width).toBeCloseTo(Number(viewportGeometry.userFrameWidthPx), 0);
-    expect(metrics.cartesianPlan.userFrame.height).toBeCloseTo(Number(viewportGeometry.userFrameHeightPx), 0);
+    expect(metrics.cartesianPlan.userFrame.width).toBeGreaterThan(0);
+    expect(metrics.cartesianPlan.userFrame.height).toBeGreaterThan(0);
     expect(metrics.bottomViewportExtensionPx).toBeGreaterThan(0);
   });
 

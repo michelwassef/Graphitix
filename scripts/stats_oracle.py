@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 import itertools
 import math
-from decimal import Decimal
+from decimal import Decimal, localcontext
 import sys
 from typing import Any, Callable, Dict, List, Tuple
 
@@ -183,8 +183,10 @@ def _fit_normal(values: List[Any]) -> Dict[str, Any]:
     if count < 2:
         return {"valid": False, "params": None, "usedCount": count}
     arr = np.asarray(numeric, dtype=float)
-    mu = float(np.mean(arr))
-    variance = float(np.mean((arr - mu) ** 2))
+    shifted = arr - arr[0]
+    centered_mean = float(np.mean(shifted))
+    mu = float(arr[0] + centered_mean)
+    variance = float(np.mean((shifted - centered_mean) ** 2))
     sigma = float(math.sqrt(max(variance, 0.0)))
     log_likelihood = float(np.sum(stats.norm.logpdf(arr, loc=mu, scale=max(sigma, np.finfo(float).eps))))
     return {
@@ -204,9 +206,17 @@ def _fit_lognormal(values: List[Any]) -> Dict[str, Any]:
     if any(v <= 0 for v in numeric):
         return {"valid": False, "params": None, "usedCount": count, "message": "Log-normal fitting requires all observations to be strictly positive."}
     arr = np.asarray(numeric, dtype=float)
-    logs = np.log(arr)
-    mu = float(np.mean(logs))
-    variance_log = float(np.mean((logs - mu) ** 2))
+    if float(np.max(arr) - np.min(arr)) / float(np.max(arr)) < 1e-4:
+        with localcontext() as ctx:
+            ctx.prec = 60
+            logs_decimal = [Decimal.from_float(value).ln() for value in numeric]
+            mu_decimal = sum(logs_decimal) / count
+            variance_log = float(sum((value - mu_decimal)**2 for value in logs_decimal) / count)
+            mu = float(mu_decimal)
+    else:
+        logs = np.log(arr)
+        mu = float(np.mean(logs))
+        variance_log = float(np.mean((logs - mu) ** 2))
     sigma = float(math.sqrt(max(variance_log, 0.0)))
     if not sigma > 0:
         return {"valid": False, "params": {"mu": mu, "sigma": sigma}, "usedCount": count, "message": "Log-scale variance is zero."}
@@ -503,6 +513,12 @@ def _regression_core(
     rmse = float(math.sqrt(sse / n)) if n > 0 else float("nan")
     mae = float(np.mean(np.abs(residuals))) if n > 0 else float("nan")
     dof = n - p
+    import statsmodels.api as sm
+    likelihood = sm.OLS(y, design).fit()
+    total_k = p + 1
+    criteria = {"aic": float(-2*likelihood.llf+2*total_k),
+                "bic": float(-2*likelihood.llf+total_k*math.log(n)),
+                "aicc": float(-2*likelihood.llf+2*total_k+2*total_k*(total_k+1)/(n-total_k-1)) if n>total_k+1 else None}
 
     cov = None
     coef_stats: Dict[str, Dict[str, Any]] = {}
@@ -543,10 +559,44 @@ def _regression_core(
             "adjR2": adj_r2,
             "rmse": rmse,
             "mae": mae,
+            **criteria,
         },
         "coefficientStats": coef_stats,
         "coefficientCovariance": cov.tolist() if cov is not None else None,
     }
+
+
+def regression_residual_diagnostics(payload):
+    import statsmodels.api as sm
+    from statsmodels.stats.diagnostic import het_breuschpagan, linear_reset
+    x, y = _prepare_xy(payload)
+    mode = payload.get("mode", "linear")
+    z = np.log(y) if mode in ("exponential", "power") else y
+    xx = np.log(x) if mode == "power" else x
+    design = xx[:, None] if mode == "linearThroughOrigin" else sm.add_constant(xx, has_constant="add")
+    fit = sm.OLS(z, design).fit()
+    residuals = np.asarray(fit.resid)
+    categories, indices = np.unique(x, return_inverse=True)
+    saturated = sm.OLS(z, np.eye(len(categories))[indices]).fit()
+    f, p, df = saturated.compare_f_test(fit)
+    bp = het_breuschpagan(residuals, sm.add_constant(fit.fittedvalues, has_constant="add"), robust=True)
+    jb = stats.jarque_bera(residuals)
+    result = {"residuals": residuals.tolist(), "sse": float(fit.ssr),
+              "jarqueBera": float(jb.statistic), "jarqueBeraP": float(jb.pvalue),
+              "skewness": float(stats.skew(residuals)), "kurtosis": float(stats.kurtosis(residuals)),
+              "lackOfFit": {"ssPureError": float(saturated.ssr), "ssLackOfFit": float(fit.ssr-saturated.ssr),
+                            "fStatistic": float(f), "pValue": float(p)},
+              "heteroscedasticity": {"statistic": float(bp[0]), "pValue": float(bp[1])}}
+    if mode in ("linear", "linearThroughOrigin"):
+        influence = fit.get_influence()
+        result["influence"] = {"maxLeverage": float(np.max(influence.hat_matrix_diag)),
+                               "maxCooksDistance": float(np.max(influence.cooks_distance[0])),
+                               "maxAbsStudentized": float(np.max(np.abs(influence.resid_studentized_external))),
+                               "maxDffits": float(np.max(np.abs(influence.dffits[0])))}
+    if mode == "linear":
+        reset = linear_reset(fit, power=3, use_f=True)
+        result["reset"] = {"fStatistic": float(reset.fvalue), "pValue": float(reset.pvalue)}
+    return result
 
 
 def regression_linear(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -757,42 +807,47 @@ def regression_logistic(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 def regression_deming(payload: Dict[str, Any]) -> Dict[str, Any]:
-    x, y = _prepare_xy(payload)
-    if x.size < 3:
-        return {"valid": False, "message": "Insufficient data for Deming regression."}
-    mode = str(payload.get("mode") or "deming").strip().lower()
-    error_ratio = 1.0 if mode == "orthogonal" else (
-        float(payload.get("errorRatio")) if _is_finite_number(payload.get("errorRatio")) and float(payload.get("errorRatio")) > 0 else 1.0
-    )
-    x_mean = float(np.mean(x))
-    y_mean = float(np.mean(y))
-    dx = x - x_mean
-    dy = y - y_mean
-    sxx = float(np.sum(dx * dx))
-    syy = float(np.sum(dy * dy))
-    sxy = float(np.sum(dx * dy))
-    if abs(sxy) <= 1e-18:
-        return {"valid": False, "message": "Degenerate covariance for Deming regression."}
-    discriminant = ((syy - (error_ratio * sxx)) ** 2) + (4 * error_ratio * sxy * sxy)
-    slope = ((syy - (error_ratio * sxx)) + math.sqrt(max(0.0, discriminant))) / (2 * sxy)
-    intercept = y_mean - (slope * x_mean)
-    predictions = intercept + (slope * x)
-    residuals = y - predictions
-    sse = float(np.sum(residuals ** 2))
-    orth_sse = float(np.sum((residuals ** 2) / np.maximum(1e-12, 1 + (slope * slope))))
-    return {
-        "valid": True,
-        "coefficients": [intercept, slope],
-        "metrics": {
-            "sse": sse,
-            "orthogonalSSE": orth_sse,
-            "r2": float("nan"),
-            "adjR2": float("nan"),
-            "rmse": float(math.sqrt(sse / x.size)),
-            "mae": float(np.mean(np.abs(residuals))),
-        },
-        "summary": {"intercept": intercept, "slope": slope, "errorRatio": error_ratio},
-    }
+    x,y=_prepare_xy(payload)
+    mode=str(payload.get("mode") or "deming").lower()
+    ratio=1.0 if mode=="orthogonal" else payload.get("errorRatio",1.0)
+    if x.size<3 or not _is_finite_number(ratio) or ratio<=0:
+        return {"valid":False}
+    ratio=float(ratio)
+    # Independent principal right-singular vector of the whitened design.
+    # Each jackknife estimate is computed from its actual deleted subset.
+    def fit(a,b):
+        ax,by=a-a[0],b-b[0]
+        scale=max(float(np.max(np.abs(ax))),float(np.max(np.abs(by))))
+        if not scale>0:
+            return None
+        design=np.column_stack(((ax-ax.mean())/scale,(by-by.mean())/scale/math.sqrt(ratio)))
+        _,singular,vt=np.linalg.svd(design,full_matrices=False)
+        if singular[0]==0 or np.isclose(singular[0],singular[1],rtol=4*np.finfo(float).eps,atol=0) or vt[0,0]==0:
+            return None
+        slope=float(vt[0,1]/vt[0,0]*math.sqrt(ratio))
+        intercept=float((b[0]+by.mean())-slope*(a[0]+ax.mean()))
+        residuals=(by-by.mean())-slope*(ax-ax.mean())
+        return intercept,slope,residuals
+    fitted=fit(x,y)
+    if fitted is None:
+        return {"valid":False}
+    intercept,slope,residuals=fitted
+    sse=float(residuals@residuals)
+    n=x.size
+    jackknife=[fit(np.delete(x,i),np.delete(y,i)) for i in range(n)] if n>=4 else []
+    coefficients=[]
+    if len(jackknife)==n and all(row is not None for row in jackknife):
+        se=np.std(np.array([[row[0],row[1]] for row in jackknife]),axis=0,ddof=0)*math.sqrt(n-1)
+        critical=stats.t.ppf(1-float(payload.get("alpha",.05))/2,n-2)
+        for term,estimate,std in zip(["Intercept","Slope"],[intercept,slope],se):
+            coefficients.append({"term":term,"estimate":estimate,"standardError":float(std),
+                "ciLow":float(estimate-critical*std),"ciHigh":float(estimate+critical*std),
+                "pValue":float(2*stats.t.sf(abs(estimate/std),n-2)) if std>0 else None})
+    return {"valid":True,"coefficients":[intercept,slope],"coefficientStats":coefficients,
+        "metrics":{"sse":sse,"orthogonalSSE":float(np.sum((residuals/np.hypot(1,slope))**2)),
+            "errorsInVariablesSSE":float(np.sum((residuals/np.hypot(math.sqrt(ratio),slope))**2)),
+            "r2":None,"adjR2":None,"rmse":math.sqrt(sse/n),"mae":float(np.mean(np.abs(residuals)))},
+        "summary":{"intercept":intercept,"slope":slope,"errorRatio":ratio}}
 
 
 def regression_lowess(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -815,31 +870,34 @@ def regression_lowess(payload: Dict[str, Any]) -> Dict[str, Any]:
     def smooth_at(target_index: int, robust_weights: np.ndarray) -> float:
         x0 = xs[target_index]
         distances = sorted((abs(xs[idx] - x0), idx) for idx in range(n))
-        bandwidth = max(1e-9, distances[min(len(distances) - 1, k - 1)][0] or 1e-9)
-        sw = sx = sy = sxx = sxy = 0.0
-        for idx in range(n):
-            distance_weight = tricube((xs[idx] - x0) / bandwidth)
-            weight = distance_weight * robust_weights[idx]
-            sw += weight
-            sx += weight * xs[idx]
-            sy += weight * ys[idx]
-            sxx += weight * xs[idx] * xs[idx]
-            sxy += weight * xs[idx] * ys[idx]
-        det = (sw * sxx) - (sx * sx)
-        if abs(det) <= 1e-18:
-            return float(ys[target_index])
-        intercept = ((sy * sxx) - (sx * sxy)) / det
-        slope = ((sw * sxy) - (sx * sy)) / det
-        return float(intercept + (slope * x0))
+        bandwidth = distances[min(len(distances) - 1, k - 1)][0]
+        # Independent SVD solver, not the production covariance algebra.
+        offsets = (xs - x0) / bandwidth if bandwidth > 0 else np.zeros(n)
+        local_weights = np.asarray([tricube(v) for v in offsets]) if bandwidth > 0 else (xs == x0).astype(float)
+        weights = local_weights * robust_weights
+        design = np.column_stack((np.ones(n), offsets))
+        root_weights = np.sqrt(weights)
+        y_origin = ys[target_index]
+        coefficients, _, rank, _ = np.linalg.lstsq(
+            design * root_weights[:, None], (ys - y_origin) * root_weights, rcond=None
+        )
+        if rank == 2:
+            return float(y_origin + coefficients[0])
+        if np.sum(weights) > 0:
+            return float(y_origin + np.average(ys-y_origin, weights=weights))
+        return float(y_origin)
 
     robust_weights = np.ones(n, dtype=float)
     smoothed = np.asarray([smooth_at(idx, robust_weights) for idx in range(n)], dtype=float)
     for _ in range(2):
         residuals = ys - smoothed
-        median_abs = float(np.median(np.abs(residuals))) or 1e-9
+        median_abs = float(np.median(np.abs(residuals)))
         updated = []
         for value in residuals:
-            ratio = abs(float(value)) / (6 * median_abs)
+            if median_abs == 0:
+                updated.append(1.0 if value == 0 else 0.0)
+                continue
+            ratio = abs(float(value)) / median_abs / 6
             if ratio >= 1:
                 updated.append(0.0)
             else:
@@ -867,31 +925,22 @@ def regression_lowess(payload: Dict[str, Any]) -> Dict[str, Any]:
     sse = float(np.sum(residuals ** 2))
     y_mean = float(np.mean(ys))
     tss = float(np.sum((ys - y_mean) ** 2))
-    parameter_count = max(2, int(round(span * n)))
-    residual_df = max(1, n - parameter_count)
-    if n > 0 and parameter_count > 0 and sse > 0:
-        aic = float((n * math.log(sse / n)) + (2 * parameter_count))
-        aicc = float(aic + ((2 * parameter_count * (parameter_count + 1)) / (n - parameter_count - 1))) if (n - parameter_count - 1) > 0 else float("nan")
-        bic = float((n * math.log(sse / n)) + (parameter_count * math.log(n)))
-    else:
-        aic = float("nan")
-        aicc = float("nan")
-        bic = float("nan")
     eval_xs = [float(v) for v in (payload.get("evalXs") or []) if _is_finite_number(v)]
     return {
         "valid": True,
         "metrics": {
             "sampleSize": n,
-            "parameterCount": parameter_count,
-            "residualDf": residual_df,
+            "parameterCount": None,
+            "residualDf": None,
+            "inferenceAvailable": False,
             "sse": sse,
             "r2": float(1 - (sse / tss)) if tss > 0 else float("nan"),
             "adjR2": float("nan"),
             "rmse": float(math.sqrt(sse / n)),
             "mae": float(np.mean(np.abs(residuals))),
-            "aic": aic,
-            "aicc": aicc,
-            "bic": bic,
+            "aic": None,
+            "aicc": None,
+            "bic": None,
         },
         "summary": {"span": span, "parameters": {"Span": span}},
         "predictions": [predict(x_val) for x_val in eval_xs],
@@ -1316,7 +1365,17 @@ def regression_dose_response_4pl(payload: Dict[str, Any]) -> Dict[str, Any]:
     def bounds(_: List[Tuple[float, float]]) -> Tuple[List[float], List[float]]:
         return ([-math.inf, -math.inf, -math.inf, -12.0], [math.inf, math.inf, math.inf, 12.0])
 
-    return _run_nonlinear_fit(payload, initial_builder=initial, predict_scalar=predict, summary_builder=summary, bounds_builder=bounds, mode="doseResponse4pl")
+    result = _run_nonlinear_fit(payload, initial_builder=initial, predict_scalar=predict, summary_builder=summary, bounds_builder=bounds, mode="doseResponse4pl")
+    # The unconstrained independent solver has two exactly equivalent
+    # parameterizations. Match the public lower/upper plateau convention
+    # without changing the predicted curve, residuals or objective.
+    if result.get("valid"):
+        bottom, top, location, hill = result["coefficients"]
+        if bottom > top:
+            params = np.asarray([top, bottom, location, -hill])
+            result["coefficients"] = params.tolist()
+            result["summary"] = summary(params)
+    return result
 
 
 def regression_dose_response_5pl(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -1454,34 +1513,20 @@ def _ols_coefficients(design: List[List[float]], target: List[float]) -> np.ndar
     return np.asarray(beta, dtype=float)
 
 
-def _fit_autoregressive_series(values: List[float], order: int) -> Dict[str, Any] | None:
+def _fit_autoregressive_series(values: List[float], order: int, hold_back: int | None = None) -> Dict[str, Any] | None:
+    from statsmodels.tsa.ar_model import AutoReg
     p_val = max(0, int(order))
-    if len(values) <= p_val:
+    start = max(p_val, hold_back if hold_back is not None else p_val)
+    if len(values) - start <= p_val + 1:
         return None
-    design: List[List[float]] = []
-    target: List[float] = []
-    for time_index in range(p_val, len(values)):
-        design.append([1.0] + [values[time_index - lag] for lag in range(1, p_val + 1)])
-        target.append(values[time_index])
     try:
-        coeffs = _ols_coefficients(design, target)
-    except np.linalg.LinAlgError:
+        fit = AutoReg(np.asarray(values, dtype=float), lags=p_val, trend="c", hold_back=start).fit()
+    except (ValueError, np.linalg.LinAlgError, ZeroDivisionError):
         return None
-    predictions: List[float | None] = [None] * len(values)
-    residuals: List[float] = []
-    for time_index in range(p_val, len(values)):
-        prediction = float(coeffs[0] + sum(
-            coeffs[lag] * values[time_index - lag]
-            for lag in range(1, p_val + 1)
-        ))
-        predictions[time_index] = prediction
-        residuals.append(float(values[time_index] - prediction))
-    return {
-        "p": p_val,
-        "coefficients": [float(value) for value in coeffs.tolist()],
-        "predictions": predictions,
-        "residuals": residuals,
-    }
+    return {"p": p_val, "coefficients": np.asarray(fit.params).tolist(),
+            "predictions": [None] * start + np.asarray(fit.fittedvalues).tolist(),
+            "residuals": np.asarray(fit.resid).tolist(),
+            "aic": float(fit.aic), "bic": float(fit.bic), "llf": float(fit.llf)}
 
 
 def _reconstruct_integrated_value(highest_difference: float, level_history: List[float], differencing_order: int) -> float:
@@ -1499,42 +1544,22 @@ def _reconstruct_integrated_value(highest_difference: float, level_history: List
     return float(value)
 
 
-def _auto_select_arima_order(series: List[float], options: Dict[str, Any]) -> Dict[str, Any]:
-    if len(series) < 4:
-        return {"p": 0, "d": 0, "criterion": float("nan")}
-    max_p = max(0, min(int(options.get("maxP") or 2), 5))
-    max_d = max(0, min(int(options.get("maxD") or 2), 2))
+def _auto_select_arima_order(series: List[float], options: Dict[str, Any]) -> Dict[str, Any] | None:
+    max_p = max(0, min(int(options.get("maxP", 2)), 5))
+    max_d = max(0, min(int(options.get("maxD", 2)), 2))
     criterion = "aic" if options.get("criterion") == "aic" else "bic"
-    best: Dict[str, Any] | None = None
+    hold_back = max_p + max_d
+    best = None
     for d_val in range(max_d + 1):
-        values = _difference_series(series, d_val)
-        if len(values) < 2:
-            continue
+        values = np.diff(np.asarray(series), n=d_val).tolist()
         for p_val in range(max_p + 1):
-            fit = _fit_autoregressive_series(values, p_val)
-            if not fit or not fit["residuals"]:
+            fit = _fit_autoregressive_series(values, p_val, hold_back-d_val)
+            if not fit:
                 continue
-            residuals = fit["residuals"]
-            n_eff = len(residuals)
-            sse = float(sum(value * value for value in residuals))
-            sigma_sq = sse / n_eff
-            if not math.isfinite(sigma_sq) or sigma_sq <= 0:
-                continue
-            estimated_parameter_count = len(fit["coefficients"]) + 1
-            log_likelihood = -0.5 * n_eff * (math.log(2 * math.pi) + math.log(sigma_sq) + 1)
-            aic = 2 * estimated_parameter_count - 2 * log_likelihood
-            bic = math.log(n_eff) * estimated_parameter_count - 2 * log_likelihood
-            score = aic if criterion == "aic" else bic
-            if best is None or score < best["score"]:
-                best = {
-                    "p": p_val,
-                    "d": d_val,
-                    "score": float(score),
-                    "aic": float(aic),
-                    "bic": float(bic),
-                    "criterion": criterion,
-                }
-    return best or {"p": 0, "d": 0, "criterion": float("nan")}
+            score = fit[criterion]
+            if math.isfinite(score) and (best is None or score < best["score"]):
+                best = {"p": p_val, "d": d_val, "holdBack": hold_back, "score": score, "criterion": criterion}
+    return best
 
 
 def regression_arima(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -1557,7 +1582,9 @@ def regression_arima(payload: Dict[str, Any]) -> Dict[str, Any]:
     p_val = int(selection["p"]) if selection else max(0, min(int(p_raw), max_p))
     d_val = int(selection["d"]) if selection else max(0, min(int(d_raw), max_d))
     diff_series = _difference_series(y_vals, d_val)
-    autoregression = _fit_autoregressive_series(diff_series, p_val)
+    hold_back = int(selection["holdBack"]) if selection else p_val+d_val
+    start = hold_back-d_val
+    autoregression = _fit_autoregressive_series(diff_series, p_val, start)
     if not autoregression:
         return {"valid": False, "message": "Differenced series too short or rank-deficient for ARIMA."}
     coefficients = autoregression["coefficients"]
@@ -1568,7 +1595,7 @@ def regression_arima(payload: Dict[str, Any]) -> Dict[str, Any]:
     actual_for_errors: List[float] = []
     predicted_for_errors: List[float] = []
     predictions = autoregression["predictions"]
-    for time_index in range(p_val, len(diff_series)):
+    for time_index in range(start, len(diff_series)):
         actual_index = time_index + d_val
         predicted_difference = predictions[time_index]
         if predicted_difference is None:
@@ -1577,7 +1604,7 @@ def regression_arima(payload: Dict[str, Any]) -> Dict[str, Any]:
         if not math.isfinite(predicted_actual) or not math.isfinite(y_vals[actual_index]):
             continue
         fitted[actual_index] = predicted_actual
-        residual = float(y_vals[actual_index] - predicted_actual)
+        residual = float(diff_series[time_index] - predicted_difference)
         residuals.append(residual)
         actual_for_errors.append(y_vals[actual_index])
         predicted_for_errors.append(predicted_actual)
@@ -1593,9 +1620,8 @@ def regression_arima(payload: Dict[str, Any]) -> Dict[str, Any]:
     r2 = 1.0 if sst == 0 else float(1 - (sse / sst))
     estimated_parameter_count = len(coefficients) + 1
     adj_r2 = float(1 - (1 - r2) * ((n_eff - 1) / max(n_eff - estimated_parameter_count, 1))) if n_eff > estimated_parameter_count else r2
-    log_likelihood = -0.5 * n_eff * (math.log(2 * math.pi) + math.log(sigma_sq) + 1) if sigma_sq > 0 else float("nan")
-    aic = float(2 * estimated_parameter_count - 2 * log_likelihood) if math.isfinite(log_likelihood) else float("nan")
-    bic = float(math.log(n_eff) * estimated_parameter_count - 2 * log_likelihood) if math.isfinite(log_likelihood) else float("nan")
+    aic = autoregression["aic"]
+    bic = autoregression["bic"]
     spacing = _compute_average_spacing(x_vals)
     last_x = x_vals[-1]
     level_history = list(y_vals)
@@ -1646,6 +1672,8 @@ def regression_arima(payload: Dict[str, Any]) -> Dict[str, Any]:
             "smape": _compute_smape(actual_for_errors, predicted_for_errors),
             "aic": aic,
             "bic": bic,
+            "holdBack": hold_back, "effectiveN": n_eff,
+            "selectionScore": selection["score"] if selection else None,
             "horizon": int(horizon),
         },
         "forecast": {"horizon": int(horizon), "points": forecast_points},
@@ -2169,24 +2197,28 @@ def box_named_comparisons(payload: Dict[str, Any]) -> Dict[str, Any]:
             p_adj = 1 - distribution.cdf(np.full(len(indices), abs(t)), lower_limit=np.full(len(indices), -abs(t)), maxpts=2000000, random_state=np.random.default_rng(123456))
             pairs.append(dict(i=control, j=j, diff=diff, se=se, t=t, df=df, p=float(2 * stats.t.sf(abs(t), df)), pAdj=float(p_adj), scipyP=float(result.pvalue[position]), ciLow=float(-interval.high[position]), ciHigh=float(-interval.low[position])))
     else:
-        m = len(groups) * (len(groups) - 1) // 2
-        for i, j in itertools.combinations(range(len(groups)), 2):
+        reference = payload.get('referenceIndex')
+        contrasts = (list(itertools.combinations(range(len(groups)), 2)) if reference is None
+                     else [(reference, j) for j in range(len(groups)) if j != reference])
+        m = len(contrasts)
+        for i, j in contrasts:
             vi, vj = np.var(groups[i], ddof=1) / len(groups[i]), np.var(groups[j], ddof=1) / len(groups[j])
             se = float(np.sqrt(vi + vj))
             df = float((vi + vj) ** 2 / (vi ** 2 / (len(groups[i]) - 1) + vj ** 2 / (len(groups[j]) - 1)))
             diff = float(np.mean(groups[i]) - np.mean(groups[j]))
+            calibration_df = math.floor(df + 0.5) if m > 1 else df
             def sf(q):
                 # Independent integration over the chi-square mixing variable.
                 def integrand(log_v):
                     v = math.exp(log_v)
-                    h = q * math.sqrt(v / df)
+                    h = q * math.sqrt(v / calibration_df)
                     tail = -math.expm1(m * math.log1p(-min(1 - 1e-16, 2 * stats.norm.sf(h))))
-                    return tail * math.exp(stats.chi2.logpdf(v, df) + log_v)
-                low = math.log(stats.chi2.ppf(1e-13, df))
-                high = math.log(stats.chi2.ppf(1 - 1e-13, df))
+                    return tail * math.exp(stats.chi2.logpdf(v, calibration_df) + log_v)
+                low = math.log(stats.chi2.ppf(1e-13, calibration_df))
+                high = math.log(stats.chi2.ppf(1 - 1e-13, calibration_df))
                 return quad(integrand, low, high, epsabs=2e-10, epsrel=2e-10, limit=200)[0]
-            critical = brentq(lambda q: sf(q) - (1 - level), 0.01, float(stats.t.ppf(1 - (1 - level) / (2 * m), df)) * 1.01, xtol=1e-10)
-            pairs.append(dict(i=i, j=j, diff=diff, se=se, t=diff / se, df=df, p=float(2 * stats.t.sf(abs(diff / se), df)), pAdj=sf(abs(diff / se)), ciLow=diff-critical*se, ciHigh=diff+critical*se))
+            critical = brentq(lambda q: sf(q) - (1 - level), 0.01, float(stats.t.ppf(1 - (1 - level) / (2 * m), calibration_df)) * 1.01, xtol=1e-10)
+            pairs.append(dict(i=i, j=j, diff=diff, se=se, t=diff / se, df=df, calibrationDf=calibration_df, p=float(2 * stats.t.sf(abs(diff / se), df)), pAdj=sf(abs(diff / se)), ciLow=diff-critical*se, ciHigh=diff+critical*se))
     return {'pairs': pairs}
 
 
@@ -2403,48 +2435,41 @@ def box_lognormal_welch_anova(payload: Dict[str, Any]) -> Dict[str, Any]:
 def box_brown_forsythe(payload: Dict[str, Any]) -> Dict[str, Any]:
     groups = [_clean_vector(group) for group in (payload.get("groups") or [])]
     labels = payload.get("labels") or []
-    groups = [group for group in groups if len(group) > 0]
-    if len(groups) < 2:
-        return {"method": "brown-forsythe", "statistic": None, "pValue": None, "passed": None, "df1": 0, "df2": 0, "sparkline": [], "reason": "Need >=2 groups"}
-    deviations = [[abs(v - float(np.median(g))) for v in g] for g in groups]
-    sparkline = [{"label": labels[i] if i < len(labels) else None, "value": float(np.mean(d))} for i, d in enumerate(deviations)]
     k = len(groups)
-    total_n = sum(len(g) for g in groups)
-    df1, df2 = k - 1, total_n - k
-    if df2 <= 0:
-        return {"method": "brown-forsythe", "statistic": None, "pValue": None, "passed": None, "df1": df1, "df2": max(df2, 0), "sparkline": sparkline, "reason": "Insufficient observations"}
-    all_deviations = np.concatenate([np.asarray(d, dtype=float) for d in deviations])
-    if np.allclose(all_deviations, all_deviations[0], rtol=0, atol=0):
-        return {"method": "brown-forsythe", "statistic": None, "pValue": None, "passed": None, "df1": df1, "df2": df2, "sparkline": sparkline, "reason": "All absolute deviations are identical; the F statistic is undefined."}
-    means = [float(np.mean(d)) for d in deviations]
-    grand = float(np.mean(all_deviations))
-    ss_between = sum(len(d) * (m - grand) ** 2 for d, m in zip(deviations, means))
-    ss_within = sum(sum((v - m) ** 2 for v in d) for d, m in zip(deviations, means))
-    ms_between = ss_between / df1
-    ms_within = ss_within / df2
-    f_stat = float("inf") if ms_within == 0 and ms_between > 0 else ms_between / ms_within
-    p_value = 0.0 if math.isinf(f_stat) else float(stats.f.sf(f_stat, df1, df2))
+    total_n = sum(map(len,groups))
+    df1, df2 = max(k-1,0), max(total_n-k,0)
+    base = {"method": "brown-forsythe", "df1": df1, "df2": df2, "sparkline": []}
+    if k < 2 or any(not group for group in groups) or df2 == 0:
+        return {**base, "statistic": None, "pValue": None, "passed": None}
+    shifted = [np.asarray(group)-group[0] for group in groups]
+    result = stats.levene(*shifted,center="median")
+    sparkline = [{"label":labels[i] if i<len(labels) else None,
+                  "value":float(np.mean(np.abs(group-np.median(group))))}
+                 for i,group in enumerate(shifted)]
     alpha = float(payload.get("alpha")) if _is_finite_number(payload.get("alpha")) else 0.05
-    return {"method": "brown-forsythe", "statistic": f_stat, "pValue": p_value, "passed": p_value >= alpha, "df1": df1, "df2": df2, "sparkline": sparkline}
+    p_value = float(result.pvalue)
+    return {**base, "sparkline":sparkline, "statistic":float(result.statistic),
+            "pValue":p_value, "passed":p_value>=alpha if math.isfinite(p_value) else None}
+
 
 def box_bartlett(payload: Dict[str, Any]) -> Dict[str, Any]:
     groups = [_clean_vector(group) for group in (payload.get("groups") or [])]
     labels = payload.get("labels") or []
-    groups = [group for group in groups if len(group) > 0]
     if len(groups) < 2:
         return {"method": "bartlett", "statistic": None, "pValue": None, "passed": None, "df1": 0, "df2": 0, "sparkline": [], "reason": "Need >=2 groups"}
     if any(len(group) < 2 for group in groups):
         return {"method": "bartlett", "statistic": None, "pValue": None, "passed": None, "df1": len(groups) - 1, "df2": 0, "sparkline": [], "reason": "Each group needs at least two observations"}
-    result = stats.bartlett(*groups)
+    shifted = [np.asarray(group) - group[0] for group in groups]
+    result = stats.bartlett(*shifted)
     counts = [len(group) for group in groups]
     total_n = sum(counts)
     alpha = float(payload.get("alpha")) if _is_finite_number(payload.get("alpha")) else 0.05
-    variances = [float(np.var(group, ddof=1)) for group in groups]
+    variances = [float(np.var(group, ddof=1)) for group in shifted]
     return {
         "method": "bartlett",
         "statistic": float(result.statistic),
         "pValue": float(result.pvalue),
-        "passed": float(result.pvalue) >= alpha,
+        "passed": float(result.pvalue) >= alpha if math.isfinite(result.pvalue) else None,
         "df1": len(groups) - 1,
         "df2": total_n - len(groups),
         "sparkline": [{"label": labels[idx] if idx < len(labels) else None, "value": variances[idx]} for idx in range(len(groups))],
@@ -2472,7 +2497,7 @@ def box_lognormal_comparison(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     normal_aicc = _aicc(normal_fit.get("logLikelihood"), 2)
     lognormal_aicc = _aicc(lognormal_fit.get("logLikelihood"), 2)
-    preferred = "lognormal" if math.isfinite(lognormal_aicc) and (not math.isfinite(normal_aicc) or lognormal_aicc < normal_aicc) else "normal"
+    preferred = ("tie" if normal_aicc == lognormal_aicc else "lognormal" if lognormal_aicc < normal_aicc else "normal") if math.isfinite(normal_aicc) and math.isfinite(lognormal_aicc) else None
     delta = abs(normal_aicc - lognormal_aicc) if math.isfinite(normal_aicc) and math.isfinite(lognormal_aicc) else float("nan")
     return {
         "valid": True,
@@ -3191,10 +3216,10 @@ def hist_lognormal_comparison(payload: Dict[str, Any]) -> Dict[str, Any]:
     lognormal_fit = fit_distribution("lognormal", values)
     normal_aicc = _compute_aicc(float(normal_fit.get("logLikelihood", float("nan"))), 2, len(values))
     lognormal_aicc = _compute_aicc(float(lognormal_fit.get("logLikelihood", float("nan"))), 2, len(values))
-    preferred = "lognormal" if math.isfinite(lognormal_aicc) and (not math.isfinite(normal_aicc) or lognormal_aicc < normal_aicc) else "normal"
+    preferred = ("tie" if normal_aicc == lognormal_aicc else "lognormal" if lognormal_aicc < normal_aicc else "normal") if math.isfinite(normal_aicc) and math.isfinite(lognormal_aicc) else None
     delta = abs(normal_aicc - lognormal_aicc) if math.isfinite(normal_aicc) and math.isfinite(lognormal_aicc) else float("nan")
     return {
-        "available": True,
+        "available": preferred is not None,
         "preferred": preferred,
         "normalAicc": float(normal_aicc),
         "lognormalAicc": float(lognormal_aicc),
@@ -3499,52 +3524,158 @@ def _covariance(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def roc_delong_diff(payload: Dict[str, Any]) -> Dict[str, Any]:
-    pairs1 = _prepare_pairs(payload.get("pairs1"))
-    pairs2 = _prepare_pairs(payload.get("pairs2"))
-    if not pairs1 or not pairs2 or len(pairs1) != len(pairs2):
-        return {"available": False, "message": "pairs1 and pairs2 must be non-empty with equal length."}
-    pos1 = [pair["score"] for pair in pairs1 if pair["label"] == 1]
-    neg1 = [pair["score"] for pair in pairs1 if pair["label"] == 0]
-    pos2 = [pair["score"] for pair in pairs2 if pair["label"] == 1]
-    neg2 = [pair["score"] for pair in pairs2 if pair["label"] == 0]
-    if len(pos1) < 2 or len(neg1) < 2 or len(pos2) < 2 or len(neg2) < 2:
-        return {"available": False, "message": "Need >=2 positives and >=2 negatives per curve."}
-    if len(pos1) != len(pos2) or len(neg1) != len(neg2):
-        return {"available": False, "message": "Curves must share class counts for paired DeLong."}
+    """Independent midrank placements, with subject identity admission."""
+    def indexed(raw):
+        rows = {}
+        for i, row in enumerate(raw or []):
+            label, score = row.get("label"), row.get("score")
+            if label not in (0, 1) or not _is_finite_number(score):
+                continue
+            idx = row.get("observationIndex", i)
+            if idx in rows:
+                return None
+            rows[idx] = (label, float(score))
+        return rows
+    a, b = indexed(payload.get("pairs1")), indexed(payload.get("pairs2"))
+    if a is None or b is None:
+        return {"available": False}
+    common = [k for k in sorted(a.keys() & b.keys()) if a[k][0] == b[k][0]]
+    pos = [k for k in common if a[k][0] == 1]
+    neg = [k for k in common if a[k][0] == 0]
+    m, n = len(pos), len(neg)
+    if min(m, n) < 2:
+        return {"available": False}
+    def placements(rows):
+        p = np.asarray([rows[k][1] for k in pos])
+        q = np.asarray([rows[k][1] for k in neg])
+        ranks = stats.rankdata(np.concatenate([p, q]), method="average")
+        return (ranks[:m] - stats.rankdata(p))/n, 1-(ranks[m:] - stats.rankdata(q))/m
+    v1,w1 = placements(a)
+    v2,w2 = placements(b)
+    d, e = v1-v2, w1-w2
+    diff = float(np.mean(d))
+    se = float(np.sqrt(np.var(d, ddof=1)/m + np.var(e, ddof=1)/n))
+    result = {"available": True,"diff": diff,"se":se,"pairedCount":m+n,
+              "positiveCount":m,"negativeCount":n,"inferenceAvailable":se>0}
+    alpha=float(payload.get("alpha",0.05))
+    result["ciLevel"]=1-alpha
+    if not se>0:
+        return {**result,"p":None,"ci":None}
+    critical=stats.norm.isf(alpha/2)
+    return {**result,"p":float(2*stats.norm.sf(abs(diff/se))),
+            "ci":[diff-critical*se,diff+critical*se]}
 
-    v10_1, v01_1, auc1 = _calc_delong_v(pos1, neg1)
-    v10_2, v01_2, auc2 = _calc_delong_v(pos2, neg2)
-    m = len(pos1)
-    n = len(neg1)
 
-    s10 = np.array(
-        [
-            [_covariance(v10_1, v10_1), _covariance(v10_1, v10_2)],
-            [_covariance(v10_2, v10_1), _covariance(v10_2, v10_2)],
-        ],
-        dtype=float,
-    )
-    s01 = np.array(
-        [
-            [_covariance(v01_1, v01_1), _covariance(v01_1, v01_2)],
-            [_covariance(v01_2, v01_1), _covariance(v01_2, v01_2)],
-        ],
-        dtype=float,
-    )
+def vector_geometry(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """SciPy coefficients and NumPy z scores on independently rescaled data."""
+    from scipy.spatial.distance import cosine
+    x, y = _prepare_xy(payload)
+    method = payload.get("method", "pearson")
+    if len(x) < 2:
+        return {"available": False}
+    # Power-of-two scaling preserves binary observations exactly. SciPy's
+    # covariance and NumPy's variance then stay in the normal exponent range.
+    def rescale(values):
+        _, exponent = np.frexp(np.max(np.abs(values)))
+        return np.ldexp(values, -int(exponent)), int(exponent)
+    a, ea = rescale(x)
+    b, _ = rescale(y)
+    if method == "spearman":
+        r = stats.spearmanr(x, y).statistic
+    elif method == "uncentered":
+        r = 1 - cosine(a, b)
+    else:
+        r = stats.pearsonr(a, b).statistic
+    sd = np.std(a, ddof=1)
+    return {"available": True, "r": float(r), "count": len(x),
+            "sd": math.ldexp(float(sd), ea),
+            "z": stats.zscore(a, ddof=1).tolist()}
 
-    var1 = (s10[0, 0] / m) + (s01[0, 0] / n)
-    var2 = (s10[1, 1] / m) + (s01[1, 1] / n)
-    covar = (s10[0, 1] / m) + (s01[0, 1] / n)
-    diff = auc1 - auc2
-    var_diff = var1 + var2 - 2 * covar
-    if var_diff <= 0:
-        return {"available": True, "diff": diff, "p": 1.0, "ci": [diff, diff]}
-    sd = math.sqrt(var_diff)
-    z = diff / sd
-    p_value = float(2 * (1 - stats.norm.cdf(abs(z))))
-    critical = float(stats.norm.ppf(0.975))
-    ci = [diff - critical * sd, diff + critical * sd]
-    return {"available": True, "diff": diff, "p": p_value, "ci": ci}
+
+def heatmap_linkage_reference(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Independent SciPy linkage, or exhaustive centroid recomputation for missing data."""
+    from scipy.cluster.hierarchy import linkage
+    from scipy.spatial.distance import cosine
+    vectors = np.asarray(payload["vectors"], dtype=float)
+    method = payload.get("linkage", "centroid")
+    metric = payload.get("metric", "euclidean")
+    if np.isfinite(vectors).all() and metric == "euclidean":
+        scale = np.max(np.abs(vectors)) or 1.0
+        z = linkage(vectors / scale, method=method, metric="euclidean")
+        return {"distances": (z[:, 2] / math.sqrt(vectors.shape[1]) * scale).tolist()}
+    if method != "centroid":
+        raise ValueError("Missing-data reference is defined for centroid only")
+    groups = [[i] for i in range(len(vectors))]
+    distances = []
+    def distance(a, b):
+        a, b = np.nanmean(vectors[a], axis=0), np.nanmean(vectors[b], axis=0)
+        observed = np.isfinite(a) & np.isfinite(b)
+        a, b = a[observed], b[observed]
+        if metric == "euclidean":
+            if not len(a):
+                raise ValueError("No common observed coordinates")
+            return float(np.linalg.norm(a-b) / math.sqrt(len(a)))
+        if metric == "uncentered":
+            d = cosine(a, b) if len(a) else np.nan
+        elif metric == "spearman":
+            d = 1 - stats.spearmanr(a,b).statistic if len(a)>1 else np.nan
+        else:
+            d = 1 - stats.pearsonr(a,b).statistic if len(a)>1 else np.nan
+        return float(d) if np.isfinite(d) else 1.0
+    while len(groups) > 1:
+        d,i,j = min((distance(a,b),i,j) for i,a in enumerate(groups) for j,b in enumerate(groups) if i<j)
+        distances.append(d)
+        groups[i] += groups[j]
+        del groups[j]
+    return {"distances": distances}
+
+
+def nonlinear_weighted_gaussian_reference(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Independent SciPy trust-region solver with fixed-scale Huber loss and MAD updates."""
+    from scipy.optimize import least_squares
+    x,y=_prepare_xy(payload)
+    def residual(p):
+        baseline, amplitude, center, sigma=p
+        return baseline+amplitude*np.exp(-0.5*((x-center)/sigma)**2)-y
+    initial=np.asarray([1.0,5.0,0.5,1.2])
+    bounds=([-np.inf,-np.inf,-np.inf,1e-10],[np.inf,np.inf,np.inf,np.inf])
+    if payload.get("method")=="wls":
+        weights=np.min(np.abs(y))/np.abs(y)
+        fit=least_squares(lambda p: weights*residual(p),initial,bounds=bounds,gtol=1e-12,ftol=1e-13,xtol=1e-13)
+    else:
+        params=least_squares(residual,initial,bounds=bounds).x
+        for _ in range(100):
+            scale=np.median(np.abs(residual(params)))/stats.norm.ppf(0.75)
+            fit=least_squares(residual,params,bounds=bounds,loss="huber",f_scale=1.345*scale,gtol=1e-12,ftol=1e-13,xtol=1e-13)
+            if np.max(np.abs(fit.x-params))<1e-10:
+                break
+            params=fit.x
+    sse=float(np.sum(residual(fit.x)**2))
+    return {"coefficients":fit.x.tolist(),"sse":sse,"r2":1-sse/float(np.sum((y-y.mean())**2))}
+
+
+def grouped_decay_reference(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Variable projection: analytically eliminate amplitudes, optimize only rates."""
+    from scipy.optimize import minimize_scalar
+    plateau = float(payload["plateau"])
+    groups = [(np.asarray(g["x"], dtype=float), np.asarray(g["y"], dtype=float)) for g in payload["groups"]]
+    def estimate(group, k):
+        x,y = group
+        basis = np.exp(-k*x)
+        amplitude = float(np.dot(basis, y-plateau)/np.dot(basis,basis))
+        residuals = y-plateau-amplitude*basis
+        return amplitude, float(np.dot(residuals,residuals))
+    separate=[]
+    for x,y in groups:
+        result = minimize_scalar(lambda k: estimate((x,y),k)[1],bounds=(1e-8,5),method="bounded", options={"xatol":1e-14})
+        k=float(result.x)
+        amp,sse=estimate((x,y),k)
+        basis=np.exp(-k*x)
+        jacobian=np.column_stack((basis,-amp*x*basis))
+        covariance=np.linalg.inv(jacobian.T@jacobian)*sse/(len(x)-2)
+        separate.append({"rate":k,"amplitude":amp,"sse":sse,"covariance":covariance.tolist()})
+    shared=minimize_scalar(lambda k: sum(estimate(g,k)[1] for g in groups),bounds=(1e-8,5),method="bounded",options={"xatol":1e-14})
+    return {"sharedRate":float(shared.x),"sharedSse":float(shared.fun),"separate":separate,"separateSse":sum(r["sse"] for r in separate)}
 
 
 def correlation(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -3653,7 +3784,9 @@ def _weighted_survival_logrank(groups: List[List[Dict[str, Any]]], label: str, w
             expected = (np.asarray(at_risk, dtype=float) / total_at_risk) * total_events
             diff += weight * (events - expected)
             if total_at_risk > 1:
-                common = weight * weight * total_events * (total_at_risk - total_events) / (total_at_risk * (total_at_risk - 1))
+                # The proportions below already contain n**-2. Keep only the
+                # finite-population factor d(n-d)/(n-1) here.
+                common = weight * weight * total_events * (total_at_risk - total_events) / (total_at_risk - 1)
                 p = np.asarray(at_risk, dtype=float) / total_at_risk
                 for i in range(k):
                     for j in range(k):
@@ -4042,6 +4175,41 @@ def survival_harrell_c(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def reference_sample_summary(payload: Dict[str, Any]) -> Dict[str, Any]:
+    values = np.asarray(_clean_vector(payload.get("values")), dtype=float)
+    if values.size == 0:
+        return {"count": 0}
+    shifted = values - values[0]
+    return {"count": int(values.size), "mean": float(values[0] + np.mean(shifted)),
+            "sd": float(np.std(shifted, ddof=1)) if values.size > 1 else 0.0,
+            "variance": float(np.var(shifted, ddof=1)) if values.size > 1 else 0.0}
+
+
+def reference_shapiro(payload: Dict[str, Any]) -> Dict[str, Any]:
+    values = np.asarray(_clean_vector(payload.get("values")), dtype=float)
+    if values.size < 3 or np.ptp(values) == 0:
+        return {"statistic": None, "pValue": None}
+    result = stats.shapiro((values - values[0]) / np.ptp(values))
+    return {"statistic": float(result.statistic), "pValue": float(result.pvalue)}
+
+
+def reference_dagostino(payload: Dict[str, Any]) -> Dict[str, Any]:
+    values = np.asarray(_clean_vector(payload.get("values")), dtype=float)
+    if values.size < 8 or np.ptp(values) == 0:
+        return {"available": False, "statistic": None, "pValue": None}
+    values = (values - values[0]) / np.ptp(values)
+    skew = float(stats.skew(values))
+    if skew == 0.0:
+        # SciPy 1.17.1 skewtest substitutes 1 for exactly zero intermediate
+        # skewness; the published odd transformation is zero at the origin.
+        statistic = float(stats.kurtosistest(values).statistic) ** 2
+        p_value = float(stats.chi2.sf(statistic, 2))
+    else:
+        result = stats.normaltest(values)
+        statistic, p_value = float(result.statistic), float(result.pvalue)
+    return {"available": math.isfinite(statistic), "statistic": statistic, "pValue": p_value}
+
+
 def oracle_capabilities(_: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "contractVersion": "2026-10-24.1",
@@ -4050,6 +4218,7 @@ def oracle_capabilities(_: Dict[str, Any]) -> Dict[str, Any]:
         "statsmodelsAvailable": sm is not None,
         "operations": [
             "adjust_pvalues", "distribution_fit", "goodness_of_fit", "mean_equivalence",
+            "sample_summary", "shapiro_wilk", "dagostino_pearson", "regression_lowess",
             "regression_logistic", "box_tukey_hsd", "box_studentized_range", "box_games_howell",
             "box_welch_pairwise_sidak", "box_friedman_pairwise_maxstat", "box_control_sidak", "box_named_comparisons", "box_rout_location", "box_studentized_maximum", "box_decimal_signed_rank", "box_raw_rank_reference", "box_paired_rank_biserial",
             "pie_gof_test", "pie_contingency_test", "roc_mann_whitney",
@@ -4093,6 +4262,12 @@ def evaluate_case(case: Dict[str, Any]) -> Dict[str, Any]:
         distribution = payload.get("distribution")
         values = payload.get("values") or []
         result = fit_distribution(str(distribution or ""), values)
+    elif operation == "sample_summary":
+        result = reference_sample_summary(payload)
+    elif operation == "shapiro_wilk":
+        result = reference_shapiro(payload)
+    elif operation == "dagostino_pearson":
+        result = reference_dagostino(payload)
     elif operation == "mean_equivalence":
         result = mean_equivalence(payload)
     elif operation == "goodness_of_fit":
@@ -4111,6 +4286,8 @@ def evaluate_case(case: Dict[str, Any]) -> Dict[str, Any]:
                 iterations=int(payload.get("iterations") or 500),
                 seed=int(payload.get("seed") or 1337),
             )
+    elif operation == "regression_residual_diagnostics":
+        result = regression_residual_diagnostics(payload)
     elif operation == "regression_linear":
         result = regression_linear(payload)
     elif operation == "regression_linear_through_origin":
@@ -4275,6 +4452,14 @@ def evaluate_case(case: Dict[str, Any]) -> Dict[str, Any]:
         result = roc_threshold_table(payload)
     elif operation == "roc_delong_diff":
         result = roc_delong_diff(payload)
+    elif operation == "vector_geometry":
+        result = vector_geometry(payload)
+    elif operation == "heatmap_linkage_reference":
+        result = heatmap_linkage_reference(payload)
+    elif operation == "grouped_decay_reference":
+        result = grouped_decay_reference(payload)
+    elif operation == "nonlinear_weighted_gaussian_reference":
+        result = nonlinear_weighted_gaussian_reference(payload)
     elif operation == "correlation":
         result = correlation(payload)
     elif operation == "spearman_permutation_reference":

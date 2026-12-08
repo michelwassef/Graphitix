@@ -18,6 +18,11 @@ describe('PCA view controls — statistics and reporting', () => {
     expect(screeContainer.hidden).toBe(false);
     expect(screeContainer.querySelector('svg')).toBeTruthy();
 
+    const biplotSvg = document.getElementById('pcaBiplotSvg');
+    expect(biplotSvg).toBeTruthy();
+    expect(biplotSvg.querySelectorAll('[data-pca-label-kind="loading"]').length).toBeGreaterThan(0);
+    expect(biplotSvg.querySelectorAll('[data-pca-label-leader]')).toHaveLength(0);
+
     const eigenContainer = document.getElementById('pcaEigenTableContainer');
     expect(eigenContainer).toBeTruthy();
     expect(eigenContainer.hidden).toBe(false);
@@ -40,6 +45,16 @@ describe('PCA view controls — statistics and reporting', () => {
     expect(screeFirst.variancePercent).toBeCloseTo(firstEntry.variancePercent, 5);
   }, 180000);
 
+  test.each(['pca','mds'])('exact %s eigen export rows retain tiny values, missing fields and zero', method => {
+    const rows = window.Components.pca.__testHooks.buildEigenExportRows({method, eigenSummary:[
+      {componentLabel:'Axis, "one"', eigenvalue:4e-7, variancePercent:4e-5, cumulativeVariancePercent:0, singularValue:4e-12},
+      {component:2, eigenvalue:-4e-7, variancePercent:NaN, cumulativeVariancePercent:undefined, singularValue:null}
+    ]});
+    const csv = window.Shared.delimitedText.serialize(rows);
+    expect(csv).toBe(rows[0].join(',') + '\r\n"Axis, ""one""",4e-7,0.00004,0,4e-12\r\n' +
+      (method==='mds'?'Dim2':'PC2') + ',-4e-7,,,');
+  });
+
   test('PCA payload restore keeps statistics when saved stats live at payload root', async () => {
     const exampleBtn = document.getElementById('pcaLoadExample');
     expect(exampleBtn).toBeTruthy();
@@ -48,7 +63,7 @@ describe('PCA view controls — statistics and reporting', () => {
 
     const payload = window.Components.pca.getPayload();
     expect(payload.stats).toBeTruthy();
-    expect(JSON.stringify(payload.config?.stats?.summaryModel || {})).toContain('Samples analyzed');
+    expect(JSON.stringify(payload.config?.stats?.summaryModel || {})).toMatch(/Samples\s*6\s*Variables\s*11/);
     expect(payload.config?.stats?.reportModel).toEqual(expect.objectContaining({
       kind: 'stats-report',
       title: 'Reporting and reproducibility'
@@ -118,7 +133,7 @@ describe('PCA view controls — statistics and reporting', () => {
     await flushAll(20);
 
     const payload = window.Components.pca.getPayload();
-    expect(JSON.stringify(payload.config?.stats?.summaryModel || {})).toContain('Samples analyzed');
+    expect(JSON.stringify(payload.config?.stats?.summaryModel || {})).toMatch(/Samples\s*6\s*Variables\s*11/);
     expect(payload.config?.stats?.reportModel).toEqual(expect.objectContaining({
       kind: 'stats-report',
       title: 'Reporting and reproducibility'
@@ -147,7 +162,7 @@ describe('PCA view controls — statistics and reporting', () => {
 
     const payload = window.Components.pca.getPayload();
     const summaryModel = payload.config?.stats?.summaryModel;
-    expect(JSON.stringify(summaryModel || {})).toContain('Samples analyzed');
+    expect(JSON.stringify(summaryModel || {})).toMatch(/Samples\s*6\s*Variables\s*11/);
 
     payload.config.stats = {
       summaryModel,
@@ -163,7 +178,7 @@ describe('PCA view controls — statistics and reporting', () => {
     window.Components.pca.loadFromPayload(payload, { source: 'test-model-summary-restore', skipDraw: true });
     await flushAll(10);
 
-    expect(document.getElementById('pcaStatsSummary')?.textContent || '').toContain('Samples analyzed');
+    expect(document.getElementById('pcaStatsSummary')?.textContent || '').toMatch(/Samples\s*6\s*Variables\s*11/);
     expect(document.querySelector('#pcaStatsReportHost > .stats-report-panel')).toBeTruthy();
     expect(document.getElementById('pcaStatsResults')?.textContent || '').toContain('Reporting and reproducibility');
   }, 180000);
