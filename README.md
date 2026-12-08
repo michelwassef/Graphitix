@@ -10,12 +10,63 @@ Graphitix takes a graph-first approach, with an emphasis on ease of use, flexibi
 
 Graphitix also offers extensive read and write support for GraphPad Prism files, going well beyond simple data import.
 
-<p align="center">
-  <img src="assets/welcome-examples/box.svg" alt="Box plot with individual points and statistical annotations" width="23%" />
-  <img src="assets/welcome-examples/pca.svg" alt="Principal component analysis plot" width="23%" />
-  <img src="assets/welcome-examples/venn.svg" alt="Set intersections" width="23%" />
-  <img src="assets/welcome-examples/surface.svg" alt="Three-dimensional surface plot" width="23%" />
-</p>
+## Example gallery
+
+Explore the built-in examples below. All examples can be loaded from the relevant raw data table in [Graphitix](https://michelwassef.github.io/Graphitix/). Click any preview to view it at full size.
+
+### 2D graphs and analyses
+
+<table>
+  <tr>
+    <td align="center"><a href="assets/welcome-examples/box.svg"><img src="assets/welcome-examples/box.svg" alt="Group comparisons" width="260" /></a><br/><strong>Group comparisons</strong></td>
+    <td align="center"><a href="assets/readme-examples/box-grouped.svg"><img src="assets/readme-examples/box-grouped.svg" alt="Grouped box" width="260" /></a><br/><strong>Grouped box</strong></td>
+    <td align="center"><a href="assets/welcome-examples/scatter.svg"><img src="assets/welcome-examples/scatter.svg" alt="Scatter" width="260" /></a><br/><strong>Scatter</strong></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="assets/readme-examples/scatter-bubble.svg"><img src="assets/readme-examples/scatter-bubble.svg" alt="Bubble scatter" width="260" /></a><br/><strong>Bubble scatter</strong></td>
+    <td align="center"><a href="assets/readme-examples/scatter-grouped.svg"><img src="assets/readme-examples/scatter-grouped.svg" alt="Grouped scatter" width="260" /></a><br/><strong>Grouped scatter</strong></td>
+    <td align="center"><a href="assets/readme-examples/scatter-grouped-xy.svg"><img src="assets/readme-examples/scatter-grouped-xy.svg" alt="Grouped XY scatter" width="260" /></a><br/><strong>Grouped XY scatter</strong></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="assets/readme-examples/scatter-volcano.svg"><img src="assets/readme-examples/scatter-volcano.svg" alt="Volcano" width="260" /></a><br/><strong>Volcano</strong></td>
+    <td align="center"><a href="assets/readme-examples/scatter-ma.svg"><img src="assets/readme-examples/scatter-ma.svg" alt="MA plot" width="260" /></a><br/><strong>MA plot</strong></td>
+    <td align="center"><a href="assets/welcome-examples/line.svg"><img src="assets/welcome-examples/line.svg" alt="Line" width="260" /></a><br/><strong>Line</strong></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="assets/readme-examples/line-grouped.svg"><img src="assets/readme-examples/line-grouped.svg" alt="Grouped line" width="260" /></a><br/><strong>Grouped line</strong></td>
+    <td align="center"><a href="assets/welcome-examples/hist.svg"><img src="assets/welcome-examples/hist.svg" alt="Distributions" width="260" /></a><br/><strong>Distributions</strong></td>
+    <td align="center"><a href="assets/welcome-examples/heatmap.svg"><img src="assets/welcome-examples/heatmap.svg" alt="Heatmap" width="260" /></a><br/><strong>Heatmap</strong></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="assets/welcome-examples/pca.svg"><img src="assets/welcome-examples/pca.svg" alt="PCA" width="260" /></a><br/><strong>PCA</strong></td>
+    <td align="center"><a href="assets/readme-examples/pca-grouped.svg"><img src="assets/readme-examples/pca-grouped.svg" alt="Grouped PCA" width="260" /></a><br/><strong>Grouped PCA</strong></td>
+    <td align="center"><a href="assets/welcome-examples/pie.svg"><img src="assets/welcome-examples/pie.svg" alt="Pie" width="260" /></a><br/><strong>Pie</strong></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="assets/welcome-examples/roc.svg"><img src="assets/welcome-examples/roc.svg" alt="ROC" width="260" /></a><br/><strong>ROC</strong></td>
+    <td align="center"><a href="assets/welcome-examples/survival.svg"><img src="assets/welcome-examples/survival.svg" alt="Survival" width="260" /></a><br/><strong>Survival</strong></td>
+    <td align="center"><a href="assets/welcome-examples/venn.svg"><img src="assets/welcome-examples/venn.svg" alt="Venn" width="260" /></a><br/><strong>Venn</strong></td>
+  </tr>
+</table>
+
+### 3D visualizations
+
+<table>
+  <tr>
+    <td align="center"><a href="assets/readme-examples/scatter-3d.svg"><img src="assets/readme-examples/scatter-3d.svg" alt="3D scatter" width="260" /></a><br/><strong>3D scatter</strong></td>
+    <td align="center"><a href="assets/readme-examples/line-3d.svg"><img src="assets/readme-examples/line-3d.svg" alt="3D line" width="260" /></a><br/><strong>3D line</strong></td>
+    <td align="center"><a href="assets/readme-examples/pca-3d.svg"><img src="assets/readme-examples/pca-3d.svg" alt="3D PCA" width="260" /></a><br/><strong>3D PCA</strong></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center"><a href="assets/readme-examples/pca-grouped-3d.svg"><img src="assets/readme-examples/pca-grouped-3d.svg" alt="Grouped 3D PCA" width="260" /></a><br/><strong>Grouped 3D PCA</strong></td>
+    <td align="center"><a href="assets/welcome-examples/surface.svg"><img src="assets/welcome-examples/surface.svg" alt="3D surface" width="480" /></a><br/><strong>3D surface</strong></td>
+  </tr>
+</table>
+
+The welcome-screen previews are native Graphitix exports; additional grouped and 3D variants, bubble, volcano and MA previews are README-only illustrations calculated from the built-in example tables. Interactive graphs and their exact formatting are available in the application.
 
 ## Getting started
 
@@ -49,13 +100,6 @@ A searchable user guide is available under **Help & About → User guide**, acce
 | Survival analysis | Kaplan–Meier curves |
 | Proportions | Pie, donut and stacked bar charts |
 | Set intersections | Venn diagrams and UpSet plots |
-
-<p align="center">
-  <img src="assets/welcome-examples/scatter.svg" alt="Scatter plot with a fitted trend" width="23%" />
-  <img src="assets/welcome-examples/heatmap.svg" alt="Clustered heatmap" width="23%" />
-  <img src="assets/welcome-examples/roc.svg" alt="Receiver operating characteristic curve" width="23%" />
-  <img src="assets/welcome-examples/survival.svg" alt="Survival curves" width="23%" />
-</p>
 
 ## Statistical analysis
 
