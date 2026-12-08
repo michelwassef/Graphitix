@@ -63,6 +63,8 @@ Native Graphitix examples. Click a preview to enlarge it, or load the example fr
 </p>
 
 <p align="center">
+  <a href="assets/readme-examples/pca-3d.svg" title="3D PCA"><img src="assets/readme-examples/pca-3d.svg" alt="3D PCA" width="31%" /></a>
+  <a href="assets/readme-examples/pca-grouped-3d.svg" title="Grouped 3D PCA"><img src="assets/readme-examples/pca-grouped-3d.svg" alt="Grouped 3D PCA" width="31%" /></a>
   <a href="assets/readme-examples/surface.svg" title="3D surface"><img src="assets/readme-examples/surface.svg" alt="3D surface" width="31%" /></a>
 </p>
 
