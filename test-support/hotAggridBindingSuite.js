@@ -1,5 +1,13 @@
 'use strict';
 
+let nextFixtureOwner = 0;
+
+function createOwnedTableContainer(tabId = `grid-fixture-${++nextFixtureOwner}`) {
+  const container = document.createElement('div');
+  container.dataset.workspaceTabId = tabId;
+  return container;
+}
+
 function setupHotAggridBindingFixture() {
   let originalAgGrid;
 
@@ -88,4 +96,4 @@ function setupHotAggridBindingFixture() {
   };
 }
 
-module.exports = { setupHotAggridBindingFixture };
+module.exports = { setupHotAggridBindingFixture, createOwnedTableContainer };

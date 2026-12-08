@@ -193,6 +193,11 @@ describe('test inventory static contract', () => {
       delete process.env.GRAPHITIX_REQUIRE_PRIVATE_WITNESSES;
       expect(() => externalFixtureUnavailable('UNRELATED_FLAG')).toThrow(TypeError);
       expect(externalFixtureUnavailable(key)).toBe(true);
+      process.env[key] = path.join(directory, 'missing');
+      expect(() => externalFixtureUnavailable(key)).toThrow(key);
+      process.env[key] = directory;
+      expect(() => externalFixtureUnavailable(key, path.join(directory, 'missing'))).toThrow(key);
+      delete process.env[key];
       process.env.GRAPHITIX_REQUIRE_PRIVATE_WITNESSES = '1';
       expect(() => externalFixtureUnavailable(key)).toThrow(key);
       process.env[key] = directory;

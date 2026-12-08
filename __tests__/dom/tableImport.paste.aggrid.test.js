@@ -1,3 +1,5 @@
+const { createOwnedTableContainer } = require('../../test-support/hotAggridBindingSuite');
+
 describe('tableImport.handlePaste with AG Grid hot instance', () => {
   let originalAgGrid;
   let capturedGridOptions;
@@ -44,7 +46,7 @@ describe('tableImport.handlePaste with AG Grid hot instance', () => {
 
   test('pastes TSV into the selected cell and schedules a draw', async () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     container.id = 'agPasteHot';
     document.body.appendChild(container);
 
@@ -91,7 +93,7 @@ describe('tableImport.handlePaste with AG Grid hot instance', () => {
   test('a delayed tableImport paste cannot clear a newer table clipboard outline', async () => {
     const Shared = global.window.Shared;
     const createHot = id => {
-      const container = document.createElement('div');
+      const container = createOwnedTableContainer();
       container.id = id;
       document.body.appendChild(container);
       return Shared.hot.createStandardTable(container, { rows: 3, cols: 3 }, () => {}, {
@@ -141,7 +143,7 @@ describe('tableImport.handlePaste with AG Grid hot instance', () => {
 
   test('overwrites an existing value when pasting a single cell', async () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     container.id = 'agPasteHotSingle';
     document.body.appendChild(container);
 
@@ -180,7 +182,7 @@ describe('tableImport.handlePaste with AG Grid hot instance', () => {
 
   test('pastes spreadsheet decimal commas as dot-decimal cells', async () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     document.body.appendChild(container);
     const hot = Shared.hot.createStandardTable(
       container,
@@ -212,7 +214,7 @@ describe('tableImport.handlePaste with AG Grid hot instance', () => {
 
   test('keeps plain CSV paste split into columns', async () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     document.body.appendChild(container);
     const hot = Shared.hot.createStandardTable(
       container,
@@ -242,7 +244,7 @@ describe('tableImport.handlePaste with AG Grid hot instance', () => {
 
   test('AG Grid paste event keeps an ambiguous spreadsheet column intact', async () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     document.body.appendChild(container);
     const hot = Shared.hot.createStandardTable(
       container,

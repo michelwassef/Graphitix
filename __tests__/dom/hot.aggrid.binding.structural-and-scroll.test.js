@@ -1,5 +1,5 @@
 'use strict';
-const { setupHotAggridBindingFixture } = require('../../test-support/hotAggridBindingSuite');
+const { setupHotAggridBindingFixture, createOwnedTableContainer } = require('../../test-support/hotAggridBindingSuite');
 
 describe('Shared.hot AG Grid binding', () => {
   const fixture = setupHotAggridBindingFixture();
@@ -13,10 +13,8 @@ describe('Shared.hot AG Grid binding', () => {
     Shared.componentLifecycle = Object.assign({}, prevLifecycle, { clearPostRestoreDrawSuppression: clearSpy });
     Shared.componentLayout = Object.assign({}, prevLayout, { releaseSuppressedSchedulesFor: releaseSpy });
 
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer('reopened-tab-1');
     container.id = 'testAgHotClear';
-    // resolveUndoTabId walks the DOM for the owning workspace tab.
-    container.dataset.workspaceTabId = 'reopened-tab-1';
     document.body.appendChild(container);
     try {
       // debugLabel 'line' + a no-op scheduleDraw mirrors a component whose schedule
@@ -52,7 +50,7 @@ describe('Shared.hot AG Grid binding', () => {
   test('formula evaluation stays lazy for plain data and activates for formulas', () => {
     const Shared = global.window.Shared;
     const createModelSpy = jest.spyOn(Shared.formulaEngine, 'createModel');
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     container.id = 'formulaLazyAgHot';
     document.body.appendChild(container);
 
@@ -120,7 +118,7 @@ describe('Shared.hot AG Grid binding', () => {
   test('re-editing a committed plain number preserves the editor value', () => {
     const Shared = global.window.Shared;
     const createModelSpy = jest.spyOn(Shared.formulaEngine, 'createModel');
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     container.id = 'plainNumberReEditAgHot';
     document.body.appendChild(container);
 
@@ -167,7 +165,7 @@ describe('Shared.hot AG Grid binding', () => {
 
   test('long inline edits cover only neighboring cells reached by rendered text and preserve exact cell boundaries', () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     container.id = 'longInlineEditAgHot';
     document.body.appendChild(container);
     const editValue = 'near second-cell boundary';
@@ -297,7 +295,7 @@ describe('Shared.hot AG Grid binding', () => {
 
   test('pinned first row leaves horizontal sync to AG Grid scroll authority', async () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     container.id = 'testAgHotPinnedScroll';
     document.body.appendChild(container);
 
@@ -359,7 +357,7 @@ describe('Shared.hot AG Grid binding', () => {
     jest.useFakeTimers();
     try {
       const Shared = global.window.Shared;
-      const container = document.createElement('div');
+      const container = createOwnedTableContainer();
       container.id = 'testAgHotHorizontalAutoGrow';
       document.body.appendChild(container);
 
@@ -443,7 +441,7 @@ describe('Shared.hot AG Grid binding', () => {
     jest.useFakeTimers();
     let hot;
     try {
-      const container = document.createElement('div');
+      const container = createOwnedTableContainer('owner');
       document.body.appendChild(container);
       const scheduleDraw = jest.fn();
       hot = global.window.Shared.hot.createStandardTable(
@@ -492,7 +490,6 @@ describe('Shared.hot AG Grid binding', () => {
 
       let activeId = 'owner';
       global.window.Main.session = { getActiveTab: () => ({ id: activeId }) };
-      container.dataset.workspaceTabId = 'owner';
       fixture.capturedGridOptions.onGridSizeChanged();
       activeId = 'other';
       jest.advanceTimersByTime(100);
@@ -524,7 +521,7 @@ describe('Shared.hot AG Grid binding', () => {
     jest.useFakeTimers();
     let hot;
     try {
-      const container = document.createElement('div');
+      const container = createOwnedTableContainer();
       document.body.appendChild(container);
       hot = global.window.Shared.hot.createStandardTable(
         container,

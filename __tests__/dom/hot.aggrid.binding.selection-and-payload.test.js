@@ -1,12 +1,12 @@
 'use strict';
-const { setupHotAggridBindingFixture } = require('../../test-support/hotAggridBindingSuite');
+const { setupHotAggridBindingFixture, createOwnedTableContainer } = require('../../test-support/hotAggridBindingSuite');
 
 describe('Shared.hot AG Grid binding', () => {
   const fixture = setupHotAggridBindingFixture();
 
   test('row checkbox selection is opt-in', () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     document.body.appendChild(container);
 
     Shared.hot.createStandardTable(container, { rows: 2, cols: 2 }, () => {}, {
@@ -29,7 +29,7 @@ describe('Shared.hot AG Grid binding', () => {
     const Shared = global.window.Shared;
     expect(Shared?.hot?.createStandardTable).toBeInstanceOf(Function);
 
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     container.id = 'testAgHot';
     document.body.appendChild(container);
 
@@ -88,7 +88,7 @@ describe('Shared.hot AG Grid binding', () => {
     const Shared = global.window.Shared;
     const starter = [['A', 'B']];
     const first = Shared.hot.createStandardTable(
-      document.createElement('div'),
+      createOwnedTableContainer(),
       { rows: 2, cols: 2 },
       () => {},
       { debugLabel: 'first-owner-table', data: starter }
@@ -98,7 +98,7 @@ describe('Shared.hot AG Grid binding', () => {
     expect(first.countRows()).toBe(5);
 
     const second = Shared.hot.createStandardTable(
-      document.createElement('div'),
+      createOwnedTableContainer(),
       { rows: 2, cols: 2 },
       () => {},
       { debugLabel: 'second-owner-table', data: starter }
@@ -112,7 +112,7 @@ describe('Shared.hot AG Grid binding', () => {
 
   test('destroy retires the grid API before stale table callbacks can refresh it', () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     document.body.appendChild(container);
 
     const hot = Shared.hot.createStandardTable(
@@ -139,7 +139,7 @@ describe('Shared.hot AG Grid binding', () => {
 
   test('getSelectedLast returns flat tuple and setDataAtCell supports change lists', () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     container.id = 'testAgHot2';
     document.body.appendChild(container);
 
@@ -188,7 +188,7 @@ describe('Shared.hot AG Grid binding', () => {
 
   test('focused-cell changes keep keyboard navigation in sync with the adapter selection', () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     container.id = 'testAgHotKeyboardFocus';
     document.body.appendChild(container);
 
@@ -249,7 +249,7 @@ describe('Shared.hot AG Grid binding', () => {
       payload: { type: 'box', data: raw, config: {} } });
     session.workspaceState.tabs.push(tab);
     session.workspaceState.activeTabId = tab.id;
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer(tab.id);
     document.body.appendChild(container);
     const hot = Shared.hot.createStandardTable(container, { rows: 2, cols: 2 }, () => {}, {
       debugLabel: 'box', data: raw
@@ -309,7 +309,7 @@ describe('Shared.hot AG Grid binding', () => {
     Shared.componentLifecycle = Object.assign({}, prevLifecycle, { clearPostRestoreDrawSuppression: clearSpy });
     Shared.componentLayout = Object.assign({}, prevLayout, { releaseSuppressedSchedulesFor: releaseSpy });
 
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer(tab.id);
     document.body.appendChild(container);
     try {
       const hot = Shared.hot.createStandardTable(

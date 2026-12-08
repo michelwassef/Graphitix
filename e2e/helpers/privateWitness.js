@@ -24,17 +24,17 @@ function externalFixtureUnavailable(key, candidatePath) {
   if (typeof key !== 'string' || !/^GRAPHITIX_[A-Z0-9_]+$/.test(key)) {
     throw new TypeError('External fixture checks require a Graphitix environment key');
   }
-  const required = process.env.GRAPHITIX_REQUIRE_PRIVATE_WITNESSES === '1';
-  const fail = message => {
-    if (required) throw new Error(message);
+  if (!process.env[key]) {
+    if (process.env.GRAPHITIX_REQUIRE_PRIVATE_WITNESSES === '1') {
+      throw new Error(`Missing required external fixture variable: ${key}`);
+    }
     return true;
-  };
-  if (!process.env[key]) return fail(`Missing required external fixture variable: ${key}`);
+  }
   if (arguments.length < 2) candidatePath = process.env[key];
-  if (!candidatePath) return fail(`Missing required external fixture path: ${key}`);
+  if (!candidatePath) throw new Error(`Missing required external fixture path: ${key}`);
   const stat = fs.statSync(candidatePath, { throwIfNoEntry: false });
   if (!stat || (!stat.isFile() && !stat.isDirectory())) {
-    return fail(`External fixture ${key} is not a readable file or directory`);
+    throw new Error(`External fixture ${key} is not a readable file or directory`);
   }
   fs.accessSync(candidatePath, fs.constants.R_OK);
   return false;

@@ -1,6 +1,6 @@
 'use strict';
 
-const { setupHotAggridBindingFixture } = require('../../test-support/hotAggridBindingSuite');
+const { setupHotAggridBindingFixture, createOwnedTableContainer } = require('../../test-support/hotAggridBindingSuite');
 
 describe('Shared.hot borrowed DataViews rows — editor ownership contract', () => {
   const tables = [];
@@ -13,7 +13,7 @@ describe('Shared.hot borrowed DataViews rows — editor ownership contract', () 
   setupHotAggridBindingFixture();
 
   const createTable = label => {
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     document.body.appendChild(container);
     const table = window.Shared.hot.createStandardTable(
       container,
@@ -120,7 +120,7 @@ describe('Shared.hot borrowed DataViews rows — editor ownership contract', () 
   test('two tables never mutate shared or frozen column-header options', () => {
     const headers = ['A', 'B', 'C'];
     const createWithHeaders = (label, values) => {
-      const container = document.createElement('div');
+      const container = createOwnedTableContainer();
       document.body.appendChild(container);
       const table = window.Shared.hot.createStandardTable(
         container, { rows: 2, cols: 3 }, () => {},

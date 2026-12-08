@@ -1,5 +1,5 @@
 'use strict';
-const { setupHotAggridBindingFixture } = require('../../test-support/hotAggridBindingSuite');
+const { setupHotAggridBindingFixture, createOwnedTableContainer } = require('../../test-support/hotAggridBindingSuite');
 
 describe('Shared.hot AG Grid binding', () => {
   const fixture = setupHotAggridBindingFixture();
@@ -34,7 +34,7 @@ describe('Shared.hot AG Grid binding', () => {
     Shared.componentLifecycle = Object.assign({}, previousLifecycle, { clearPostRestoreDrawSuppression: clearSpy });
     Shared.componentLayout = Object.assign({}, previousLayout, { releaseSuppressedSchedulesFor: releaseSpy });
 
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer(tab.id);
     document.body.appendChild(container);
     const scheduleDraw = jest.fn();
     try {
@@ -105,7 +105,7 @@ describe('Shared.hot AG Grid binding', () => {
     session.workspaceState.activeTabId = tab.id;
 
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer(tab.id);
     document.body.appendChild(container);
     const hot = Shared.hot.createStandardTable(
       container,
@@ -134,7 +134,7 @@ describe('Shared.hot AG Grid binding', () => {
 
   test('defaults to double-click editing even when the browser reports touch capability', () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     container.id = 'testAgHotTouchHeuristic';
     document.body.appendChild(container);
 
@@ -187,7 +187,7 @@ describe('Shared.hot AG Grid binding', () => {
 
   test('touch editing requires a second tap on the same cell', () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     container.id = 'testAgHotTouchDoubleTap';
     document.body.appendChild(container);
 
@@ -228,7 +228,7 @@ describe('Shared.hot AG Grid binding', () => {
 
   test('loadData with recordUndo can be undone and redone', () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     container.id = 'testAgHotUndo';
     document.body.appendChild(container);
 
@@ -261,18 +261,18 @@ describe('Shared.hot AG Grid binding', () => {
     expect(hot.getDataAtCell(1, 1)).toBe('W');
 
     const manager = Shared.undoManager;
-    expect(manager.undo()).toBe(true);
+    expect(manager.undo({ tabId: container.dataset.workspaceTabId })).toBe(true);
     expect(hot.getDataAtCell(0, 0)).toBe('A');
     expect(hot.getDataAtCell(1, 1)).toBe('D');
 
-    expect(manager.redo()).toBe(true);
+    expect(manager.redo({ tabId: container.dataset.workspaceTabId })).toBe(true);
     expect(hot.getDataAtCell(0, 0)).toBe('X');
     expect(hot.getDataAtCell(1, 1)).toBe('W');
   });
 
   test('inline axis-title header sync does not outrank its title undo entry', () => {
     const Shared = global.window.Shared;
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     container.id = 'testAgHotInlineAxisUndo';
     document.body.appendChild(container);
 
@@ -289,18 +289,18 @@ describe('Shared.hot AG Grid binding', () => {
       }
     );
     const manager = Shared.undoManager;
-    const before = manager.getTabHistoryInfo();
+    const before = manager.getTabHistoryInfo({ tabId: container.dataset.workspaceTabId });
 
     hot.setDataAtCell(0, 1, 'Axis label draft', 'scatter-y-axis-inline-draft');
     hot.setDataAtCell(0, 1, 'Axis label final', 'surface-axis-inline-edit');
 
     expect(hot.getDataAtCell(0, 1)).toBe('Axis label final');
-    expect(manager.getTabHistoryInfo()).toMatchObject({
+    expect(manager.getTabHistoryInfo({ tabId: container.dataset.workspaceTabId })).toMatchObject({
       stackLength: before.stackLength,
       pointer: before.pointer
     });
 
     hot.setDataAtCell(1, 1, 2, 'edit');
-    expect(manager.getTabHistoryInfo().stackLength).toBe(before.stackLength + 1);
+    expect(manager.getTabHistoryInfo({ tabId: container.dataset.workspaceTabId }).stackLength).toBe(before.stackLength + 1);
   });
 });

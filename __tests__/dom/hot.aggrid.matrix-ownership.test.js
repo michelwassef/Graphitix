@@ -1,12 +1,12 @@
 'use strict';
 
-const { setupHotAggridBindingFixture } = require('../../test-support/hotAggridBindingSuite');
+const { setupHotAggridBindingFixture, createOwnedTableContainer } = require('../../test-support/hotAggridBindingSuite');
 
 describe('HOT editor matrix ownership and revisions (GTX-049)', () => {
   const fixture = setupHotAggridBindingFixture();
   const active = [];
   const create = (label, overrides = {}) => {
-    const container = document.createElement('div');
+    const container = createOwnedTableContainer();
     document.body.appendChild(container);
     const hot = window.Shared.hot.createStandardTable(container, { rows: 2, cols: 3 }, () => {}, {
       debugLabel: label,

@@ -1,3 +1,7 @@
+## 2026-12-08 - Explicit test grid ownership and external witness admission
+
+- Give six DOM grid/paste suites explicit fixture owner IDs before table construction; use the real owner where a workspace exists, and query undo history for that owner. The production ownership checks remain unchanged. Reject supplied invalid external fixture paths even in optional public mode; only an absent variable may be skipped. Direct helper checks and syntax validation passed; DOM and browser CI verification pending.
+
 ## 2026-12-08 - CI numerical and architectural contract corrections
 
 - Correct Efron tied-event rank-time score accumulation in Survival and its independent Python oracle: count observed event covariates once, then subtract each fractional risk-set expectation once. Advance Cox fit cache version and refresh matching signed legacy results. The 1,200-record delayed-entry witness agrees with the corrected oracle and an independent finite-difference likelihood calculation. Preserve convergence and identifiability safeguards.
