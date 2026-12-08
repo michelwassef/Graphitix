@@ -15,45 +15,45 @@ Graphitix also offers extensive read and write support for GraphPad Prism files,
 Native Graphitix examples. Click a preview to enlarge it, or load the example from the raw data table in [Graphitix](https://michelwassef.github.io/Graphitix/).
 
 <p align="center">
-  <a href="assets/welcome-examples/box.svg" title="Bar plot"><img src="assets/welcome-examples/box.svg" alt="Bar plot" width="31%" /></a>
+  <a href="assets/readme-examples/box.svg" title="Bar plot"><img src="assets/readme-examples/box.svg" alt="Bar plot" width="31%" /></a>
   <a href="assets/readme-examples/box-single.svg" title="Box plot"><img src="assets/readme-examples/box-single.svg" alt="Box plot" width="31%" /></a>
   <a href="assets/readme-examples/box-violin.svg" title="Violin plot"><img src="assets/readme-examples/box-violin.svg" alt="Violin plot" width="31%" /></a>
 </p>
 
 <p align="center">
   <a href="assets/readme-examples/box-grouped.svg" title="Grouped box / bar"><img src="assets/readme-examples/box-grouped.svg" alt="Grouped box / bar" width="31%" /></a>
-  <a href="assets/welcome-examples/scatter.svg" title="Scatter"><img src="assets/welcome-examples/scatter.svg" alt="Scatter" width="31%" /></a>
+  <a href="assets/readme-examples/scatter.svg" title="Scatter"><img src="assets/readme-examples/scatter.svg" alt="Scatter" width="31%" /></a>
   <a href="assets/readme-examples/scatter-grouped.svg" title="Grouped scatter"><img src="assets/readme-examples/scatter-grouped.svg" alt="Grouped scatter" width="31%" /></a>
 </p>
 
 <p align="center">
   <a href="assets/readme-examples/scatter-bubble.svg" title="Bubble scatter"><img src="assets/readme-examples/scatter-bubble.svg" alt="Bubble scatter" width="31%" /></a>
-  <a href="assets/welcome-examples/line.svg" title="Line"><img src="assets/welcome-examples/line.svg" alt="Line" width="31%" /></a>
+  <a href="assets/readme-examples/line.svg" title="Line"><img src="assets/readme-examples/line.svg" alt="Line" width="31%" /></a>
   <a href="assets/readme-examples/line-grouped.svg" title="Grouped line"><img src="assets/readme-examples/line-grouped.svg" alt="Grouped line" width="31%" /></a>
 </p>
 
 <p align="center">
   <a href="assets/readme-examples/line-area.svg" title="Area plot"><img src="assets/readme-examples/line-area.svg" alt="Area plot" width="31%" /></a>
-  <a href="assets/welcome-examples/hist.svg" title="Histogram"><img src="assets/welcome-examples/hist.svg" alt="Histogram" width="31%" /></a>
+  <a href="assets/readme-examples/hist.svg" title="Histogram"><img src="assets/readme-examples/hist.svg" alt="Histogram" width="31%" /></a>
   <a href="assets/readme-examples/hist-density.svg" title="Density plot"><img src="assets/readme-examples/hist-density.svg" alt="Density plot" width="31%" /></a>
 </p>
 
 <p align="center">
-  <a href="assets/welcome-examples/heatmap.svg" title="Heatmap"><img src="assets/welcome-examples/heatmap.svg" alt="Heatmap" width="31%" /></a>
-  <a href="assets/welcome-examples/pca.svg" title="PCA"><img src="assets/welcome-examples/pca.svg" alt="PCA" width="31%" /></a>
+  <a href="assets/readme-examples/heatmap.svg" title="Heatmap"><img src="assets/readme-examples/heatmap.svg" alt="Heatmap" width="31%" /></a>
+  <a href="assets/readme-examples/pca.svg" title="PCA"><img src="assets/readme-examples/pca.svg" alt="PCA" width="31%" /></a>
   <a href="assets/readme-examples/pca-grouped.svg" title="Grouped PCA"><img src="assets/readme-examples/pca-grouped.svg" alt="Grouped PCA" width="31%" /></a>
 </p>
 
 <p align="center">
-  <a href="assets/welcome-examples/roc.svg" title="ROC"><img src="assets/welcome-examples/roc.svg" alt="ROC" width="31%" /></a>
+  <a href="assets/readme-examples/roc.svg" title="ROC"><img src="assets/readme-examples/roc.svg" alt="ROC" width="31%" /></a>
   <a href="assets/readme-examples/roc-pr.svg" title="Precision–recall"><img src="assets/readme-examples/roc-pr.svg" alt="Precision–recall" width="31%" /></a>
-  <a href="assets/welcome-examples/survival.svg" title="Survival"><img src="assets/welcome-examples/survival.svg" alt="Survival" width="31%" /></a>
+  <a href="assets/readme-examples/survival.svg" title="Survival"><img src="assets/readme-examples/survival.svg" alt="Survival" width="31%" /></a>
 </p>
 
 <p align="center">
-  <a href="assets/welcome-examples/pie.svg" title="Pie"><img src="assets/welcome-examples/pie.svg" alt="Pie" width="31%" /></a>
+  <a href="assets/readme-examples/pie.svg" title="Pie"><img src="assets/readme-examples/pie.svg" alt="Pie" width="31%" /></a>
   <a href="assets/readme-examples/pie-stacked.svg" title="Stacked bar"><img src="assets/readme-examples/pie-stacked.svg" alt="Stacked bar" width="31%" /></a>
-  <a href="assets/welcome-examples/venn.svg" title="Venn"><img src="assets/welcome-examples/venn.svg" alt="Venn" width="31%" /></a>
+  <a href="assets/readme-examples/venn.svg" title="Venn"><img src="assets/readme-examples/venn.svg" alt="Venn" width="31%" /></a>
 </p>
 
 <p align="center">
