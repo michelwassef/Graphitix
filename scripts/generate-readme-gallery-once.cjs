@@ -63,16 +63,43 @@ async function capture(browser,url,spec) {
       && (expected!==33.7||['CFC · memantine','CFC · saline','No CFC · memantine','No CFC · saline'].every(name=>[...svg.querySelectorAll('text')].some(t=>t.textContent.trim()===name)));
    },mode==='grouped'?33.7:73.43,{timeout:45000});
   }
-  await apply();
   if(type==='pca'&&controls.pcaViewMode==='3d'){
-   // Request the canonical data draw for the same owner instead of reusing
-   // the 2D presentation cache. Do not edit the dataset or appearance.
-   await page.evaluate(async()=>{
-    const comp=window.Components.pca, tabId=window.Main.session.workspaceState.activeTabId;
-    await comp.awaitReadyForSnapshot({tabId,reason:'gallery-pca-view-selected',settleFrames:2});
-    comp.draw({tabId,reason:'gallery-pca-native-3d-analysis',renderImpact:'analysis',viewOnly:false,force:true,forceDraw:true,userInitiated:true});
+   const selector=scope.locator('#pcaViewMode');
+   // The native change handler resets the camera only on a trusted user
+   // event. Keyboard interaction has the same semantics as ordinary UI use.
+   await selector.focus();
+   await page.keyboard.press('End');
+   if(await selector.inputValue()!=='3d')await selector.selectOption('3d');
+   await page.waitForFunction(()=>{
+    const svg=document.querySelector('#pcaPage:not([hidden]) #pcaPlot #pcaSvg');
+    const tabId=window.Main.session.workspaceState.activeTabId;
+    const owner=window.Components.pca.__testHooks.getSession(tabId);
+    return svg?.dataset.viewMode==='3d'&&svg.dataset.rotationControlsAttached==='true'&&owner?.refs?.svg===svg&&typeof owner?.refs?.rotationRenderer==='function';
+   },null,{timeout:25000});
+   const viewEvidence=()=>page.evaluate(()=>{
+    const svg=document.querySelector('#pcaPage:not([hidden]) #pcaSvg');
+    const p=window.Components.pca;
+    const tabId=window.Main.session.workspaceState.activeTabId;
+    const session=p.__testHooks.getSession(tabId);
+    const labels=[...svg.querySelectorAll('text')].filter(t=>getComputedStyle(t).display!=='none'&&getComputedStyle(t).visibility!=='hidden').map(t=>t.textContent);
+    return {labels,rotation:session?.state?.state?.rotation,axes:[...svg.querySelectorAll('[data-axis-line]')].map(e=>[e.getAttribute('x1'),e.getAttribute('y1'),e.getAttribute('x2'),e.getAttribute('y2')]),dynamic:!!svg.querySelector('[data-layer="pca-3d-rotation-dynamic"]')};
    });
-  }
+   const hasZ=e=>e.labels.some(t=>/PC3\s*\(/.test(t));
+   let evidence=await viewEvidence();
+   console.log(name,'initial 3D scene',JSON.stringify(evidence));
+   if(!hasZ(evidence)){
+    // If the current camera is edge-on, use the actual native rotation
+    // gesture from the existing PCA rotation E2E test.
+    const box=await scope.locator('#pcaPlot #pcaSvg').boundingBox();
+    if(!box)throw Error('Missing native 3D frame');
+    const x=box.x+box.width*.5,y=box.y+box.height*.5;
+    await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+90,y+35,{steps:8});await page.mouse.up();
+    await page.waitForFunction(()=>window.Components.pca.isIdleForSnapshot?.()===true,null,{timeout:15000});
+    evidence=await viewEvidence();
+    console.log(name,'after native rotation',JSON.stringify(evidence));
+   }
+   if(!hasZ(evidence))throw Error('Third PCA axis still not visible: '+JSON.stringify(evidence));
+  } else await apply();
   await page.waitForFunction(({type,key,mode,controls})=>{
    const state=window.Main.session.workspaceState,tab=state.tabs.find(x=>x.id===state.activeTabId);
    if(tab?.type!==type||window.Components?.[type]?.ready!==true)return false;
@@ -96,7 +123,7 @@ async function capture(browser,url,spec) {
    if(type==='pca'){
     const view=controls.pcaViewMode||'2d';
     if(svg.dataset.viewMode!==view)return false;
-    if(view==='3d'&&(!svg.querySelector('[data-layer="pca-3d-rotation-dynamic"]')||![...svg.querySelectorAll('text')].some(t=>/PC3\s*\(/.test(t.textContent))))return false;
+    if(view==='3d'&&(!svg.querySelector('[data-layer="pca-3d-rotation-dynamic"]')||![...svg.querySelectorAll('text')].some(t=>/PC3\s*\(/.test(t.textContent)&&getComputedStyle(t).display!=='none')))return false;
    }
    if(type==='line'&&mode==='grouped'&& !['Lower early concentration','Higher early concentration'].every(name=>[...svg.querySelectorAll('text')].some(t=>t.textContent.trim()===name)))return false;
    return true;

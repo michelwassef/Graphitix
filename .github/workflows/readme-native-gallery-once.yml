@@ -1,4 +1,4 @@
-name: Publish verified native README gallery
+name: Complete 3D PCA README previews
 on:
   push:
     branches:
@@ -7,39 +7,80 @@ permissions:
   contents: write
   actions: read
 jobs:
-  publish:
+  gallery:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v8
+      - uses: actions/setup-node@v7
         with:
-          name: native-readme-gallery-final
-          run-id: 48165342494
-          github-token: ${{ github.token }}
-          path: recovered
-      - name: Commit only verified gallery files to main
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Use Chrome
+        run: |
+          if command -v google-chrome >/dev/null; then
+            echo "GALLERY_CHROME=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          else
+            npx playwright install chromium
+          fi
+      - name: Generate the two native 3D PCA scenes
+        continue-on-error: true
+        run: node scripts/generate-readme-gallery-once.cjs
+      - name: Capture diagnostics and native SVGs
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-pca-3d-gallery
+          path: |
+            assets/readme-examples/pca*3d.svg
+            gallery-*-failure.png
+      - name: Publish only successful new PCA previews
         shell: bash
         run: |
           set -euo pipefail
           git fetch origin main
-          test "$(git rev-parse origin/main)" = "b7112eca22316a778cb9ecc93f13f454913f8241"
+          test "$(git rev-parse origin/main)" = "e887eb63a705fd72afffbf4ce0a763b1f5baed84"
           git worktree add --detach "$RUNNER_TEMP/graphitix-main" origin/main
-          cp recovered/assets/readme-examples/*.svg "$RUNNER_TEMP/graphitix-main/assets/readme-examples/"
-          cp recovered/README.gallery.md "$RUNNER_TEMP/graphitix-main/README.md"
-          cd "$RUNNER_TEMP/graphitix-main"
+          export TARGET="$RUNNER_TEMP/graphitix-main"
           python - <<'PY'
-          import pathlib,re,xml.etree.ElementTree as ET
-          readme=pathlib.Path("README.md").read_text()
-          links=re.findall(r'<img src="([^"]+)"',readme)
-          assert len(links)==25
-          for p in links:
-              root=ET.parse(p).getroot()
-              assert root.get('width')=='320' and root.get('height')=='220',p
-          print("Verified 25 existing SVG links and consistent frames")
+          import pathlib,re,os,xml.etree.ElementTree as ET
+          src=pathlib.Path("assets/readme-examples")
+          dst=pathlib.Path(os.environ["TARGET"])
+          available=[]
+          for name in ("pca-3d","pca-grouped-3d"):
+              f=src/(name+".svg")
+              if not f.exists(): continue
+              xml=f.read_text()
+              root=ET.fromstring(xml)
+              assert root.get("width")=="320" and root.get("height")=="220"
+              assert "PC3 (" in xml
+              start=xml.index("<svg",xml.index("<svg")+4)
+              stop=xml.index(">",start)
+              tag=xml[start:stop]
+              def clean(m):
+                  parts=[v.strip() for v in m.group(1).split(";") if v.strip()]
+                  parts=[v for v in parts if v.split(":",1)[0].strip() not in ("width","height","min-width","min-height","max-width","max-height","overflow","display")]
+                  return 'style="'+("; ".join(parts)+"; " if parts else "")+'overflow: hidden;"'
+              tag=re.sub(r'style="([^"]*)"',clean,tag,count=1)
+              xml=xml[:start]+tag+xml[stop:]
+              ET.fromstring(xml)
+              (dst/f).write_text(xml)
+              available.append(name)
+          if not available:
+              raise SystemExit("Neither 3D PCA scene passed verification; main remains unchanged")
+          readme=pathlib.Path("README.gallery.md").read_text()
+          for f in ("pca-3d","pca-grouped-3d"):
+              if f not in available:
+                  readme=re.sub(r'^  <a href="assets/readme-examples/'+f+r'\.svg"[^\n]*\n','',readme,flags=re.M)
+          for f in re.findall(r'<img src="([^"]+)"',readme):
+              assert (dst/f).is_file(),f
+          (dst/"README.md").write_text(readme)
+          print("Published candidates:",available)
           PY
-          git add README.md assets/readme-examples/*.svg
-          git -c user.name="Graphitix gallery" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Showcase genuine Graphitix native graph exports"
+          cd "$TARGET"
+          git add README.md assets/readme-examples/pca*3d.svg
+          git -c user.name="Graphitix gallery" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Add genuine native 3D PCA graph previews"
           git push origin HEAD:main
