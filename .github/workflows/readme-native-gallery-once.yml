@@ -1,4 +1,4 @@
-name: Complete native README gallery
+name: Publish verified native README gallery
 on:
   push:
     branches:
@@ -7,99 +7,39 @@ permissions:
   contents: write
   actions: read
 jobs:
-  gallery:
+  publish:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Recover the 14 verified native SVGs
-        uses: actions/download-artifact@v8
-        with:
-          name: native-readme-gallery
-          run-id: 48164481560
-          github-token: ${{ github.token }}
-          path: recovered
-      - name: Recover only verified graph SVGs
-        run: |
-          cp recovered/assets/readme-examples/*.svg assets/readme-examples/
-          test -f assets/readme-examples/pca-grouped.svg
-          test -f assets/readme-examples/line-grouped.svg
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 20
-          cache: npm
-      - run: npm ci
-      - name: Use installed Chrome or install Chromium
-        run: |
-          if command -v google-chrome >/dev/null; then
-            echo "GALLERY_CHROME=$(command -v google-chrome)" >> "$GITHUB_ENV"
-          else
-            npx playwright install chromium
-          fi
-      - name: Render both remaining 3D PCA graphs
-        id: pca
-        continue-on-error: true
-        run: node scripts/generate-readme-gallery-once.cjs
-      - name: Fix README-only viewport CSS and validate the gallery
-        run: |
-          python - <<'PY'
-          import pathlib,re,xml.etree.ElementTree as ET
-          from xml.sax.saxutils import escape
-          folder=pathlib.Path('assets/readme-examples')
-          ns='{http://www.w3.org/2000/svg}'
-          for f in folder.glob('*.svg'):
-              if f.name=='surface.svg': continue
-              xml=f.read_text()
-              root=ET.fromstring(xml)
-              assert root.get('width')=='320' and root.get('height')=='220',f
-              nested=root.find(ns+'svg')
-              assert nested is not None,f
-              # Inline width/height 100% on the native root override the
-              # thumbnail viewport attributes. Remove only layout CSS
-              # from this outer native root, preserving all graph children.
-              start=xml.index('<svg',xml.index('<svg')+4)
-              stop=xml.index('>',start)
-              tag=xml[start:stop]
-              def clean(m):
-                  parts=[v.strip() for v in m.group(1).split(';') if v.strip()]
-                  parts=[v for v in parts if v.split(':',1)[0].strip() not in ('width','height','min-width','min-height','max-width','max-height','overflow','display')]
-                  return 'style="'+('; '.join(parts)+'; ' if parts else '')+'overflow: hidden;"'
-              tag=re.sub(r'style="([^"]*)"',clean,tag,count=1)
-              xml=xml[:start]+tag+xml[stop:]
-              ET.fromstring(xml)
-              f.write_text(xml)
-          readme=pathlib.Path('README.gallery.md').read_text()
-          for f in ('pca-3d','pca-grouped-3d'):
-              if not (folder/(f+'.svg')).exists():
-                  readme=re.sub(r'^  <a href="assets/readme-examples/'+f+r'\.svg"[^\n]*\n','',readme,flags=re.M)
-          readme=re.sub(r'<p align="center">\n</p>\n\n','',readme)
-          for f in re.findall(r'<img src="([^"]+)"',readme):
-              assert pathlib.Path(f).is_file(),f
-          pathlib.Path('README.gallery.md').write_text(readme)
-          print("Verified",len(re.findall(r'<img src=',readme)),"gallery previews")
-          PY
-      - name: Upload final verified SVGs
-        uses: actions/upload-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: native-readme-gallery-final
-          path: |
-            assets/readme-examples/
-            README.gallery.md
-            gallery-*-failure.png
-      - name: Publish only gallery assets and README to main
+          run-id: 48165342494
+          github-token: ${{ github.token }}
+          path: recovered
+      - name: Commit only verified gallery files to main
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/native-gallery"
-          cp assets/readme-examples/*.svg "$RUNNER_TEMP/native-gallery/"
-          cp README.gallery.md "$RUNNER_TEMP/README.gallery.md"
           git fetch origin main
           test "$(git rev-parse origin/main)" = "b7112eca22316a778cb9ecc93f13f454913f8241"
-          git checkout --detach origin/main
-          cp "$RUNNER_TEMP/native-gallery/"*.svg assets/readme-examples/
-          cp "$RUNNER_TEMP/README.gallery.md" README.md
+          git worktree add --detach "$RUNNER_TEMP/graphitix-main" origin/main
+          cp recovered/assets/readme-examples/*.svg "$RUNNER_TEMP/graphitix-main/assets/readme-examples/"
+          cp recovered/README.gallery.md "$RUNNER_TEMP/graphitix-main/README.md"
+          cd "$RUNNER_TEMP/graphitix-main"
+          python - <<'PY'
+          import pathlib,re,xml.etree.ElementTree as ET
+          readme=pathlib.Path("README.md").read_text()
+          links=re.findall(r'<img src="([^"]+)"',readme)
+          assert len(links)==25
+          for p in links:
+              root=ET.parse(p).getroot()
+              assert root.get('width')=='320' and root.get('height')=='220',p
+          print("Verified 25 existing SVG links and consistent frames")
+          PY
           git add README.md assets/readme-examples/*.svg
           git -c user.name="Graphitix gallery" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Showcase genuine Graphitix native graph exports"
           git push origin HEAD:main
