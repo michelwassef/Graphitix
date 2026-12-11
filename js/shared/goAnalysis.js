@@ -14,7 +14,7 @@
     const payload = {
       organism: options.organism,
       query: options.genes,
-      correction_method: options.correctionMethod || 'g_SCS'
+      significance_threshold_method: options.correctionMethod || 'g_SCS'
     };
     if (Array.isArray(options.sources) && options.sources.length) {
       payload.sources = options.sources;

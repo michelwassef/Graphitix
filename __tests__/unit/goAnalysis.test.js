@@ -44,14 +44,41 @@ describe('goAnalysis — profile()', () => {
     expect(out.result).toEqual(items);
   });
 
-  test('uses POST method with JSON body containing the genes', async () => {
+  test('sends the exact documented g:Profiler POST contract with default g:SCS correction', async () => {
     const fetch = makeFetch({ result: [] });
-    await go.profile({ genes: ['EGFR', 'MYC'], organism: 'hsapiens', fetch });
-    const [, init] = fetch.mock.calls[0];
+    const genes = ['ATM', 'BRCA1', 'BRCA2', 'CHEK2', 'RAD51'];
+    await go.profile({ genes, organism: 'hsapiens', fetch });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, init] = fetch.mock.calls[0];
+    expect(url).toBe('https://biit.cs.ut.ee/gprofiler/api/gost/profile/');
     expect(init.method).toBe('POST');
-    const body = JSON.parse(init.body);
-    expect(body.query).toEqual(['EGFR', 'MYC']);
-    expect(body.organism).toBe('hsapiens');
+    expect(init.headers).toEqual({ 'Content-Type': 'application/json' });
+    expect(JSON.parse(init.body)).toEqual({
+      organism: 'hsapiens',
+      query: genes,
+      significance_threshold_method: 'g_SCS'
+    });
+  });
+
+  test('preserves explicit correction, sources and custom background in the documented request', async () => {
+    const fetch = makeFetch({ result: [] });
+    await go.profile({
+      genes: ['TP53'],
+      organism: 'hsapiens',
+      sources: ['GO:BP'],
+      background: ['TP53', 'ACTB', 'GAPDH'],
+      domainScope: 'custom',
+      correctionMethod: 'fdr',
+      fetch
+    });
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+      organism: 'hsapiens',
+      query: ['TP53'],
+      significance_threshold_method: 'fdr',
+      sources: ['GO:BP'],
+      background: ['TP53', 'ACTB', 'GAPDH'],
+      domain_scope: 'custom'
+    });
   });
 
   test('sources filter is applied to the response', async () => {

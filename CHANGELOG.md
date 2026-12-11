@@ -1,3 +1,7 @@
+## 2026-12-11 - Restore Venn GO enrichment requests
+
+- Correct the shared g:Profiler request parameter to `significance_threshold_method`; preserve the existing g:SCS correction, source filters, custom background and tab ownership. A live comparison with five public human gene symbols reproduced HTTP 400 for the old parameter and HTTP 200 with enrichment results for the corrected parameter. Strengthen the existing unit suite to assert the complete documented default and explicit-correction request contracts. Published-site and scheduled external-service certification remain separate verification tasks.
+
 ## 2026-12-08 - Owner-bound grid history and real digest fixture
 
 - Route grid undo/redo availability, replay and keyboard fallback through the same explicit owner resolver as history recording; remove the duplicated DOM owner resolver. Add a sibling-active history regression. Activate the synthetic owner in the scroll-growth test. Bridge JSDOM byte ranges into real Node WebCrypto for the Prism document fixture and assert the independent SHA-256 value. The preceding CI run improved DOM to 181/185 suites; these additional changes require fresh CI. No native save authority or hash implementation weakened.
