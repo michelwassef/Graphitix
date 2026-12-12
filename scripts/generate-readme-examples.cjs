@@ -11,6 +11,7 @@ const { createStaticServer, LEGEND_CONTROL_IDS, LEGEND_MARKER_PATTERN } = requir
 const { selectReplicateMode } = require('../e2e/helpers/uiDriver');
 const { waitForOwnerReady } = require('../test-support/readiness');
 const { buildWorkspaceArchive, parseWorkspaceArchive } = require('../e2e/helpers/archiveDriver');
+const { seedRecoveryArchive } = require('../e2e/helpers/recoveryDriver');
 
 const ROOT = path.resolve(__dirname, '..');
 const ASSET_DIR = 'assets/readme-examples';
@@ -65,6 +66,7 @@ function assertDataset(entry, snapshot) {
   assert.deepEqual(actual.slice(entry.headerRows), expected.slice(entry.headerRows), entry.id + ': dataset observations');
   assert.deepEqual(snapshot.controls, entry.controls, entry.id + ': graph/table subtype');
   assert.equal(snapshot.titleVisible, true, entry.id + ': graph title');
+  assert.equal(snapshot.notesMatch, true, entry.id + ': native dataset provenance');
 }
 
 async function snapshot(page, entry) {
@@ -75,6 +77,8 @@ async function snapshot(page, entry) {
     if (!root) throw new Error('Example owner root missing');
     const payload = window.Components[type].getPayload({ tabId: tab.id });
     const matrix = type === 'venn' ? payload.data.table : payload.data;
+    const record = window.Shared.exampleDatasets.get(type, dataset);
+    const notes = root.querySelector('.shared-notes__editor');
     const actualControls = Object.fromEntries(Object.keys(controls).map(id => {
       const control = root.querySelector('#' + id);
       if (!control) throw new Error('Missing example control ' + id);
@@ -82,8 +86,9 @@ async function snapshot(page, entry) {
     }));
     return {
       matrix,
-      record: window.Shared.exampleDatasets.get(type, dataset),
+      record,
       controls: actualControls,
+      notesMatch: notes?.textContent === record?.notes,
       titleVisible: root.querySelector('.resizer-graph-title-checkbox')?.checked === true
     };
   }, entry);
@@ -157,8 +162,7 @@ async function createExample(page, baseUrl, entry, directory) {
   return before;
 }
 
-async function verifyExample(page, baseUrl, entry, before) {
-  await page.goto(baseUrl + '?example=' + encodeURIComponent(entry.id), { waitUntil: 'domcontentloaded' });
+async function waitForOpenedExample(page, entry) {
   await page.waitForFunction(({ type, id }) => {
     const state = window.Main?.session?.workspaceState;
     const active = window.Main?.session?.getActiveTab?.();
@@ -169,6 +173,11 @@ async function verifyExample(page, baseUrl, entry, before) {
   }, entry, { timeout: TIMEOUT });
   const tabId = await page.evaluate(() => window.Main.session.getActiveTab().id);
   await ready(page, entry, tabId);
+}
+
+async function verifyExample(page, baseUrl, entry, before) {
+  await page.goto(baseUrl + '?example=' + encodeURIComponent(entry.id), { waitUntil: 'domcontentloaded' });
+  await waitForOpenedExample(page, entry);
   const after = await snapshot(page, entry);
   assertDataset(entry, after);
   assert.deepEqual(after.matrix, before.matrix, entry.id + ': native archive data round-trip');
@@ -188,6 +197,97 @@ async function withPage(browser, callback) {
   }
 }
 
+async function verifyInvalidExample(page, baseUrl, query, missingFile = false) {
+  let graphRequests = 0;
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.endsWith('.graph')) graphRequests++;
+  });
+  if (missingFile) {
+    await page.route('**/assets/readme-examples/box.graph', route => route.fulfill({ status: 404, body: 'Not found' }));
+  }
+  const dialog = page.waitForEvent('dialog', { timeout: TIMEOUT }).then(value => {
+    assert.match(value.message(), /example could not be opened/i);
+    return value.accept();
+  });
+  await page.goto(baseUrl + query, { waitUntil: 'domcontentloaded' });
+  await dialog;
+  await page.waitForSelector('#welcomeScreen:not([hidden])[data-welcome-ready="true"]');
+  assert.equal(await page.evaluate(() => window.Main.session.getActiveTab().isWelcome), true);
+  assert.equal(graphRequests, missingFile ? 1 : 0, 'Invalid IDs must not fetch archives');
+}
+
+async function verifyLateResponse(page, baseUrl) {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let requestStarted;
+  const requested = new Promise(resolve => { requestStarted = resolve; });
+  await page.route('**/assets/readme-examples/box.graph', async route => {
+    requestStarted();
+    await gate;
+    await route.continue();
+  });
+  try {
+    await page.goto(baseUrl + '?example=box', { waitUntil: 'domcontentloaded' });
+    await requested;
+    const owner = await page.evaluate(() => window.Main.tabs.launchWelcomeGraph('hist', {
+      loadExample: true, reason: 'readme-example-late-response-test'
+    }));
+    assert.ok(owner);
+    await ready(page, { type: 'hist' }, owner);
+    const before = await page.evaluate(() => ({
+      id: window.Main.session.getActiveTab().id,
+      data: window.Main.session.getActiveTab().payload.data
+    }));
+    const response = page.waitForResponse(value => new URL(value.url()).pathname.endsWith('/box.graph'), { timeout: TIMEOUT });
+    release();
+    await (await response).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const after = await page.evaluate(() => ({
+      id: window.Main.session.getActiveTab().id,
+      data: window.Main.session.getActiveTab().payload.data
+    }));
+    assert.deepEqual(after, before, 'Late example response must not replace the user workspace');
+  } finally {
+    release();
+  }
+}
+
+async function verifyRecoveryIsolation(page, baseUrl, directory, entry) {
+  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#welcomeScreen[data-welcome-ready="true"]');
+  const previous = await page.evaluate(() => window.Main.documentState.getRecoveryStorageKeys());
+  const original = fs.readFileSync(path.join(directory, 'box.graph')).toString('base64');
+  await seedRecoveryArchive(page, original, { fileName: 'previous-unsaved-work.graph' });
+  const dialogs = [];
+  page.on('dialog', async value => {
+    dialogs.push(value.message());
+    await value.dismiss();
+  });
+  await page.goto(baseUrl + '?example=' + entry.id, { waitUntil: 'domcontentloaded' });
+  await waitForOpenedExample(page, entry);
+  const witness = await page.evaluate(async oldKey => {
+    const current = window.Main.documentState.getRecoveryStorageKeys();
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('graphitix-document-state');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      const record = await new Promise((resolve, reject) => {
+        const request = db.transaction('snapshots').objectStore('snapshots').get(oldKey);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      return { currentKey: current.snapshot, oldFile: record?.meta?.fileName };
+    } finally {
+      db.close();
+    }
+  }, previous.snapshot);
+  assert.notEqual(witness.currentKey, previous.snapshot, 'Example needs an independent recovery scope');
+  assert.equal(witness.oldFile, 'previous-unsaved-work.graph', 'Existing unsaved recovery must survive');
+  assert.deepEqual(dialogs, [], 'Explicit example launch must not consume another recovery record');
+}
+
 async function generateReadmeExamples(siteRoot) {
   const root = path.resolve(siteRoot);
   // Only a staged static artifact may receive these generated files.
@@ -205,16 +305,13 @@ async function generateReadmeExamples(siteRoot) {
       await withPage(browser, page => verifyExample(page, baseUrl, entry, before));
       process.stdout.write('Generated and reopened ' + entry.id + '.graph\n');
     }
-    await withPage(browser, async page => {
-      const dialog = page.waitForEvent('dialog').then(value => {
-        assert.match(value.message(), /example could not be opened/i);
-        return value.accept();
-      });
-      await page.goto(baseUrl + '?example=not-a-registered-example');
-      await dialog;
-      await page.waitForSelector('#welcomeScreen:not([hidden])[data-welcome-ready="true"]');
-      assert.equal(await page.evaluate(() => window.Main.session.getActiveTab().isWelcome), true);
-    });
+    await withPage(browser, page => verifyInvalidExample(page, baseUrl, '?example=not-a-registered-example'));
+    await withPage(browser, page => verifyInvalidExample(page, baseUrl, '?example=../box'));
+    await withPage(browser, page => verifyInvalidExample(page, baseUrl, '?example=box&example=pie'));
+    await withPage(browser, page => verifyInvalidExample(page, baseUrl, '?example=box', true));
+    await withPage(browser, page => verifyLateResponse(page, baseUrl));
+    await withPage(browser, page => verifyRecoveryIsolation(page, baseUrl, directory, catalog.find(entry => entry.id === 'pie')));
+    process.stdout.write('Verified invalid links, missing assets, late responses and independent recovery.\n');
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
