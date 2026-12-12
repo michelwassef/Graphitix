@@ -179,6 +179,41 @@ describe('HOT editor matrix ownership and revisions (GTX-049)', () => {
     expect(revision(hot)).toBeGreaterThan(beforeRevision);
   });
 
+  test('ordinary editor column capacity is restored from its own UI state without padding source rows', () => {
+    const source = [['Label', 'Value'], ['A', 1], [], ['', null]];
+    const first = create('capacity-source');
+    const second = create('capacity-restored');
+    first.loadData(source, { structureOperation: 'hydrate' });
+    second.loadData(source, { structureOperation: 'hydrate' });
+    first.alter('insert_col_end', first.countCols() - 1, 7, 'autoGrow');
+    const saved = window.Shared.hot.captureHotUiState(first);
+    expect(saved.editorColumnCapacity).toBe(first.countCols());
+    const firstId = window.Shared.hot.resolveTableTabId({ hotInstance: first });
+    const secondId = window.Shared.hot.resolveTableTabId({ hotInstance: second });
+    expect(firstId).not.toBe(secondId);
+    const firstOwner = { id: firstId, type: 'box', uiState: { component: { table: saved } } };
+    const secondOwner = { id: secondId, type: 'box', uiState: { component: { table: { ...saved, tabId: secondId } } } };
+    const originalMain = window.Main;
+    const originalLifecycle = window.Shared.componentLifecycle;
+    try {
+      window.Main = { session: { getActiveTab: () => firstOwner, workspaceState: { tabs: [firstOwner, secondOwner] } } };
+      window.Shared.componentLifecycle = { ...originalLifecycle, isRestoreTransactionActive: (_type, meta) => meta.tabId === secondId };
+      second.loadData(source, { structureOperation: 'hydrate' });
+      expect(second.countCols()).toBe(saved.editorColumnCapacity);
+      expect(second.getSourceData()).toEqual(source);
+      expect(first.getSourceData()).toEqual(source);
+      expect(first.countCols()).toBe(saved.editorColumnCapacity);
+      // A metadata record for the other tab cannot resize this owner.
+      secondOwner.uiState.component.table = { ...saved, editorColumnCapacity: saved.editorColumnCapacity + 10 };
+      second.loadData(source, { structureOperation: 'hydrate' });
+      expect(second.countCols()).not.toBe(saved.editorColumnCapacity + 10);
+      expect(second.getSourceData()).toEqual(source);
+    } finally {
+      window.Main = originalMain;
+      window.Shared.componentLifecycle = originalLifecycle;
+    }
+  });
+
   test('table history actions target their own owner even with a different active tab', () => {
     const first = create('history-owner-a');
     const second = create('history-owner-b');

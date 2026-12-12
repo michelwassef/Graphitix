@@ -7095,6 +7095,17 @@
       return recordEditorCommand(historyLabel, { kind: 'compact-paste', patch });
     };
 
+    const readRestoringEditorColumnCapacity = ()=>{
+      if(summaryEditor || global.Main?.session?.isLinkedTableSource?.(instance)) return null;
+      const tabId = hotNS.resolveTableTabId({ hotInstance: instance, allowMissingOwner: true });
+      const tab = resolveTabById(tabId);
+      if(!tab?.type || !Shared.componentLifecycle?.isRestoreTransactionActive?.(tab.type, { tabId })) return null;
+      const tableUi = tab.uiState?.component?.table;
+      if(!tableUi || String(tableUi.tabId || '') !== tabId) return null;
+      const columns = tableUi.editorColumnCapacity;
+      return Number.isSafeInteger(columns) && columns >= minimumInputColumns ? columns : null;
+    };
+
     const applyLoadDataMatrix = (nextData, options = {})=>{
       insideLoadDataMatrix = true;
       try{
@@ -7163,6 +7174,23 @@
           }
           rowCount = nextRows;
           colCount = nextCols;
+        }
+      }
+      // Apply the saved ordinary editor extent before mounting columns or
+      // invoking component header hooks. Spare columns are not source cells.
+      // Explicit forced dimensions, typed summary capacity and linked source
+      // structure retain their existing authorities.
+      if(incoming && options.structureOperation === 'hydrate' && !hasForcedCols){
+        const savedColumns = readRestoringEditorColumnCapacity();
+        const sourceColumns = getMatrixShape(incoming).cols;
+        // Bound untrusted capacity-only metadata without restricting real source data.
+        if(savedColumns !== null && savedColumns >= sourceColumns
+          && savedColumns <= Math.max(minimumInputColumns, sourceColumns) + 16384){
+          colCount = savedColumns;
+          if(autoGrowthState.columnGrowFrameId != null){
+            autoGrowthWindow.cancelAnimationFrame(autoGrowthState.columnGrowFrameId);
+            autoGrowthState.columnGrowFrameId = null;
+          }
         }
       }
       if(hasForcedRows){
@@ -10703,7 +10731,8 @@
     };
 
     const scheduleColumnGrowthCheck = (reason = 'scroll')=>{
-      if(autoGrowthState.columnGrowFrameId != null || !autoGrowthConfig.enabled || colCount >= autoGrowthConfig.colCap){
+      if(autoGrowthState.columnGrowFrameId != null || !autoGrowthConfig.enabled || colCount >= autoGrowthConfig.colCap
+        || readRestoringEditorColumnCapacity() !== null){
         return;
       }
       const pasteTrace = getPasteTrace(instance);
@@ -10718,7 +10747,8 @@
         const ownerTabId = hotNS.resolveTableTabId({ hotInstance: instance, container, allowMissingOwner: true });
         if(instance.__destroyed || !isConnectedNode(container)
           || (ownerTabId && ownerTabId !== normalizeOwnerTabId(resolveActiveTabId()))
-          || !resolveHorizontalGrowthViewport()?.clientWidth){
+          || !resolveHorizontalGrowthViewport()?.clientWidth
+          || readRestoringEditorColumnCapacity() !== null){
           return;
         }
         const rafTrace = getPasteTrace(instance);
@@ -12338,6 +12368,9 @@
           summaryProjectionCache = { matrix, declared:declaredSummarySchema, fixed, source };
         }
         return summaryProjectionCache.source;
+      },
+      getEditorColumnCapacity(){
+        return summaryEditor || global.Main?.session?.isLinkedTableSource?.(instance) ? null : colCount;
       },
       getSummaryCapacity(){ return summaryEditor ? {cols:colCount, rows:rowCount, declaredDatasets:declaredSummarySchema.datasets} : null; },
       restoreSummaryCapacity(capacity){

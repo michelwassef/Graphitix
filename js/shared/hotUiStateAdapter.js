@@ -13,6 +13,10 @@
       const captured = {};
       const capacity = instance.getSummaryCapacity?.();
       if(capacity) captured.summaryCapacity = capacity;
+      else {
+        const editorColumns = instance.getEditorColumnCapacity?.();
+        if(Number.isSafeInteger(editorColumns) && editorColumns > 0) captured.editorColumnCapacity = editorColumns;
+      }
       const gridApi = instance.gridApi || null;
       if(gridApi && typeof gridApi.getFirstDisplayedRowIndex === 'function'){
         try{
