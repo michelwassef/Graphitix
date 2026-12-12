@@ -179,7 +179,7 @@ describe('HOT editor matrix ownership and revisions (GTX-049)', () => {
     expect(revision(hot)).toBeGreaterThan(beforeRevision);
   });
 
-  test('ordinary editor column capacity is restored from its own UI state without padding source rows', () => {
+  test.each(['payload', 'render-cache'])('%s restoration preserves the owner editor capacity without padding source rows', (restorePath) => {
     jest.useFakeTimers();
     const source = [['Label', 'Value'], ['A', 1], [], ['', null]];
     const first = create('capacity-source');
@@ -198,7 +198,13 @@ describe('HOT editor matrix ownership and revisions (GTX-049)', () => {
     const originalLifecycle = window.Shared.componentLifecycle;
     try {
       window.Main = { session: { getActiveTab: () => firstOwner, workspaceState: { tabs: [firstOwner, secondOwner] } } };
-      window.Shared.componentLifecycle = { ...originalLifecycle, isRestoreTransactionActive: (_type, meta) => meta.tabId === secondId };
+      let restoring = true;
+      const ownsRestore = (type, meta) => restoring && type === 'box' && meta.tabId === secondId;
+      window.Shared.componentLifecycle = {
+        ...originalLifecycle,
+        isRestoreTransactionActive: (type, meta) => restorePath === 'payload' && ownsRestore(type, meta),
+        getRenderCacheRestoreTransaction: (type, meta) => restorePath === 'render-cache' && ownsRestore(type, meta) ? { tabId: secondId } : null
+      };
       second.loadData(source, { structureOperation: 'hydrate' });
       expect(second.countCols()).toBe(saved.editorColumnCapacity);
       expect(second.getSourceData()).toEqual(source);
@@ -218,7 +224,7 @@ describe('HOT editor matrix ownership and revisions (GTX-049)', () => {
       viewport.scrollLeft = second.countCols() * 100 - 400;
       container.appendChild(viewport);
       window.Main.session.getActiveTab = () => secondOwner;
-      window.Shared.componentLifecycle.isRestoreTransactionActive = () => false;
+      restoring = false;
       fixture.capturedGridOptions.onFirstDataRendered();
       fixture.capturedGridOptions.onGridSizeChanged();
       fixture.capturedGridOptions.onBodyScroll({ direction: 'horizontal', left: viewport.scrollLeft, top: 0 });
@@ -229,7 +235,7 @@ describe('HOT editor matrix ownership and revisions (GTX-049)', () => {
       expect(first.countCols()).toBe(saved.editorColumnCapacity);
 
       // A metadata record for the other tab cannot resize this owner.
-      window.Shared.componentLifecycle.isRestoreTransactionActive = (_type, meta) => meta.tabId === secondId;
+      restoring = true;
       secondOwner.uiState.component.table = { ...saved, editorColumnCapacity: saved.editorColumnCapacity + 10 };
       second.loadData(source, { structureOperation: 'hydrate' });
       expect(second.countCols()).not.toBe(saved.editorColumnCapacity + 10);

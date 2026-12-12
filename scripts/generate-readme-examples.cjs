@@ -11,7 +11,8 @@ const { createStaticServer, LEGEND_CONTROL_IDS, LEGEND_MARKER_PATTERN } = requir
 const { selectReplicateMode } = require('../e2e/helpers/uiDriver');
 const { waitForOwnerReady } = require('../test-support/readiness');
 const { buildWorkspaceArchive, parseWorkspaceArchive } = require('../e2e/helpers/archiveDriver');
-const { seedRecoveryArchive } = require('../e2e/helpers/recoveryDriver');
+const { seedRecoveryArchive, reloadAndAcceptRecovery } = require('../e2e/helpers/recoveryDriver');
+const { waitForDocumentOpenComplete } = require('../e2e/helpers/workspaceDriver');
 
 const ROOT = path.resolve(__dirname, '..');
 const ASSET_DIR = 'assets/readme-examples';
@@ -168,13 +169,6 @@ async function createExample(page, baseUrl, entry, directory) {
   assert.equal(parsed.session.tabs[0].uiState?.component?.table?.editorColumnCapacity,
     before.editor?.cols, entry.id + ': owner editor capacity at archive serialization');
   fs.writeFileSync(path.join(directory, entry.id + '.graph'), Buffer.from(archive.base64, 'base64'));
-  if (entry.id === 'box') {
-    const afterSave = await snapshot(page, entry);
-    console.log('CAPACITY_WITNESS', JSON.stringify({
-      phase: 'original', before: before.editor, afterSave: afterSave.editor,
-      archived: parsed.session.tabs[0].uiState?.component?.table?.editorColumnCapacity
-    }));
-  }
   return before;
 }
 
@@ -247,23 +241,15 @@ async function verifyExample(page, baseUrl, entry, before) {
   }
 }
 
-async function withPage(browser, callback, traceLabel = null) {
+async function withPage(browser, callback) {
   const context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: 1 });
-  let page;
   try {
-    page = await context.newPage();
-    if (traceLabel) {
-      await page.addInitScript(() => { window.__GRAPHITIX_EDITOR_CAPACITY_TRACE__ = []; });
-    }
+    const page = await context.newPage();
     const errors = [];
     page.on('pageerror', error => errors.push(error));
     await callback(page);
     if (errors.length) throw errors[0];
   } finally {
-    if (traceLabel && page) {
-      const events = await page.evaluate(() => window.__GRAPHITIX_EDITOR_CAPACITY_TRACE__ || []);
-      for (const event of events) console.log('CAPACITY_TRACE', traceLabel, JSON.stringify(event));
-    }
     await context.close();
   }
 }
@@ -363,6 +349,168 @@ async function verifyRecoveryIsolation(page, baseUrl, directory, entry) {
   assert.deepEqual(dialogs, [], 'Explicit example launch must not consume another recovery record');
 }
 
+// Exercise live, independently edited documents in the same browser origin
+// and context, with identical component/runtime owner IDs but distinct data
+// and layout. Never seed or mutate recovery storage in this test.
+async function readRecoveryWitness(page) {
+  return page.evaluate(() => {
+    const owner = window.Main.session.getActiveTab();
+    const root = window.Shared.workspaceTabs.getMountedRoot(owner.id, owner.type);
+    const payload = window.Components[owner.type].getPayload({ tabId: owner.id });
+    const graph = root.querySelector('.svgbox');
+    return {
+      type: owner.type, title: owner.title, data: payload.data,
+      width: Math.round(graph.getBoundingClientRect().width),
+      titleVisible: root.querySelector('.resizer-graph-title-checkbox').checked
+    };
+  });
+}
+
+async function checkpointRecovery(page) {
+  const receipt = await page.evaluate(async () => {
+    const session = window.Main.session;
+    const owner = session.getActiveTab();
+    await session.flushCanonicalUserMutationState();
+    if (!window.Main.documentState.persistCanonicalJournalNow()) throw new Error('Recovery journal write failed');
+    const revision = session.workspaceState.sessionRevision;
+    const result = await window.Main.documentState.writeRecoverySnapshot('gallery-concurrent-recovery');
+    if (!['saved', 'skipped'].includes(result.status)) throw new Error(JSON.stringify(result));
+    return { keys: window.Main.documentState.getRecoveryStorageKeys(), ownerId: owner.id, revision };
+  });
+  await page.waitForFunction(async ({ keys, revision, ownerId }) => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('graphitix-document-state', 2);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      const tx = db.transaction(['snapshots', 'canonical-journal'], 'readonly');
+      const read = request => new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const [snapshot, meta, owner] = await Promise.all([
+        read(tx.objectStore('snapshots').get(keys.snapshot)),
+        read(tx.objectStore('canonical-journal').get(keys.journalMeta)),
+        read(tx.objectStore('canonical-journal').get(keys.prefix + 'tab:' + ownerId))
+      ]);
+      const mirror = JSON.parse(localStorage.getItem(keys.local) || 'null');
+      return snapshot?.meta?.revision >= revision && meta?.revision >= revision
+        && !!owner && !!mirror?.tabs?.some(tab => tab.id === ownerId);
+    } finally { db.close(); }
+  }, receipt, { timeout: TIMEOUT });
+  return { ...receipt, witness: await readRecoveryWitness(page) };
+}
+
+async function createIndependentRecoveryWorkspace(page, baseUrl, value, titleVisible, widthDelta) {
+  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#welcomeScreen[data-welcome-ready="true"]');
+  const ownerId = await page.evaluate(() => window.Main.tabs.launchWelcomeGraph('box', {
+    loadExample: true, reason: 'gallery-concurrent-recovery'
+  }));
+  assert.ok(ownerId);
+  await ready(page, { type: 'box' }, ownerId);
+  await page.evaluate(({ ownerId, value, titleVisible }) => {
+    const session = window.Main.session;
+    const owner = session.getActiveTab();
+    if (owner.id !== ownerId) throw new Error('Wrong recovery owner');
+    const root = window.Shared.workspaceTabs.getMountedRoot(ownerId, 'box');
+    const hot = window.Shared.hot.__tabTablePools.box.byTab[ownerId].instance;
+    hot.setDataAtCell(1, 0, value, 'edit');
+    const title = root.querySelector('.resizer-graph-title-checkbox');
+    if (title.checked !== titleVisible) title.click();
+    owner.title = 'Independent workspace ' + value;
+    session.markSessionDirty('gallery-concurrent-recovery-rename', { tabId: ownerId, origin: 'user' });
+  }, { ownerId, value, titleVisible });
+  const root = page.locator('#boxPage:not([hidden])');
+  const options = root.locator('.graph-controls-header .resizer-options-summary').first();
+  await options.click();
+  const field = root.getByRole('spinbutton', { name: 'Graph width in pixels' }).first();
+  await field.fill(String(Math.round(Number(await field.inputValue()) + widthDelta)));
+  await field.press('Enter');
+  await ready(page, { type: 'box' }, ownerId);
+  const receipt = await checkpointRecovery(page);
+  assert.equal(receipt.witness.data[1][0], value);
+  assert.equal(receipt.witness.titleVisible, titleVisible);
+  return receipt;
+}
+
+async function assertRecoveredWorkspace(page, receipt) {
+  await waitForDocumentOpenComplete(page);
+  await page.waitForFunction(title => window.Main?.session?.getActiveTab?.()?.title === title,
+    receipt.witness.title, { timeout: TIMEOUT });
+  const owner = await page.evaluate(() => window.Main.session.getActiveTab().id);
+  await ready(page, { type: receipt.witness.type }, owner);
+  assert.deepEqual(await readRecoveryWitness(page), receipt.witness, 'Recovery must restore its own exact data and layout');
+  assert.deepEqual(await page.evaluate(() => window.Main.documentState.getRecoveryStorageKeys()), receipt.keys,
+    'Recovery must reclaim its own namespace');
+}
+
+async function verifyConcurrentRecoveryIsolation(browser, baseUrl, entry) {
+  const context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: 1 });
+  try {
+    const first = await context.newPage();
+    const second = await context.newPage();
+    const a = await createIndependentRecoveryWorkspace(first, baseUrl, 11, true, 40);
+    const b = await createIndependentRecoveryWorkspace(second, baseUrl, 23, false, 100);
+    assert.equal(a.ownerId, b.ownerId, 'Exercise identical runtime owner IDs across browser tabs');
+    assert.notEqual(a.keys.prefix, b.keys.prefix);
+    assert.notDeepEqual(a.witness.data, b.witness.data);
+    assert.notEqual(a.witness.width, b.witness.width);
+
+    const example = await context.newPage();
+    // Model an opener-created or duplicated browser tab inheriting storage.
+    const inherited = await first.evaluate(() => sessionStorage.getItem('graphitix.recovery.scope'));
+    assert.ok(inherited);
+    await example.addInitScript(scope => {
+      if (!sessionStorage.getItem('graphitix.recovery.scope')) sessionStorage.setItem('graphitix.recovery.scope', scope);
+    }, inherited);
+    const dialogs = [];
+    const onDialog = async dialog => { dialogs.push(dialog.message()); await dialog.dismiss(); };
+    example.on('dialog', onDialog);
+    await example.goto(baseUrl + '?example=' + entry.id, { waitUntil: 'domcontentloaded' });
+    await waitForOpenedExample(example, entry);
+    const exampleKeys = await example.evaluate(() => window.Main.documentState.getRecoveryStorageKeys());
+    assert.equal(new Set([a.keys.prefix, b.keys.prefix, exampleKeys.prefix]).size, 3);
+    assert.deepEqual(dialogs, [], 'Example must not offer or discard either existing recovery');
+    example.off('dialog', onDialog);
+    await example.evaluate(() => {
+      const session = window.Main.session;
+      const owner = session.getActiveTab();
+      const hot = window.Shared.hot.__tabTablePools[owner.type].byTab[owner.id].instance;
+      hot.setDataAtCell(1, 0, 37, 'edit');
+      owner.title = 'Edited public example';
+      session.markSessionDirty('gallery-concurrent-recovery-rename', { tabId: owner.id, origin: 'user' });
+    });
+    const c = await checkpointRecovery(example);
+    assert.deepEqual(c.keys, exampleKeys);
+    assert.equal(c.witness.data[1][0], 37);
+
+    // Independent refreshes must reclaim the original documents, not the
+    // example or each other's recovery records.
+    for (const [page, receipt] of [[first, a], [second, b], [example, c]]) {
+      assert.equal(await reloadAndAcceptRecovery(page, { timeout: TIMEOUT }), true);
+      await assertRecoveredWorkspace(page, receipt);
+    }
+    // A renderer crash must release only the affected namespace. The two
+    // surviving pages stay live and continue protecting their own records.
+    const session = await context.newCDPSession(second);
+    const crashed = second.waitForEvent('crash', { timeout: TIMEOUT });
+    const command = session.send('Page.crash').catch(error => {
+      if (!/target (?:crashed|closed)|target page, context or browser has been closed/i.test(error.message)) throw error;
+    });
+    await Promise.race([crashed, command.then(() => crashed)]);
+    await second.close();
+    await command;
+    const restorer = await context.newPage();
+    restorer.on('dialog', dialog => dialog.accept());
+    await restorer.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await assertRecoveredWorkspace(restorer, b);
+    await assertRecoveredWorkspace(first, a);
+    await assertRecoveredWorkspace(example, c);
+  } finally { await context.close(); }
+}
+
 async function generateReadmeExamples(siteRoot) {
   const root = path.resolve(siteRoot);
   // Only a staged static artifact may receive these generated files.
@@ -378,10 +526,8 @@ async function generateReadmeExamples(siteRoot) {
     for (const entry of catalog) {
       try {
         let before;
-        await withPage(browser, async page => { before = await createExample(page, baseUrl, entry, directory); },
-          entry.id === 'box' ? 'box-original' : null);
-        await withPage(browser, page => verifyExample(page, baseUrl, entry, before),
-          entry.id === 'box' ? 'box-reopened' : null);
+        await withPage(browser, async page => { before = await createExample(page, baseUrl, entry, directory); });
+        await withPage(browser, page => verifyExample(page, baseUrl, entry, before));
         process.stdout.write('Generated and reopened ' + entry.id + '.graph\n');
       } catch (error) {
         failures.push(new Error(entry.id + ': ' + error.message.split('\n')[0], { cause: error }));
@@ -396,13 +542,14 @@ async function generateReadmeExamples(siteRoot) {
       await withPage(browser, page => verifyLateResponse(page, baseUrl));
       if (fs.existsSync(path.join(directory, 'pie.graph'))) {
         await withPage(browser, page => verifyRecoveryIsolation(page, baseUrl, directory, catalog.find(entry => entry.id === 'pie')));
+        await verifyConcurrentRecoveryIsolation(browser, baseUrl, catalog.find(entry => entry.id === 'box'));
       }
     }
     if (failures.length) {
       throw new AggregateError(failures, failures.length + ' of ' + catalog.length + ' gallery examples failed: '
         + failures.map(error => error.message).join('; '));
     }
-    process.stdout.write('Verified invalid links, missing assets, late responses and independent recovery.\n');
+    process.stdout.write('Verified invalid links, missing assets, late responses and independent concurrent browser recovery.\n');
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => { server.close(resolve); });
