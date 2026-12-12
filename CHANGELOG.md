@@ -1,7 +1,3 @@
-## 2026-12-12 - Interactive README gallery
-
-- Add a public, allowlisted example deep link, opened by the existing native document transaction as an independent editable copy. Explicit example startup uses a fresh recovery namespace and late network responses cannot replace a workspace the user has started editing. The Pages build generates the 27 native example archives from the built-in datasets and graph controls, then exercises each link and validates the data and subtype before publication. Browser validation is required before merging/deployment.
-
 ## 2026-12-08 - Owner-bound grid history and real digest fixture
 
 - Route grid undo/redo availability, replay and keyboard fallback through the same explicit owner resolver as history recording; remove the duplicated DOM owner resolver. Add a sibling-active history regression. Activate the synthetic owner in the scroll-growth test. Bridge JSDOM byte ranges into real Node WebCrypto for the Prism document fixture and assert the independent SHA-256 value. The preceding CI run improved DOM to 181/185 suites; these additional changes require fresh CI. No native save authority or hash implementation weakened.

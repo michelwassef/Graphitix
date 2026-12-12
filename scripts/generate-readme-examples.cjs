@@ -11,7 +11,7 @@ const { createStaticServer, LEGEND_CONTROL_IDS, LEGEND_MARKER_PATTERN } = requir
 const { selectReplicateMode } = require('../e2e/helpers/uiDriver');
 const { waitForOwnerReady } = require('../test-support/readiness');
 const { buildWorkspaceArchive, parseWorkspaceArchive } = require('../e2e/helpers/archiveDriver');
-const { seedRecoveryArchive, reloadAndAcceptRecovery } = require('../e2e/helpers/recoveryDriver');
+const { seedRecoveryArchive, reloadAndAcceptRecovery, crashChromiumRenderer } = require('../e2e/helpers/recoveryDriver');
 const { waitForDocumentOpenComplete } = require('../e2e/helpers/workspaceDriver');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -498,16 +498,8 @@ async function verifyConcurrentRecoveryIsolation(baseUrl, entry) {
     process.stdout.write('Verified three independent browser recovery scopes, data and layouts after reload.\n');
     // A renderer crash must release only the affected namespace. The two
     // surviving pages stay live and continue protecting their own records.
-    await second.bringToFront();
-    const session = await context.newCDPSession(second);
-    await session.send('Inspector.enable');
-    const crashed = second.waitForEvent('crash', { timeout: 30000 });
-    const command = session.send('Page.crash').catch(error => {
-      if (!/target (?:crashed|closed)|target page, context or browser has been closed/i.test(error.message)) throw error;
-    });
-    await Promise.race([crashed, command.then(() => crashed)]);
-    await second.close();
-    await command;
+    const crash = await crashChromiumRenderer(second);
+    process.stdout.write('Chromium renderer crash witnessed: ' + JSON.stringify(crash) + '\n');
     const restorer = await context.newPage();
     restorer.on('dialog', dialog => dialog.accept());
     await restorer.goto(baseUrl, { waitUntil: 'domcontentloaded' });

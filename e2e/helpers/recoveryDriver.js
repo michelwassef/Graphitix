@@ -138,7 +138,47 @@ async function requestRecoveryCheckpoint(page, reason = 'e2e-recovery-checkpoint
   }, reason);
 }
 
+// Use Chromium's own target-specific crash event as the witness. The
+// Playwright Page event is a convenience notification, not the authority
+// for a renderer's lifetime or the release of its browser-managed locks.
+async function crashChromiumRenderer(page, { timeout = 30000 } = {}) {
+  const context = page.context();
+  const browser = context.browser();
+  if (!browser) throw new Error('Renderer crash validation requires a Chromium browser');
+  await page.bringToFront();
+  const monitor = await browser.newBrowserCDPSession();
+  let listener;
+  let timer;
+  try {
+    const renderer = await context.newCDPSession(page);
+    const { targetInfo } = await renderer.send('Target.getTargetInfo');
+    const targetId = targetInfo.targetId;
+    await monitor.send('Target.setDiscoverTargets', { discover: true });
+    const crashed = new Promise((resolve, reject) => {
+      listener = event => {
+        if (event.targetId === targetId) resolve(event);
+      };
+      monitor.on('Target.targetCrashed', listener);
+      timer = setTimeout(() => reject(new Error('Chromium did not report a renderer crash for target ' + targetId)), timeout);
+    });
+    const command = renderer.send('Page.crash').catch(error => {
+      // The response can be lost when the target terminates. A matching
+      // Target.targetCrashed event is still mandatory.
+      if (!/target (?:crashed|closed)|target page, context or browser has been closed/i.test(error.message)) throw error;
+    });
+    const evidence = await Promise.race([crashed, command.then(() => crashed)]);
+    await page.close();
+    await command;
+    return evidence;
+  } finally {
+    clearTimeout(timer);
+    if (listener) monitor.off('Target.targetCrashed', listener);
+    await monitor.detach();
+  }
+}
+
 module.exports = {
+  crashChromiumRenderer,
   clearRecoverySnapshot,
   reloadAndAcceptRecovery,
   seedRecoveryArchive,

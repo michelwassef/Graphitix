@@ -3,7 +3,7 @@ const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome, waitForDocumentOpenComplete } = require('../helpers/workspaceDriver');
 const { getComponentByType } = require('../../test-support/componentCatalog');
 const { waitForOwnerReady } = require('../../test-support/readiness');
-const { reloadAndAcceptRecovery, seedRecoveryArchive } = require('../helpers/recoveryDriver');
+const { reloadAndAcceptRecovery, seedRecoveryArchive, crashChromiumRenderer } = require('../helpers/recoveryDriver');
 const { buildWorkspaceArchive, openWorkspaceArchiveBuffer } = require('../helpers/archiveDriver');
 
 async function openWorkspace(page, title) {
@@ -330,18 +330,7 @@ test('renderer crash releases its recovery lease while a sibling remains protect
   const crashing = await context.newPage();
   const b = await openWorkspace(crashing, 'Crashed workspace');
   await expectPersisted(crashing, b);
-  const session = await context.newCDPSession(crashing);
-  const crashed = crashing.waitForEvent('crash');
-  // A crash can terminate the protocol command before acknowledgement. Only
-  // the expected target termination is admissible, and the crash event is required.
-  const command = session.send('Page.crash').catch(error => {
-    if (!/target (?:crashed|closed)|target page, context or browser has been closed/i.test(error.message)) throw error;
-  });
-  // The protocol response may remain pending until the crashed target closes.
-  // Require the crash event and surface unexpected command errors before closing.
-  await Promise.race([crashed, command.then(() => crashed)]);
-  await crashing.close();
-  await command;
+  await crashChromiumRenderer(crashing);
 
   const restorer = await context.newPage();
   await installLocalCdnOverrides(restorer);
