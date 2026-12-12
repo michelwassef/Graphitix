@@ -180,6 +180,7 @@ describe('HOT editor matrix ownership and revisions (GTX-049)', () => {
   });
 
   test('ordinary editor column capacity is restored from its own UI state without padding source rows', () => {
+    jest.useFakeTimers();
     const source = [['Label', 'Value'], ['A', 1], [], ['', null]];
     const first = create('capacity-source');
     const second = create('capacity-restored');
@@ -203,7 +204,32 @@ describe('HOT editor matrix ownership and revisions (GTX-049)', () => {
       expect(second.getSourceData()).toEqual(source);
       expect(first.getSourceData()).toEqual(source);
       expect(first.countCols()).toBe(saved.editorColumnCapacity);
+
+      // Real grid callbacks may arrive after the restore transaction ends.
+      // Neither a queued layout check nor a direct selection callback should
+      // request extra capacity for the restored owner.
+      const container = active.find(entry => entry.hot === second).container;
+      const viewport = document.createElement('div');
+      viewport.className = 'ag-body-horizontal-scroll-viewport';
+      Object.defineProperties(viewport, {
+        clientWidth: { get: () => 400 },
+        scrollWidth: { get: () => second.countCols() * 100 }
+      });
+      viewport.scrollLeft = second.countCols() * 100 - 400;
+      container.appendChild(viewport);
+      window.Main.session.getActiveTab = () => secondOwner;
+      window.Shared.componentLifecycle.isRestoreTransactionActive = () => false;
+      fixture.capturedGridOptions.onFirstDataRendered();
+      fixture.capturedGridOptions.onGridSizeChanged();
+      fixture.capturedGridOptions.onBodyScroll({ direction: 'horizontal', left: viewport.scrollLeft, top: 0 });
+      fixture.capturedGridOptions.onSelectionChanged({ api: fixture.capturedApi });
+      jest.advanceTimersByTime(100);
+      expect(second.countCols()).toBe(saved.editorColumnCapacity);
+      expect(second.getSourceData()).toEqual(source);
+      expect(first.countCols()).toBe(saved.editorColumnCapacity);
+
       // A metadata record for the other tab cannot resize this owner.
+      window.Shared.componentLifecycle.isRestoreTransactionActive = (_type, meta) => meta.tabId === secondId;
       secondOwner.uiState.component.table = { ...saved, editorColumnCapacity: saved.editorColumnCapacity + 10 };
       second.loadData(source, { structureOperation: 'hydrate' });
       expect(second.countCols()).not.toBe(saved.editorColumnCapacity + 10);
@@ -211,6 +237,7 @@ describe('HOT editor matrix ownership and revisions (GTX-049)', () => {
     } finally {
       window.Main = originalMain;
       window.Shared.componentLifecycle = originalLifecycle;
+      jest.useRealTimers();
     }
   });
 

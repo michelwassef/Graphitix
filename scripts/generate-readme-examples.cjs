@@ -211,6 +211,33 @@ async function verifyExample(page, baseUrl, entry, before) {
   }
   assert.deepEqual(after.editor, before.editor, entry.id + ': editor extent round-trip');
   assert.deepEqual(after.controls, before.controls, entry.id + ': native archive controls round-trip');
+  if (entry.id === 'box') {
+    // Programmatic navigation is not user input. Verify that even a scroll
+    // to the last saved column leaves the restored capacity untouched.
+    const lastColumn = await page.evaluate(async () => {
+      const owner = window.Main.session.getActiveTab();
+      const hot = window.Shared.hot.__tabTablePools.box.byTab[owner.id].instance;
+      const last = 'c' + (hot.countCols() - 1);
+      hot.gridApi.ensureColumnVisible(last);
+      await new Promise(resolve => {
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+      });
+      return last;
+    });
+    const passive = await snapshot(page, entry);
+    assert.deepEqual(passive.editor, after.editor, 'Programmatic navigation must preserve restored capacity');
+    assert.deepEqual(passive.matrix, after.matrix, 'Programmatic navigation must preserve source data');
+    // A genuine browser input at the edge must still extend the editable
+    // grid, without materializing spare columns in the source matrix.
+    await page.locator('.ag-center-cols-container .ag-cell[col-id="' + lastColumn + '"]:visible').first().click();
+    await page.waitForFunction(columns => {
+      const owner = window.Main.session.getActiveTab();
+      const hot = window.Shared.hot.__tabTablePools.box.byTab[owner.id].instance;
+      return hot.countCols() > columns;
+    }, after.editor.cols, { timeout: TIMEOUT });
+    const expanded = await snapshot(page, entry);
+    assert.deepEqual(expanded.matrix, after.matrix, 'Interactive column growth must preserve source data');
+  }
 }
 
 async function withPage(browser, callback) {
