@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { ensureGeneratedAssets } = require('./generate-welcome-example-thumbnails.cjs');
+const { generateReadmeExamples } = require('./generate-readme-examples.cjs');
 const {
   RUNTIME_ENTRIES,
   assertStaticReferences,
@@ -34,6 +35,7 @@ async function main() {
   fs.mkdirSync(output, { recursive: true });
   RUNTIME_ENTRIES.forEach(copyEntry);
   references.filter(ref => !fs.existsSync(path.join(output, ref))).forEach(copyEntry);
+  await generateReadmeExamples(output);
   inspectPublicationTree(output);
   assertStaticReferences(output);
   console.log(`Built GitHub Pages site in ${path.relative(root, output)}`);

@@ -1745,8 +1745,11 @@
     return false;
   }
 
-  async function maybeRestoreRecovery() {
-    const restored = await restoreSelectedRecovery();
+  async function maybeRestoreRecovery(options = {}) {
+    // Explicit public examples start a new browser recovery lineage. Do not
+    // discover, adopt, or discard a different window's recovery records.
+    const fresh = options.freshBrowserDocument === true && !isDesktop();
+    const restored = fresh ? false : await restoreSelectedRecovery();
     // Bind even a clean startup to its own window. Otherwise reloading an
     // empty or saved workspace re-enters global abandoned-record discovery.
     if (state && recoveryScope) rememberRecoveryScope(recoveryScope);

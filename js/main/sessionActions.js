@@ -1035,7 +1035,7 @@
 
     let payloadToApply = sessionPayload;
     let fileScope = parsedScope;
-    let fileHandle = meta.fileHandle || null;
+    let fileHandle = meta.openAsCopy === true ? null : (meta.fileHandle || null);
     let fileName = meta.fileName || '';
     let existingTabCount = 0;
     let addedTabCount = sessionPayload.tabs.length;
@@ -1201,7 +1201,7 @@
         fileHandle,
         fileName,
         fileScope,
-        fileTargetKind: loadMode === 'append' ? 'new' : 'existing',
+        fileTargetKind: loadMode === 'append' || meta.openAsCopy === true ? 'new' : 'existing',
         hideDuplicatePrompt,
         renderTabs,
         activateTab,
