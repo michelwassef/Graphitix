@@ -446,9 +446,12 @@ async function assertRecoveredWorkspace(page, receipt) {
     'Recovery must reclaim its own namespace');
 }
 
-async function verifyConcurrentRecoveryIsolation(browser, baseUrl, entry) {
-  const context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: 1 });
+async function verifyConcurrentRecoveryIsolation(baseUrl, entry) {
+  // Exercise renderer lifetime ownership in the full Chromium browser,
+  // not the separate headless-shell executable used for asset generation.
+  const browser = await chromium.launch({ channel: 'chromium', headless: true });
   try {
+    const context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: 1 });
     const first = await context.newPage();
     const second = await context.newPage();
     const a = await createIndependentRecoveryWorkspace(first, baseUrl, 11, true, 40);
@@ -492,10 +495,13 @@ async function verifyConcurrentRecoveryIsolation(browser, baseUrl, entry) {
       assert.equal(await reloadAndAcceptRecovery(page, { timeout: TIMEOUT }), true);
       await assertRecoveredWorkspace(page, receipt);
     }
+    process.stdout.write('Verified three independent browser recovery scopes, data and layouts after reload.\n');
     // A renderer crash must release only the affected namespace. The two
     // surviving pages stay live and continue protecting their own records.
+    await second.bringToFront();
     const session = await context.newCDPSession(second);
-    const crashed = second.waitForEvent('crash', { timeout: TIMEOUT });
+    await session.send('Inspector.enable');
+    const crashed = second.waitForEvent('crash', { timeout: 30000 });
     const command = session.send('Page.crash').catch(error => {
       if (!/target (?:crashed|closed)|target page, context or browser has been closed/i.test(error.message)) throw error;
     });
@@ -508,7 +514,8 @@ async function verifyConcurrentRecoveryIsolation(browser, baseUrl, entry) {
     await assertRecoveredWorkspace(restorer, b);
     await assertRecoveredWorkspace(first, a);
     await assertRecoveredWorkspace(example, c);
-  } finally { await context.close(); }
+    process.stdout.write('Verified actual renderer crash recovery without disturbing either surviving browser tab.\n');
+  } finally { await browser.close(); }
 }
 
 async function generateReadmeExamples(siteRoot) {
@@ -542,7 +549,7 @@ async function generateReadmeExamples(siteRoot) {
       await withPage(browser, page => verifyLateResponse(page, baseUrl));
       if (fs.existsSync(path.join(directory, 'pie.graph'))) {
         await withPage(browser, page => verifyRecoveryIsolation(page, baseUrl, directory, catalog.find(entry => entry.id === 'pie')));
-        await verifyConcurrentRecoveryIsolation(browser, baseUrl, catalog.find(entry => entry.id === 'box'));
+        await verifyConcurrentRecoveryIsolation(baseUrl, catalog.find(entry => entry.id === 'box'));
       }
     }
     if (failures.length) {
