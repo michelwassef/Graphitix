@@ -4021,7 +4021,7 @@
         .filter(key => hasOwnVennDataField(source, key))
     );
     const table = reconcileVennTableWithLegacyData(source.table, source, explicitLegacyKeys);
-    hot.loadData(table);
+    hot.loadData(table, { structureOperation: 'hydrate', source: options.source || 'venn-payload-load' });
     hot.applyExclusions?.(options.exclusions || {}, {
       silent: true,
       source: options.source || 'venn-payload-load'

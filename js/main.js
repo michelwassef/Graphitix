@@ -1552,6 +1552,65 @@
     return MainSessionActions.shouldWarnBeforeUnload(getSessionActionsContext());
   }
 
+  // A gallery deep link is a one-shot document-open intent, not another
+  // component initialization or archive restoration implementation.
+  function readStartupExample() {
+    if (window.desktop?.isDesktop || !window.location?.search) return null;
+    const url = new URL(window.location.href);
+    const ids = url.searchParams.getAll('example');
+    if (!ids.length) return null;
+    url.searchParams.delete('example');
+    // Consume the startup intent so a later reload uses ordinary recovery.
+    window.history.replaceState(window.history.state, '', url.href);
+    return { id: ids.length === 1 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(ids[0]) ? ids[0] : null };
+  }
+
+  async function openStartupExample(request) {
+    const initialTab = MainSession.getActiveTab();
+    const initialTabs = workspaceState.tabs;
+    const revision = workspaceState.sessionRevision;
+    const generation = workspaceState.documentGeneration;
+    const isInitialWorkspace = () => initialTab?.isWelcome
+      && MainSession.getActiveTab() === initialTab
+      && workspaceState.tabs === initialTabs
+      && getOpenWorkspaceGraphTabCount() === 0
+      && workspaceState.sessionRevision === revision
+      && workspaceState.documentGeneration === generation
+      && !workspaceState.documentOperation?.active;
+    const options = { credentials: 'same-origin', redirect: 'error' };
+    const catalogUrl = new URL('assets/readme-examples/catalog.json', window.location.href);
+    try {
+      if (!request.id) throw new Error('Invalid example identifier.');
+      const catalogResponse = await window.fetch(catalogUrl, options);
+      if (!catalogResponse.ok) throw new Error('Example catalog is unavailable.');
+      const catalog = await catalogResponse.json();
+      if (!Array.isArray(catalog) || !catalog.some(entry => entry?.id === request.id)) {
+        throw new Error('Unknown example.');
+      }
+      if (!isInitialWorkspace()) return;
+      const name = request.id + '.graph';
+      const response = await window.fetch(new URL(name, catalogUrl), options);
+      if (!response.ok) throw new Error('Example file is unavailable.');
+      const file = new File([await response.blob()], name, { type: 'application/zip' });
+      // A user who starts working while the network request is outstanding
+      // wins. Never replace that workspace with a late startup response.
+      if (!isInitialWorkspace()) return;
+      await MainSessionActions.loadWorkspaceFile(getSessionActionsContext(), file, {
+        reason: 'readme-example-open',
+        fileName: name,
+        openAsCopy: true
+      });
+    } catch (error) {
+      console.warn('Graphitix example could not be opened', error);
+      // The native document-open transaction owns archive/restore errors.
+      // Network/catalog errors leave the original welcome screen usable.
+      if (isInitialWorkspace()) {
+        window.alert('This Graphitix example could not be opened. You can still create a graph or load an example from the Welcome screen.');
+      }
+    }
+  }
+
+  const startupExample = readStartupExample();
   initializeWorkspace({
     onSessionSaveClick: handleSessionSaveClick,
     onSessionLoadClick: handleSessionLoadClick,
@@ -1571,9 +1630,16 @@
       dom
     });
     if (typeof MainDocumentState.maybeRestoreRecovery === 'function') {
-      void MainDocumentState.maybeRestoreRecovery().catch(err => {
-        console.error('document recovery restore error', err);
+      const recovery = MainDocumentState.maybeRestoreRecovery(
+        startupExample ? { freshBrowserDocument: true } : {}
+      );
+      void recovery.then(() => {
+        if (startupExample) return openStartupExample(startupExample);
+      }).catch(err => {
+        console.error('document startup error', err);
       });
+    } else if (startupExample) {
+      void openStartupExample(startupExample);
     }
   }
 

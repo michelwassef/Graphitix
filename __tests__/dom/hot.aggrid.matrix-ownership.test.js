@@ -154,6 +154,99 @@ describe('HOT editor matrix ownership and revisions (GTX-049)', () => {
     expect(revision(hot)).toBeGreaterThan(beforeRevision);
   });
 
+  test('reapplying unchanged cells never rectangularizes a hydrated ragged matrix', () => {
+    const hot = create('ownership-idempotent-header');
+    const source = [['Ascorbic acid', '', 'Orange juice', ''], ['Low', 'High', 'Low', 'High'], [4, 16, 15, 20], [], ['', null]];
+    hot.loadData(source, { structureOperation: 'hydrate' });
+    const before = hot.getSourceData();
+    const beforeRevision = revision(hot);
+    const dimensions = [hot.countRows(), hot.countCols()];
+    expect(before).toEqual(source);
+    expect(hot.isUndoAvailable()).toBe(false);
+
+    hot.setDataAtCell(0, 0, 'Ascorbic acid', 'header-restore');
+    hot.setDataAtCell([[0, 0, 'Ascorbic acid'], [0, 1, ''], [0, 2, 'Orange juice'], [0, 3, '']], 'header-restore');
+    hot.setDataAtCell([[1, 0, 'Low', 'Low'], [1, 1, 'High', 'High']], 'header-restore');
+
+    expect(hot.getSourceData()).toBe(before);
+    expect(hot.getSourceData()).toEqual(source);
+    expect(revision(hot)).toBe(beforeRevision);
+    expect([hot.countRows(), hot.countCols()]).toEqual(dimensions);
+    expect(hot.isUndoAvailable()).toBe(false);
+
+    hot.setDataAtCell([[0, 0, 'Ascorbic acid'], [1, 0, 'Updated']], 'edit');
+    expect(hot.getDataAtCell(1, 0)).toBe('Updated');
+    expect(revision(hot)).toBeGreaterThan(beforeRevision);
+  });
+
+  test.each(['payload', 'render-cache'])('%s restoration preserves the owner editor capacity without padding source rows', (restorePath) => {
+    jest.useFakeTimers();
+    const source = [['Label', 'Value'], ['A', 1], [], ['', null]];
+    const first = create('capacity-source');
+    const second = create('capacity-restored');
+    first.loadData(source, { structureOperation: 'hydrate' });
+    second.loadData(source, { structureOperation: 'hydrate' });
+    first.alter('insert_col_end', first.countCols() - 1, 7, 'autoGrow');
+    const saved = window.Shared.hot.captureHotUiState(first);
+    expect(saved.editorColumnCapacity).toBe(first.countCols());
+    const firstId = window.Shared.hot.resolveTableTabId({ hotInstance: first });
+    const secondId = window.Shared.hot.resolveTableTabId({ hotInstance: second });
+    expect(firstId).not.toBe(secondId);
+    const firstOwner = { id: firstId, type: 'box', uiState: { component: { table: saved } } };
+    const secondOwner = { id: secondId, type: 'box', uiState: { component: { table: { ...saved, tabId: secondId } } } };
+    const originalMain = window.Main;
+    const originalLifecycle = window.Shared.componentLifecycle;
+    try {
+      window.Main = { session: { getActiveTab: () => firstOwner, workspaceState: { tabs: [firstOwner, secondOwner] } } };
+      let restoring = true;
+      const ownsRestore = (type, meta) => restoring && type === 'box' && meta.tabId === secondId;
+      window.Shared.componentLifecycle = {
+        ...originalLifecycle,
+        isRestoreTransactionActive: (type, meta) => restorePath === 'payload' && ownsRestore(type, meta),
+        getRenderCacheRestoreTransaction: (type, meta) => restorePath === 'render-cache' && ownsRestore(type, meta) ? { tabId: secondId } : null
+      };
+      second.loadData(source, { structureOperation: 'hydrate' });
+      expect(second.countCols()).toBe(saved.editorColumnCapacity);
+      expect(second.getSourceData()).toEqual(source);
+      expect(first.getSourceData()).toEqual(source);
+      expect(first.countCols()).toBe(saved.editorColumnCapacity);
+
+      // Real grid callbacks may arrive after the restore transaction ends.
+      // Neither a queued layout check nor a direct selection callback should
+      // request extra capacity for the restored owner.
+      const container = active.find(entry => entry.hot === second).container;
+      const viewport = document.createElement('div');
+      viewport.className = 'ag-body-horizontal-scroll-viewport';
+      Object.defineProperties(viewport, {
+        clientWidth: { get: () => 400 },
+        scrollWidth: { get: () => second.countCols() * 100 }
+      });
+      viewport.scrollLeft = second.countCols() * 100 - 400;
+      container.appendChild(viewport);
+      window.Main.session.getActiveTab = () => secondOwner;
+      restoring = false;
+      fixture.capturedGridOptions.onFirstDataRendered();
+      fixture.capturedGridOptions.onGridSizeChanged();
+      fixture.capturedGridOptions.onBodyScroll({ direction: 'horizontal', left: viewport.scrollLeft, top: 0 });
+      fixture.capturedGridOptions.onSelectionChanged({ api: fixture.capturedApi });
+      jest.advanceTimersByTime(100);
+      expect(second.countCols()).toBe(saved.editorColumnCapacity);
+      expect(second.getSourceData()).toEqual(source);
+      expect(first.countCols()).toBe(saved.editorColumnCapacity);
+
+      // A metadata record for the other tab cannot resize this owner.
+      restoring = true;
+      secondOwner.uiState.component.table = { ...saved, editorColumnCapacity: saved.editorColumnCapacity + 10 };
+      second.loadData(source, { structureOperation: 'hydrate' });
+      expect(second.countCols()).not.toBe(saved.editorColumnCapacity + 10);
+      expect(second.getSourceData()).toEqual(source);
+    } finally {
+      window.Main = originalMain;
+      window.Shared.componentLifecycle = originalLifecycle;
+      jest.useRealTimers();
+    }
+  });
+
   test('table history actions target their own owner even with a different active tab', () => {
     const first = create('history-owner-a');
     const second = create('history-owner-b');

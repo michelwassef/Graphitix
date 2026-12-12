@@ -7095,6 +7095,23 @@
       return recordEditorCommand(historyLabel, { kind: 'compact-paste', patch });
     };
 
+    const readRestoringEditorColumnCapacity = ()=>{
+      if(summaryEditor || global.Main?.session?.isLinkedTableSource?.(instance)) return null;
+      const tabId = hotNS.resolveTableTabId({ hotInstance: instance, allowMissingOwner: true });
+      const tab = resolveTabById(tabId);
+      if(!tab?.type) return null;
+      const lifecycle = Shared.componentLifecycle;
+      const owner = { tabId };
+      // The archive cache path and the ordinary redraw path both hydrate
+      // the same owner table. Neither may bypass its saved editor extent.
+      if(!lifecycle?.isRestoreTransactionActive?.(tab.type, owner)
+        && !lifecycle?.getRenderCacheRestoreTransaction?.(tab.type, owner)) return null;
+      const tableUi = tab.uiState?.component?.table;
+      if(!tableUi || String(tableUi.tabId || '') !== tabId) return null;
+      const columns = tableUi.editorColumnCapacity;
+      return Number.isSafeInteger(columns) && columns >= minimumInputColumns ? columns : null;
+    };
+
     const applyLoadDataMatrix = (nextData, options = {})=>{
       insideLoadDataMatrix = true;
       try{
@@ -7163,6 +7180,24 @@
           }
           rowCount = nextRows;
           colCount = nextCols;
+        }
+      }
+      // Apply the saved ordinary editor extent before mounting columns or
+      // invoking component header hooks. Spare columns are not source cells.
+      // Explicit forced dimensions, typed summary capacity and linked source
+      // structure retain their existing authorities.
+      if(incoming && options.structureOperation === 'hydrate' && !hasForcedCols){
+        const savedColumns = readRestoringEditorColumnCapacity();
+        const sourceColumns = getMatrixShape(incoming).cols;
+        // Bound untrusted capacity-only metadata without restricting real source data.
+        if(savedColumns !== null && savedColumns >= sourceColumns
+          && savedColumns <= Math.max(minimumInputColumns, sourceColumns) + 16384){
+          colCount = savedColumns;
+          autoGrowthState.preserveRestoredColumns = true;
+          if(autoGrowthState.columnGrowFrameId != null){
+            autoGrowthWindow.cancelAnimationFrame(autoGrowthState.columnGrowFrameId);
+            autoGrowthState.columnGrowFrameId = null;
+          }
         }
       }
       if(hasForcedRows){
@@ -10533,7 +10568,11 @@
 
     const isAutomaticCapacityGrowth = (source)=>source === 'autoGrow';
 
-    const autoGrowthState = { autoGrowTimerId: null, columnGrowFrameId: null };
+    const autoGrowthState = {
+      autoGrowTimerId: null,
+      columnGrowFrameId: null,
+      preserveRestoredColumns: false
+    };
     const autoGrowthWindow = container.ownerDocument.defaultView;
     cleanupFns.push(()=>{
       if(autoGrowthState.columnGrowFrameId != null){
@@ -10604,8 +10643,15 @@
         : container.querySelector('.ag-body-viewport .ag-center-cols-viewport');
     };
 
+    // A saved editor extent is authoritative until this editor receives
+    // fresh user input. Grid focus, resize and scroll notifications emitted
+    // by hydration are presentation effects, not a request for new columns.
+    // The policy belongs to this editor instance, not the active tab globally.
+    const canAutoGrowColumns = ()=>!autoGrowthState.preserveRestoredColumns
+      && readRestoringEditorColumnCapacity() === null;
+
     const shouldGrowCols = ()=>{
-      if(instance?.__dataViewsReadOnly === true) return false;
+      if(!canAutoGrowColumns() || instance?.__dataViewsReadOnly === true) return false;
       if(!autoGrowthConfig.enabled){
         return false;
       }
@@ -10703,7 +10749,8 @@
     };
 
     const scheduleColumnGrowthCheck = (reason = 'scroll')=>{
-      if(autoGrowthState.columnGrowFrameId != null || !autoGrowthConfig.enabled || colCount >= autoGrowthConfig.colCap){
+      if(autoGrowthState.columnGrowFrameId != null || !autoGrowthConfig.enabled || colCount >= autoGrowthConfig.colCap
+        || !canAutoGrowColumns()){
         return;
       }
       const pasteTrace = getPasteTrace(instance);
@@ -10718,7 +10765,8 @@
         const ownerTabId = hotNS.resolveTableTabId({ hotInstance: instance, container, allowMissingOwner: true });
         if(instance.__destroyed || !isConnectedNode(container)
           || (ownerTabId && ownerTabId !== normalizeOwnerTabId(resolveActiveTabId()))
-          || !resolveHorizontalGrowthViewport()?.clientWidth){
+          || !resolveHorizontalGrowthViewport()?.clientWidth
+          || !canAutoGrowColumns()){
           return;
         }
         const rafTrace = getPasteTrace(instance);
@@ -10741,6 +10789,29 @@
         }
       });
     };
+
+    // Vendor callbacks do not distinguish a restored selection/scroll
+    // position from a user's navigation. Release the saved extent only at
+    // the real input boundary, and only for the editor receiving that input.
+    const resumeColumnGrowthOnInput = event =>{
+      if(!event.isTrusted || !autoGrowthState.preserveRestoredColumns
+        || readRestoringEditorColumnCapacity() !== null) return;
+      const ownerTabId = hotNS.resolveTableTabId({ hotInstance: instance, container, allowMissingOwner: true });
+      if(ownerTabId && ownerTabId !== normalizeOwnerTabId(resolveActiveTabId())) return;
+      autoGrowthState.preserveRestoredColumns = false;
+      scheduleColumnGrowthCheck('user-input');
+    };
+    const columnGrowthInputEvents = ['pointerdown', 'keydown', 'wheel', 'paste'];
+    for(const eventName of columnGrowthInputEvents){
+      container.addEventListener(eventName, resumeColumnGrowthOnInput, { capture: true, passive: true });
+    }
+    autoGrowthWindow.addEventListener('resize', resumeColumnGrowthOnInput);
+    cleanupFns.push(()=>{
+      for(const eventName of columnGrowthInputEvents){
+        container.removeEventListener(eventName, resumeColumnGrowthOnInput, true);
+      }
+      autoGrowthWindow.removeEventListener('resize', resumeColumnGrowthOnInput);
+    });
 
     const scheduleRowGrowthCheck = (reason)=>{
       if(autoGrowthState.autoGrowTimerId != null){
@@ -12339,6 +12410,9 @@
         }
         return summaryProjectionCache.source;
       },
+      getEditorColumnCapacity(){
+        return summaryEditor || global.Main?.session?.isLinkedTableSource?.(instance) ? null : colCount;
+      },
       getSummaryCapacity(){ return summaryEditor ? {cols:colCount, rows:rowCount, declaredDatasets:declaredSummarySchema.datasets} : null; },
       restoreSummaryCapacity(capacity){
         if(!summaryEditor || !capacity) return false;
@@ -12544,6 +12618,7 @@
           }
           let maxPhysicalRow = -1;
           let maxPhysicalCol = -1;
+          let requiresMutation = false;
           for(let i = 0; i < entries.length; i++){
             const entry = entries[i];
             if(!Array.isArray(entry) || entry.length < 3){
@@ -12561,10 +12636,18 @@
             }
             const requested = entry.length >= 4 ? entry[3] : entry[2];
             if(!acceptsProjectedEdit(physicalRow, physicalCol, requested) || !acceptsSourceCell(physicalRow, physicalCol, requested)) return false;
+            const row = data[physicalRow];
+            const previous = entry.length >= 4 ? entry[2] : row?.[physicalCol];
+            if(physicalRow >= rowCount || physicalCol >= colCount
+              || !Array.isArray(row) || physicalCol >= row.length || previous !== requested){
+              requiresMutation = true;
+            }
             maxPhysicalRow = Math.max(maxPhysicalRow, physicalRow);
             maxPhysicalCol = Math.max(maxPhysicalCol, physicalCol);
           }
-          if(maxPhysicalRow < 0 || maxPhysicalCol < 0){
+          // Reapplying an already hydrated header must not materialize spare
+          // cells in unrelated ragged source rows or invalidate their snapshot.
+          if(!requiresMutation || maxPhysicalRow < 0 || maxPhysicalCol < 0){
             return;
           }
           const prevRows = data.length;
@@ -12643,6 +12726,10 @@
           return;
         }
         if(!acceptsProjectedEdit(physicalRow, physicalCol, value) || !acceptsSourceCell(physicalRow, physicalCol, value)) return false;
+        const sourceRow = data[physicalRow];
+        if(physicalRow < rowCount && physicalCol < colCount
+          && Array.isArray(sourceRow) && physicalCol < sourceRow.length
+          && sourceRow[physicalCol] === value) return;
         const prevCols = colCount;
         ensureDims(data, Math.max(physicalRow + 1, rowCount), Math.max(physicalCol + 1, colCount));
         const prev = data[physicalRow][physicalCol];
@@ -12720,6 +12807,9 @@
           ? linkedSession.commitLinkedSourceMutation(instance, { replace: true, source: options.source,
             matrix: Array.isArray(nextData) ? nextData : [] }) : null;
         if(linkedMutation?.blocked) return false;
+        // An explicit replacement begins a new editor interaction; unlike
+        // hydration it is not constrained by a previously saved extent.
+        if(publishReplacement) autoGrowthState.preserveRestoredColumns = false;
         // A structural transaction has already projected the canonical data
         // and remapped table metadata. Do not overwrite it with the candidate.
         if(!linkedMutation?.reprojected) applyLoadDataMatrix(nextData, {

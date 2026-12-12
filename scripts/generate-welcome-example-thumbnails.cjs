@@ -1607,6 +1607,7 @@ module.exports = {
   checkGeneratedAssets,
   computeWelcomeThumbnailProjection,
   computeSourceFingerprints,
+  createStaticServer,
   findStaleTypes,
   hashCanonicalText,
   normalizeTextForHash,

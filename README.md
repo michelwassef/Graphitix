@@ -12,60 +12,60 @@ Graphitix also offers extensive read and write support for GraphPad Prism files,
 
 ## Example gallery
 
-Native Graphitix examples. Click a preview to enlarge it, or load the example from the raw data table in [Graphitix](https://michelwassef.github.io/Graphitix/).
+Explore Graphitix interactively. Click any preview to open its editable example with the original data and graph type. Ctrl/Cmd-click to keep this gallery open in another browser tab.
 
 <p align="center">
-  <a href="assets/readme-examples/box.svg" title="Bar plot"><img src="assets/readme-examples/box.svg" alt="Bar plot" width="31%" /></a>
-  <a href="assets/readme-examples/box-single.svg" title="Box plot"><img src="assets/readme-examples/box-single.svg" alt="Box plot" width="31%" /></a>
-  <a href="assets/readme-examples/box-violin.svg" title="Violin plot"><img src="assets/readme-examples/box-violin.svg" alt="Violin plot" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=box" title="Bar plot"><img src="assets/readme-examples/box.svg" alt="Bar plot" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=box-single" title="Box plot"><img src="assets/readme-examples/box-single.svg" alt="Box plot" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=box-violin" title="Violin plot"><img src="assets/readme-examples/box-violin.svg" alt="Violin plot" width="31%" /></a>
 </p>
 
 <p align="center">
-  <a href="assets/readme-examples/box-grouped.svg" title="Grouped box / bar"><img src="assets/readme-examples/box-grouped.svg" alt="Grouped box / bar" width="31%" /></a>
-  <a href="assets/readme-examples/scatter.svg" title="Scatter"><img src="assets/readme-examples/scatter.svg" alt="Scatter" width="31%" /></a>
-  <a href="assets/readme-examples/scatter-grouped.svg" title="Grouped scatter"><img src="assets/readme-examples/scatter-grouped.svg" alt="Grouped scatter" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=box-grouped" title="Grouped box / bar"><img src="assets/readme-examples/box-grouped.svg" alt="Grouped box / bar" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=scatter" title="Scatter"><img src="assets/readme-examples/scatter.svg" alt="Scatter" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=scatter-grouped" title="Grouped scatter"><img src="assets/readme-examples/scatter-grouped.svg" alt="Grouped scatter" width="31%" /></a>
 </p>
 
 <p align="center">
-  <a href="assets/readme-examples/scatter-bubble.svg" title="Bubble scatter"><img src="assets/readme-examples/scatter-bubble.svg" alt="Bubble scatter" width="31%" /></a>
-  <a href="assets/readme-examples/line.svg" title="Line"><img src="assets/readme-examples/line.svg" alt="Line" width="31%" /></a>
-  <a href="assets/readme-examples/line-grouped.svg" title="Grouped line"><img src="assets/readme-examples/line-grouped.svg" alt="Grouped line" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=scatter-bubble" title="Bubble scatter"><img src="assets/readme-examples/scatter-bubble.svg" alt="Bubble scatter" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=line" title="Line"><img src="assets/readme-examples/line.svg" alt="Line" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=line-grouped" title="Grouped line"><img src="assets/readme-examples/line-grouped.svg" alt="Grouped line" width="31%" /></a>
 </p>
 
 <p align="center">
-  <a href="assets/readme-examples/line-area.svg" title="Area plot"><img src="assets/readme-examples/line-area.svg" alt="Area plot" width="31%" /></a>
-  <a href="assets/readme-examples/hist.svg" title="Histogram"><img src="assets/readme-examples/hist.svg" alt="Histogram" width="31%" /></a>
-  <a href="assets/readme-examples/hist-density.svg" title="Density plot"><img src="assets/readme-examples/hist-density.svg" alt="Density plot" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=line-area" title="Area plot"><img src="assets/readme-examples/line-area.svg" alt="Area plot" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=hist" title="Histogram"><img src="assets/readme-examples/hist.svg" alt="Histogram" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=hist-density" title="Density plot"><img src="assets/readme-examples/hist-density.svg" alt="Density plot" width="31%" /></a>
 </p>
 
 <p align="center">
-  <a href="assets/readme-examples/heatmap.svg" title="Heatmap"><img src="assets/readme-examples/heatmap.svg" alt="Heatmap" width="31%" /></a>
-  <a href="assets/readme-examples/pca.svg" title="PCA"><img src="assets/readme-examples/pca.svg" alt="PCA" width="31%" /></a>
-  <a href="assets/readme-examples/pca-grouped.svg" title="Grouped PCA"><img src="assets/readme-examples/pca-grouped.svg" alt="Grouped PCA" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=heatmap" title="Heatmap"><img src="assets/readme-examples/heatmap.svg" alt="Heatmap" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=pca" title="PCA"><img src="assets/readme-examples/pca.svg" alt="PCA" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=pca-grouped" title="Grouped PCA"><img src="assets/readme-examples/pca-grouped.svg" alt="Grouped PCA" width="31%" /></a>
 </p>
 
 <p align="center">
-  <a href="assets/readme-examples/roc.svg" title="ROC"><img src="assets/readme-examples/roc.svg" alt="ROC" width="31%" /></a>
-  <a href="assets/readme-examples/roc-pr.svg" title="Precision–recall"><img src="assets/readme-examples/roc-pr.svg" alt="Precision–recall" width="31%" /></a>
-  <a href="assets/readme-examples/survival.svg" title="Survival"><img src="assets/readme-examples/survival.svg" alt="Survival" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=roc" title="ROC"><img src="assets/readme-examples/roc.svg" alt="ROC" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=roc-pr" title="Precision–recall"><img src="assets/readme-examples/roc-pr.svg" alt="Precision–recall" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=survival" title="Survival"><img src="assets/readme-examples/survival.svg" alt="Survival" width="31%" /></a>
 </p>
 
 <p align="center">
-  <a href="assets/readme-examples/pie.svg" title="Pie"><img src="assets/readme-examples/pie.svg" alt="Pie" width="31%" /></a>
-  <a href="assets/readme-examples/pie-stacked.svg" title="Stacked bar"><img src="assets/readme-examples/pie-stacked.svg" alt="Stacked bar" width="31%" /></a>
-  <a href="assets/readme-examples/venn.svg" title="Venn"><img src="assets/readme-examples/venn.svg" alt="Venn" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=pie" title="Pie"><img src="assets/readme-examples/pie.svg" alt="Pie" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=pie-stacked" title="Stacked bar"><img src="assets/readme-examples/pie-stacked.svg" alt="Stacked bar" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=venn" title="Venn"><img src="assets/readme-examples/venn.svg" alt="Venn" width="31%" /></a>
 </p>
 
 <p align="center">
-  <a href="assets/readme-examples/venn-upset.svg" title="UpSet"><img src="assets/readme-examples/venn-upset.svg" alt="UpSet" width="31%" /></a>
-  <a href="assets/readme-examples/scatter-3d.svg" title="3D scatter"><img src="assets/readme-examples/scatter-3d.svg" alt="3D scatter" width="31%" /></a>
-  <a href="assets/readme-examples/line-3d.svg" title="3D line"><img src="assets/readme-examples/line-3d.svg" alt="3D line" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=venn-upset" title="UpSet"><img src="assets/readme-examples/venn-upset.svg" alt="UpSet" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=scatter-3d" title="3D scatter"><img src="assets/readme-examples/scatter-3d.svg" alt="3D scatter" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=line-3d" title="3D line"><img src="assets/readme-examples/line-3d.svg" alt="3D line" width="31%" /></a>
 </p>
 
 <p align="center">
-  <a href="assets/readme-examples/pca-3d.svg" title="3D PCA"><img src="assets/readme-examples/pca-3d.svg" alt="3D PCA" width="31%" /></a>
-  <a href="assets/readme-examples/pca-grouped-3d.svg" title="Grouped 3D PCA"><img src="assets/readme-examples/pca-grouped-3d.svg" alt="Grouped 3D PCA" width="31%" /></a>
-  <a href="assets/readme-examples/surface.svg" title="3D surface"><img src="assets/readme-examples/surface.svg" alt="3D surface" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=pca-3d" title="3D PCA"><img src="assets/readme-examples/pca-3d.svg" alt="3D PCA" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=pca-grouped-3d" title="Grouped 3D PCA"><img src="assets/readme-examples/pca-grouped-3d.svg" alt="Grouped 3D PCA" width="31%" /></a>
+  <a href="https://michelwassef.github.io/Graphitix/?example=surface" title="3D surface"><img src="assets/readme-examples/surface.svg" alt="3D surface" width="31%" /></a>
 </p>
 
 ## Getting started

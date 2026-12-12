@@ -1,0 +1,297 @@
+[
+  {
+    "id": "box",
+    "type": "box",
+    "dataset": "single",
+    "variant": "box:bar",
+    "controls": {
+      "boxTableFormat": "single",
+      "boxGraphType": "bar"
+    },
+    "headerRows": 1
+  },
+  {
+    "id": "box-single",
+    "type": "box",
+    "dataset": "single",
+    "variant": "box:box",
+    "controls": {
+      "boxTableFormat": "single",
+      "boxGraphType": "box"
+    },
+    "headerRows": 1
+  },
+  {
+    "id": "box-violin",
+    "type": "box",
+    "dataset": "single",
+    "variant": "box:violin",
+    "controls": {
+      "boxTableFormat": "single",
+      "boxGraphType": "violin"
+    },
+    "headerRows": 1
+  },
+  {
+    "id": "box-grouped",
+    "type": "box",
+    "dataset": "grouped",
+    "variant": "box:bar",
+    "controls": {
+      "boxTableFormat": "grouped",
+      "boxGraphType": "bar"
+    },
+    "headerRows": 2
+  },
+  {
+    "id": "scatter",
+    "type": "scatter",
+    "dataset": "scatter",
+    "variant": "scatter:scatter-2d",
+    "controls": {
+      "scatterTableFormat": "single",
+      "scatterGraphType": "scatter",
+      "scatterViewMode": "2d"
+    },
+    "headerRows": 1
+  },
+  {
+    "id": "scatter-grouped",
+    "type": "scatter",
+    "dataset": "grouped",
+    "variant": "scatter:scatter-2d",
+    "controls": {
+      "scatterTableFormat": "grouped",
+      "scatterGraphType": "scatter",
+      "scatterViewMode": "2d",
+      "scatterGroupedXReplicates": false
+    },
+    "headerRows": 1
+  },
+  {
+    "id": "scatter-bubble",
+    "type": "scatter",
+    "dataset": "scatterBubble",
+    "variant": "scatter:scatter-bubble",
+    "controls": {
+      "scatterGraphType": "scatter",
+      "scatterViewMode": "bubble"
+    },
+    "headerRows": 1
+  },
+  {
+    "id": "line",
+    "type": "line",
+    "dataset": "standard",
+    "variant": "line:line",
+    "controls": {
+      "lineTableFormat": "single",
+      "lineDisplayMode": "line",
+      "lineViewMode": "2d"
+    },
+    "headerRows": 1
+  },
+  {
+    "id": "line-grouped",
+    "type": "line",
+    "dataset": "groupedDoseResponse",
+    "variant": "line:line",
+    "controls": {
+      "lineTableFormat": "grouped",
+      "lineDisplayMode": "line",
+      "lineViewMode": "2d"
+    },
+    "headerRows": 1
+  },
+  {
+    "id": "line-area",
+    "type": "line",
+    "dataset": "standard",
+    "variant": "line:area",
+    "controls": {
+      "lineTableFormat": "single",
+      "lineDisplayMode": "area",
+      "lineViewMode": "2d"
+    },
+    "headerRows": 1
+  },
+  {
+    "id": "hist",
+    "type": "hist",
+    "dataset": "default",
+    "variant": "hist:hist",
+    "controls": {
+      "histPlotMode": "histogram"
+    },
+    "headerRows": 1
+  },
+  {
+    "id": "hist-density",
+    "type": "hist",
+    "dataset": "default",
+    "variant": "hist:density",
+    "controls": {
+      "histPlotMode": "density"
+    },
+    "headerRows": 1
+  },
+  {
+    "id": "heatmap",
+    "type": "heatmap",
+    "dataset": "default",
+    "variant": "heatmap:values",
+    "controls": {
+      "heatmapView": "values"
+    },
+    "headerRows": 1
+  },
+  {
+    "id": "pca",
+    "type": "pca",
+    "dataset": "standard",
+    "variant": "pca:pca-2d",
+    "controls": {
+      "pcaTableFormat": "standard",
+      "pcaMethod": "pca",
+      "pcaViewMode": "2d"
+    },
+    "headerRows": 2
+  },
+  {
+    "id": "pca-grouped",
+    "type": "pca",
+    "dataset": "grouped",
+    "variant": "pca:pca-2d",
+    "controls": {
+      "pcaTableFormat": "grouped",
+      "pcaMethod": "pca",
+      "pcaViewMode": "2d"
+    },
+    "headerRows": 2
+  },
+  {
+    "id": "roc",
+    "type": "roc",
+    "dataset": "default",
+    "variant": "roc:roc",
+    "controls": {
+      "rocGraphType": "roc"
+    },
+    "headerRows": 1
+  },
+  {
+    "id": "roc-pr",
+    "type": "roc",
+    "dataset": "default",
+    "variant": "roc:pr",
+    "controls": {
+      "rocGraphType": "pr"
+    },
+    "headerRows": 1
+  },
+  {
+    "id": "survival",
+    "type": "survival",
+    "dataset": "default",
+    "variant": "survival:km",
+    "controls": {},
+    "headerRows": 1
+  },
+  {
+    "id": "pie",
+    "type": "pie",
+    "dataset": "default",
+    "variant": "pie:pie",
+    "controls": {
+      "pieChartType": "pie"
+    },
+    "headerRows": 1
+  },
+  {
+    "id": "pie-stacked",
+    "type": "pie",
+    "dataset": "default",
+    "variant": "pie:stacked",
+    "controls": {
+      "pieChartType": "stacked"
+    },
+    "headerRows": 1
+  },
+  {
+    "id": "venn",
+    "type": "venn",
+    "dataset": "default",
+    "variant": "venn:diagram",
+    "controls": {
+      "vennPlotType": "venn"
+    },
+    "headerRows": 1
+  },
+  {
+    "id": "venn-upset",
+    "type": "venn",
+    "dataset": "default",
+    "variant": "venn:upset",
+    "controls": {
+      "vennPlotType": "upset"
+    },
+    "headerRows": 1
+  },
+  {
+    "id": "scatter-3d",
+    "type": "scatter",
+    "dataset": "scatter3d",
+    "variant": "scatter:scatter-3d",
+    "controls": {
+      "scatterGraphType": "scatter",
+      "scatterViewMode": "3d"
+    },
+    "headerRows": 1
+  },
+  {
+    "id": "line-3d",
+    "type": "line",
+    "dataset": "threeD",
+    "variant": null,
+    "controls": {
+      "lineTableFormat": "3d",
+      "lineDisplayMode": "line",
+      "lineViewMode": "3d"
+    },
+    "headerRows": 2
+  },
+  {
+    "id": "pca-3d",
+    "type": "pca",
+    "dataset": "standard",
+    "variant": "pca:pca-3d",
+    "controls": {
+      "pcaTableFormat": "standard",
+      "pcaMethod": "pca",
+      "pcaViewMode": "3d"
+    },
+    "headerRows": 2
+  },
+  {
+    "id": "pca-grouped-3d",
+    "type": "pca",
+    "dataset": "grouped",
+    "variant": "pca:pca-3d",
+    "controls": {
+      "pcaTableFormat": "grouped",
+      "pcaMethod": "pca",
+      "pcaViewMode": "3d"
+    },
+    "headerRows": 2
+  },
+  {
+    "id": "surface",
+    "type": "surface",
+    "dataset": "default",
+    "variant": "surface:grid",
+    "controls": {
+      "surfaceInterpolation": "grid"
+    },
+    "headerRows": 1
+  }
+]

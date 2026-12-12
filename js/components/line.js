@@ -11566,7 +11566,9 @@
     const sourceRows = newFormat
       ? safeMatrix.slice(LINE_3D_HEADER_ROW_COUNT)
       : safeMatrix.slice(1);
-    const outputRows = Math.max(DEFAULT_ROWS, sourceRows.length + LINE_3D_HEADER_ROW_COUNT);
+    const outputRows = newFormat
+      ? safeMatrix.length
+      : Math.max(DEFAULT_ROWS, sourceRows.length + LINE_3D_HEADER_ROW_COUNT);
     const normalized = new Array(outputRows);
     const datasetRow = new Array(targetCols).fill('');
     const axisRow = new Array(targetCols).fill('');
@@ -11589,18 +11591,18 @@
     for(let outIndex = LINE_3D_HEADER_ROW_COUNT; outIndex < outputRows; outIndex += 1){
       const sourceIndex = outIndex - LINE_3D_HEADER_ROW_COUNT;
       const srcRow = Array.isArray(sourceRows[sourceIndex]) ? sourceRows[sourceIndex] : [];
+      if(newFormat){
+        // Already-native observations need no schema conversion. Preserve
+        // their exact row lengths and cell types, including empty/ragged rows.
+        normalized[outIndex] = srcRow;
+        continue;
+      }
       const outRow = new Array(targetCols).fill('');
       for(let s = 0; s < count; s += 1){
         const startCol = getLine3dDatasetStartCol(s);
-        if(newFormat){
-          outRow[startCol] = srcRow[startCol] ?? '';
-          outRow[startCol + 1] = srcRow[startCol + 1] ?? '';
-          outRow[startCol + 2] = srcRow[startCol + 2] ?? '';
-        }else{
-          outRow[startCol] = srcRow[0] ?? '';
-          outRow[startCol + 1] = srcRow[1 + s * 2] ?? '';
-          outRow[startCol + 2] = srcRow[1 + s * 2 + 1] ?? '';
-        }
+        outRow[startCol] = srcRow[0] ?? '';
+        outRow[startCol + 1] = srcRow[1 + s * 2] ?? '';
+        outRow[startCol + 2] = srcRow[1 + s * 2 + 1] ?? '';
       }
       normalized[outIndex] = outRow;
     }
