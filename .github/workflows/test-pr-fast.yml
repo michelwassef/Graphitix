@@ -107,6 +107,8 @@ jobs:
 
   gallery:
     name: Native README example links
+    # The Pages deployment already runs this same gate on main pushes.
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:

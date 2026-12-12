@@ -205,9 +205,10 @@ async function verifyInvalidExample(page, baseUrl, query, missingFile = false) {
   if (missingFile) {
     await page.route('**/assets/readme-examples/box.graph', route => route.fulfill({ status: 404, body: 'Not found' }));
   }
-  const dialog = page.waitForEvent('dialog', { timeout: TIMEOUT }).then(value => {
-    assert.match(value.message(), /example could not be opened/i);
-    return value.accept();
+  const dialog = page.waitForEvent('dialog', { timeout: TIMEOUT }).then(async value => {
+    const message = value.message();
+    await value.accept();
+    assert.match(message, /example could not be opened/i);
   });
   await page.goto(baseUrl + query, { waitUntil: 'domcontentloaded' });
   await dialog;
@@ -219,10 +220,8 @@ async function verifyInvalidExample(page, baseUrl, query, missingFile = false) {
 async function verifyLateResponse(page, baseUrl) {
   let release;
   const gate = new Promise(resolve => { release = resolve; });
-  let requestStarted;
-  const requested = new Promise(resolve => { requestStarted = resolve; });
+  const requested = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/box.graph'), { timeout: TIMEOUT });
   await page.route('**/assets/readme-examples/box.graph', async route => {
-    requestStarted();
     await gate;
     await route.continue();
   });
@@ -255,6 +254,9 @@ async function verifyLateResponse(page, baseUrl) {
 async function verifyRecoveryIsolation(page, baseUrl, directory, entry) {
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#welcomeScreen[data-welcome-ready="true"]');
+  // Ordinary startup must finish binding its recovery scope before seeding
+  // the previous session; otherwise the fixture races initial discovery.
+  await page.waitForFunction(() => !!sessionStorage.getItem('graphitix.recovery.scope'), null, { timeout: TIMEOUT });
   const previous = await page.evaluate(() => window.Main.documentState.getRecoveryStorageKeys());
   const original = fs.readFileSync(path.join(directory, 'box.graph')).toString('base64');
   await seedRecoveryArchive(page, original, { fileName: 'previous-unsaved-work.graph' });
