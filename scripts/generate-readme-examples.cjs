@@ -86,6 +86,10 @@ async function snapshot(page, entry) {
     }));
     return {
       matrix,
+      editor: (() => {
+        const hot = window.Shared.hot.__tabTablePools?.[type]?.byTab?.[tab.id]?.instance;
+        return hot ? { rows: hot.countRows(), cols: hot.countCols() } : null;
+      })(),
       record,
       controls: actualControls,
       notesMatch: notes?.textContent === record?.notes,
@@ -158,6 +162,9 @@ async function createExample(page, baseUrl, entry, directory) {
   assert.equal(parsed.session.tabs[0].type, entry.type, entry.id + ': archive type');
   assert.equal(parsed.session.sourceDocuments?.length || 0, 0, entry.id + ': no external source documents');
   assert.equal(parsed.sourceAssets?.length || 0, 0, entry.id + ': no external source assets');
+  const archived = parsed.session.tabs[0].payload;
+  const archivedMatrix = entry.type === 'venn' ? archived.data.table : archived.data;
+  assert.deepEqual(archivedMatrix, before.matrix, entry.id + ': exact matrix at archive serialization');
   fs.writeFileSync(path.join(directory, entry.id + '.graph'), Buffer.from(archive.base64, 'base64'));
   return before;
 }
@@ -180,7 +187,24 @@ async function verifyExample(page, baseUrl, entry, before) {
   await waitForOpenedExample(page, entry);
   const after = await snapshot(page, entry);
   assertDataset(entry, after);
+  // Report source, editor and exact-representation failures separately; the
+  // populated observation assertion alone cannot certify native restoration.
+  const matrixShape = matrix => ({
+    rows: matrix.length,
+    widths: matrix.reduce((counts, row) => {
+      counts[row.length] = (counts[row.length] || 0) + 1;
+      return counts;
+    }, {})
+  });
+  const matrixMatches = require('node:util').isDeepStrictEqual(after.matrix, before.matrix);
+  if (!matrixMatches) {
+    console.error(entry.id + ': exact matrix mismatch', JSON.stringify({
+      before: matrixShape(before.matrix), after: matrixShape(after.matrix),
+      beforeEditor: before.editor, afterEditor: after.editor
+    }));
+  }
   assert.deepEqual(after.matrix, before.matrix, entry.id + ': native archive data round-trip');
+  assert.deepEqual(after.editor, before.editor, entry.id + ': editor extent round-trip');
   assert.deepEqual(after.controls, before.controls, entry.id + ': native archive controls round-trip');
 }
 
@@ -240,7 +264,9 @@ async function verifyLateResponse(page, baseUrl) {
     const response = page.waitForResponse(value => new URL(value.url()).pathname.endsWith('/box.graph'), { timeout: TIMEOUT });
     release();
     await (await response).finished();
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.evaluate(() => new Promise(resolve => {
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+    }));
     const after = await page.evaluate(() => ({
       id: window.Main.session.getActiveTab().id,
       data: window.Main.session.getActiveTab().payload.data
@@ -301,11 +327,21 @@ async function generateReadmeExamples(siteRoot) {
   try {
     browser = await chromium.launch({ headless: true });
     const baseUrl = 'http://127.0.0.1:' + server.address().port + '/_site/index.html';
+    const failures = [];
     for (const entry of catalog) {
-      let before;
-      await withPage(browser, async page => { before = await createExample(page, baseUrl, entry, directory); });
-      await withPage(browser, page => verifyExample(page, baseUrl, entry, before));
-      process.stdout.write('Generated and reopened ' + entry.id + '.graph\n');
+      try {
+        let before;
+        await withPage(browser, async page => { before = await createExample(page, baseUrl, entry, directory); });
+        await withPage(browser, page => verifyExample(page, baseUrl, entry, before));
+        process.stdout.write('Generated and reopened ' + entry.id + '.graph\n');
+      } catch (error) {
+        failures.push(new Error(entry.id + ': ' + error.message.split('\n')[0], { cause: error }));
+        console.error('Gallery example failed: ' + entry.id, error.message.split('\n')[0]);
+      }
+    }
+    if (failures.length) {
+      throw new AggregateError(failures, failures.length + ' of ' + catalog.length + ' gallery examples failed: '
+        + failures.map(error => error.message).join('; '));
     }
     await withPage(browser, page => verifyInvalidExample(page, baseUrl, '?example=not-a-registered-example'));
     await withPage(browser, page => verifyInvalidExample(page, baseUrl, '?example=../box'));
@@ -316,7 +352,7 @@ async function generateReadmeExamples(siteRoot) {
     process.stdout.write('Verified invalid links, missing assets, late responses and independent recovery.\n');
   } finally {
     if (browser) await browser.close();
-    await new Promise(resolve => server.close(resolve));
+    await new Promise(resolve => { server.close(resolve); });
   }
   return catalog.length;
 }

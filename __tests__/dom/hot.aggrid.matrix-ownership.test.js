@@ -154,6 +154,31 @@ describe('HOT editor matrix ownership and revisions (GTX-049)', () => {
     expect(revision(hot)).toBeGreaterThan(beforeRevision);
   });
 
+  test('reapplying unchanged cells never rectangularizes a hydrated ragged matrix', () => {
+    const hot = create('ownership-idempotent-header');
+    const source = [['Ascorbic acid', '', 'Orange juice', ''], ['Low', 'High', 'Low', 'High'], [4, 16, 15, 20], [], ['', null]];
+    hot.loadData(source, { structureOperation: 'hydrate' });
+    const before = hot.getSourceData();
+    const beforeRevision = revision(hot);
+    const dimensions = [hot.countRows(), hot.countCols()];
+    expect(before).toEqual(source);
+    expect(hot.isUndoAvailable()).toBe(false);
+
+    hot.setDataAtCell(0, 0, 'Ascorbic acid', 'header-restore');
+    hot.setDataAtCell([[0, 0, 'Ascorbic acid'], [0, 1, ''], [0, 2, 'Orange juice'], [0, 3, '']], 'header-restore');
+    hot.setDataAtCell([[1, 0, 'Low', 'Low'], [1, 1, 'High', 'High']], 'header-restore');
+
+    expect(hot.getSourceData()).toBe(before);
+    expect(hot.getSourceData()).toEqual(source);
+    expect(revision(hot)).toBe(beforeRevision);
+    expect([hot.countRows(), hot.countCols()]).toEqual(dimensions);
+    expect(hot.isUndoAvailable()).toBe(false);
+
+    hot.setDataAtCell([[0, 0, 'Ascorbic acid'], [1, 0, 'Updated']], 'edit');
+    expect(hot.getDataAtCell(1, 0)).toBe('Updated');
+    expect(revision(hot)).toBeGreaterThan(beforeRevision);
+  });
+
   test('table history actions target their own owner even with a different active tab', () => {
     const first = create('history-owner-a');
     const second = create('history-owner-b');

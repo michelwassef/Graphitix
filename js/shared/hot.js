@@ -12544,6 +12544,7 @@
           }
           let maxPhysicalRow = -1;
           let maxPhysicalCol = -1;
+          let requiresMutation = false;
           for(let i = 0; i < entries.length; i++){
             const entry = entries[i];
             if(!Array.isArray(entry) || entry.length < 3){
@@ -12561,10 +12562,18 @@
             }
             const requested = entry.length >= 4 ? entry[3] : entry[2];
             if(!acceptsProjectedEdit(physicalRow, physicalCol, requested) || !acceptsSourceCell(physicalRow, physicalCol, requested)) return false;
+            const row = data[physicalRow];
+            const previous = entry.length >= 4 ? entry[2] : row?.[physicalCol];
+            if(physicalRow >= rowCount || physicalCol >= colCount
+              || !Array.isArray(row) || physicalCol >= row.length || previous !== requested){
+              requiresMutation = true;
+            }
             maxPhysicalRow = Math.max(maxPhysicalRow, physicalRow);
             maxPhysicalCol = Math.max(maxPhysicalCol, physicalCol);
           }
-          if(maxPhysicalRow < 0 || maxPhysicalCol < 0){
+          // Reapplying an already hydrated header must not materialize spare
+          // cells in unrelated ragged source rows or invalidate their snapshot.
+          if(!requiresMutation || maxPhysicalRow < 0 || maxPhysicalCol < 0){
             return;
           }
           const prevRows = data.length;
@@ -12643,6 +12652,10 @@
           return;
         }
         if(!acceptsProjectedEdit(physicalRow, physicalCol, value) || !acceptsSourceCell(physicalRow, physicalCol, value)) return false;
+        const sourceRow = data[physicalRow];
+        if(physicalRow < rowCount && physicalCol < colCount
+          && Array.isArray(sourceRow) && physicalCol < sourceRow.length
+          && sourceRow[physicalCol] === value) return;
         const prevCols = colCount;
         ensureDims(data, Math.max(physicalRow + 1, rowCount), Math.max(physicalCol + 1, colCount));
         const prev = data[physicalRow][physicalCol];
