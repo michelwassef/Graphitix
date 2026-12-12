@@ -168,6 +168,13 @@ async function createExample(page, baseUrl, entry, directory) {
   assert.equal(parsed.session.tabs[0].uiState?.component?.table?.editorColumnCapacity,
     before.editor?.cols, entry.id + ': owner editor capacity at archive serialization');
   fs.writeFileSync(path.join(directory, entry.id + '.graph'), Buffer.from(archive.base64, 'base64'));
+  if (entry.id === 'box') {
+    const afterSave = await snapshot(page, entry);
+    console.log('CAPACITY_WITNESS', JSON.stringify({
+      phase: 'original', before: before.editor, afterSave: afterSave.editor,
+      archived: parsed.session.tabs[0].uiState?.component?.table?.editorColumnCapacity
+    }));
+  }
   return before;
 }
 
@@ -240,15 +247,23 @@ async function verifyExample(page, baseUrl, entry, before) {
   }
 }
 
-async function withPage(browser, callback) {
+async function withPage(browser, callback, traceLabel = null) {
   const context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: 1 });
+  let page;
   try {
-    const page = await context.newPage();
+    page = await context.newPage();
+    if (traceLabel) {
+      await page.addInitScript(() => { window.__GRAPHITIX_EDITOR_CAPACITY_TRACE__ = []; });
+    }
     const errors = [];
     page.on('pageerror', error => errors.push(error));
     await callback(page);
     if (errors.length) throw errors[0];
   } finally {
+    if (traceLabel && page) {
+      const events = await page.evaluate(() => window.__GRAPHITIX_EDITOR_CAPACITY_TRACE__ || []);
+      for (const event of events) console.log('CAPACITY_TRACE', traceLabel, JSON.stringify(event));
+    }
     await context.close();
   }
 }
@@ -363,8 +378,10 @@ async function generateReadmeExamples(siteRoot) {
     for (const entry of catalog) {
       try {
         let before;
-        await withPage(browser, async page => { before = await createExample(page, baseUrl, entry, directory); });
-        await withPage(browser, page => verifyExample(page, baseUrl, entry, before));
+        await withPage(browser, async page => { before = await createExample(page, baseUrl, entry, directory); },
+          entry.id === 'box' ? 'box-original' : null);
+        await withPage(browser, page => verifyExample(page, baseUrl, entry, before),
+          entry.id === 'box' ? 'box-reopened' : null);
         process.stdout.write('Generated and reopened ' + entry.id + '.graph\n');
       } catch (error) {
         failures.push(new Error(entry.id + ': ' + error.message.split('\n')[0], { cause: error }));

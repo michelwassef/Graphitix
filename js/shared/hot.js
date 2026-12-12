@@ -2903,6 +2903,27 @@
     const requestedColCount = Math.max(0, Number(dimensions?.cols ?? 0));
     const minimumInputColumns = summaryEditor ? 1 : MIN_INPUT_COLS;
     let colCount = Math.max(minimumInputColumns, requestedColCount);
+    // Temporary, opt-in browser diagnostic. No values from the data matrix
+    // are recorded and the normal application has no trace sink.
+    const traceCapacity = (phase, details = {})=>{
+      const sink = global.__GRAPHITIX_EDITOR_CAPACITY_TRACE__;
+      if(!Array.isArray(sink) || sink.length >= 180) return;
+      const ownerTabId = resolveTabIdFromNode(container);
+      const owner = resolveTabById(ownerTabId);
+      sink.push({
+        phase, debugLabel, ownerTabId, activeTabId: resolveActiveTabId(),
+        columns: colCount, saved: owner?.uiState?.component?.table?.editorColumnCapacity ?? null,
+        savedOwner: owner?.uiState?.component?.table?.tabId ?? null,
+        restoring: owner?.type ? !!Shared.componentLifecycle?.isRestoreTransactionActive?.(owner.type, { tabId: ownerTabId }) : false,
+        ...details,
+        stack: new Error().stack?.split('\n').slice(2, 8).map(line=>line.trim())
+      });
+    };
+    const traceCapacityAssignment = (next, phase)=>{
+      if(next !== colCount) traceCapacity(phase, { next });
+      return next;
+    };
+    traceCapacity('create');
     const scheduleOnLoadData = overrides?.scheduleOnLoadData ?? true;
     const treatFirstRowAsHeader = overrides?.firstRowIsHeader !== false;
     let headerRowIndex = treatFirstRowAsHeader
@@ -3205,7 +3226,7 @@
       for(let r = 0; r < totalRows; r++){
         ensureMutableRowAt(matrix, r, maxCols);
       }
-      colCount = Math.max(colCount, maxCols);
+      colCount = traceCapacityAssignment(Math.max(colCount, maxCols), 'assignment-1');
       if(matrix.length !== previousRows || colCount !== previousCols){
         stampMatrixSignature(matrix, 'ensureDims:capacity');
       }
@@ -3226,7 +3247,7 @@
         if(borrowed) sharedLoadRows.add(row);
         if(row.length > maxCols) maxCols = row.length;
       }
-      colCount = Math.max(colCount, maxCols);
+      colCount = traceCapacityAssignment(Math.max(colCount, maxCols), 'assignment-2');
       return adopted;
     };
 
@@ -6814,7 +6835,7 @@
       data = matrix;
       dataHandle.current = matrix;
       rowCount = targetRowSetting;
-      colCount = targetCols;
+      colCount = traceCapacityAssignment(targetCols, 'assignment-3');
       markDataRevision(`paste-history-${direction}`);
       if(formulaEvaluationState.enabled){
         markFormulaModelDirty(`paste-history-${direction}`);
@@ -7173,7 +7194,7 @@
             });
           }
           rowCount = nextRows;
-          colCount = nextCols;
+          colCount = traceCapacityAssignment(nextCols, 'assignment-4');
         }
       }
       // Apply the saved ordinary editor extent before mounting columns or
@@ -7183,11 +7204,16 @@
       if(incoming && options.structureOperation === 'hydrate' && !hasForcedCols){
         const savedColumns = readRestoringEditorColumnCapacity();
         const sourceColumns = getMatrixShape(incoming).cols;
+        traceCapacity('hydrate-capacity-lookup', {
+          source, sourceColumns, savedColumns,
+          resolvedOwner: hotNS.resolveTableTabId({ hotInstance: instance, allowMissingOwner: true })
+        });
         // Bound untrusted capacity-only metadata without restricting real source data.
         if(savedColumns !== null && savedColumns >= sourceColumns
           && savedColumns <= Math.max(minimumInputColumns, sourceColumns) + 16384){
-          colCount = savedColumns;
+          colCount = traceCapacityAssignment(savedColumns, 'assignment-5');
           autoGrowthState.preserveRestoredColumns = true;
+          traceCapacity('hydrate-capacity-applied', { savedColumns });
           if(autoGrowthState.columnGrowFrameId != null){
             autoGrowthWindow.cancelAnimationFrame(autoGrowthState.columnGrowFrameId);
             autoGrowthState.columnGrowFrameId = null;
@@ -7198,7 +7224,7 @@
         rowCount = Math.max(0, Number(options.forceRowCount) || 0);
       }
       if(hasForcedCols){
-        colCount = Math.max(minimumInputColumns, Number(options.forceColCount) || minimumInputColumns);
+        colCount = traceCapacityAssignment(Math.max(minimumInputColumns, Number(options.forceColCount) || minimumInputColumns), 'assignment-6');
       }
       if(incoming){
         rowCount = Math.max(rowCount, incoming.length);
@@ -10591,7 +10617,7 @@
       if(!summaryEditor || targetWidth <= colCount) return false;
       const capacity = Shared.summaryData.editorCapacity(summaryEditor.schema, getPublicMatrix(), targetWidth);
       setSummaryEditor(capacity.schema, capacity.matrix);
-      colCount = capacity.matrix[0].length;
+      colCount = traceCapacityAssignment(capacity.matrix[0].length, 'assignment-7');
       ensureDims(dataHandle.current, dataHandle.current.length, colCount);
       markCapacityChange('summary-column-capacity');
       colHeaders = resolveColHeaders(colCount);
@@ -10714,6 +10740,7 @@
       if(!shouldGrowCols()){
         return false;
       }
+      traceCapacity('automatic-growth', { reason, preserve: autoGrowthState.preserveRestoredColumns });
       const pasteTrace = getPasteTrace(instance);
       if(pasteTrace){
         markPasteTrace(pasteTrace, 'ag-column-growth-start', {
@@ -10792,6 +10819,7 @@
         || readRestoringEditorColumnCapacity() !== null) return;
       const ownerTabId = hotNS.resolveTableTabId({ hotInstance: instance, container, allowMissingOwner: true });
       if(ownerTabId && ownerTabId !== normalizeOwnerTabId(resolveActiveTabId())) return;
+      traceCapacity('release-on-input', { eventType: event.type, trusted: event.isTrusted });
       autoGrowthState.preserveRestoredColumns = false;
       scheduleColumnGrowthCheck('user-input');
     };
@@ -12057,7 +12085,7 @@
         dataHandle.current.push(row);
       }
       rowCount = dataHandle.current.length;
-      colCount = cols;
+      colCount = traceCapacityAssignment(cols, 'assignment-8');
       markCapacityChange('append-rows');
       markFormulaModelDirty('append-rows');
       syncAppendedRowData(instance.gridApi, startIndex);
@@ -12279,7 +12307,7 @@
             nextCols = Math.max(nextCols, Math.max(minimumInputColumns, Number(opts.minCols)));
           }
           rowCount = Number.isFinite(nextRows) ? Math.max(0, nextRows) : rowCount;
-          colCount = Number.isFinite(nextCols) ? Math.max(minimumInputColumns, nextCols) : colCount;
+          colCount = traceCapacityAssignment(Number.isFinite(nextCols) ? Math.max(minimumInputColumns, nextCols) : colCount, 'assignment-9');
           if(incomingData){
             rowCount = Math.max(rowCount, incomingData.length);
           }
@@ -12313,7 +12341,7 @@
         }
         if(!hasIncomingData && hasMinCols){
           const previousCols = colCount;
-          colCount = Math.max(minimumInputColumns, Number(opts.minCols));
+          colCount = traceCapacityAssignment(Math.max(minimumInputColumns, Number(opts.minCols)), 'assignment-10');
           ensureDims(data, rowCount, colCount);
           dataHandle.current = data;
           if(colCount !== previousCols) markCapacityChange('updateSettings:minCols');
@@ -12803,7 +12831,10 @@
         if(linkedMutation?.blocked) return false;
         // An explicit replacement begins a new editor interaction; unlike
         // hydration it is not constrained by a previously saved extent.
-        if(publishReplacement) autoGrowthState.preserveRestoredColumns = false;
+        if(publishReplacement){
+          traceCapacity('release-on-replacement', { source: options.source });
+          autoGrowthState.preserveRestoredColumns = false;
+        }
         // A structural transaction has already projected the canonical data
         // and remapped table metadata. Do not overwrite it with the candidate.
         if(!linkedMutation?.reprojected) applyLoadDataMatrix(nextData, {
@@ -12971,7 +13002,7 @@
               colHeadersSetting.splice(insertAt, 0, ...Array.from({ length: safeAmount }, ()=>''));
             }
           }
-          colCount = Math.max(colCount + safeAmount, minimumInputColumns);
+          colCount = traceCapacityAssignment(Math.max(colCount + safeAmount, minimumInputColumns), 'assignment-11');
           if(capacityOnly){
             markCapacityChange('alter:auto-grow-col');
           }else{
@@ -13014,7 +13045,7 @@
           exclusionController.shiftColsForRemoval(removedCols);
           dataHandle.current = data;
           markFormulaModelDirty('alter:remove-col');
-          colCount = Math.max(minimumInputColumns, colCount - safeAmount);
+          colCount = traceCapacityAssignment(Math.max(minimumInputColumns, colCount - safeAmount), 'assignment-12');
           ensureDims(data, data.length, colCount);
           markDataRevision('alter:remove-col');
           colHeaders = resolveColHeaders(colCount);
@@ -13312,7 +13343,7 @@
           rowCount = Math.max(0, Number(value.minRows));
         }
         if(Number.isFinite(value.minCols)){
-          colCount = Math.max(minimumInputColumns, Number(value.minCols));
+          colCount = traceCapacityAssignment(Math.max(minimumInputColumns, Number(value.minCols)), 'assignment-13');
         }
         data = dataHandle.current;
         ensureDims(data, rowCount, colCount);
